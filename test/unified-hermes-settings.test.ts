@@ -389,15 +389,31 @@ test('actual bundle healthy new-use service cannot certify an unread original le
         f.p.threads = [f.p.threadFromLink(old)];
         f.p.activeThreadId = old.chatId;
         f.p.connectionViews = [serve];
+        f.p.companionEvidence = { url: f.p.bridgeUrl, token: f.p.bridgeToken, metadata: { schemaVersion: 1, bridgeVersion: null, capabilities: ['hermes-session-model-settings-v1'] } };
         f.p.updateConnectionUI(true);
         assert.notEqual(f.root.querySelector('[data-connection-label]')!.textContent, '已连接');
+        const originalToken = f.p.bridgeToken;
         const requests: string[] = [];
-        globalThis.fetch = async (u) => { requests.push(String(u)); return Response.json({ data: [{ role: 'assistant', content: 'original legacy history' }] }); };
+        globalThis.fetch = async (u, init) => {
+            const url = String(u);
+            requests.push(url);
+            assert.equal(init?.method || 'GET', 'GET');
+            assert.equal(new Headers(init?.headers).get('X-Siyuan-Collab-Token'), originalToken);
+            assert.equal(init?.body, undefined);
+            if (url === 'http://127.0.0.1:8784/sessions/same-remote/messages') return Response.json({ data: [{ role: 'assistant', content: 'original legacy history' }] });
+            // The original Bridge can read history but does not advertise model-settings support.
+            if (url === 'http://127.0.0.1:8784/connections') return Response.json({ data: [studio] });
+            assert.fail(`Unexpected original Chat request: ${url}`);
+        };
         await f.p.loadThreadMessages(f.p.threads[0]);
         f.p.updateConnectionUI(true);
+        await tick();
         assert.equal(f.root.querySelector('[data-connection-label]')!.textContent, '已连接');
-        assert.deepEqual(requests, ['http://127.0.0.1:8784/sessions/same-remote/messages']);
+        assert.deepEqual(requests, ['http://127.0.0.1:8784/sessions/same-remote/messages', 'http://127.0.0.1:8784/connections']);
+        for (const selector of ['[data-model-model]', '[data-model-reasoning]']) assert.equal(f.root.querySelector<HTMLSelectElement>(selector)!.disabled, true);
+        assert.match(f.root.querySelector('[data-model-status]')!.textContent!, /升级配套/);
         assert.equal(f.p.threads[0].legacyBridgeUrl, old.legacyBridgeUrl);
+        assert.deepEqual((await f.p.workStore.listChats(W)).find((chat: any) => chat.chatId === old.chatId), old);
     }
     finally {
         globalThis.fetch = originalFetch;

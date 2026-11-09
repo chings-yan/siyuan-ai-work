@@ -59,12 +59,12 @@ export async function streamThreadChat(thread:Pick<ChatThread,'id'|'adapter'|'st
   if(!route)throw new Error('Chat 来源或结果待确认，不能发送');
   if(route.kind==='legacy'){
     const client=createBridgeClient({bridgeUrl:route.bridgeUrl,capabilityToken:config.capabilityToken},config.documentRootId||snapshot.documentId);
-    let received='';
+    let received='',queued=false;
     try {
-      const text=await client.streamChat(route.sessionId,question,{systemMessage:frozenSystemMessage(snapshot,config.references??[])},event=>{if(event.delta){received+=event.delta;onDelta(event.delta);}if(event.event)onRunEvent?.(event.event,event.raw);},signal);
+      const text=await client.streamChat(route.sessionId,question,{systemMessage:frozenSystemMessage(snapshot,config.references??[])},event=>{if(event.delta){received+=event.delta;onDelta(event.delta);}if(event.event==='run.queued')queued=true;if(event.event)onRunEvent?.(event.event,event.raw,event.runId);},signal);
       return {state:'complete',text};
     } catch(error) {
-      if(error instanceof BridgeError&&error.code==='chat_result_unknown')return {state:'unknown',text:received};
+      if(error instanceof BridgeError&&error.code==='chat_result_unknown')return {state:queued?'queued':'unknown',text:received};
       throw error;
     }
   }

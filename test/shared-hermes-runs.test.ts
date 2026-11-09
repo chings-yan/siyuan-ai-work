@@ -60,6 +60,8 @@ for (const first of ['/chats/a/chat/stream', '/sessions/stored-1/chat', '/sessio
         assert.equal(response.status, 409);
         assert.equal((await response.json()).error.code, 'session_busy');
       }
+      const settings = await f.call('/chats/b/model-settings', OTHER, { expectedRevision: 'synthetic', change: { kind: 'reasoning', value: 'low' } });
+      assert.equal(settings.status, 409); assert.equal((await settings.json()).error.code, 'session_busy');
       assert.equal(f.state.calls, 1);
       f.gate.resolve(); await (await running).text();
       assert.equal((await f.call('/chats/b/chat/stream', OTHER, { message: 'after completion' })).status, 200);
@@ -77,6 +79,8 @@ for (const outcome of ['queued', 'unknown']) test(`Serve ${outcome} survives rea
     const response = await f.call('/chats/b/chat/stream', OTHER, { message: 'second' });
     assert.equal(response.status, 409);
     assert.equal((await response.json()).error.code, outcome === 'queued' ? 'session_busy' : 'session_result_unknown');
+    const settings = await f.call('/chats/b/model-settings', OTHER, { expectedRevision: 'synthetic', change: { kind: 'reasoning', value: 'low' } });
+    assert.equal(settings.status, 409); assert.equal((await settings.json()).error.code, outcome === 'queued' ? 'session_busy' : 'session_result_unknown');
     assert.equal(f.state.calls, 1);
     await (await f.call('/chats/a/stop', ROOT, { runId: 'stale' })).text();
     assert.equal(f.state.interrupts, 0);
@@ -537,4 +541,103 @@ for (const route of ['/chats/a/chat/stream', '/sessions/stored-1/chat/stream']) 
       assert.equal(blocked.status, 409); assert.equal((await blocked.json()).error.code, 'session_result_unknown');
     }
   } finally { controller.abort(); tokenGate.resolve(); persist.resolve(); t.mock.restoreAll(); syncBuiltinESMExports(); await f.close(); }
+});
+
+for (const phase of ['intent', 'streaming', 'queued', 'unknown']) test(`settings admission respects existing ${phase} run barrier without touching files`, async () => {
+  const f = await fixture(); try {
+    const coordinator = createSessionRunCoordinator({ bindingsV2File: f.v2, bindingsFile: f.legacy });
+    const identity = { connectionId: 'studio-default', kind: 'studio', profile: 'default', storedSessionId: 'stored-1', installId: null };
+    const owner = { kind: 'v2', chatId: 'a', documentRootId: ROOT };
+    const lease = await coordinator.begin(owner, identity); if (phase !== 'intent') await coordinator.transition(lease, phase);
+    const before = await Promise.all([readFile(f.v2, 'utf8'), readFile(f.legacy, 'utf8')]);
+    let calls = 0;
+    await assert.rejects(coordinator.withSettings(identity, { kind: 'v2', chatId: 'b', documentRootId: OTHER }, async () => { calls++; }), (e: any) => e.code === (phase === 'unknown' ? 'session_result_unknown' : 'session_busy'));
+    assert.equal(calls, 0); assert.deepEqual(await Promise.all([readFile(f.v2, 'utf8'), readFile(f.legacy, 'utf8')]), before);
+  } finally { await f.close(); }
+});
+
+test('settings reservations span coordinators, reject same-session setters and attach, allow unrelated work, and release on rejection', async () => {
+  const f = await fixture('serve'); const gate = deferred(), entered = deferred(); try {
+    const paths = { bindingsV2File: f.v2, bindingsFile: f.legacy }, a = createSessionRunCoordinator(paths), b = createSessionRunCoordinator(paths);
+    const identity = { connectionId: 'serve-one', kind: 'serve', profile: 'default', storedSessionId: 'stored-1', installId: 'install-1' };
+    const owner = { kind: 'v2', chatId: 'a', documentRootId: ROOT }, otherOwner = { kind: 'v2', chatId: 'b', documentRootId: OTHER };
+    const rows = JSON.parse(await readFile(f.v2, 'utf8')); rows.b.state = 'pending'; rows.b.storedSessionId = null; await writeFile(f.v2, JSON.stringify(rows));
+    const lease = await b.begin(otherOwner, { ...identity, storedSessionId: null });
+    const before = await readFile(f.v2, 'utf8');
+    const writing = a.withSettings(identity, owner, async () => { entered.resolve(); await gate.promise; throw new Error('synthetic rejected'); });
+    const settled = assert.rejects(writing, /synthetic rejected/); await entered.promise;
+    assert.deepEqual(await b.inspect(identity, owner), { state: 'idle', isOwner: false });
+    await assert.rejects(b.withSettings(identity, owner, async () => {}), (e: any) => e.code === 'session_busy');
+    await assert.rejects(b.begin(owner, identity), (e: any) => e.code === 'session_busy');
+    await assert.rejects(b.attachSession(lease, identity), (e: any) => e.code === 'session_busy');
+    assert.equal(await readFile(f.v2, 'utf8'), before);
+    const unrelated = b.withSettings({ ...identity, connectionId: 'serve-two' }, { kind: 'v2', chatId: 'c', documentRootId: OTHER }, async () => 'unrelated');
+    assert.equal(await Promise.race([unrelated, new Promise(resolve => setTimeout(() => resolve('blocked'), 300))]), 'unrelated');
+    gate.resolve(); await settled;
+    assert.equal(await b.withSettings(identity, owner, async () => 'released'), 'released');
+    assert.equal(await b.attachSession(lease, identity), true);
+  } finally { gate.resolve(); await f.close(); }
+});
+
+for (const phase of ['intent', 'queued', 'unknown']) test(`settings cannot bypass legacy ${phase} owner after unique registry identity changes`, async () => {
+  const f = await fixture(); try {
+    const coordinator = createSessionRunCoordinator({ bindingsV2File: f.v2, bindingsFile: f.legacy });
+    const identity = { connectionId: 'studio-default', kind: 'studio', profile: 'default', storedSessionId: 'stored-1', installId: null };
+    const owner = { kind: 'legacy-studio', sessionId: 'stored-1', documentRootId: ROOT };
+    const lease = await coordinator.begin(owner, identity); if (phase !== 'intent') await coordinator.transition(lease, phase);
+    const before = await readFile(f.legacy, 'utf8'); let calls = 0;
+    await assert.rejects(coordinator.withSettings({ ...identity, connectionId: 'renamed' }, owner, async () => { calls++; }), (e: any) => e.code === 'session_identity_unknown');
+    f.options.connections.connections[0].id = 'renamed';
+    const response = await f.call('/sessions/stored-1/model-settings', ROOT, { expectedRevision: 'synthetic', change: { kind: 'reasoning', value: 'low' } });
+    assert.equal(response.status, 409); assert.equal((await response.json()).error.code, 'model_settings_source_mismatch');
+    assert.equal(calls, 0); assert.equal(await readFile(f.legacy, 'utf8'), before);
+  } finally { await f.close(); }
+});
+
+for (const phase of ['intent', 'queued', 'unknown']) test(`settings reject another legacy document's ${phase} run after registry identity changes`, async () => {
+  const f = await fixture(); try {
+    const coordinator = createSessionRunCoordinator({ bindingsV2File: f.v2, bindingsFile: f.legacy });
+    const identity = { connectionId: 'studio-default', kind: 'studio', profile: 'default', storedSessionId: 'stored-1', installId: null };
+    const ownerA = { kind: 'legacy-studio', sessionId: 'stored-1', documentRootId: ROOT };
+    const ownerB = { ...ownerA, documentRootId: OTHER };
+    const rows = JSON.parse(await readFile(f.legacy, 'utf8'));
+    rows[`${OTHER}:stored-1`] = { ...rows[`${ROOT}:stored-1`], documentRootId: OTHER };
+    await writeFile(f.legacy, JSON.stringify(rows));
+    const lease = await coordinator.begin(ownerA, identity); if (phase !== 'intent') await coordinator.transition(lease, phase);
+    const before = await Promise.all([readFile(f.legacy, 'utf8'), readFile(f.v2, 'utf8')]); let calls = 0;
+    await assert.rejects(coordinator.withSettings({ ...identity, connectionId: 'renamed' }, ownerB, async () => { calls++; }), (e: any) => e.code === 'session_identity_unknown');
+    assert.equal(calls, 0);
+    assert.deepEqual(await Promise.all([readFile(f.legacy, 'utf8'), readFile(f.v2, 'utf8')]), before);
+  } finally { await f.close(); }
+});
+
+test('legacy settings uncertainty does not merge different sessions, profiles, Serve, or explicit V2 connections', async () => {
+  const f = await fixture('serve'); try {
+    const coordinator = createSessionRunCoordinator({ bindingsV2File: f.v2, bindingsFile: f.legacy });
+    const identity = { connectionId: 'studio-old', kind: 'studio', profile: 'default', storedSessionId: 'stored-1', installId: null };
+    const owner = { kind: 'legacy-studio', sessionId: 'stored-1', documentRootId: ROOT };
+    await writeFile(f.legacy, JSON.stringify({
+      [`${ROOT}:stored-1`]: { id: 'stored-1', documentRootId: ROOT, source: 'studio', profile: 'default' },
+      [`${OTHER}:stored-2`]: { id: 'stored-2', documentRootId: OTHER, source: 'studio', profile: 'default' },
+      [`${OTHER}:stored-1`]: { id: 'stored-1', documentRootId: OTHER, source: 'studio', profile: 'other' },
+    }));
+    const lease = await coordinator.begin(owner, identity); await coordinator.transition(lease, 'unknown');
+    const before = await Promise.all([readFile(f.legacy, 'utf8'), readFile(f.v2, 'utf8')]);
+    assert.equal(await coordinator.withSettings({ ...identity, connectionId: 'renamed', storedSessionId: 'stored-2' }, { ...owner, documentRootId: OTHER, sessionId: 'stored-2' }, async () => 'other-session'), 'other-session');
+    assert.equal(await coordinator.withSettings({ ...identity, connectionId: 'renamed', profile: 'other' }, { ...owner, documentRootId: OTHER }, async () => 'other-profile'), 'other-profile');
+    assert.equal(await coordinator.withSettings({ connectionId: 'serve-one', kind: 'serve', profile: 'default', storedSessionId: 'stored-1', installId: 'install-1' }, { kind: 'v2', chatId: 'a', documentRootId: ROOT }, async () => 'serve'), 'serve');
+    assert.deepEqual(await Promise.all([readFile(f.legacy, 'utf8'), readFile(f.v2, 'utf8')]), before);
+    // A completed legacy run no longer creates uncertainty. Explicit V2 rows
+    // retain their full connection identity even with matching profile and ID.
+    await coordinator.transition(lease, 'completed', { source: 'studio', terminal: 'completed', verified: true });
+    const rows = JSON.parse(await readFile(f.v2, 'utf8'));
+    rows.a = { ...rows.a, kind: 'studio', connectionId: 'studio-old', installId: null };
+    rows.b = { ...rows.b, kind: 'studio', connectionId: 'studio-new', installId: null };
+    await writeFile(f.v2, JSON.stringify(rows));
+    const v2Lease = await coordinator.begin({ kind: 'v2', chatId: 'a', documentRootId: ROOT }, identity);
+    await coordinator.transition(v2Lease, 'unknown');
+    const snapshot = await Promise.all([readFile(f.legacy, 'utf8'), readFile(f.v2, 'utf8')]);
+    assert.equal(await coordinator.withSettings({ ...identity, connectionId: 'studio-new' }, { kind: 'v2', chatId: 'b', documentRootId: OTHER }, async () => 'explicit-other-connection'), 'explicit-other-connection');
+    assert.deepEqual(await Promise.all([readFile(f.legacy, 'utf8'), readFile(f.v2, 'utf8')]), snapshot);
+  } finally { await f.close(); }
 });

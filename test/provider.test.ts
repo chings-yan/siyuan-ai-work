@@ -64,3 +64,12 @@ test('Studio uses the new route only with an explicit neutral binding', async ()
     assert.deepEqual(paths, ['/chats/local-studio/chat/stream']);
   } finally { globalThis.fetch = oldFetch; }
 });
+
+for(const terminal of ['queued','unknown','interrupted'] as const)test('legacy provider preserves '+terminal+' receipt and original started ticket',async()=>{
+ const oldFetch=globalThis.fetch;globalThis.fetch=async()=>new Response('event: run.started\ndata: {"runId":"bridge-ticket","run_id":"upstream-not-ticket"}\n\nevent: message.delta\ndata: {"delta":"部分"}\n\nevent: run.'+terminal+'\ndata: {}\n\n');
+ try{const events:any[]=[];const result=await streamThreadChat({id:'c',adapter:'studio',state:'ready',legacyBridgeUrl:'http://127.0.0.1:8782',storedSessionId:'s'},'问题',{...snapshot,documentId:'20260923123456-abcdefg'},{bridgeUrl:'http://127.0.0.1:8782'},()=>{},undefined,(event,raw,runId)=>events.push({event,raw,runId}));assert.deepEqual(result,{state:terminal==='queued'?'queued':'unknown',text:'部分'});assert.equal(events[0].event,'run.started');assert.equal(events[0].runId,'bridge-ticket');assert.equal(events.at(-1).event,'run.'+terminal);}finally{globalThis.fetch=oldFetch;}
+});
+for(const ticket of [undefined,'','x'.repeat(257),'bad\nline','bad\rline',42])test('legacy started acceptance never manufactures stop ticket from '+String(ticket).slice(0,12),async()=>{
+ const oldFetch=globalThis.fetch;globalThis.fetch=async()=>new Response('event: run.started\ndata: '+JSON.stringify({runId:ticket,run_id:'upstream',session_id:'session'})+'\n\nevent: run.completed\ndata: {}\n\n');
+ try{const events:any[]=[];await streamThreadChat({id:'c',adapter:'studio',state:'ready',legacyBridgeUrl:'http://127.0.0.1:8782',storedSessionId:'s'},'问题',{...snapshot,documentId:'20260923123456-abcdefg'},{bridgeUrl:'http://127.0.0.1:8782'},()=>{},undefined,(event,raw,runId)=>events.push({event,runId}));assert.equal(events[0].event,'run.started');assert.equal(events[0].runId,undefined);}finally{globalThis.fetch=oldFetch;}
+});

@@ -90,9 +90,14 @@ export function applyGeneratingState(root:ParentNode,generating:boolean):void { 
 export function applyStudioInteractionEvent(root:ParentNode,event:string,_data:unknown={}):boolean { if(event!=='approval.requested'&&event!=='clarify.requested') return false; applyGeneratingState(root,false); const status=root.querySelector<HTMLElement>('[data-status]'); const alert=root.querySelector<HTMLElement>('[data-status-alert]'); if(status) status.textContent='需在 Hermes Studio 处理'; if(alert) alert.toggleAttribute('hidden',false); return true; }
 
 export function isSendKey(event:ComposerKey):boolean { return event.key === 'Enter' && !event.shiftKey && !event.isComposing; }
-export function mentionQueryAtCursor(value:string, cursor:number):MentionMatch|null {
-  const before=value.slice(0,cursor); const match=before.match(/(?:^|\s)@([^\s【】]*)$/); if(!match) return null;
-  return {query:match[1],start:cursor-match[0].length+match[0].indexOf('@'),end:cursor};
+export function mentionQueryAtCursor(value:string, cursor:number, precedingMarkers?:readonly string[]):MentionMatch|null {
+  const before=value.slice(0,cursor),match=before.match(/@([^\s【】@]*)$/);if(!match)return null;
+  const start=cursor-match[0].length,prefix=before.slice(0,before.length-match[0].length);
+  const afterMarker=precedingMarkers?precedingMarkers.some(marker=>prefix.endsWith(marker)):/【引用[1-9]\d*】$/.test(prefix);
+  if(start!==0&&!/[\s\p{Script=Han}\p{P}\p{S}]$/u.test(prefix)&&!afterMarker)return null;
+  // ASCII word/address characters still belong to an email, even when punctuation is allowed.
+  if(!afterMarker&&/[A-Za-z0-9_@.+-]$/.test(prefix))return null;
+  return {query:match[1],start,end:cursor};
 }
 export function filterMentionCandidates<T extends {documentTitle:string;selectedText:string;capturedBlockKramdown:string}>(refs:T[], query:string):T[] {
   const needle=query.trim().toLocaleLowerCase(); if(!needle)return [...refs];
@@ -101,9 +106,9 @@ export function filterMentionCandidates<T extends {documentTitle:string;selected
 export function referenceShortLabel(ref:{documentTitle:string;selectedText:string}, max=48):string {
   const source=(ref.selectedText||ref.documentTitle).replace(/\s+/g,' ').trim(); return source.length>max?`${source.slice(0,max-1)}…`:source;
 }
-export function referenceMarker(ref:{documentTitle:string;selectedText:string}, number:number):string { return `【引用${number}：${referenceShortLabel(ref)}】`; }
-export function applyMentionSelection<T extends {documentTitle:string;selectedText:string}>(value:string,cursor:number,ref:T,number:number):{text:string;cursor:number} {
-  const match=mentionQueryAtCursor(value,cursor); if(!match)return {text:value,cursor}; const marker=referenceMarker(ref,number); return {text:value.slice(0,match.start)+marker+value.slice(match.end),cursor:match.start+marker.length};
+export function referenceMarker(_ref:{documentTitle:string;selectedText:string}, number:number):string { return `【引用${number}】`; }
+export function applyMentionSelection<T extends {documentTitle:string;selectedText:string}>(value:string,cursor:number,ref:T,number:number,precedingMarkers?:readonly string[]):{text:string;cursor:number} {
+  const match=mentionQueryAtCursor(value,cursor,precedingMarkers); if(!match)return {text:value,cursor}; const marker=referenceMarker(ref,number); return {text:value.slice(0,match.start)+marker+value.slice(match.end),cursor:match.start+marker.length};
 }
 export function mentionKeyAction(event:ComposerKey & {index:number;count:number;open:boolean}):MentionAction {
   if(!event.open||event.isComposing)return {kind:'ignore'}; if(event.key==='Escape')return {kind:'close'};
@@ -117,8 +122,8 @@ export function clampMentionIndex(index:number,count:number):number {
 }
 
 export function renderMentionPickerMarkup<T extends {id:string;documentTitle:string;selectedText:string}>(refs:T[], selectedIndex:number, numbers:Map<string,number>):string {
-  if(!refs.length) return '<div class="sac-mention-empty" role="status">暂无引用，请先用＋引用添加</div>';
-  return refs.map((ref,index)=>`<button type="button" class="sac-mention-option" role="option" aria-selected="${index===selectedIndex}" data-mention-index="${index}" data-reference-id="${esc(ref.id)}" title="${esc(ref.documentTitle)}"><span class="sac-mention-marker">${esc(referenceMarker(ref, numbers.get(ref.id) ?? index + 1))}</span><span class="sac-mention-source">${esc(ref.documentTitle)}</span></button>`).join('');
+  if(!refs.length) return '<div class="sac-mention-empty" role="status">暂无引用，请先引用选区</div>';
+  return refs.map((ref,index)=>`<button type="button" class="sac-mention-option" role="option" aria-selected="${index===selectedIndex}" data-mention-index="${index}" data-reference-id="${esc(ref.id)}" title="${esc(ref.documentTitle)}"><span class="sac-mention-marker">${esc(referenceMarker(ref, numbers.get(ref.id) ?? index + 1))}</span><span class="sac-mention-source">${esc(ref.documentTitle)} · ${esc(referenceShortLabel(ref))}</span></button>`).join('');
 }
 
 const hermesMark = (className:string) => `<svg class="${className}" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h3v6h7V4h3v16h-3v-7H7v7H4V4Z"></path><path d="m19 2 .7 1.6L21.5 4l-1.8.7L19 6.5l-.7-1.8L16.5 4l1.8-.4L19 2Z"></path></svg>`;
@@ -134,7 +139,8 @@ export function createChatShell():string { return `<section class="sac" role="ap
   <section data-knowledge-panel aria-label="知识检索" hidden></section>
   <main data-messages data-chat-only class="sac-main" aria-live="polite"></main>
   <div data-references data-chat-only class="sac-reference-chips" hidden aria-label="引用篮子"></div>
-  <form class="sac-composer" data-chat-only data-composer><div class="sac-composer-resize" data-composer-resize role="separator" aria-orientation="horizontal" aria-label="调整消息输入框高度" aria-valuemin="38" aria-valuemax="240" aria-valuenow="38" tabindex="0" title="上下拖动调整输入框高度"></div><div class="sac-mention-wrap"><textarea placeholder="输入消息…" aria-label="消息" rows="1"></textarea><div data-mention-list class="sac-mention-list" hidden role="listbox" aria-label="可用引用"></div></div><div class="sac-toolbar"><div class="sac-tools"><button type="button" class="sac-tool" data-action="add-reference" aria-label="引用当前选区"><span aria-hidden="true">＠</span><span>引用</span></button><button type="button" class="sac-tool" data-action="snapshot" aria-label="刷新当前文档上下文"><span aria-hidden="true">↻</span><span>上下文</span></button><button type="button" class="sac-tool" data-action="selection-task-draft" aria-label="从文档选区整理任务草稿">待办草稿</button></div><button type="button" class="sac-send-stop" data-action="send-stop" aria-label="发送"><span data-send-icon aria-hidden="true">↑</span><span data-generating-indicator class="sac-thinking-indicator" hidden aria-live="polite"><i></i><i></i><i></i></span></button></div></form>
+  <section class="sac-model-settings" data-model-settings data-chat-only aria-label="会话模型与思考设置" hidden></section>
+  <form class="sac-composer" data-chat-only data-composer><div class="sac-composer-resize" data-composer-resize role="separator" aria-orientation="horizontal" aria-label="调整消息输入框高度" aria-valuemin="38" aria-valuemax="240" aria-valuenow="38" tabindex="0" title="上下拖动调整输入框高度"></div><div class="sac-mention-wrap"><textarea placeholder="输入消息…" aria-label="消息" rows="1"></textarea><div data-mention-list class="sac-mention-list" hidden role="listbox" aria-label="可用引用"></div></div><div class="sac-toolbar"><div class="sac-tools"><button type="button" class="sac-tool" data-action="add-reference" aria-label="引用当前选区"><span>引用选区</span></button><button type="button" class="sac-tool" data-action="mention-reference" aria-label="选择已捕获引用" aria-haspopup="listbox"><span>@ 引用</span></button><button type="button" class="sac-tool" data-action="snapshot" aria-label="刷新当前文档上下文"><span aria-hidden="true">↻</span><span>上下文</span></button><button type="button" class="sac-tool" data-action="selection-task-draft" aria-label="从文档选区整理任务草稿">待办草稿</button></div><button type="button" class="sac-send-stop" data-action="send-stop" aria-label="发送"><span data-send-icon aria-hidden="true">↑</span><span data-generating-indicator class="sac-thinking-indicator" hidden aria-live="polite"><i></i><i></i><i></i></span></button></div></form>
   <section class="sac-ekko" data-ekko-panel aria-label="EKKO 房间" hidden></section>
 </section>`; }
 

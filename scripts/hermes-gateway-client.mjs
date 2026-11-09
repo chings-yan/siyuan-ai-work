@@ -64,6 +64,7 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
   let socket;
   let connecting;
   let ready = false;
+  let sessionAuthority = false;
   let closed = false;
   let sequence = 0;
   const pending = new Map();
@@ -71,6 +72,7 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
   const runtimeByStored = new Map();
   const listeners = [];
   const historyReads = new Set();
+  const settingsReads = new Set();
 
   function addListener(type, listener) {
     socket.addEventListener(type, listener);
@@ -81,6 +83,7 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
   }
   function failAll() {
     ready = false;
+    sessionAuthority = false;
     runtimeByStored.clear();
     for (const [id, request] of pending) {
       clearTimeout(request.timer);
@@ -111,7 +114,7 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
     if (frame?.jsonrpc !== '2.0') return;
     if (frame.method === 'event') {
       const eventType = frame.params?.type;
-      if (eventType === 'gateway.ready') { ready = true; connecting?.resolve(); connecting = null; return; }
+      if (eventType === 'gateway.ready') { sessionAuthority = frame.params?.payload?.session_authority === true; ready = true; connecting?.resolve(); connecting = null; return; }
       const sessionId = frame.params?.session_id;
       const turn = turns.get(sessionId);
       if (!turn) return;
@@ -127,7 +130,12 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
     if (!request) return;
     pending.delete(frame.id);
     clearTimeout(request.timer);
-    if (frame.error) request.reject(Object.assign(new Error(`Hermes RPC ${request.method} 失败`), { kind: 'rejected' }));
+    if (frame.error) request.reject(Object.assign(new Error(`Hermes RPC ${request.method} 失败`), { kind: 'rejected',
+      // Only a fixed protocol classification crosses the transport boundary.
+      settingsFailure: frame.error.code === -32601 ? 'unsupported'
+        : ['revision_conflict', 'stale_generation', 'unknown_execution', 'session_busy'].includes(frame.error.data?.reason ?? frame.error.message) ? 'revision_conflict'
+        : ['permission_denied', 'unauthorized'].includes(frame.error.data?.reason ?? frame.error.message) ? 'auth_failed'
+        : (frame.error.data?.reason ?? frame.error.message) === 'profile_mismatch' ? 'source_mismatch' : undefined }));
     else request.resolve(frame.result);
   }
   async function connect() {
@@ -184,9 +192,66 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
     });
   }
 
+  const settingsError = reason => Object.assign(new Error('Hermes 会话设置请求失败'), { settingsFailure: reason });
+  function settingsId(id) {
+    if (typeof id !== 'string' || !id.trim() || id.trim() !== id || id.length > 512 || /[\x00-\x1f\x7f]/.test(id)) throw settingsError('source_mismatch');
+    return id;
+  }
+  async function settingsRead(storedSessionId, suffix, { signal } = {}) {
+    if (closed || signal?.aborted) throw settingsError('read_failed');
+    const endpoint = new URL(`/api/sessions/${encodeURIComponent(settingsId(storedSessionId))}${suffix}`, url);
+    endpoint.searchParams.set('profile', profile);
+    const controller = new AbortController();
+    let timer;
+    let rejectCancelled;
+    const cancelled = new Promise((_, reject) => { rejectCancelled = reject; });
+    const stop = () => { controller.abort(); rejectCancelled(settingsError('read_failed')); };
+    settingsReads.add(stop);
+    signal?.addEventListener('abort', stop, { once: true });
+    const deadline = new Promise((_, reject) => { timer = setTimeout(() => { controller.abort(); reject(settingsError('timeout')); }, timeoutMs); });
+    try {
+      return await Promise.race([deadline, cancelled, (async () => {
+        const response = await fetchImpl(endpoint, { method: 'GET', headers: { 'X-Hermes-Session-Token': token }, redirect: 'error', signal: controller.signal });
+        if (controller.signal.aborted) throw settingsError('timeout');
+        if (response.status === 401 || response.status === 403) throw settingsError('auth_failed');
+        if (response.status === 404 || response.status === 405) throw settingsError('unsupported');
+        if (!response.ok || response.redirected || response.status >= 300) throw settingsError('read_failed');
+        const body = await response.json();
+        if (controller.signal.aborted) throw settingsError('timeout');
+        return body;
+      })()]);
+    } catch (error) { throw error?.settingsFailure ? error : settingsError('read_failed'); }
+    finally { clearTimeout(timer); settingsReads.delete(stop); signal?.removeEventListener('abort', stop); controller.abort(); }
+  }
+
   const client = {
     ping: () => rpc('gateway.ping'),
     list: () => rpc('session.list'),
+    async modelSettingsProtocol({ signal } = {}) {
+      await connect();
+      if (signal?.aborted) throw settingsError('timeout');
+      return { canonical: sessionAuthority, profile };
+    },
+    modelSettingsStored: (storedSessionId, options) => settingsRead(storedSessionId, '', options),
+    modelSettingsSnapshot: (storedSessionId, options) => settingsRead(storedSessionId, '/mutation-snapshot', options),
+    async modelSettingsInfo(ownerId, { signal } = {}) { return rpc('session.info', { session_id: settingsId(ownerId) }, signal); },
+    async modelSettingsOptions(ownerId, { signal } = {}) {
+      return rpc('model.options', { session_id: settingsId(ownerId), explicit_only: false, include_unconfigured: false, refresh: false }, signal);
+    },
+    async modelSettingsMutate(ownerId, change, { signal } = {}) {
+      settingsId(ownerId);
+      const validCounter = value => Number.isSafeInteger(value) && value >= 0;
+      const payload = change?.payload;
+      if (!change || typeof change.requestId !== 'string' || !change.requestId || change.requestId.length > 128 ||
+          !validCounter(change.expectedRevision) || !validCounter(change.expectedGeneration) ||
+          !payload || typeof payload !== 'object' || Array.isArray(payload) ||
+          !(change.operation === 'model' && Object.keys(payload).every(key => ['model', 'provider'].includes(key)) &&
+              typeof payload.model === 'string' && payload.model && typeof payload.provider === 'string' && payload.provider ||
+            change.operation === 'reasoning' && Object.keys(payload).length === 1 && Object.hasOwn(payload, 'effort') &&
+              (payload.effort === null || ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(payload.effort)))) throw settingsError('invalid_change');
+      return rpc('session.mutate', { session_id: ownerId, request_id: change.requestId, expected_revision: change.expectedRevision,
+        expected_generation: change.expectedGeneration, operation: change.operation, payload }, signal);
+    },
     async create(title) {
       const result = await rpc('session.create', { title, source: 'siyuan-ai-collab', close_on_disconnect: false });
       if (typeof result?.session_id !== 'string' || typeof result?.stored_session_id !== 'string') throw new Error('Hermes 创建会话响应无效');
@@ -289,6 +354,7 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
       connecting = null;
       failAll();
       for (const stop of historyReads) stop();
+      for (const stop of settingsReads) stop();
       clearSocket();
       socket?.close();
     },

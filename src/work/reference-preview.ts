@@ -1,5 +1,6 @@
 export const REFERENCE_PREVIEW_CSS = `
 .sac .sac-reference-chips{display:flex;flex:0 1 auto;flex-direction:column;align-items:stretch;gap:4px;min-height:26px;max-height:min(240px,32cqh);overflow-x:hidden;overflow-y:auto;white-space:normal}
+.sac .sac-reference-chips[hidden]{display:none}
 .sac .sac-reference-count{position:sticky;top:0;left:auto;padding:3px 4px;overflow-wrap:anywhere}
 .sac .sac-reference-chip{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:5px;box-sizing:border-box;width:100%;min-width:0;max-width:100%;padding:4px 5px}
 .sac .sac-reference-preview{min-width:0;max-width:100%}
@@ -19,6 +20,5 @@ export const REFERENCE_PREVIEW_CSS = `
 .sac .sac-reference-preview>summary:focus-visible,.sac .sac-reference-preview pre:focus-visible,.sac .sac-reference-chip>button:focus-visible{outline:2px solid var(--b3-theme-primary);outline-offset:-2px}
 @container (max-height:340px){
  .sac .sac-reference-count{position:static}
- .sac:has([data-references]:not([hidden])):has([data-status-alert]:not([hidden])) .sac-main{min-height:0;padding-block:0}
 }
 `;

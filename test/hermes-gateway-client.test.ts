@@ -402,3 +402,61 @@ test('default acknowledged turn waits thirty minutes rather than ten seconds', a
     assert.deepEqual(await result, { state: 'unknown', text: '' });
   } finally { gateway.close(); }
 });
+
+test('model settings expose only controlled canonical RPC and exact profile REST reads', async () => {
+  const sent: Frame[] = [];
+  const scripted = scriptedSocketFactory(sent, {
+    'session.info': { desktop_protocol: 'hermes-gateway-v1' },
+    'model.options': { providers: [] },
+    'session.mutate': { session_id: 'owner/1', operation: 'reasoning', revision: 4, execution_generation: 3 },
+  });
+  const factory = (url: string) => { const socket = scripted.factory(url); queueMicrotask(() => socket.event('gateway.ready', '', { session_authority: true })); return socket; };
+  const requests: any[] = [];
+  const gateway = createGatewayClient({ ...options(factory), profile: 'fiction/p', fetchImpl: async (url: any, init: any) => { requests.push([new URL(url), init]); return Response.json({ id: 'owner/1' }); } });
+  try {
+    assert.deepEqual(await gateway.modelSettingsProtocol(), { canonical: true, profile: 'fiction/p' });
+    await gateway.modelSettingsInfo('owner/1'); await gateway.modelSettingsOptions('owner/1');
+    await gateway.modelSettingsSnapshot('owner/1'); await gateway.modelSettingsStored('owner/1');
+    await gateway.modelSettingsMutate('owner/1', { requestId: 'fiction-request', expectedRevision: 3, expectedGeneration: 2, operation: 'reasoning', payload: { effort: 'high' } });
+    assert.deepEqual(sent.map(frame => [frame.method, frame.params]), [
+      ['session.info', { profile: 'fiction/p', session_id: 'owner/1' }],
+      ['model.options', { profile: 'fiction/p', session_id: 'owner/1', explicit_only: false, include_unconfigured: false, refresh: false }],
+      ['session.mutate', { profile: 'fiction/p', session_id: 'owner/1', request_id: 'fiction-request', expected_revision: 3, expected_generation: 2, operation: 'reasoning', payload: { effort: 'high' } }],
+    ]);
+    assert.deepEqual(requests.map(([url]) => url.pathname), ['/api/sessions/owner%2F1/mutation-snapshot', '/api/sessions/owner%2F1']);
+    for (const [url, init] of requests) { assert.equal(url.searchParams.get('profile'), 'fiction/p'); assert.equal(init.redirect, 'error'); assert.equal(init.headers['X-Hermes-Session-Token'], 'test-token'); }
+    assert.equal('rpc' in gateway, false);
+  } finally { gateway.close(); }
+});
+test('model settings gateway rejects empty IDs and non-settings mutations before send', async () => {
+  const sent: Frame[] = []; const { factory } = scriptedSocketFactory(sent);
+  const gateway = createGatewayClient(options(factory));
+  try {
+    await assert.rejects(gateway.modelSettingsInfo(''));
+    await assert.rejects(gateway.modelSettingsMutate('stored', { operation: 'delete', payload: {} }));
+    await assert.rejects(gateway.modelSettingsMutate('stored', { requestId: 'r', expectedRevision: 1, expectedGeneration: null, operation: 'model', payload: { model: 'a' } }));
+    assert.equal(sent.length, 0);
+  } finally { gateway.close(); }
+});
+
+test('settings RPC refusals classify official error.data.reason without exposing upstream text', async () => {
+  const sent: Frame[] = []; const scripted = scriptedSocketFactory(sent);
+  const factory = (url: string) => { const socket = scripted.factory(url); socket.send = (raw: string) => {
+    const frame = JSON.parse(raw); sent.push(frame); queueMicrotask(() => socket.emit('message', { data: JSON.stringify({ jsonrpc: '2.0', id: frame.id, error: { code: 4001, message: 'SECRET upstream error', data: { reason: 'stale_generation', private: 'SECRET' } } }) }));
+  }; return socket; };
+  const gateway = createGatewayClient(options(factory));
+  try { await assert.rejects(gateway.modelSettingsInfo('owner'), (error: any) => { assert.equal(error.settingsFailure, 'revision_conflict'); assert.ok(!JSON.stringify(error).includes('SECRET')); return true; }); } finally { gateway.close(); }
+});
+test('closing gateway settles a settings REST body that ignores cancellation', async () => {
+  const sent: Frame[] = []; const { factory } = scriptedSocketFactory(sent); let bodyStarted!: () => void;
+  const enteredBody = new Promise<void>(resolve => { bodyStarted = resolve; });
+  const gateway = createGatewayClient({ ...options(factory), timeoutMs: 1000, fetchImpl: async () => ({ ok: true, status: 200, json: () => { bodyStarted(); return new Promise(() => {}); } }) });
+  const result = gateway.modelSettingsStored('owner'); await enteredBody; gateway.close();
+  let settled = false; const expectation = assert.rejects(result, (error: any) => { settled = true; return error.settingsFailure === 'read_failed'; });
+  await new Promise(resolve => setTimeout(resolve, 15)); assert.equal(settled, true); await expectation;
+});
+test('settings REST total body deadline is classified as timeout', async () => {
+  const { factory } = scriptedSocketFactory([]);
+  const gateway = createGatewayClient({ ...options(factory), timeoutMs: 10, fetchImpl: async () => ({ ok: true, status: 200, json: () => new Promise(() => {}) }) });
+  try { await assert.rejects(gateway.modelSettingsStored('owner'), (error: any) => error.settingsFailure === 'timeout'); } finally { gateway.close(); }
+});

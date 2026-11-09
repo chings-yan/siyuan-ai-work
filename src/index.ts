@@ -1,4 +1,7 @@
 import pluginManifest from '../plugin.json';
+import {SessionModelControls} from './session-model-controls.ts';
+import {MODEL_SETTINGS_CAPABILITY,readSessionModelSettings,updateSessionModelSettings,type SessionModelTarget} from './session-model-settings.ts';
+import {resolveThreadRoute} from './bridge.ts';
 import { CheckedPluginStorage } from './work/plugin-storage.ts';
 import { workStatusLabels, workStatusDescriptions } from './work/status-ui.ts';
 import { documentLinkConfirmation } from './work/document-link.ts';
@@ -33,6 +36,7 @@ import { streamThreadChat } from './provider.ts';
 import { DEFAULT_BRIDGE_URL, checkedBridgeUrl, BridgeError, BridgeRunRejectedError, bridgeErrorDiagnostic, validatedStudioReadWarning, createBridgeClient, bridgeMessagesToChat, readThreadMessages, resolveBridgeUrl, type ConnectionView, type ChatView } from './bridge.ts';
 import { CSS } from './styles.ts';
 import { ReferenceBasket } from './references.ts';
+import { applyReferenceEdit, insertReferenceAtCaret, renumberReferenceMarkers } from './reference-composer.ts';
 import { ReplyActivityStore, ReplyActivityPanel, REPLY_ACTIVITY_CSS, type ReplyActivity } from './work/reply-activity.ts';
 import {KnowledgePanel,knowledgePanelCss,type KnowledgeScopeChoice} from './knowledge/panel.ts';
 import {freezeKnowledgeScope,type KnowledgeScope,type KnowledgeDocument} from './knowledge/scope.ts';
@@ -42,7 +46,7 @@ import {ReplySyncPanel,REPLY_SYNC_CSS} from './work/reply-sync-panel.ts';
 import {HERMES_HISTORY_SNAPSHOT_CAPABILITY} from './bridge.ts';
 import { REFERENCE_PREVIEW_CSS } from './work/reference-preview.ts';
 import { appendAssistantTurn, appendUserTurn, upsertAssistantTurn, newThread, switchThread, type ChatThread } from './chat.ts';
-import { applyGeneratingState, applyMentionSelection, bindComposerResize, clampMentionIndex, createChatShell, filterMentionCandidates, isSendKey, mentionKeyAction, mentionQueryAtCursor, prepareOutgoingMessage, renderChatConnection, renderConnectionChoices, renderEmptyStateMarkup, renderMentionPickerMarkup, renderMessageMarkup, renderReferenceBasketMarkup } from './ui.ts';
+import { applyGeneratingState, applyMentionSelection, bindComposerResize, clampMentionIndex, createChatShell, filterMentionCandidates, isSendKey, mentionKeyAction, mentionQueryAtCursor, prepareOutgoingMessage, renderChatConnection, renderConnectionChoices, renderEmptyStateMarkup, renderMentionPickerMarkup, renderMessageMarkup, renderReferenceBasketMarkup, referenceMarker } from './ui.ts';
 import { mountStudioPicker, renderStudioSessionOptions } from './studio-picker.ts';
 import { connectionFailureMessage, connectionStatus } from './status.ts';
 import { ReconnectController } from './reconnect.ts';
@@ -65,7 +69,7 @@ import { PendingRoomSendStore } from './ekko/pending.ts';
 
 declare const window:any;
 export default class SiyuanAICollab extends Plugin {
- private dock:any; private floatingPanel?:HTMLElement; private styleElement?:HTMLStyleElement; private snapshot:Snapshot|null=null; private pendingProposal:FrozenProposal|null=null; private proposalNeedsReview=false; private recentBlockIds:string[]=[]; private observer?:MutationObserver; private bridgeUrl=DEFAULT_BRIDGE_URL; private bridgeToken=''; private connectionText='Bridge 未配对'; private connectionOk=false; private connectionViews:ConnectionView[]=[]; private selectedConnectionId='serve-local'; private confirmedConnectionId?:string; private workLoadSeq=0; private newChatInFlight=false; private associationOpen=false; private associationRoot?:HTMLElement; private associationOverlay?:HTMLElement; private associationGeneration=0; private activeBindingKeys=new Set<string>(); private references=new ReferenceBasket(); private quoteSeq=0; private threads:ChatThread[]=[]; private activeThreadId=''; private pendingPinsByThread=new Map<string,ContextRef[]>(); private abortController?:AbortController; private sendInFlight=false; private activeRunPhase:'preparing'|'submitting'|null=null; private preSubmitCancelled=false; private activeRunChatId=''; private activeRunBridge?:{chatId:string;documentRootId:string;bridgeUrl:string;capabilityToken:string;runId?:string}; private mentionIndex=0; private mentionOpen=false; private reconnectController?:ReconnectController;
+ private dock:any; private floatingPanel?:HTMLElement; private styleElement?:HTMLStyleElement; private snapshot:Snapshot|null=null; private pendingProposal:FrozenProposal|null=null; private proposalNeedsReview=false; private recentBlockIds:string[]=[]; private observer?:MutationObserver; private bridgeUrl=DEFAULT_BRIDGE_URL; private bridgeToken=''; private connectionText='Bridge 未配对'; private connectionOk=false; private connectionViews:ConnectionView[]=[]; private selectedConnectionId='serve-local'; private confirmedConnectionId?:string; private workLoadSeq=0; private newChatInFlight=false; private associationOpen=false; private associationRoot?:HTMLElement; private associationOverlay?:HTMLElement; private associationGeneration=0; private activeBindingKeys=new Set<string>(); private references=new ReferenceBasket(); private quoteSeq=0; private threads:ChatThread[]=[]; private activeThreadId=''; private pendingPinsByThread=new Map<string,ContextRef[]>(); private abortController?:AbortController; private sendInFlight=false; private activeRunPhase:'preparing'|'submitting'|null=null; private preSubmitCancelled=false; private activeRunChatId=''; private activeRunBridge?:{chatId:string;documentRootId:string;bridgeUrl:string;capabilityToken:string;runId?:string}; private mentionIndex=0; private mentionOpen=false; private readonly composingInputs=new WeakSet<HTMLTextAreaElement>(); private readonly mentionContexts=new WeakMap<HTMLElement,{textarea:HTMLTextAreaElement;explicit:boolean;current:()=>boolean}>(); private reconnectController?:ReconnectController;
  private readonly sessionMemory = new SessionMemory();
  private readonly replyActivities=new ReplyActivityStore();
  private readonly activityPanels=new Map<HTMLElement,ReplyActivityPanel>();
@@ -78,7 +82,48 @@ export default class SiyuanAICollab extends Plugin {
  private readonly replySyncPanels=new Map<HTMLElement,ReplySyncPanel>();
  private readonly workflowStorage=new CheckedPluginStorage({appId:()=>{const id=(this.app as any)?.appId;if(typeof id!=='string'||!id)throw Error('宿主存储身份尚未就绪，请重新打开插件');return id;},onSaved:(key,value)=>{this.data??={};this.data[key]=structuredClone(value);}});
  private readonly replySync=new ReplySyncController({storage:{loadData:key=>this.workflowStorage.loadData(key),saveData:(key,value)=>this.workflowStorage.saveData(key,value)},captureSource:async()=>{const url=this.bridgeUrl,token=this.bridgeToken;if(!token)return null;const namespace=await pairedBridgeNamespace(url,token);return {namespace,isCurrent:()=>!this.disposed&&this.bridgeUrl===url&&this.bridgeToken===token};},listTargets:async()=>{const links=await this.workStore.listAllChatsReadOnly(this.workflowStorage);return {links,unresolvedCount:links.filter(link=>link.adapter==='unresolved'||link.state!=='ready').length};},isTargetCurrent:link=>this.replyTargetCurrent(link),readSnapshot:(link,signal)=>this.readReplySnapshot(link,signal)});
+ private readonly modelControls=new Map<HTMLElement,SessionModelControls>();
+ private readonly unverifiedModelSettings=new Set<string>();
+ private readonly modelSettingsWrites=new Map<string,{generation:number;pending:boolean}>();
+ private modelControlsGenerating=false;
  private companionEvidence?:{url:string;token:string;metadata:CompanionMetadata|null};
+ // Legacy routes acquire a registry identity only after their own authenticated read passes the source parser.
+ private readonly modelSourceProofs=new Map<string,string>();
+ private modelSourceKey(target:SessionModelTarget){const s=target.source;return JSON.stringify([target.bridgeUrl,target.capabilityToken,s.kind,s.profile,s.storedSessionId,s.installId,s.connectionId]);}
+ private modelProofKey(target:SessionModelTarget){return JSON.stringify([this.modelSourceKey(target),target.route,target.documentRootId]);}
+ private modelRemoteKey(target:SessionModelTarget){return target.route.kind==='legacy'?this.modelSourceProofs.get(this.modelProofKey(target)):this.modelSourceKey(target);}
+ private modelViewIdentity(root:HTMLElement){const t=this.threads.find(thread=>thread.id===this.activeThreadId);return JSON.stringify([this.connectionIdentity(),this.bridgeUrl,this.bridgeToken,this.selectedConnectionId,this.confirmedConnectionId,this.workController.navigationVersion,this.workLoadSeq,this.workController.currentWorkId,this.currentDocumentId(),this.isHermesSurface(root),t&&[t.id,t.adapter,t.state,t.connectionId,t.profile,t.installId,t.storedSessionId,t.hermesSessionId,t.documentRootId,t.legacyBridgeUrl],this.companionEvidence]);}
+ private syncModelControls(root:HTMLElement,refresh=false){
+  const controls=this.modelControls.get(root);if(!controls)return;const key=this.modelViewIdentity(root),visible=this.isHermesSurface(root),thread=this.threads.find(t=>t.id===this.activeThreadId);let target:SessionModelTarget|null=null,notice='服务默认；建立远端会话后可读取设置。';
+  if(thread&&(thread.storedSessionId||thread.hermesSessionId)){
+   notice='会话来源待核对，设置暂不可用。';
+   if((thread.adapter==='studio'||thread.adapter==='serve')&&thread.state==='ready'){
+    try{const route=resolveThreadRoute(thread),evidence=this.companionEvidence;
+     const capability=evidence?.url===this.bridgeUrl&&evidence.token===this.bridgeToken&&evidence.metadata?.capabilities.includes(MODEL_SETTINGS_CAPABILITY);
+     if(route&&(route.kind==='legacy'||capability)){
+      target={bridgeUrl:route.kind==='legacy'?route.bridgeUrl:this.bridgeUrl,capabilityToken:this.bridgeToken,documentRootId:thread.documentRootId,route,source:{connectionId:thread.connectionId||'',kind:thread.adapter,profile:thread.profile,storedSessionId:thread.storedSessionId||thread.hermesSessionId!,installId:thread.installId??null}};notice='';
+     }else if(route)notice='升级配套后可读取会话设置，现有对话可继续使用。';
+    }catch{notice='会话原始来源待核对，请刷新连接。';}
+   }
+  }
+  if(thread?.documentRootId!==this.currentDocumentId())target=null;
+  controls.setContext({key,visible,target,notice,unverified:target?this.unverifiedModelSettings.has(this.modelRemoteKey(target)??''):false,current:()=>!this.disposed&&root.isConnected&&this.modelControls.get(root)===controls&&this.modelViewIdentity(root)===key},refresh);
+ }
+ private updateModelLocks(){for(const controls of this.modelControls.values())controls.updateLocks();for(const root of this.roomViews.keys()){const button=root.querySelector<HTMLButtonElement>('[data-action="send-stop"]');if(button)button.disabled=[...this.modelControls.values()].some(control=>control.isSaving);}}
+ private mountModelControls(root:HTMLElement,shell:HTMLElement){
+  const controls=new SessionModelControls(shell.querySelector<HTMLElement>('[data-model-settings]')!,{
+   read:readSessionModelSettings,update:updateSessionModelSettings,
+   blocked:()=>this.chatBusy()||this.modelControlsGenerating||Boolean(this.pendingProposal)||Boolean(this.activeDraft?.pending)||this.workController.isTransitioning||this.ekkoSettings.isPairing,
+   onBusy:()=>this.updateModelLocks(),
+   onRead:(target,settings)=>{this.modelSourceProofs.set(this.modelProofKey(target),this.modelSourceKey({...target,source:settings.source}));for(const panel of this.modelControls.keys())this.syncModelControls(panel);},
+   onUnverified:target=>{const key=this.modelSourceKey(target),generation=(this.modelSettingsWrites.get(key)?.generation??0)+1;this.modelSettingsWrites.set(key,{generation,pending:true});this.unverifiedModelSettings.add(key);for(const panel of this.modelControls.keys())this.syncModelControls(panel);return generation;},
+   onWriteSettled:(target,generation,verified)=>{const key=this.modelSourceKey(target),write=this.modelSettingsWrites.get(key);if(!write||write.generation!==generation)return;write.pending=false;if(verified)this.unverifiedModelSettings.delete(key);for(const panel of this.modelControls.keys())this.syncModelControls(panel);},
+   // Snapshot all known sources: a legacy read may establish its source for the first time only after it returns.
+   readGeneration:()=>new Map([...this.modelSettingsWrites].map(([key,write])=>[key,write.pending?null:write.generation])),
+   onVerified:(target,started)=>{const key=this.modelSourceKey(target),write=this.modelSettingsWrites.get(key),generation=started.has(key)?started.get(key):0;if(generation===null||write?.pending||generation!==(write?.generation??0))return false;this.unverifiedModelSettings.delete(key);for(const panel of this.modelControls.keys())this.syncModelControls(panel);return true;},
+   onSaved:target=>{for(const [panel,other] of this.modelControls){this.syncModelControls(panel);if(other!==controls&&other.target&&this.modelRemoteKey(other.target)===this.modelSourceKey(target))void other.refresh();}}
+  });this.modelControls.set(root,controls);
+ }
  private sharedSessionCapable(){const evidence=this.companionEvidence;return evidence?.url===this.bridgeUrl&&evidence.token===this.bridgeToken&&evidence.metadata?.capabilities.includes('hermes-shared-session-v1')===true;}
  private chatScopePreparationVersion=0;
  private disposed=false; private preparing=false; private accepting=false; private historyVersion=0; private snapshotVersion=0; private chatReadStatus?:{chatId:string;connection:string;ready:boolean};
@@ -545,7 +590,7 @@ export default class SiyuanAICollab extends Plugin {
   const view:EkkoRoomUI=new EkkoRoomUI(shell,{onAnswerAction:(action,source,current)=>this.openRoomAnswerWorkflow(root,action,source,current),openConnectionSettings:()=>this.openSettings(root,'ekko'),drafts:this.roomDrafts,onChanged:()=>this.refreshSessionViews(),client:()=>new EkkoBridgeClient({bridgeUrl:this.bridgeUrl,capabilityToken:this.bridgeToken}),store:this.roomStore,pendingStore:this.pendingRoomSendStore,
    isCurrent:()=>!this.disposed&&!this.settingsSaving&&root.isConnected&&this.roomViews.get(root)===view,getSceneIdentity:()=>JSON.stringify([this.connectionIdentity(),this.roomConnectionVersion,this.workController.navigationVersion,this.workLoadSeq]),getBridgeIdentity:()=>JSON.stringify([this.connectionIdentity(),this.roomConnectionVersion]),getWorkId:()=>this.workController.currentWorkId,getDocumentRootId:()=>this.currentDocumentId(),
    availableSources:id=>this.roomAvailableSources(id),loadSource:source=>this.roomLoadSource(source)});
-  this.roomViews.set(root,view);
+  this.roomViews.set(root,view);this.mountModelControls(root,shell);
   const events=new (root.ownerDocument.defaultView as any).AbortController() as AbortController;this.bind(root,events.signal);root.querySelector<HTMLButtonElement>('[data-action="retry-connection"]')!.onclick=()=>void this.retryStatus(root);const resizeCleanup=bindComposerResize(root);const menuCleanup=bindDismissibleMenu(root.querySelector('.sac-chat-menu-anchor'),root.querySelector('[data-chat-menu]'),root.querySelector('[data-action="chat-actions-menu"]'),()=>this.setChatMenuOpen(root,false));this.viewCleanup.set(root,()=>{events.abort();resizeCleanup();menuCleanup();const area=root.querySelector<HTMLElement>('[data-messages]');if(area)this.messageRenderers.get(area)?.dispose();for(const el of root.querySelectorAll<HTMLElement>('*')){el.onclick=null;el.onchange=null;}});this.renderConnection(root);this.ensureThread();this.renderThreads(root);this.renderMessages(root);this.renderReferences(root);this.activateDraft();this.renderStatus(root);applyGeneratingState(root,this.chatBusy());void this.workController.refreshFromEditor();if(this.bridgeToken&&!this.connectionOk)void this.refreshConnection();
  }
  private bind(root:HTMLElement,signal?:AbortSignal){this.bindChatActions(root);
@@ -554,12 +599,32 @@ export default class SiyuanAICollab extends Plugin {
   root.querySelector<HTMLButtonElement>('[data-action="reconnect-hermes"]')!.onclick=async()=>{const button=root.querySelector<HTMLButtonElement>('[data-action="reconnect-hermes"]')!;if(!this.isHermesSurface(root)||button.disabled)return;button.disabled=true;try{await this.refreshConnection();}finally{if(this.roomViews.has(root))button.disabled=false;}};
   root.querySelector<HTMLButtonElement>('[data-action="review-send"]')!.onclick=()=>void this.reviewSend(root);
   root.querySelector<HTMLButtonElement>('[data-action="confirm-send-reviewed"]')!.onclick=()=>{if(!this.isHermesSurface(root))return;this.setStatus(root,'人工核对不会解除共享服务未决请求；请继续核对原会话与 Bridge 执行状态。');};
- root.querySelector<HTMLButtonElement>('[data-action="associate-studio"]')!.onclick=()=>this.associateStudio(root);root.querySelector<HTMLButtonElement>('[data-action="dismiss-status"]')!.onclick=()=>this.setStatus(root,'');root.querySelector<HTMLSelectElement>('[data-thread-selector]')!.onchange=()=>void this.selectSession(root);root.querySelector<HTMLButtonElement>('[data-action="toggle-settings"]')!.onclick=()=>this.openSettings(root);root.querySelector<HTMLButtonElement>('[data-action="add-reference"]')!.onclick=()=>this.addCurrentReference(root);root.querySelector<HTMLButtonElement>('[data-action="snapshot"]')!.onclick=()=>this.takeSnapshot(root);root.querySelector<HTMLButtonElement>('[data-action="send-stop"]')!.onclick=()=>{if(!this.isHermesSurface(root))return;if(this.sendInFlight)void this.stopCurrentRun(root);else void this.send(root);};const textarea=root.querySelector<HTMLTextAreaElement>('textarea')!; textarea.addEventListener('input',()=>{this.saveDraft(root);for(const other of this.roomViews.keys())if(other!==root){const input=other.querySelector<HTMLTextAreaElement>('[data-composer] textarea');if(input)input.value=textarea.value;}this.updateMentionPicker(root);},{signal}); textarea.addEventListener('keydown',event=>{const refs=this.currentMentionCandidates(textarea);const action=mentionKeyAction({key:event.key,index:this.mentionIndex,count:refs.length,open:this.mentionOpen,isComposing:event.isComposing});if(action.kind==='move'){event.preventDefault();this.mentionIndex=action.index;this.renderMentionPicker(root,refs);return;}if(action.kind==='choose'){event.preventDefault();const chosen=refs[action.index];if(chosen){const result=applyMentionSelection(textarea.value,textarea.selectionStart,chosen,this.references.numberOf(chosen.id));textarea.value=result.text;textarea.setSelectionRange(result.cursor,result.cursor);}this.closeMentionPicker(root);return;}if(action.kind==='close'){event.preventDefault();this.closeMentionPicker(root);return;}if(!this.mentionOpen&&isSendKey(event)){event.preventDefault();void this.send(root);}},{signal});root.querySelector<HTMLFormElement>('[data-composer]')!.addEventListener('submit',event=>{event.preventDefault();if(!this.mentionOpen)void this.send(root);},{signal});textarea.addEventListener('blur',()=>{window.setTimeout(()=>{if(!signal?.aborted&&!root.querySelector('.sac-mention-option:hover'))this.closeMentionPicker(root);},0);},{signal});root.addEventListener('pointerdown',event=>{if(!(event.target as Element).closest('.sac-mention-wrap'))this.closeMentionPicker(root);},{signal});}
- private currentMentionCandidates(textarea:HTMLTextAreaElement){const match=mentionQueryAtCursor(textarea.value,textarea.selectionStart);if(!match)return [];return filterMentionCandidates(this.references.list(),match.query);}
-  private mentionNumbers(){return new Map(this.references.list().map((r,i)=>[r.id,i+1]));}
-  private updateMentionPicker(root:HTMLElement){const textarea=root.querySelector<HTMLTextAreaElement>('textarea')!;const match=mentionQueryAtCursor(textarea.value,textarea.selectionStart);const refs=match?filterMentionCandidates(this.references.list(),match.query):[];if(match){this.mentionOpen=true;this.mentionIndex=clampMentionIndex(this.mentionIndex,refs.length);this.renderMentionPicker(root,refs);}else this.closeMentionPicker(root);}
-  private renderMentionPicker(root:HTMLElement,refs:ReturnType<ReferenceBasket['list']>){const list=root.querySelector<HTMLElement>('[data-mention-list]')!;list.toggleAttribute('hidden',!this.mentionOpen);if(!this.mentionOpen)return;this.mentionIndex=clampMentionIndex(this.mentionIndex,refs.length);list.innerHTML=renderMentionPickerMarkup(refs,this.mentionIndex,this.mentionNumbers());list.querySelectorAll<HTMLButtonElement>('.sac-mention-option').forEach(option=>{option.addEventListener('pointerdown',event=>{event.preventDefault();const textarea=root.querySelector<HTMLTextAreaElement>('textarea')!;const ref=this.references.list().find(r=>r.id===option.dataset.referenceId);if(!ref)return;const result=applyMentionSelection(textarea.value,textarea.selectionStart,ref,this.references.numberOf(ref.id));textarea.value=result.text;textarea.setSelectionRange(result.cursor,result.cursor);textarea.dispatchEvent(new Event('input',{bubbles:true}));this.closeMentionPicker(root);});});}
-  private closeMentionPicker(root:HTMLElement){this.mentionOpen=false;const list=root.querySelector<HTMLElement>('[data-mention-list]');if(list)list.toggleAttribute('hidden',true);}
+ root.querySelector<HTMLButtonElement>('[data-action="associate-studio"]')!.onclick=()=>this.associateStudio(root);root.querySelector<HTMLButtonElement>('[data-action="dismiss-status"]')!.onclick=()=>this.setStatus(root,'');root.querySelector<HTMLSelectElement>('[data-thread-selector]')!.onchange=()=>void this.selectSession(root);root.querySelector<HTMLButtonElement>('[data-action="toggle-settings"]')!.onclick=()=>this.openSettings(root);root.querySelector<HTMLButtonElement>('[data-action="add-reference"]')!.onclick=()=>this.addCurrentReference(root);root.querySelector<HTMLButtonElement>('[data-action="mention-reference"]')!.onclick=()=>this.openReferencePicker(root);root.querySelector<HTMLButtonElement>('[data-action="snapshot"]')!.onclick=()=>this.takeSnapshot(root);root.querySelector<HTMLButtonElement>('[data-action="send-stop"]')!.onclick=()=>{if(!this.isHermesSurface(root))return;if(this.sendInFlight)void this.stopCurrentRun(root);else void this.send(root);};const textarea=root.querySelector<HTMLTextAreaElement>('textarea')!; textarea.addEventListener('input',()=>{this.saveDraft(root);for(const other of this.roomViews.keys())if(other!==root){const input=other.querySelector<HTMLTextAreaElement>('[data-composer] textarea');if(input)input.value=textarea.value;}this.updateMentionPicker(root);},{signal});textarea.addEventListener('compositionstart',()=>{this.composingInputs.add(textarea);this.closeMentionPicker(root);},{signal});textarea.addEventListener('compositionend',()=>{this.composingInputs.delete(textarea);this.updateMentionPicker(root);},{signal}); textarea.addEventListener('keydown',event=>{const refs=this.currentMentionCandidates(root);const action=mentionKeyAction({key:event.key,index:this.mentionIndex,count:refs.length,open:this.mentionOpen,isComposing:event.isComposing||this.composingInputs.has(textarea)});if(action.kind==='move'){event.preventDefault();this.mentionIndex=action.index;this.renderMentionPicker(root,refs);return;}if(action.kind==='choose'){event.preventDefault();const chosen=refs[action.index];if(chosen){this.chooseMentionReference(root,chosen);}this.closeMentionPicker(root);return;}if(action.kind==='close'){event.preventDefault();this.closeMentionPicker(root);return;}if(!this.mentionOpen&&!this.composingInputs.has(textarea)&&isSendKey(event)){event.preventDefault();void this.send(root);}},{signal});root.querySelector<HTMLFormElement>('[data-composer]')!.addEventListener('submit',event=>{event.preventDefault();if(!this.mentionOpen)void this.send(root);},{signal});textarea.addEventListener('blur',()=>{window.setTimeout(()=>{if(!signal?.aborted&&root.ownerDocument.activeElement!==textarea&&!root.querySelector('.sac-mention-option:hover'))this.closeMentionPicker(root);},0);},{signal});root.ownerDocument.addEventListener('pointerdown',event=>{const target=event.target as Element;if(!root.querySelector('.sac-mention-wrap')?.contains(target)&&!root.querySelector('[data-action="mention-reference"]')?.contains(target))this.closeMentionPicker(root);},{signal});}
+ private currentMentionCandidates(root:HTMLElement){const textarea=root.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;if(this.mentionContexts.get(root)?.explicit)return this.references.list();const match=mentionQueryAtCursor(textarea.value,textarea.selectionStart,this.mentionMarkers());if(!match)return [];return filterMentionCandidates(this.references.list(),match.query);}
+ private mentionMarkers(){return this.references.list().map((ref,index)=>referenceMarker(ref,index+1));}
+ private mentionNumbers(){return new Map(this.references.list().map((r,i)=>[r.id,i+1]));}
+ private mentionScene(){return JSON.stringify([this.currentDocumentId(),this.activeThreadId,this.connectionIdentity(),this.selectedConnectionId,this.confirmedConnectionId,this.roomConnectionVersion,this.workController.navigationVersion,this.workController.currentWorkId,this.workLoadSeq,this.historyVersion]);}
+ private rememberMentionContext(root:HTMLElement,explicit:boolean){
+  const textarea=root.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!,text=textarea.value,start=textarea.selectionStart,end=textarea.selectionEnd;
+  const basket=this.references,draft=this.activeDraft,view=this.roomViews.get(root),cleanup=this.viewCleanup.get(root),scene=this.mentionScene();
+  const context={textarea,explicit,current:()=>!this.disposed&&root.isConnected&&this.isHermesSurface(root)&&this.roomViews.has(root)&&this.roomViews.get(root)===view&&this.viewCleanup.get(root)===cleanup&&root.querySelector('[data-composer] textarea')===textarea&&this.references===basket&&this.activeDraft===draft&&this.mentionScene()===scene&&textarea.value===text&&textarea.selectionStart===start&&textarea.selectionEnd===end};
+  for(const other of this.roomViews.keys())if(other!==root)this.closeMentionPicker(other);
+  this.mentionContexts.set(root,context);this.mentionOpen=true;return context;
+ }
+ private openReferencePicker(root:HTMLElement){
+  const textarea=root.querySelector<HTMLTextAreaElement>('[data-composer] textarea');if(!textarea||!this.isHermesSurface(root)||this.composingInputs.has(textarea))return;
+  textarea.focus();this.mentionIndex=0;this.rememberMentionContext(root,true);this.renderMentionPicker(root,this.references.list());
+ }
+ private chooseMentionReference(root:HTMLElement,ref:ReturnType<ReferenceBasket['list']>[number],context=this.mentionContexts.get(root)){
+  if(!context||this.mentionContexts.get(root)!==context||!this.mentionOpen||!context.current()||this.composingInputs.has(context.textarea))return;
+  const number=this.references.numberOf(ref.id);if(number<1)return;
+  const textarea=context.textarea,match=mentionQueryAtCursor(textarea.value,textarea.selectionStart,this.mentionMarkers());
+  const result=match?applyMentionSelection(textarea.value,textarea.selectionStart,ref,number,this.mentionMarkers()):insertReferenceAtCaret(textarea,ref,number);
+  applyReferenceEdit(textarea,result);
+ }
+ private updateMentionPicker(root:HTMLElement){const textarea=root.querySelector<HTMLTextAreaElement>('textarea')!;if(this.composingInputs.has(textarea)){this.closeMentionPicker(root);return;}const match=mentionQueryAtCursor(textarea.value,textarea.selectionStart,this.mentionMarkers());const refs=match?filterMentionCandidates(this.references.list(),match.query):[];if(match){this.rememberMentionContext(root,false);this.mentionIndex=clampMentionIndex(this.mentionIndex,refs.length);this.renderMentionPicker(root,refs);}else this.closeMentionPicker(root);}
+ private renderMentionPicker(root:HTMLElement,refs:ReturnType<ReferenceBasket['list']>){const list=root.querySelector<HTMLElement>('[data-mention-list]')!;list.toggleAttribute('hidden',!this.mentionOpen);if(!this.mentionOpen)return;const context=this.mentionContexts.get(root);this.mentionIndex=clampMentionIndex(this.mentionIndex,refs.length);list.innerHTML=renderMentionPickerMarkup(refs,this.mentionIndex,this.mentionNumbers());list.querySelectorAll<HTMLButtonElement>('.sac-mention-option').forEach(option=>{option.addEventListener('pointerdown',event=>{event.preventDefault();const ref=refs.find(r=>r.id===option.dataset.referenceId);if(!ref||!context||this.mentionContexts.get(root)!==context)return;this.chooseMentionReference(root,ref,context);this.closeMentionPicker(root);});});}
+ private closeMentionPicker(root:HTMLElement){if(this.mentionContexts.has(root))this.mentionOpen=false;this.mentionContexts.delete(root);const list=root.querySelector<HTMLElement>('[data-mention-list]');if(list)list.toggleAttribute('hidden',true);}
  private showAssociatedChatAction(root:HTMLElement,chatId:string,workId:string|null,message:string){this.setStatus(root,message);const button=root.querySelector<HTMLButtonElement>('[data-action="open-associated-chat"]');if(button){button.dataset.chatId=chatId;button.dataset.workId=workId||'';button.hidden=false;button.onclick=()=>this.openAssociatedChat(root);}}
  private async openReadyAssociatedChat(root:HTMLElement,expected:ChatLink,sceneCurrent:()=>boolean):Promise<void>{
   if(!sceneCurrent())return;
@@ -605,7 +670,7 @@ export default class SiyuanAICollab extends Plugin {
   this.renderStatus(root);
  }
  private renderPendingChatNotice(root:HTMLElement,text:string){const el=root.querySelector<HTMLElement>('[data-pending-chats]');if(el){el.textContent=text;el.toggleAttribute('hidden',!text);}const alert=root.querySelector<HTMLElement>('[data-status-alert]');if(alert)alert.toggleAttribute('hidden',!text&&!root.querySelector<HTMLElement>('[data-status]')?.textContent);}
- private renderConnection(root:HTMLElement){this.renderReplyActivities();const inChat=this.isHermesSurface(root),connected=this.connectionOk&&this.currentConnectionReady();const badge=root.querySelector<HTMLElement>('[data-connection]');badge?.toggleAttribute('hidden',!inChat);const label=root.querySelector<HTMLElement>('[data-connection-label]');if(badge)badge.dataset.state=connected?'connected':(this.connectionText.includes('未连接')?'error':'disconnected');if(badge){const actual=this.actualConnection();badge.title=actual?`${connectionLabel(actual)}：${connectionAdvice(actual)}${!connected?'；原 Chat 未连接，请重连核对':''}`:this.connectionText;}if(label)label.textContent=connected?'已连接':!this.bridgeToken?'未配置':this.connectionText.includes('Studio 授权未通过')?'授权待更新':'未连接';const retry=root.querySelector<HTMLButtonElement>('[data-action="reconnect-hermes"]');if(retry)retry.hidden=!inChat||!this.bridgeToken||connected;}
+ private renderConnection(root:HTMLElement){this.syncModelControls(root);this.renderReplyActivities();const inChat=this.isHermesSurface(root),connected=this.connectionOk&&this.currentConnectionReady();const badge=root.querySelector<HTMLElement>('[data-connection]');badge?.toggleAttribute('hidden',!inChat);const label=root.querySelector<HTMLElement>('[data-connection-label]');if(badge)badge.dataset.state=connected?'connected':(this.connectionText.includes('未连接')?'error':'disconnected');if(badge){const actual=this.actualConnection();badge.title=actual?`${connectionLabel(actual)}：${connectionAdvice(actual)}${!connected?'；原 Chat 未连接，请重连核对':''}`:this.connectionText;}if(label)label.textContent=connected?'已连接':!this.bridgeToken?'未配置':this.connectionText.includes('Studio 授权未通过')?'授权待更新':'未连接';const retry=root.querySelector<HTMLButtonElement>('[data-action="reconnect-hermes"]');if(retry)retry.hidden=!inChat||!this.bridgeToken||connected;}
  private updateConnectionUI(syncOk:boolean,error?:unknown){if(this.disposed)return;const text=connectionStatus({hasToken:Boolean(this.bridgeToken),syncOk,error});this.connectionText=text;this.connectionOk=syncOk;if(!syncOk){const actual=this.actualConnection();if(actual?.state==='ready')this.connectionViews=this.connectionViews.map(v=>v.id===actual.id?{...v,state:'offline'}:v);}this.roomViews.forEach((_view,root)=>{this.renderConnection(root);this.renderStatus(root);if(syncOk){this.ensureThread();this.renderThreads(root);this.renderMessages(root);}});}
  private refreshConnection(){if(!this.bridgeToken){this.updateConnectionUI(false);return Promise.resolve();}return this.reconnectController?.refreshNow()??Promise.resolve();}
  private renderThreads(root:HTMLElement){
@@ -642,8 +707,27 @@ export default class SiyuanAICollab extends Plugin {
   panel.querySelector<HTMLButtonElement>('[data-reject-proposal]')!.disabled=this.accepting;
   panel.querySelector<HTMLButtonElement>('[data-reject-proposal]')!.onclick=()=>{if(this.accepting)return;this.pendingProposal=null;this.proposalNeedsReview=false;for(const view of this.roomViews.keys())this.renderProposal(view);this.setStatus(root,'已关闭修改建议；如曾尝试写入，请按未决提示核对正文');};
  }
- private renderReferences(root:HTMLElement){const area=root.querySelector<HTMLElement>('[data-references]')!;const refs=this.references.list();this.workController.updateReferenceSummary?.(refs.length);area.toggleAttribute('hidden',refs.length===0);area.innerHTML=renderReferenceBasketMarkup(refs);area.querySelectorAll<HTMLButtonElement>('[data-remove-reference]').forEach(button=>button.onclick=()=>{this.references.remove(button.dataset.removeReference!);for(const viewRoot of this.roomViews.keys())this.renderReferences(viewRoot);});}
- private async addCurrentReference(root:HTMLElement){const basket=this.references;const documentRootId=this.currentDocumentId();if(!isValidDocumentRootId(documentRootId)){this.setStatus(root,'请先打开一个思源文档');return;}const editor=this.currentEditor();const input=extractEditorContext({document,activeProtyle:editor?.protyle?.element||null,rootID:documentRootId});if(!input.focusBlockId||!input.selection){this.setStatus(root,'请先选择要引用的文字');return;}try{const k=parseKramdownResponse(await this.api('/api/block/getBlockKramdown',{id:input.focusBlockId}));if(this.disposed)return;basket.add({id:`quote-${++this.quoteSeq}`,blockId:input.focusBlockId,documentRootId:input.documentId,documentTitle:input.title,selectedText:input.selection,startOffset:null,endOffset:null,capturedBlockKramdown:k,expectedOriginal:k,createdAt:new Date().toISOString()});if(this.references===basket){for(const viewRoot of this.roomViews.keys())this.renderReferences(viewRoot);this.setStatus(root,'');}}catch(e:any){this.setStatus(root,`加入引用失败：${e.message}`);}}
+ private renderReferences(root:HTMLElement){const area=root.querySelector<HTMLElement>('[data-references]')!;const refs=this.references.list();this.workController.updateReferenceSummary?.(refs.length);area.toggleAttribute('hidden',refs.length===0);area.innerHTML=renderReferenceBasketMarkup(refs);area.querySelectorAll<HTMLButtonElement>('[data-remove-reference]').forEach(button=>button.onclick=()=>{const before=this.references.list();if(!this.references.remove(button.dataset.removeReference!))return;const textarea=root.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;const edit=renumberReferenceMarkers(textarea,before,this.references.list());if(edit.text!==textarea.value)applyReferenceEdit(textarea,edit,false);for(const viewRoot of this.roomViews.keys()){this.renderReferences(viewRoot);this.closeMentionPicker(viewRoot);}});}
+ private async addCurrentReference(root:HTMLElement){
+  if(!this.isHermesSurface(root))return;
+  const basket=this.references,draft=this.activeDraft,documentRootId=this.currentDocumentId();
+  if(!isValidDocumentRootId(documentRootId)){this.setStatus(root,'请先打开一个思源文档');return;}
+  const textarea=root.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;
+  const view=this.roomViews.get(root),cleanup=this.viewCleanup.get(root),thread=this.activeThreadId,connection=this.connectionIdentity(),selected=this.selectedConnectionId,confirmed=this.confirmedConnectionId,connectionVersion=this.roomConnectionVersion;
+  const navigation=this.workController.navigationVersion,workId=this.workController.currentWorkId,generation=this.workLoadSeq,history=this.historyVersion;
+  const current=()=>!this.disposed&&root.isConnected&&this.roomViews.has(root)&&this.roomViews.get(root)===view&&this.viewCleanup.get(root)===cleanup&&root.querySelector('[data-composer] textarea')===textarea&&this.isHermesSurface(root)&&this.references===basket&&this.activeDraft===draft&&this.activeThreadId===thread&&this.currentDocumentId()===documentRootId&&this.connectionIdentity()===connection&&this.selectedConnectionId===selected&&this.confirmedConnectionId===confirmed&&this.roomConnectionVersion===connectionVersion&&this.workController.navigationVersion===navigation&&this.workController.currentWorkId===workId&&this.workLoadSeq===generation&&this.historyVersion===history;
+  const editor=this.currentEditor(),input=extractEditorContext({document:root.ownerDocument,activeProtyle:editor?.protyle?.element||null,rootID:documentRootId});
+  if(!input.focusBlockId||!input.selection){this.setStatus(root,'请先选择要引用的文字');return;}
+  try{
+   const k=parseKramdownResponse(await this.api('/api/block/getBlockKramdown',{id:input.focusBlockId}));if(this.disposed)return;
+   basket.add({id:`quote-${++this.quoteSeq}`,blockId:input.focusBlockId,documentRootId:input.documentId,documentTitle:input.title,selectedText:input.selection,startOffset:null,endOffset:null,capturedBlockKramdown:k,expectedOriginal:k,createdAt:new Date().toISOString()});
+   // Capture belongs to the original basket; a late read must not repaint a new scene.
+   if(current()){
+    for(const viewRoot of this.roomViews.keys())this.renderReferences(viewRoot);
+    this.setStatus(root,'');
+   }
+  }catch(e:any){if(current())this.setStatus(root,`加入引用失败：${e.message}`);}
+ }
  private async takeSnapshot(root:HTMLElement):Promise<Snapshot|null>{
   const version=++this.snapshotVersion,workId=this.workController.currentWorkId,chatId=this.activeThreadId,connection=this.connectionIdentity();
   const documentRootId=this.currentDocumentId();
@@ -678,7 +762,7 @@ export default class SiyuanAICollab extends Plugin {
   const contextText=buildContextPayload(items,120000-refLength);
   return {...base,contextText:contextText||'本次未附加文档正文'};
  }
- private setGenerating(root:HTMLElement,generating:boolean){for(const panel of this.roomViews.keys())applyGeneratingState(panel,generating);if(!this.roomViews.has(root)&&root.isConnected)applyGeneratingState(root,generating);}
+ private setGenerating(root:HTMLElement,generating:boolean){this.modelControlsGenerating=generating;this.updateModelLocks();for(const panel of this.roomViews.keys())applyGeneratingState(panel,generating);if(!this.roomViews.has(root)&&root.isConnected)applyGeneratingState(root,generating);}
  private async stopCurrentRun(root:HTMLElement){
   if(!this.isHermesSurface(root))return;
   if(this.activeRunPhase==='preparing'){this.preSubmitCancelled=true;this.setStatus(root,'发送前已取消；草稿已保留，未请求 Hermes 停止');return;}
@@ -699,17 +783,28 @@ export default class SiyuanAICollab extends Plugin {
   const documentRootId=this.currentDocumentId();
   if(!isValidDocumentRootId(documentRootId)){this.setStatus(root,'请先打开一个思源文档');return;}
   const textarea=root.querySelector<HTMLTextAreaElement>('textarea')!;
-  const text=textarea.value.trim();if(!text)return;
+  const draftText=textarea.value,text=draftText.trim();if(!text)return;
   const t=this.ensureThread();if(!t){this.setStatus(root,'请先打开一个思源文档');return;}
   if(t.adapter==='unresolved'||(t.state!=='ready'&&!(t.state==='pending'&&(t.adapter==='serve'||t.adapter==='studio')))){this.setStatus(root,'Chat 来源或结果待确认，不能发送');return;}
   const frozenThread={...t};
   const frozenBridgeUrl=this.bridgeUrl,frozenBridgeToken=this.bridgeToken;
-  const legacyRoute=Boolean(frozenThread.legacyBridgeUrl||/^https?:\/\//.test(frozenThread.connectionId||''));
   const sendDocument=documentRootId,sendView=this.viewCleanup.get(root),sendScene=this.workLoadSeq;
-  const sendCurrent=()=>!this.disposed&&root.isConnected&&this.viewCleanup.get(root)===sendView&&this.currentDocumentId()===sendDocument&&this.workLoadSeq===sendScene&&this.activeThreadId===frozenThread.id&&this.bridgeUrl===frozenBridgeUrl&&this.bridgeToken===frozenBridgeToken;
+  const sendDraft=this.activeDraft,sendReferences=this.references,sendRoomView=this.roomViews.get(root),sendIdentity=this.mentionScene();
+  const sendScopeId=this.threadWorkId,sendConnection=this.threadConnection;
+  this.rememberThreads();
+  const sendScope=sendConnection?this.sessionMemory.scope(sendScopeId,sendConnection):undefined;
+  // Stream receipts keep updating the captured history even after another scope is activated.
+  const updateOriginalThread=(change:(thread:ChatThread)=>ChatThread)=>{
+   const current=this.threadWorkId===sendScopeId&&this.threadConnection===sendConnection;
+   const threads=(current?this.threads:sendScope?.threads||[]).map(item=>item.id===t.id?change(item):item);
+   if(sendScope)sendScope.threads=threads;
+   if(current)this.threads=threads;
+  };
+  const sendCurrent=()=>!this.disposed&&root.isConnected&&this.viewCleanup.get(root)===sendView&&this.currentDocumentId()===sendDocument&&this.workLoadSeq===sendScene&&this.activeThreadId===frozenThread.id&&this.bridgeUrl===frozenBridgeUrl&&this.bridgeToken===frozenBridgeToken&&this.mentionScene()===sendIdentity&&this.activeDraft===sendDraft&&this.references===sendReferences&&this.roomViews.get(root)===sendRoomView&&root.querySelector('[data-composer] textarea')===textarea&&this.isHermesSurface(root);
   this.sendInFlight=true;
   this.activeRunPhase='preparing';this.preSubmitCancelled=false;
   try{
+  const legacyRoute=resolveThreadRoute(frozenThread)?.kind==='legacy';
   const workId=this.workController.currentWorkId;
   const choice=this.workController.contextChoice;
   const refs=this.references.list().map(x=>({...x}));
@@ -740,13 +835,15 @@ export default class SiyuanAICollab extends Plugin {
   this.activeRunBridge=activeRun;
   const intent={id:`chat-run:${t.id}`,kind:'chat' as const,workId,state:'unknown' as const,details:`Chat ${t.id} 发送意图已记录，结果待确认；attemptId=${crypto.randomUUID()}`,updatedAt:new Date().toISOString()};
   const assistantId=`stream-${Date.now()}`;
-  let streamed='',accepted=false,blockerDurable=false;
+  let streamed='',accepted=false,consumedDraft=false,blockerDurable=false;
+  const waitingNotice='消息已接受，正在等待回复';
   const activityConnection=this.connectionIdentity(),activityKey=JSON.stringify([activityConnection,t.id]);let activityRevision:number|undefined;
   const finishActivity=(state:'unread'|'review')=>{if(activityRevision!==undefined&&!this.disposed){this.replyActivities.update(activityKey,activityRevision,state,assistantId);this.renderReplyActivities();}};
   const renderObservedMessages=()=>{if(!this.disposed&&this.activeThreadId===t.id&&this.workController.currentWorkId===workId&&this.connectionIdentity()===activityConnection)for(const panel of this.roomViews.keys())if(panel.isConnected)this.renderMessages(panel);};
-  const accept=()=>{if(accepted)return;accepted=true;if(this.workController.currentWorkId===workId&&this.activeThreadId===t.id&&root.isConnected&&textarea.value.trim()===text)prepareOutgoingMessage(textarea);this.threads=this.threads.map(item=>item.id===t.id?appendUserTurn(item,text,refs,{documentId:snapshot.documentId,focusBlockId:snapshot.focusBlockId,nearby:snapshot.nearby}):item);renderObservedMessages();};
+  const ownsMaterials=()=>JSON.stringify(sendReferences.list())===originalRefs&&JSON.stringify(this.workController.contextChoice)===originalChoice;
+  const accept=()=>{if(accepted)return;accepted=true;if(sendCurrent()&&textarea.value===draftText&&ownsMaterials()){prepareOutgoingMessage(textarea);consumedDraft=true;}updateOriginalThread(item=>appendUserTurn(item,text,refs,{documentId:snapshot.documentId,focusBlockId:snapshot.focusBlockId,nearby:snapshot.nearby}));renderObservedMessages();if(sendCurrent())this.setStatus(root,waitingNotice);};
   const update=(content:string,status?:'complete'|'cancelled'|'error')=>{
-   streamed=content;this.threads=this.threads.map(x=>x.id===t.id?upsertAssistantTurn(x,assistantId,content,status):x);
+   streamed=content;updateOriginalThread(item=>upsertAssistantTurn(item,assistantId,content,status));
    renderObservedMessages();
   };
   try{
@@ -773,30 +870,32 @@ export default class SiyuanAICollab extends Plugin {
    activityRevision=this.replyActivities.begin(activityKey,{connection:activityConnection,link});this.renderReplyActivities();
    const result=await streamThreadChat(frozenThread,text,snapshot,{bridgeUrl:frozenBridgeUrl,capabilityToken:frozenBridgeToken,documentRootId:request.chatRootId,references:refs},delta=>update(streamed+delta),this.abortController.signal,(event,raw,runId)=>{
     if(event==='run.started'&&runId&&this.activeRunBridge===activeRun)activeRun.runId=runId;
-    if(event==='run.queued'||(event==='run.started'&&(frozenThread.adapter!=='serve'||typeof (raw as {userRowId?:unknown})?.userRowId==='number'))||(frozenThread.legacyBridgeUrl&&event==='message.delta'))accept();
+    if(event==='run.queued'||(event==='run.started'&&(frozenThread.adapter!=='serve'||typeof (raw as {userRowId?:unknown})?.userRowId==='number'))||(legacyRoute&&event==='message.delta'))accept();
    });
-   if(!accepted&&result.state==='complete'&&frozenThread.legacyBridgeUrl)accept();
+   if(!accepted&&result.state==='complete'&&legacyRoute)accept();
    let effectiveState=result.state==='complete'&&!accepted?'unknown':result.state;
    if(!legacyRoute){
     try{const {chat}=await client.chatForChat(t.id);
      if(chat.chatId!==request.chatId||chat.connectionId!==request.connectionId||chat.documentRootId!==request.chatRootId||chat.kind!==link.adapter||chat.profile!==link.profile||chat.installId!==link.installId||(request.storedSessionId!==null&&chat.storedSessionId!==request.storedSessionId))throw new Error('Bridge Chat 身份与冻结关系不符');
      if(result.state==='queued'&&chat.state==='ready')throw new Error('排队回执与 Bridge Chat 状态不符');
-     if(chat.state==='ready'&&chat.storedSessionId){const confirmed=await this.workStore.confirmChatSession(link,chat.storedSessionId);if(activityRevision!==undefined)this.replyActivities.confirmTarget(activityKey,activityRevision,confirmed);this.threads=this.threads.map(item=>item.id===t.id?this.threadFromLink(confirmed,item):item);}
+     if(chat.state==='ready'&&chat.storedSessionId){const confirmed=await this.workStore.confirmChatSession(link,chat.storedSessionId);if(activityRevision!==undefined)this.replyActivities.confirmTarget(activityKey,activityRevision,confirmed);updateOriginalThread(item=>this.threadFromLink(confirmed,item));}
      else if(effectiveState==='complete')effectiveState='unknown';
-    }catch{await this.workStore.setPending({id:`chat-run:${t.id}`,kind:'chat',workId,state:'unknown',details:`Chat ${t.id} 持久会话同步未确认，须人工核对`,updatedAt:new Date().toISOString()});this.setStatus(root,'发送后 Chat 身份同步未确认，已保留未决记录；请人工核对');return;}
+    }catch{await this.workStore.setPending({id:`chat-run:${t.id}`,kind:'chat',workId,state:'unknown',details:`Chat ${t.id} 持久会话同步未确认，须人工核对`,updatedAt:new Date().toISOString()});if(sendCurrent())this.setStatus(root,'发送后 Chat 身份同步未确认，已保留未决记录；请人工核对');return;}
    }
    if(effectiveState!=='complete')await this.workStore.setPending({id:`chat-run:${t.id}`,kind:'chat',workId,state:'unknown',details:`Chat ${t.id} 本轮状态 ${effectiveState}，须核对历史后继续`,updatedAt:new Date().toISOString()});
    else await this.workStore.clearPending(`chat-run:${t.id}`);
    if(effectiveState!=='complete'){
     const status=effectiveState==='queued'?'消息已排队；请核对 Hermes 会话后继续':effectiveState==='interrupted'?'Hermes 已确认本轮中断':'本轮结果未确认；请核对 Hermes 会话，勿重复发送';
-    update(result.text||status,effectiveState==='interrupted'?'cancelled':'error');this.setStatus(root,status);return;
+    update(result.text||status,effectiveState==='interrupted'?'cancelled':'error');if(sendCurrent())this.setStatus(root,status);return;
    }
    this.workController.noteChat();
    const proposal=parseProposal(result.text,snapshot.nearby);
    if(proposal){this.pendingProposal={threadId:t.id,chatRootId:request.chatRootId,targetDocumentId:request.targetDocumentId,items:proposal.plan};this.proposalNeedsReview=false;update(proposal.text,'complete');}
    else update(result.text,'complete');
    finishActivity(result.text.trim()?'unread':'review');
-   this.references.clear();this.workController.clearOnceContext();for(const panel of this.roomViews.keys())if(panel.isConnected)this.renderReferences(panel);this.updateConnectionUI(true);
+   // Only consume the unchanged materials of the draft accepted by this request.
+   if(consumedDraft&&sendCurrent()&&textarea.value===''&&ownsMaterials()){sendReferences.clear();this.workController.clearOnceContext();for(const panel of this.roomViews.keys())if(panel.isConnected)this.renderReferences(panel);}
+   if(sendCurrent())this.updateConnectionUI(true);
   }catch(e:any){
    if(blockerDurable&&!legacyRoute&&!accepted&&e instanceof BridgeRunRejectedError){
     try{const retired=await this.workStore.clearPending(intent.id,intent);if(retired!==false){blockerDurable=false;if(activityRevision!==undefined)this.replyActivities.cancel(activityKey,activityRevision);this.renderReplyActivities();}
@@ -807,7 +906,7 @@ export default class SiyuanAICollab extends Plugin {
    if(!sendCurrent())return;
    if(blockerDurable){this.setStatus(root,e?.code==='studio_interaction_required'?`需在 Hermes Studio 处理；Chat ID：${t.id}。未决记录已保留。`:`本轮结果或后续状态未确认；Chat ID：${t.id}。原未决记录已保留，请人工核对，勿重复发送。`);return;}
    this.setStatus(root,`发送前检查或未决记录保存失败；草稿已保留，未提交：${e instanceof Error?e.message:String(e)}`);
-  }finally{finishActivity('review');this.setGenerating(root,false);if(this.activeRunBridge===activeRun){this.abortController=undefined;this.activeRunChatId='';this.activeRunBridge=undefined;}}
+  }finally{if(!this.disposed&&this.viewCleanup.get(root)===sendView&&this.operationNotices.get(root)===waitingNotice)this.setStatus(root,'');finishActivity('review');this.setGenerating(root,false);if(this.activeRunBridge===activeRun){this.abortController=undefined;this.activeRunChatId='';this.activeRunBridge=undefined;}}
   }catch(error){this.setStatus(root,`发送前无法核对 Chat：${error instanceof Error?error.message:String(error)}；草稿已保留`);}
   finally{this.sendInFlight=false;this.activeRunPhase=null;this.preSubmitCancelled=false;await this.restoreDurableNotice(sendCurrent);this.rememberThreads();}
  }
@@ -985,8 +1084,8 @@ export default class SiyuanAICollab extends Plugin {
   if(workId&&!work)throw Error('Work 不存在或标记损坏');
   await this.taskDialog.open({documentId,title,workId,workTitle:work?.title,isCurrent:current,onLinked},mode);
  }
- private disposeRoomView(root:HTMLElement){this.adoptionPanels.get(root)?.dispose();this.adoptionPanels.delete(root);this.adoptionSources.delete(root);this.taskDraftPanels.get(root)?.dispose();this.taskDraftPanels.delete(root);this.workflowSourceGuards.delete(root);this.knowledgePanels.get(root)?.dispose();this.knowledgePanels.delete(root);this.replySyncPanels.get(root)?.dispose();this.replySyncPanels.delete(root);this.activityPanels.get(root)?.dispose();this.activityPanels.delete(root);this.settingsDialog?.dispose();this.documentPanels.get(root)?.dispose();this.documentPanels.delete(root);this.quickPickers.get(root)?.dispose();this.quickPickers.delete(root);this.statusRetry.delete(root);this.operationNotices.delete(root);if(this.associationRoot===root)this.closeAssociation();if(this.roomViews.has(root))this.saveDraft(root);this.viewCleanup.get(root)?.();this.viewCleanup.delete(root);this.sessionVersions.set(root,(this.sessionVersions.get(root)||0)+1);this.workController.detachRoot(root);this.roomViews.get(root)?.dispose();this.roomViews.delete(root);}
- private chatBusy(){return this.settingsSaving||this.sendInFlight||this.preparing||Boolean(this.abortController)||this.accepting||Boolean(this.answerAdoption?.isBusy);}
+ private disposeRoomView(root:HTMLElement){this.modelControls.get(root)?.dispose();this.modelControls.delete(root);this.adoptionPanels.get(root)?.dispose();this.adoptionPanels.delete(root);this.adoptionSources.delete(root);this.taskDraftPanels.get(root)?.dispose();this.taskDraftPanels.delete(root);this.workflowSourceGuards.delete(root);this.knowledgePanels.get(root)?.dispose();this.knowledgePanels.delete(root);this.replySyncPanels.get(root)?.dispose();this.replySyncPanels.delete(root);this.activityPanels.get(root)?.dispose();this.activityPanels.delete(root);this.settingsDialog?.dispose();this.documentPanels.get(root)?.dispose();this.documentPanels.delete(root);this.quickPickers.get(root)?.dispose();this.quickPickers.delete(root);this.statusRetry.delete(root);this.operationNotices.delete(root);if(this.associationRoot===root)this.closeAssociation();if(this.roomViews.has(root))this.saveDraft(root);this.viewCleanup.get(root)?.();this.viewCleanup.delete(root);this.sessionVersions.set(root,(this.sessionVersions.get(root)||0)+1);this.workController.detachRoot(root);this.roomViews.get(root)?.dispose();this.roomViews.delete(root);}
+ private chatBusy(){return [...this.modelControls.values()].some(control=>control.isSaving)||this.settingsSaving||this.sendInFlight||this.preparing||Boolean(this.abortController)||this.accepting||Boolean(this.answerAdoption?.isBusy);}
  private bindChatActions(root:HTMLElement):void{
   root.querySelector<HTMLButtonElement>('[data-action="chat-actions-menu"]')!.onclick=()=>this.setChatMenuOpen(root,root.querySelector<HTMLElement>('[data-chat-menu]')!.hidden);
   root.querySelector<HTMLButtonElement>('[data-action="associate-ekko"]')!.onclick=()=>{this.setChatMenuOpen(root,false);void this.associateRoom(undefined,()=>true,root);};
@@ -1041,7 +1140,7 @@ export default class SiyuanAICollab extends Plugin {
   this.activeDraft=this.sessionMemory.draft(this.chatScopeKey(),this.draftIdentity(),this.activeThreadId);
   this.references=this.activeDraft.references;
   this.workController.restoreContext(this.activeDraft.context);
-  for(const root of this.roomViews.keys()){const textarea=root.querySelector<HTMLTextAreaElement>('[data-composer] textarea');if(textarea)textarea.value=this.activeDraft.text;this.renderReferences(root);this.closeMentionPicker(root);this.operationNotices.delete(root);this.statusRetry.delete(root);this.renderStatus(root);}
+  for(const root of this.roomViews.keys()){const textarea=root.querySelector<HTMLTextAreaElement>('[data-composer] textarea');if(textarea)textarea.value=this.activeDraft.text;this.renderReferences(root);this.closeMentionPicker(root);this.operationNotices.delete(root);this.statusRetry.delete(root);this.renderStatus(root);this.syncModelControls(root,true);}
  }
  private refreshSessionViews(){this.rememberThreads();for(const root of this.roomViews.keys())this.renderThreads(root);this.workTab?.refresh();}
  private setScopePreparationStatus(root:HTMLElement,message:string):void {
@@ -1357,6 +1456,7 @@ export default class SiyuanAICollab extends Plugin {
  }
  private isHermesSurface(root:HTMLElement){const shell=root.matches('.sac')?root:root.querySelector<HTMLElement>('.sac');return shell?.dataset.surface!=='ekko';}
  private renderStatus(root:HTMLElement){
+  this.syncModelControls(root);
   const inChat=this.isHermesSurface(root),pending=inChat?this.activeDraft?.pending:undefined,retry=inChat?this.statusRetry.get(root):undefined;
   const text=this.operationNotices.get(root)||(!this.connectionOk?this.connectionText:'');
   const detail=!inChat?'':pending?pending.message+(this.operationNotices.get(root)?`\n${this.operationNotices.get(root)}`:''):text;

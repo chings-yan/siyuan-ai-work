@@ -35,7 +35,7 @@ test('connections reports only authenticated companion metadata and preserves se
   assert.equal(reply.status,200);
   assert.deepEqual(reply.body.data,[{id:'studio-default',kind:'studio',displayName:'Hermes Studio',state:'ready',profile:'default',installId:null}]);
   assert.equal(calls.length,2);
-  assert.deepEqual(reply.body.meta,{schemaVersion:1,bridgeVersion:null,capabilities:['hermes-connection-inspection-v1','ekko-authorization-record-v1','hermes-shared-session-v1','hermes-history-snapshot-v1']});
+  assert.deepEqual(reply.body.meta,{schemaVersion:1,bridgeVersion:null,capabilities:['hermes-connection-inspection-v1','ekko-authorization-record-v1','hermes-shared-session-v1','hermes-history-snapshot-v1','hermes-session-model-settings-v1']});
   assert.deepEqual(await readdir(directory),[]);
 });
 

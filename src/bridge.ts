@@ -1,11 +1,12 @@
 import { isValidDocumentRootId } from './core.ts';
 import type { ChatThread } from './chat.ts';
+import {boundedModelSettings,MODEL_SETTINGS_MESSAGES,type SessionModelChange,type ModelSettingsTimers} from './session-model-settings.ts';
 
 export { isValidDocumentRootId } from './core.ts';
 
 export type HermesSession = { id:string; title?:string; source?:string; message_count?:number; last_active?:number|string; preview?:string; [key:string]:unknown };
 export type HermesMessage = { id?:string|number; session_id?:string; role:string; content?:string; timestamp?:number|string; [key:string]:unknown };
-export type BridgeConfig = { bridgeUrl:string; capabilityToken?:string; documentRootId?:string; signal?:AbortSignal };
+export type BridgeConfig = { bridgeUrl:string; capabilityToken?:string; documentRootId?:string; signal?:AbortSignal; modelSettingsTimers?:ModelSettingsTimers };
 export const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:8782';
 export function resolveBridgeUrl(settings: { bridgeUrl?: unknown; baseUrl?: unknown }|null|undefined): string {
   return typeof settings?.bridgeUrl === 'string' && settings.bridgeUrl.trim() ? settings.bridgeUrl : DEFAULT_BRIDGE_URL;
@@ -21,6 +22,9 @@ export type StreamDelta = { delta?:string; done?:boolean; event?:string; raw?:un
 export type ChatStatus = {chatId:string;state:string;lastRunState:string|null;run?:{state:'intent'|'streaming'|'queued'|'unknown';isOwner:boolean}};
 export class BridgeRunRejectedError extends BridgeError {}
 export type ChatRunResult = { state:'complete'|'queued'|'interrupted'|'failed'|'unknown'; text:string };
+function startedRunId(data:Record<string,unknown>):string|undefined {
+  return typeof data.runId==='string'&&data.runId.length>0&&data.runId.length<=256&&!/[\r\n]/.test(data.runId)?data.runId:undefined;
+}
 // Studio's terminal output is a full snapshot, not another delta. Keep received
 // text when a producer sends only usage, an empty output, or an invalid field.
 function completedReply(data:Record<string,unknown>,received:string):string {
@@ -89,6 +93,7 @@ export async function readThreadMessages(thread:ChatRouteTarget&Pick<ChatThread,
 
 const newRoute = (path:string) => /^\/(connections|chats|legacy-bindings)([/?]|$)/.test(path);
 const safeNewError:Record<string,string> = {
+  ...MODEL_SETTINGS_MESSAGES,
   install_mismatch:'Hermes 安装身份已变化，请核对连接后再继续', install_changed:'Hermes 安装身份已变化，请核对连接后再继续',
   session_busy:'这段对话正在处理；草稿已保留，请等待原轮次结束',
   session_result_unknown:'这段对话上次运行结果待核对；草稿已保留，请核对原会话',
@@ -111,7 +116,7 @@ export function bridgeErrorDiagnostic(error:unknown):{status?:number;code?:strin
 }
 function bridgeHttpError(response:Response, data:any, path:string):BridgeError {
   const code=typeof data?.error?.code==='string'?data.error.code:undefined;
-  const message=newRoute(path) ? (code && Object.hasOwn(safeNewError,code) && safeNewError[code]) || `Bridge 请求失败（HTTP ${response.status}）` : data?.error?.message||data?.error||`Bridge HTTP ${response.status}`;
+  const message=(newRoute(path)||/^\/sessions\/[^/]+\/model-settings$/.test(path)) ? (code && Object.hasOwn(safeNewError,code) && safeNewError[code]) || `Bridge 请求失败（HTTP ${response.status}）` : data?.error?.message||data?.error||`Bridge HTTP ${response.status}`;
   return new BridgeError(message,response.status,code);
 }
 
@@ -155,6 +160,13 @@ export class HermesBridgeClient {
     const base=checkedBridgeUrl(this.config.bridgeUrl); const response=await fetch(`${base}${path}`,{...init,signal:init.signal??this.config.signal,headers,redirect:'error',credentials:'omit'});
     const data:any=await response.json().catch(()=>({})); if(!response.ok) throw bridgeHttpError(response,data,path); return data as T;
   }
+  private settingsRequest(path:string,change?:{expectedRevision:string;change:SessionModelChange},signal?:AbortSignal){
+    return boundedModelSettings(active=>this.request<unknown>(path,{signal:active,...(change?{method:'POST',body:JSON.stringify(change)}:{})}),Boolean(change),[signal,this.config.signal],this.config.modelSettingsTimers);
+  }
+  modelSettingsForChat(chatId:string,signal?:AbortSignal){return this.settingsRequest(`/chats/${encodeURIComponent(chatId)}/model-settings`,undefined,signal);}
+  updateModelSettingsForChat(chatId:string,expectedRevision:string,change:SessionModelChange,signal?:AbortSignal){return this.settingsRequest(`/chats/${encodeURIComponent(chatId)}/model-settings`,{expectedRevision,change},signal);}
+  modelSettings(sessionId:string,signal?:AbortSignal){return this.settingsRequest(`/sessions/${encodeURIComponent(sessionId)}/model-settings`,undefined,signal);}
+  updateModelSettings(sessionId:string,expectedRevision:string,change:SessionModelChange,signal?:AbortSignal){return this.settingsRequest(`/sessions/${encodeURIComponent(sessionId)}/model-settings`,{expectedRevision,change},signal);}
   health(){return this.request<{ok:boolean;service:string}>('/health');}
   listSessions(){return this.request<{data:HermesSession[]}>('/sessions');}
   listStudioSessions(){return this.request<{data:HermesSession[];readWarning?:StudioReadWarning}>('/studio/sessions');}
@@ -197,7 +209,7 @@ export class HermesBridgeClient {
       for(const [event,data] of parseSseEvents(block)){
         if(final)return;
         const delta=event==='message.delta' ? messageDelta(data) : undefined;
-        const runId=event==='run.started'&&typeof data.runId==='string'&&data.runId.length>0&&data.runId.length<=256&&!/[\r\n]/.test(data.runId)?data.runId:undefined;
+        const runId=event==='run.started'?startedRunId(data):undefined;
         onEvent({event,raw:data,...(delta===undefined?{}:{delta}),...(runId?{runId}:{})});
         if(delta!==undefined)received+=delta;
         if(event==='run.queued')final={state:'queued',text:received};
@@ -231,18 +243,27 @@ export class HermesBridgeClient {
       const lines=raw.split(/\r?\n/); let event='message'; const data:string[]=[];
       for(const line of lines){ if(line.startsWith('event:')) event=line.slice(6).trim()||'message'; else if(line.startsWith('data:')) data.push(line.slice(5).trim()); }
       if(!data.length)return; const value=data.join('\n');
-      if(value==='[DONE]'){if(!finished){finished=true;onDelta?.({done:true,event});}return;}
-      let parsed:any; try{parsed=JSON.parse(value);}catch{parsed={data:value};}
+      // Control terminators end the stream; their SSE names are not acceptance evidence.
+      if(value==='[DONE]'){if(!finished){finished=true;onDelta?.({done:true});}return;}
+      let parsed:any,validObject=false; try{parsed=JSON.parse(value);validObject=Boolean(parsed&&typeof parsed==='object'&&!Array.isArray(parsed));}catch{parsed={data:value};}
+      // Acceptance requires a formal SSE frame with a parsed object, never the text fallback.
+      if(event==='run.started'||event==='run.queued'){
+        if(!validObject)return;
+        const runId=event==='run.started'?startedRunId(parsed):undefined;
+        onDelta?.({event,raw:parsed,...(runId?{runId}:{})});
+        if(event==='run.queued')finished=true;
+        return;
+      }
       if(event==='approval.requested'||event==='clarify.requested') interaction(event);
       if(event==='run.failed') throw new BridgeError(String(parsed?.error?.message??parsed?.error??parsed?.message??'Studio run failed'),502,'studio_run_failed');
-      if(event==='run.unknown'||event==='run.interrupted'||event==='run.queued'){finished=true;return;}
-      if(event==='run.completed'){full=completedReply(parsed,full);completed=true;finished=true;onDelta?.({done:true,event,raw:parsed});return;}
+      if(event==='run.unknown'||event==='run.interrupted'){finished=true;onDelta?.({event,raw:parsed});return;}
+      if(event==='run.completed'){if(!validObject)return;full=completedReply(parsed,full);completed=true;finished=true;onDelta?.({done:true,event,raw:parsed});return;}
       if(event==='message.delta'||event==='message' || event==='delta'){
         const choice=parsed?.choices?.[0]?.delta?.content;
         const delta=messageDelta(parsed)??(typeof choice==='string'?choice:'');
         if(delta){full+=delta;onDelta?.({delta,event,raw:parsed});}
       }
-      if(parsed?.done&&!finished){finished=true;onDelta?.({done:true,event,raw:parsed});}
+      if(parsed?.done&&!finished){finished=true;onDelta?.({done:true,raw:parsed});}
     };
     try { while(!finished&&!aborted){ const {value,done}=await reader.read(); if(done)break; buffer+=decoder.decode(value,{stream:true}); const parts=buffer.split(/\r?\n\r?\n/); buffer=parts.pop()||''; for(const part of parts)emit(part); } if(aborted) throw new DOMException('The operation was aborted','AbortError'); if(buffer.trim()&&!finished)emit(buffer); if(!completed)throw new BridgeError('会话流未收到完成确认',409,'chat_result_unknown'); return full; }
     finally { activeSignal?.removeEventListener('abort',abortReader); reader.releaseLock(); }
@@ -277,7 +298,7 @@ export function parseSseEvents(text:string): Array<[string, Record<string, unkno
       else if (line.startsWith('data:')) data.push(line.slice(5).trim());
     }
     if (!data.length || data.join('') === '[DONE]') return [];
-    try { return [[event, JSON.parse(data.join('\n')) as Record<string, unknown>]] as Array<[string, Record<string, unknown>]>; } catch { return []; }
+    try { const parsed=JSON.parse(data.join('\n'));return parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?[[event,parsed]] as Array<[string,Record<string,unknown>]>:[]; } catch { return []; }
   });
 }
 export function sessionScope(documentRootId:string){return `siyuan:${documentRootId}:`;}

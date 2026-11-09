@@ -154,6 +154,7 @@ export const CSS = `
 .sac-reference-source{flex:0 0 auto;color:var(--b3-theme-primary);font-weight:600}
 .sac-reference-text{overflow:hidden;color:var(--b3-theme-on-surface);text-overflow:ellipsis}
 .sac-reference-chip button{display:grid;place-items:center;width:20px;height:20px;flex:0 0 20px;padding:0;border:0;border-radius:4px;background:transparent;color:inherit;font-size:15px;line-height:1}
+.sac-model-settings{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.8fr) auto;gap:3px 6px;flex:0 0 auto;min-width:0;font-size:12px;align-items:center}.sac .sac-model-settings[hidden]{display:none}.sac-model-settings label{display:flex;align-items:center;gap:4px;min-width:0;white-space:nowrap}.sac-model-settings select{width:100%;min-width:0;max-width:100%;height:28px}.sac-model-settings button{min-width:36px;min-height:28px;padding:2px 4px}.sac-model-settings small{grid-column:1/-1;max-height:32px;overflow:auto;overflow-wrap:anywhere;line-height:16px;color:var(--b3-theme-on-surface)}.sac-model-settings :is(select,button):focus-visible{outline:2px solid var(--b3-theme-primary);outline-offset:1px}
 .sac-composer{display:grid;flex:0 0 auto;gap:5px;margin-top:0;padding:7px;border:1px solid var(--b3-border-color);border-radius:9px;background:var(--b3-theme-surface)}
 .sac-composer-resize{display:grid;place-items:center;height:12px;cursor:ns-resize;touch-action:none;user-select:none}
 .sac-composer-resize::before{content:"";width:36px;height:3px;border-radius:3px;background:var(--b3-theme-on-surface);opacity:.5}
@@ -161,7 +162,7 @@ export const CSS = `
 .sac-composer:focus-within{border-color:var(--b3-theme-primary)}
 .sac textarea{width:100%;height:38px;min-height:38px;max-height:240px;padding:4px 5px;resize:none;border:0;outline:0;background:transparent;color:var(--b3-theme-on-background);font:inherit;line-height:1.6}
 .sac-mention-wrap{position:relative;min-width:0}
-.sac-mention-list{position:absolute;z-index:1000;right:0;bottom:calc(100% + 7px);left:0;max-height:220px;padding:4px;overflow-y:auto;border:1px solid var(--b3-border-color);border-radius:9px;background:var(--b3-theme-background);box-shadow:var(--b3-dialog-shadow)}
+.sac-mention-list{position:absolute;z-index:1000;right:0;bottom:calc(100% + 7px);left:0;max-height:min(220px,40cqh);padding:4px;overflow-y:auto;border:1px solid var(--b3-border-color);border-radius:9px;background:var(--b3-theme-background);box-shadow:var(--b3-dialog-shadow)}
 .sac-mention-option{display:flex;flex-direction:column;align-items:flex-start;width:100%;padding:7px 8px;border:0;border-radius:6px;background:transparent;color:var(--b3-theme-on-background);cursor:pointer;text-align:left}
 .sac-mention-marker,.sac-mention-source{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sac-mention-marker{font-weight:600}
@@ -219,6 +220,7 @@ export const CSS = `
 .sac-studio-picker{position:absolute;left:0;right:0;top:62px;width:auto;max-width:100%;z-index:21}
 .sac-studio-picker>div{max-height:220px;overflow:hidden}
 .sac-proposal{flex:0 1 auto;max-height:26vh;overflow:auto;border:1px solid var(--b3-border-color);padding:6px}
+.sac .sac-proposal[hidden]{display:none}
 .sac-ekko-management{flex:0 0 auto;max-height:25vh;overflow:auto}
 .sac-ekko-management summary,.sac-ekko-room>details>summary{cursor:pointer;font-size:12px}
 .sac-ekko-room>h3{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:0 0 auto}
@@ -275,6 +277,36 @@ export const CSS = `
   .sac-ekko-stream:empty{display:none}
   .sac-ekko-preview{max-height:20px;min-height:0;flex-shrink:1;margin-block:0;overflow:auto}
   .sac:has([data-status-alert]:not([hidden])):has([data-references]:not([hidden])) .sac-composer textarea{max-height:clamp(38px,calc(100cqh - 270px),70px)}
+}
+
+/* At 300px the three header rows and fixed composer must leave visible history.
+   Use the dock height even when the host window is tall; notices scroll locally. */
+@container (max-height:340px){
+  .sac-header{gap:0;padding-bottom:1px}
+  .sac-header-primary,.sac-header-secondary{min-height:22px}
+  .sac-header-primary button,.sac-header-secondary button{padding-block:0}
+  .sac-header-secondary select{height:22px}
+  .sac-header .sac-icon-button{width:22px;height:22px;flex-basis:22px}
+  .sac .sac-dock-tabs button{padding-block:0;line-height:18px}
+  .sac .sac-dock-tabs .sac-reply-activity>summary{padding-block:0;line-height:18px}
+  .sac-header .sac-connection button{height:22px}
+  .sac-session-kind{padding-block:2px}
+  .sac-main{min-height:24px;padding-block:0}
+  /* History follows the bottom: keep the sent text after its source details. */
+  .sac-message-user .sac-message-content{display:flex;flex-direction:column;padding-block:2px}
+  .sac-message-user .sac-message-refs{order:-1;margin:0 0 4px}
+  .sac-message-assistant .sac-message-content{display:flex;flex-wrap:wrap;align-items:center}
+  .sac-message-assistant .sac-message-body{flex:0 0 100%;min-width:0;order:1}
+  .sac-message-assistant .sac-copy-reply,.sac .sac-message-assistant .sac-answer-actions{margin-top:0}
+  .sac-status-alert{min-height:26px;padding:3px 6px}
+  .sac-status-alert [data-action="dismiss-status"]{top:2px}
+  .sac-model-settings{flex:0 1 auto;min-height:24px;max-height:20cqh;row-gap:0;overflow-y:auto}
+  .sac-model-settings select{height:24px}
+  .sac-model-settings button{min-height:24px;padding-block:0}
+  .sac-composer{gap:0;padding:1px}
+  .sac-composer-resize{height:8px}
+  .sac-composer textarea{max-height:38px}
+  .sac-send-stop{width:28px;height:28px;flex-basis:28px}
 }
 
 /* Room robots share checkbox selection; keep chips to one scrollable row. */

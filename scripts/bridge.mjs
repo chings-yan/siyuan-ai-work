@@ -10,6 +10,7 @@ import { readBindings, normalizeStudioSessions, normalizeStudioMessages, buildRu
 import { snapshotError, assertSnapshotActive, withSnapshotDeadline, captureHistorySnapshot, snapshotDisplayMessages } from './hermes-history-snapshot.mjs';
 import { connectionRegistry, readServeToken, probeServe, probeStudio, probeLegacy, assertLoopbackServeUrl } from './hermes-connections.mjs';
 import { createSessionRunCoordinator } from './hermes-session-runs.mjs';
+import { readSessionModelSettings, updateSessionModelSettings } from './hermes-model-settings.mjs';
 import { createGatewayClient } from './hermes-gateway-client.mjs';
 import { readChatBindings, mutateChatBindings, mutateLegacyBindings, assertChatScope, validChatId } from './bridge-chat-store.mjs';
 
@@ -122,7 +123,7 @@ async function pingServe(connection, token, signal) {
   });
 }
 
-export function createBridgeServer({ fetchImpl = fetch, capability = loadCapability(), hermesBase = (process.env.HERMES_API_URL || 'http://127.0.0.1:8642').replace(/\/$/, ''), studioBase = (process.env.HERMES_STUDIO_URL || 'http://127.0.0.1:8748').replace(/\/$/, ''), studioToken, tokenProvider, probeTimeoutMs = 5_000, snapshotTimeoutMs = 10_000, studioRun = runStudioSocket, bindingsFile = resolveBridgeConfig().bindingsFile, bindingsV2File = process.env.SIYUAN_BRIDGE_BINDINGS_V2_FILE || join(dirname(bindingsFile), 'siyuan-ai-collab-bindings-v2.json'), origins = DEFAULT_ORIGINS, ekko = {}, connections = connectionRegistry(), gatewayFactory = ({ connection, token }) => ({ ...createGatewayClient({ baseUrl: connection.baseUrl, token, profile: connection.profile, fetchImpl }), ping: ({ signal } = {}) => pingServe(connection, token, signal) }) } = {}) {
+export function createBridgeServer({ fetchImpl = fetch, capability = loadCapability(), hermesBase = (process.env.HERMES_API_URL || 'http://127.0.0.1:8642').replace(/\/$/, ''), studioBase = (process.env.HERMES_STUDIO_URL || 'http://127.0.0.1:8748').replace(/\/$/, ''), studioToken, tokenProvider, probeTimeoutMs = 5_000, snapshotTimeoutMs = 10_000, modelSettingsTimeoutMs = 10_000, studioRun = runStudioSocket, bindingsFile = resolveBridgeConfig().bindingsFile, bindingsV2File = process.env.SIYUAN_BRIDGE_BINDINGS_V2_FILE || join(dirname(bindingsFile), 'siyuan-ai-collab-bindings-v2.json'), origins = DEFAULT_ORIGINS, ekko = {}, connections = connectionRegistry(), gatewayFactory = ({ connection, token }) => ({ ...createGatewayClient({ baseUrl: connection.baseUrl, token, profile: connection.profile, fetchImpl }), ping: ({ signal } = {}) => pingServe(connection, token, signal) }) } = {}) {
   const ekkoRoutes = createEkkoRouteHandler({ fetchImpl, ...ekko });
   const activeChats = new Set();
   const sessionRuntime = new Map();
@@ -451,6 +452,136 @@ export function createBridgeServer({ fetchImpl = fetch, capability = loadCapabil
         const old = await readBindings(bindingsFile);
         const data = Object.values(old).filter(binding => binding?.documentRootId === documentRootId && binding?.profile === 'default' && binding?.source === 'studio' && typeof binding.id === 'string').map(binding => ({ chatId: binding.id, connectionId: 'studio-default', adapter: 'studio', profile: 'default', storedSessionId: binding.id, documentRootId: binding.documentRootId, installId: null }));
         json(res, 200, { data }, origin, origins); return;
+      }
+      const settingsMatch = p.match(/^\/(chats|sessions)\/([^/]+)\/model-settings$/);
+      if (settingsMatch) {
+        // Keep the legacy endpoint inside the same sanitized boundary as V2.
+        const settingsErrors = {
+          auth_failed: [401, '会话设置认证失败'], unsupported: [422, '此会话暂不支持设置'],
+          source_mismatch: [409, '会话设置来源已变化，请重新读取'], invalid_change: [400, '会话设置选项无效'],
+          revision_conflict: [409, '会话设置已变化，请刷新后重新选择'], timeout: [504, '会话设置读取超时'],
+          read_failed: [503, '无法读取会话设置'], write_unknown: [409, '设置结果尚未确认，请只读刷新核对'],
+          confirmation_required: [409, '请前往原 Hermes 会话完成确认'], deferred: [409, '选择已待生效，请只读刷新核对'],
+          readback_failed: [409, '设置已提交，但无法确认当前值，请刷新核对'],
+        };
+        const settingsError = code => Object.assign(new Error(settingsErrors[code][1]), { code: `model_settings_${code}`, settingsFailure: code });
+        try {
+          if (!['GET', 'POST'].includes(req.method)) { json(res, 405, { error: { code: 'method_not_allowed', message: 'GET or POST required' } }, origin, origins); return; }
+          const id = decodeURIComponent(settingsMatch[2]), legacy = settingsMatch[1] === 'sessions';
+          const loadSource = async () => {
+            if (!legacy) {
+              // liveChat persists orphan recovery: settings reads must bypass it.
+              const binding = (await readChatBindings(bindingsV2File))[id];
+              if (!binding || binding.documentRootId !== documentRootId) throw settingsError('source_mismatch');
+              if (!['studio', 'serve'].includes(binding.kind) || !binding.storedSessionId) throw settingsError('unsupported');
+              return { binding, identity: runIdentity(binding), owner: runOwner(binding) };
+            }
+            const binding = findBinding(await readBindings(bindingsFile), documentRootId, id);
+            if (!binding || binding.source !== 'studio') throw settingsError('source_mismatch');
+            let identity;
+            try { identity = legacyRunIdentity(binding); } catch { throw settingsError('source_mismatch'); }
+            return { binding, identity, owner: { kind: 'legacy-studio', sessionId: id, documentRootId } };
+          };
+          const original = await loadSource();
+          const source = original.identity;
+          const connection = connectionById(source.connectionId);
+          if (!connection || connection.kind !== source.kind || connection.profile !== source.profile ||
+              (source.kind === 'serve' ? !source.installId : source.installId !== null)) throw settingsError('source_mismatch');
+          // Snapshot registry fields too: a caller changing its registry object
+          // cannot redirect this in-flight operation to another endpoint/token.
+          const selectedConnection = { ...connection };
+          const connectionSignature = value => JSON.stringify(['id', 'kind', 'profile', 'baseUrl', 'tokenFile'].map(key => value?.[key]));
+          const verifyUnchanged = async signal => {
+            if (signal?.aborted) throw settingsError('timeout');
+            let current;
+            try { current = await loadSource(); } catch { throw settingsError('source_mismatch'); }
+            if (JSON.stringify(current.identity) !== JSON.stringify(source) ||
+                connectionSignature(connectionById(source.connectionId)) !== connectionSignature(selectedConnection)) throw settingsError('source_mismatch');
+            if (source.kind === 'serve') {
+              const response = await fetchImpl(new URL('/api/status', assertLoopbackServeUrl(selectedConnection.baseUrl)), { method: 'GET', redirect: 'error', signal });
+              if (signal?.aborted) throw settingsError('timeout');
+              if (!response.ok || response.redirected || response.status >= 300) throw settingsError('read_failed');
+              const status = await response.json();
+              if (signal?.aborted) throw settingsError('timeout');
+              if (status?.install_id !== source.installId) throw settingsError('source_mismatch');
+            }
+            // Status and file reads are asynchronous; recheck the local identity
+            // after them before dispatching a mutation or exposing success.
+            try { current = await loadSource(); } catch { throw settingsError('source_mismatch'); }
+            if (JSON.stringify(current.identity) !== JSON.stringify(source) ||
+                connectionSignature(connectionById(source.connectionId)) !== connectionSignature(selectedConnection)) throw settingsError('source_mismatch');
+            if (signal?.aborted) throw settingsError('timeout');
+          };
+          const boundedSetup = async operation => {
+            const controller = new AbortController();
+            let timer;
+            try {
+              return await Promise.race([operation(controller.signal), new Promise((_, reject) => {
+                timer = setTimeout(() => { controller.abort(); reject(settingsError('timeout')); }, modelSettingsTimeoutMs);
+              })]);
+            } finally { clearTimeout(timer); controller.abort(); }
+          };
+          const execute = async () => {
+            await boundedSetup(verifyUnchanged);
+            let gateway;
+            try {
+              const transport = { kind: source.kind, timeoutMs: modelSettingsTimeoutMs };
+              if (source.kind === 'studio') Object.assign(transport, {
+                baseUrl: studioBase, tokenProvider: tokenProvider || (() => studioToken ?? loadStudioToken()),
+                fetchImpl: async (url, init) => {
+                  if (init.method === 'POST') await verifyUnchanged(init.signal);
+                  if (init.signal?.aborted) throw settingsError('timeout');
+                  return fetchImpl(url, init);
+                },
+              });
+              else {
+                gateway = await boundedSetup(async signal => {
+                  const token = await readServeToken(selectedConnection);
+                  if (!token) throw settingsError('auth_failed');
+                  if (signal.aborted) throw settingsError('timeout');
+                  return gatewayFactory({ connection: selectedConnection, token, profile: source.profile, fetchImpl });
+                });
+                Object.assign(transport, { gateway: { ...gateway, modelSettingsMutate: async (...args) => {
+                  const signal = args[2]?.signal;
+                  await verifyUnchanged(signal);
+                  if (signal?.aborted) throw settingsError('timeout');
+                  return gateway.modelSettingsMutate(...args);
+                } } });
+              }
+              let result, operationError;
+              try {
+                if (req.method === 'GET') result = await readSessionModelSettings(source, transport);
+                else {
+                  let body;
+                  try { body = await readBody(req); } catch { throw settingsError('invalid_change'); }
+                  if (!body || Array.isArray(body) || Object.keys(body).length !== 2 || !Object.hasOwn(body, 'expectedRevision') || !Object.hasOwn(body, 'change')) throw settingsError('invalid_change');
+                  result = await updateSessionModelSettings(source, body.expectedRevision, body.change, transport);
+                }
+              } catch (error) { operationError = error; }
+              try { await boundedSetup(verifyUnchanged); }
+              catch (error) {
+                // A known changed source always wins. An unavailable final
+                // probe must not erase the adapter's explicit write outcome.
+                if (error?.code === 'model_settings_source_mismatch') throw error;
+                if (operationError) throw operationError;
+                if (req.method === 'POST') throw settingsError('readback_failed');
+                throw error;
+              }
+              if (operationError) throw operationError;
+              return result;
+            } finally { gateway?.close?.(); }
+          };
+          const settings = req.method === 'POST' ? await runs.withSettings(source, original.owner, execute) : await execute();
+          json(res, 200, { settings }, origin, origins);
+        } catch (error) {
+          if (error?.code === 'session_identity_unknown') error = settingsError('source_mismatch');
+          const suffix = typeof error?.code === 'string' && error.code.startsWith('model_settings_') ? error.code.slice('model_settings_'.length) : null;
+          const known = suffix && Object.hasOwn(settingsErrors, suffix) ? settingsErrors[suffix] : null;
+          const busy = ['session_busy', 'session_result_unknown'].includes(error?.code) ? safeErrors.get(error.code) : null;
+          const safe = known || busy || settingsErrors.read_failed;
+          json(res, safe[0], { error: { code: known || busy ? error.code : 'model_settings_read_failed', message: safe[1] } }, origin, origins);
+        }
+        return;
       }
       const snapshotMatch = p.match(/^\/chats\/([^/]+)\/messages\/snapshot$/);
       if (snapshotMatch) {

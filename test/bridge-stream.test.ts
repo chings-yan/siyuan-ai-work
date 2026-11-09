@@ -46,3 +46,8 @@ test('streamChat reports run.failed and forwards abort to fetch', async () => {
     const promise = client().streamChat('s', 'q', undefined, undefined, controller.signal); controller.abort(); await assert.rejects(promise, /aborted/i); assert.ok(seenSignal);
   } finally { globalThis.fetch = oldFetch; }
 });
+
+for(const [event,data] of [['run.started','[DONE]'],['run.queued','[DONE]'],['message.delta','[DONE]'],['message','[DONE]'],['message.delta','{"done":true}']] as const)test('legacy control terminator '+event+' '+data+' ends unknown without an acceptance event',async()=>{
+ const oldFetch=globalThis.fetch;globalThis.fetch=async()=>response('event: '+event+'\ndata: '+data+'\n\nevent: run.completed\ndata: {"output":"must be ignored"}\n\n');
+ try{const events:any[]=[];await assert.rejects(client().streamChat('s','q',undefined,value=>events.push(value)),(error:any)=>error instanceof BridgeError&&error.code==='chat_result_unknown');assert.equal(events.length,1);assert.equal(events[0].done,true);assert.equal(events[0].event,undefined);assert.equal(events[0].delta,undefined);}finally{globalThis.fetch=oldFetch;}
+});
