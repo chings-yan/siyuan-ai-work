@@ -8,7 +8,9 @@ test('bundle registers a visible RightTop dock before async settings load', asyn
   Object.assign(globalThis, { document: dom.window.document, window: dom.window, MutationObserver: dom.window.MutationObserver });
   const calls: any[] = [];
   class PluginStub {
+    models = {};
     addTab() {}
+    addCommand() {}
     eventBus = { on: (name: string) => calls.push({ kind: 'listen', name }), off: () => undefined };
     loadData() { return new Promise(resolve => setTimeout(() => resolve({}), 0)); }
     addIcons(svg: string) { calls.push({ kind: 'icon', svg }); }
@@ -38,10 +40,10 @@ test('bundle registers a visible RightTop dock before async settings load', asyn
   try {
     const require = createRequire(import.meta.url);
     const mod = require('../dist/index.js');
-    const instance: any = new mod.default({ app: {}, name: 'siyuan-ai-collab', displayName: '思源 AI 即时协作', i18n: {} });
+    const instance: any = new mod.default({ app: {}, name: 'siyuan-ai-collab', displayName: 'Hermes Workbench', i18n: {} });
     instance.onload();
     const injectedStyles = [...document.querySelectorAll('style')].map(style => style.textContent || '').join('\n');
-    assert.match(injectedStyles, /\.sac-work\{/,
+    assert.match(injectedStyles, /\.sac-work(?:[:.{]|\s)/,
       'Work styles must be present during onload even when onLayoutReady is not called');
     assert.ok(calls.some(x => x.kind === 'listen' && x.name === 'switch-protyle'),
       'document switching must be observed even when onLayoutReady is not called');
@@ -51,7 +53,7 @@ test('bundle registers a visible RightTop dock before async settings load', asyn
     assert.deepEqual(dock.options.config, {
       position: 'RightTop',
       size: { width: 360, height: 360 },
-      title: '思源 AI 即时协作',
+      title: 'Hermes Workbench · 工作对话',
       icon: 'iconSiyuanAICollab',
     });
     assert.equal(typeof dock.options.init, 'function');

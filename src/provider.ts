@@ -1,3 +1,4 @@
+import manifest from '../plugin.json';
 import type { Snapshot, EditPlan } from './core.ts';
 import { validatePlan } from './core.ts';
 import { formatQuestionWithReferences, type Reference } from './references.ts';
@@ -12,7 +13,7 @@ export async function analyze(snapshot:Snapshot, question:string, mode:'analyze'
   const base = config.baseUrl?.replace(/\/$/,'');
   if (!base) return { provider:'local-echo', text:`本地开发 provider：已接收问题“${question}”。上下文 ${snapshot.contextText.length} 字符；模式：${mode === 'analyze' ? '只分析' : '建议修改'}。`, plan:[], warning:'未配置 Hermes API Server，未调用真实模型。' };
   if (!config.apiKey) throw new Error('Hermes API requires explicit API key; anonymous requests are refused');
-  const response = await fetch(`${base}/v1/chat/completions`, { method:'POST', headers:{'Content-Type':'application/json','Authorization':`Bearer ${config.apiKey}`}, body:JSON.stringify({model:config.model || 'hermes-agent',messages:[{role:'system',content:'仅返回 JSON：{"text":"...","plan":[{"blockId":"...","expectedOriginal":"...","replacement":"..."}]}。不要输出 Markdown。'},{role:'user',content:`${formatQuestionWithReferences(question, config.references ?? [], snapshot.nearby)}\n\n快照元数据：文档 ${snapshot.title} (${snapshot.documentId})；焦点块 ${snapshot.focusBlockId}`}],stream:false,metadata:{source:'siyuan-ai-collab',document_id:snapshot.documentId,mode}}) });
+  const response = await fetch(`${base}/v1/chat/completions`, { method:'POST', headers:{'Content-Type':'application/json','Authorization':`Bearer ${config.apiKey}`}, body:JSON.stringify({model:config.model || 'hermes-agent',messages:[{role:'system',content:'仅返回 JSON：{"text":"...","plan":[{"blockId":"...","expectedOriginal":"...","replacement":"..."}]}。不要输出 Markdown。'},{role:'user',content:`${formatQuestionWithReferences(question, config.references ?? [], snapshot.nearby)}\n\n快照元数据：文档 ${snapshot.title} (${snapshot.documentId})；焦点块 ${snapshot.focusBlockId}`}],stream:false,metadata:{source:manifest.name,document_id:snapshot.documentId,mode}}) });
   if (!response.ok) throw new Error(`Hermes API ${response.status}`);
   const data:any = await response.json(); const content = data.choices?.[0]?.message?.content || data.output_text || '';
   let parsed: {text:string;plan:unknown}; try { parsed = structured(content); } catch (e:any) { return {provider:'hermes-api',text:String(content),plan:[],warning:`结构化响应无效，已丢弃修改计划：${e.message}`}; }
@@ -25,7 +26,7 @@ export async function chat(messages:TransportMessage[], snapshot:Snapshot, confi
   const base=config.baseUrl?.replace(/\/$/,'');
   if (!base) return {provider:'local-echo',text:`演示/未连接 Hermes：已接收 ${messages.filter(x=>x.role==='user').length} 轮对话。`,plan:[],warning:'当前为本地开发回声，未连接真实 Hermes。'};
   if (!config.apiKey) throw new Error('Hermes API requires explicit API key; anonymous requests are refused');
-  const response=await fetch(`${base}/v1/chat/completions`,{method:'POST',headers:{'Content-Type':'application/json','Authorization':`Bearer ${config.apiKey}`},body:JSON.stringify({model:config.model||'hermes-agent',messages,stream:false,metadata:{source:'siyuan-ai-collab',document_id:snapshot.documentId}}),signal});
+  const response=await fetch(`${base}/v1/chat/completions`,{method:'POST',headers:{'Content-Type':'application/json','Authorization':`Bearer ${config.apiKey}`},body:JSON.stringify({model:config.model||'hermes-agent',messages,stream:false,metadata:{source:manifest.name,document_id:snapshot.documentId}}),signal});
   if(!response.ok) throw new Error(`Hermes API ${response.status}`);
   const data:any=await response.json(); const content=data.choices?.[0]?.message?.content||data.output_text||'';
   try { const parsed=structured(content); return {provider:'hermes-api',text:parsed.text,plan:[]}; } catch { return {provider:'hermes-api',text:String(content),plan:[],warning:'结构化响应无效，已安全丢弃 plan。'}; }

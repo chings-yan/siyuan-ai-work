@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { BridgeError, HermesBridgeClient, createBridgeClient, syncDocumentSessions } from '../src/bridge.ts';
 import { chatSession, streamChatSession } from '../src/provider.ts';
 
-const ROOT = '20260826094850-kronins';
+const ROOT = '20990101000000-fixture';
 const TOKEN = 'token';
 const snapshot = { documentId: ROOT, title: 't', focusBlockId: 'b', selection: '', nearby: [], recent: [], contextText: '', createdAt: 'now', degraded: true } as any;
 

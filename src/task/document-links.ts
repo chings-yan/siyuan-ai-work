@@ -30,8 +30,14 @@ function parse(value:unknown):Data {
 export class DocumentTaskLinks {
   private writes:Promise<void>=Promise.resolve();
   constructor(private readonly storage:Storage){}
-  private async read():Promise<Data>{return parse(await this.storage.loadData(KEY));}
-  async list(documentId:string):Promise<DocumentTaskLink[]>{checkedIdentity(documentId);return (await this.read()).links.filter(link=>link.documentId===documentId);}
+  private async read(storage:Pick<Storage,'loadData'>=this.storage):Promise<Data>{return parse(await storage.loadData(KEY));}
+  list(documentId:string):Promise<DocumentTaskLink[]>{return this.listForDocuments([documentId]);}
+  async listForDocuments(documentIds:readonly string[],storage:Pick<Storage,'loadData'>=this.storage):Promise<DocumentTaskLink[]>{
+    const selected=new Set(documentIds);
+    if(!selected.size)return [];
+    for(const id of selected)checkedIdentity(id);
+    return (await this.read(storage)).links.filter(link=>selected.has(link.documentId));
+  }
   link(documentId:string,taskId:string,guard:DocumentTaskGuard):Promise<void>{return this.change(documentId,taskId,true,guard);}
   unlink(documentId:string,taskId:string,guard:DocumentTaskGuard):Promise<void>{return this.change(documentId,taskId,false,guard);}
   private change(documentId:string,taskId:string,add:boolean,guard:DocumentTaskGuard):Promise<void>{
@@ -51,3 +57,5 @@ export class DocumentTaskLinks {
     this.writes=next.catch(()=>{});return next;
   }
 }
+
+export { parse as parseDocumentTaskLinks };

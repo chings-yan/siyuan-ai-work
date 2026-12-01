@@ -1,5 +1,6 @@
 import { buildContextPayload, refreshSelection, type LoadedContext } from '../work/context.ts';
 import { validRoomScope, type RoomLink } from '../work/room-store.ts';
+import { canMentionAgent } from '../../scripts/ekko-room-roster.mjs';
 
 const MAX_SEND_CHARS = 120_000;
 const ID = /^[A-Za-z0-9_-]{1,160}$/;
@@ -52,7 +53,7 @@ function checkedAgents(agents: SelectedRoomAgent[], roomId: string): { selected:
   const selected: SelectedRoomAgent[] = [];
   const mentions: RoomMention[] = [];
   for (const agent of agents) {
-    if (!agent || agent.roomId !== roomId || !ID.test(agent.agentId) || !agent.name?.trim() || /[\r\n@]/.test(agent.name) || used.has(agent.agentId)) {
+    if (!agent || agent.roomId !== roomId || !canMentionAgent(agent) || used.has(agent.agentId)) {
       throw new Error('所选 Agent 与当前房间不一致，请重新核对');
     }
     used.add(agent.agentId);

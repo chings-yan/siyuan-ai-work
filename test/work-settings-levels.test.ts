@@ -7,7 +7,7 @@ const tick=()=>new Promise(r=>setTimeout(r,0));
 const account={id:'test-connection',deviceId:'test-device',accountUserId:7,accountName:'测试账号',state:'connected'};
 
 test('EKKO settings stays inside the modal and pairing preserves the current conversation',async()=>{
- const dom=new JSDOM(`<body>${createChatShell()}</body>`),root=dom.window.document.querySelector<HTMLElement>('.sac')!;
+ const dom=new JSDOM(`<body>${createChatShell()}</body>`),root=dom.window.document.querySelector<HTMLElement>('.hwb-chat')!;
  root.dataset.surface='chat';root.querySelector<HTMLTextAreaElement>('textarea')!.value='原草稿';
  let oldEntry=0;const paired:any[]=[];
  const actions={bridgeUrl:()=> 'http://127.0.0.1:8782',bridgeStatus:()=>'',save:async()=>{},openEkko:async()=>{oldEntry++;},checkEkko:async()=>null,

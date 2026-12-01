@@ -14,7 +14,10 @@ const cache = join(project, '.cache');
 const windowsEntries = ['prepare-bridge.cmd', 'start-bridge.cmd'];
 const runtimeSources = [
   'bridge.mjs', 'bridge-supervisor.mjs', 'pair.mjs', 'bridge-config.mjs', 'bridge-metadata.mjs', 'studio-client.mjs',
-  'ekko-routes.mjs', 'ekko-auth.mjs', 'ekko-private-file.mjs', 'ekko-room-client.mjs',
+  'reader-map-a2a.mjs', 'reader-map-a2a-protocol.mjs', 'reader-map-a2a-store.mjs', 'reader-map-passages.mjs',
+  'reader-api-settings.mjs', 'reader-model-completions.mjs',
+  'ekko-routes.mjs', 'ekko-auth.mjs', 'ekko-private-file.mjs', 'ekko-room-client.mjs', 'ekko-room-roster.mjs',
+  'hermes-bot-rooms.mjs', 'hermes-bot-rooms-pending.mjs',
   'hermes-session-runs.mjs', 'hermes-session-run-record.mjs', 'hermes-history-snapshot.mjs', 'hermes-model-settings.mjs',
 ];
 async function fixture() {
@@ -45,6 +48,37 @@ async function cleanup(root: string) {
   await rm(root, { recursive: true, force: true });
 }
 
+test('marketplace manifests identify the complete Windows desktop upgrade', async () => {
+  const load = async (path: string) => JSON.parse(await readFile(join(project, path), 'utf8'));
+  const [plugin, pkg, lock] = await Promise.all(['plugin.json', 'package.json', 'package-lock.json'].map(load));
+  for (const item of [plugin, pkg, lock, lock.packages['']]) {
+    assert.equal(item.name, 'siyuan-ai-collab');
+    assert.equal(item.version, '0.4.0');
+  }
+  assert.equal(plugin.author, 'chings-yan');
+  assert.equal(plugin.url, 'https://github.com/chings-yan/siyuan-ai-work');
+  assert.doesNotMatch(Object.values(plugin.displayName).join(' '), /local test|本地测试/i);
+  assert.equal(plugin.minAppVersion, '3.8.4');
+  assert.deepEqual(plugin.backends, ['windows']);
+  assert.deepEqual(plugin.frontends, ['desktop']);
+});
+
+test('packaging rejects a local-test identity before touching existing output', async () => {
+  const root = await fixture();
+  try {
+    const identity = {name: 'siyuan-hermes-workbench', version: '0.3.29'};
+    await writeFile(join(root, 'plugin.json'), JSON.stringify(identity));
+    await writeFile(join(root, 'package.json'), JSON.stringify({...identity, type: 'module'}));
+    await writeFile(join(root, 'scripts/inherit-workbench.mjs'), "console.log('synthetic offline helper');");
+    await mkdir(join(root, 'dist/siyuan-ai-collab'));
+    await writeFile(join(root, 'dist/siyuan-ai-collab/keep'), 'existing plugin bytes');
+    await writeFile(join(root, 'dist/bridge-companion.zip'), 'existing companion bytes');
+    await assert.rejects(execute(process.execPath, [join(root, 'scripts/package.mjs')], {cwd: root}), /identity/i);
+    assert.equal(await readFile(join(root, 'dist/siyuan-ai-collab/keep'), 'utf8'), 'existing plugin bytes');
+    assert.equal(await readFile(join(root, 'dist/bridge-companion.zip'), 'utf8'), 'existing companion bytes');
+  } finally { await cleanup(root); }
+});
+
 async function assertCompanionIdentity(root: string, plugin: JSZip, companion: JSZip, track: 'studio-compatible' | 'shared-service') {
   const pluginInfo = JSON.parse(await plugin.file('plugin.json')!.async('string'));
   const publicFile = companion.file('companion-manifest.json');
@@ -74,6 +108,27 @@ async function assertCompanionIdentity(root: string, plugin: JSZip, companion: J
   assert.equal(Boolean(companion.file('scripts/hermes-serve.env.example')), track === 'shared-service');
   return identity;
 }
+
+test('both official archives exclude an adjacent inheritance helper and are reproducible', async () => {
+  const root = await fixture();
+  try {
+    await writeFile(join(root, 'scripts/inherit-workbench.mjs'), "console.log('historical test helper');");
+    const build = async (timezone: string) => {
+      await execute(process.execPath, [join(root, 'scripts/package.mjs')], {cwd: root, env: {...process.env, TZ: timezone}});
+      return Promise.all(['package.zip', 'bridge-companion.zip'].map(name => readFile(join(root, 'dist', name))));
+    };
+    const first = await build('Pacific/Honolulu');
+    const second = await build('Asia/Tokyo');
+    for (const [index, bytes] of first.entries()) {
+      assert.deepEqual(second[index], bytes);
+      const zip = await JSZip.loadAsync(bytes, {checkCRC32: true});
+      for (const entry of Object.values(zip.files)) {
+        assert.doesNotMatch(entry.name, /inherit-workbench|^tools\//);
+        assert.equal(entry.date.toISOString(), '1980-01-01T00:00:00.000Z');
+      }
+    }
+  } finally { await cleanup(root); }
+});
 
 test('distribution contains standard front-end ZIP and runnable companion, without local state', async () => {
   const root = await fixture();
@@ -130,10 +185,37 @@ test('distribution includes the declared marketplace icon with the original byte
   } finally { await cleanup(root); }
 });
 
+test('Reader frontend distribution carries actual core dependency licenses without optional PDF engines',async()=>{
+  const root=await fixture();
+  try {
+    const pkg=JSON.parse(await readFile(join(root,'package.json'),'utf8'));pkg.dependencies={'simple-mind-map':'0.14.0-fix.3'};
+    await writeFile(join(root,'package.json'),JSON.stringify(pkg));await mkdir(join(root,'src'));await mkdir(join(root,'licenses'));
+    await copyFile(join(project,'licenses/simple-mind-map-MIT.txt'),join(root,'licenses/simple-mind-map-MIT.txt'));
+    await writeFile(join(root,'src/index.ts'),"import MindMap from 'simple-mind-map/index.js';export const render=(options)=>new MindMap(options);");
+    await execute(process.execPath,[join(root,'scripts/package.mjs')],{cwd:root,timeout:20000});
+    const zip=await JSZip.loadAsync(await readFile(join(root,'dist/package.zip')));
+    assert.ok(zip.file('LICENSES/simple-mind-map-MIT.txt'),'MIT must accompany distributed Reader core');
+    assert.match(await zip.file('LICENSES/simple-mind-map-MIT.txt')!.async('string'),/Permission is hereby granted/);
+    const notices=await zip.file('THIRD-PARTY-NOTICES.md')!.async('string');assert.match(notices,/simple-mind-map 0\.14\.0-fix\.3/);assert.match(notices,/@svgdotjs\/svg\.js/);
+    assert.deepEqual(Object.keys(zip.files).filter(name => name.startsWith('LICENSES/')).sort(), [
+      'LICENSES/_svgdotjs_svg.js-LICENSE.txt', 'LICENSES/deepmerge-license.txt', 'LICENSES/eventemitter3-LICENSE',
+      'LICENSES/simple-mind-map-MIT.txt', 'LICENSES/uuid-LICENSE.md',
+    ]);
+    const proof=JSON.parse(await readFile(join(root,'dist/reader-frontend-build.json'),'utf8'));
+    assert.ok(proof.inputs.some((x:string)=>x.includes('simple-mind-map/index.js')));assert.ok(!proof.inputs.some((x:string)=>/node_modules\/(?:pdf-lib|pdfjs|tesseract)/.test(x)));
+    assert.equal(proof.sha256,createHash('sha256').update(await zip.file('index.js')!.async('nodebuffer')).digest('hex'));
+  } finally {await cleanup(root);}
+});
+
 test('extracted actual companion imports without side effects and serves controlled health/auth checks without installed dependencies', async () => {
   const root = await fixture();
   try {
     for (const name of ['package.json', 'plugin.json', 'icon.png']) await copyFile(join(project, name), join(root, name));
+    await copyFile(join(project, 'package-lock.json'), join(root, 'package-lock.json'));
+    // The fixture must include a frontend entry when its real package manifest enables Reader bundling.
+    await mkdir(join(root,'src'));await mkdir(join(root,'licenses'));
+    await writeFile(join(root,'src/index.ts'),"import MindMap from 'simple-mind-map/index.js';export const render=(options)=>new MindMap(options);");
+    await copyFile(join(project,'licenses/simple-mind-map-MIT.txt'),join(root,'licenses/simple-mind-map-MIT.txt'));
     await copyFile(join(project, 'LICENSE'), join(root, 'LICENSE'));
     for (const name of runtimeSources) await copyFile(join(project, 'scripts', name), join(root, 'scripts', name));
     for (const entry of windowsEntries) await copyFile(join(project, 'scripts', entry), join(root, 'scripts', entry));
@@ -278,6 +360,8 @@ const request = (path, headers = {}) => new Promise((resolve, reject) => {
 });
 try {
   assert.deepEqual(await request('/health'), { status: 200, body: { ok: true, service: 'siyuan-ai-collab-bridge' } });
+  const catalog = await request('/reader/map-agents', { 'X-Siyuan-Collab-Token': 'f'.repeat(64), 'X-Siyuan-Document-Root': '20261120083000-abcdefg' });
+  assert.deepEqual(catalog, { status: 200, body: { data: { agents: [], defaultAgentId: null, qualityVersions: [2], reviewVersions: [1, 2, 3] } } });
   for(const path of ['/sessions','/connections']) {
     const unauthorized = await request(path);
     assert.equal(unauthorized.status, 401); assert.equal(unauthorized.body.error.code, 'unauthorized');
@@ -287,7 +371,7 @@ try {
     assert.equal(rejectedOrigin.body.meta, undefined);
   }
   assert.deepEqual(await request('/connections', { 'X-Siyuan-Collab-Token': 'f'.repeat(64) }), {status:200,body:{data:[],meta:{
-    schemaVersion:1,bridgeVersion:process.env.TEST_BUILD_VERSION,capabilities:['hermes-connection-inspection-v1','ekko-authorization-record-v1','hermes-shared-session-v1','hermes-history-snapshot-v1','hermes-session-model-settings-v1'],
+    schemaVersion:1,bridgeVersion:process.env.TEST_BUILD_VERSION,capabilities:['hermes-connection-inspection-v1','ekko-authorization-record-v1','hermes-shared-session-v1','hermes-history-snapshot-v1','hermes-session-model-settings-v1','hermes-bot-rooms-v1'],
   }}});
   assert.deepEqual(await request('/ekko/connection', { 'X-Siyuan-Collab-Token': 'f'.repeat(64) }), { status: 200, body: { connection: null } });
   assert.equal(await fsp.readFile(join(state, 'settings-sentinel'), 'utf8'), 'unchanged isolated settings');
@@ -337,7 +421,7 @@ for(const api of [fs,fsp])for(const name of ['readFile','readFileSync','writeFil
 net.Server.prototype.listen=blocked;net.Socket.prototype.connect=blocked;globalThis.fetch=blocked;
 syncBuiltinESMExports();
 const {bridgeMetadata}=await import(source);
-const expected={schemaVersion:1,bridgeVersion:null,capabilities:['hermes-connection-inspection-v1','ekko-authorization-record-v1','hermes-shared-session-v1','hermes-history-snapshot-v1','hermes-session-model-settings-v1']};
+const expected={schemaVersion:1,bridgeVersion:null,capabilities:['hermes-connection-inspection-v1','ekko-authorization-record-v1','hermes-shared-session-v1','hermes-history-snapshot-v1','hermes-session-model-settings-v1','hermes-bot-rooms-v1']};
 assert.deepEqual(bridgeMetadata(),expected);
 const changed=bridgeMetadata();changed.capabilities.push('untrusted');changed.bridgeVersion='77.66.55';
 assert.deepEqual(bridgeMetadata(),expected);

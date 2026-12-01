@@ -350,3 +350,5 @@ export class ReplySyncController {
     this.state.checking = false; this.state.autoCheck = false; this.listeners.clear(); this.entries.clear();
   }
 }
+
+export { validateState as parseReplyReadState };

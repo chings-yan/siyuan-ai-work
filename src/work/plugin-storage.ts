@@ -1,13 +1,14 @@
+import { pluginIdentity } from '../plugin-identity.ts';
 import type { StoragePort } from './store.ts';
 
 type Options = {
+  pluginName?: string;
   request?: typeof fetch;
   timeoutMs?: number;
   appId?: () => string;
   onSaved?: (key: string, value: unknown) => void;
 };
 
-const ROOT = '/data/storage/petal/siyuan-ai-collab/';
 const MAX_BYTES = 8 * 1024 * 1024;
 const MAX_DEPTH = 128;
 const JSON_BUDGET_MS = 100;
@@ -15,10 +16,10 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 const invalid = () => new Error('插件存储未能核实；请先核对保存状态，勿重复操作');
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-function pathFor(key: string): string {
+function safeSegment(key: string): string {
   if (typeof key !== 'string' || !/^[a-z0-9_-]{1,160}$/.test(key)
     || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(key)) throw invalid();
-  return ROOT + key;
+  return key;
 }
 
 /** One budget includes request headers, streamed bodies, parsing and readback. */
@@ -126,6 +127,7 @@ async function readJson(response: Response, deadline: Deadline): Promise<unknown
 }
 
 export class CheckedPluginStorage implements StoragePort {
+  private readonly root: string;
   private readonly request: typeof fetch;
   private readonly timeoutMs: number;
   private readonly appId?: () => string;
@@ -135,6 +137,8 @@ export class CheckedPluginStorage implements StoragePort {
   private readonly unverified = new Set<string>();
 
   constructor(options: Options = {}) {
+    const name = options.pluginName === undefined ? pluginIdentity().name : safeSegment(options.pluginName);
+    this.root = '/data/storage/petal/' + safeSegment(name) + '/';
     this.request = options.request ?? ((input, init) => globalThis.fetch(input, init));
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     if (!Number.isFinite(this.timeoutMs) || this.timeoutMs <= 0 || this.timeoutMs > 2_147_483_647) throw invalid();
@@ -161,14 +165,14 @@ export class CheckedPluginStorage implements StoragePort {
   }
 
   async loadData(key: string): Promise<unknown> {
-    const path = pathFor(key), deadline = new Deadline(this.timeoutMs);
+    const path = this.root + safeSegment(key), deadline = new Deadline(this.timeoutMs);
     try { return await this.read(path, deadline); }
     catch { deadline.abort(); throw invalid(); }
     finally { deadline.close(); }
   }
 
   async saveData(key: string, value: unknown): Promise<void> {
-    const path = pathFor(key);
+    const path = this.root + safeSegment(key);
     if (this.unverified.has(key)) throw invalid();
     const deadline = new Deadline(this.timeoutMs);
     try {

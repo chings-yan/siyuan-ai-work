@@ -13,9 +13,20 @@ function editorElement(editor: EditorLike): Element | null {
 }
 
 function isVisible(element: Element): boolean {
-  const html = element as HTMLElement;
-  return !html.hidden && element.getAttribute('aria-hidden') !== 'true' &&
-    html.style.display !== 'none' && html.style.visibility !== 'hidden';
+  for (let node: HTMLElement | null = element as HTMLElement; node; node = node.parentElement) {
+    if (node.hidden || node.classList.contains('fn__none') || node.getAttribute('aria-hidden') === 'true'
+      || node.style.display === 'none' || node.style.visibility === 'hidden') return false;
+  }
+  return true;
+}
+
+export function foregroundNativeEditorPanel(document: Document): HTMLElement | undefined {
+  const activeWindow = document.querySelector('.layout__wnd--active');
+  const headers = (activeWindow || document).querySelectorAll<HTMLElement>('.layout-tab-bar .item--focus[data-id]');
+  if (headers.length !== 1) return undefined;
+  const head = headers[0], wnd = head.closest('[data-type="wnd"]');
+  const panels = wnd?.querySelectorAll<HTMLElement>('.layout-tab-container > .protyle[data-id]') ?? [];
+  return [...panels].find(panel => panel.dataset.id === head.dataset.id && !panel.closest('.hermes-reader') && isVisible(panel));
 }
 
 function editorAtTarget(editors: readonly EditorLike[], target: Node | null): EditorLike | undefined {
@@ -29,24 +40,28 @@ function editorAtTarget(editors: readonly EditorLike[], target: Node | null): Ed
 export function selectActiveEditor({ document, editors }: EditorSelectionOptions): EditorLike | undefined {
   const recognizable = editors.filter(editor => {
     const element = editorElement(editor);
-    return Boolean(element && element.matches('.protyle') && document.documentElement.contains(element));
+    // SiYuan includes both Reader panes in getAllEditor. Neither pane owns the Work Dock's document scope.
+    return Boolean(element && element.matches('.protyle') && !element.closest('.hermes-reader') && document.documentElement.contains(element));
   });
   if (!recognizable.length) return undefined;
 
-  const selection = document.defaultView?.getSelection?.();
-  const selected = editorAtTarget(recognizable, selection?.anchorNode || null) || editorAtTarget(recognizable, selection?.focusNode || null);
-  if (selected) return selected;
-
-  const focused = editorAtTarget(recognizable, document.activeElement);
-  if (focused) return focused;
-
-  const active = recognizable.find(editor => {
-    const element = editorElement(editor);
-    return Boolean(element && element.classList.contains('protyle--active') && isVisible(element));
-  });
-  if (active) return active;
+  // The selected native panel may already exist while getAllEditor still contains only the old editor.
+  const panel = foregroundNativeEditorPanel(document);
+  if (panel) return recognizable.find(editor => editorElement(editor) === panel);
 
   const visible = recognizable.filter(editor => isVisible(editorElement(editor)!));
+  // Custom tabs can keep the original ordinary editor as their document context.
+  const candidates = visible.length ? visible : recognizable;
+  const selection = document.defaultView?.getSelection?.();
+  const selected = editorAtTarget(candidates, selection?.anchorNode || null) || editorAtTarget(candidates, selection?.focusNode || null);
+  if (selected) return selected;
+
+  const focused = editorAtTarget(candidates, document.activeElement);
+  if (focused) return focused;
+
+  const active = candidates.find(editor => editorElement(editor)!.classList.contains('protyle--active'));
+  if (active) return active;
+
   return visible[0] || (recognizable.length === 1 ? recognizable[0] : undefined);
 }
 

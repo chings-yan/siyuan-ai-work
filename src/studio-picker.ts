@@ -9,13 +9,13 @@ export function filterStudioSessions(sessions: StudioPickerSession[], query: str
   if (!needle) return [...sessions];
   return sessions.filter(session => `${session.title ?? ''}\n${session.preview ?? ''}\n${session.id}`.toLocaleLowerCase().includes(needle));
 }
-export function renderStudioSessionOptions(sessions: StudioPickerSession[], query: string): string {
+export function renderStudioSessionOptions(sessions: StudioPickerSession[], query: string, group = 'hermes-workbench-studio-session'): string {
   const visible = filterStudioSessions(sessions, query);
   return visible.map(session => {
     const title = session.title || session.id;
     const escapedId = escapeStudioHtml(session.id);
     const escapedTitle = escapeStudioHtml(title);
-    return `<label><input type="radio" name="studio-session" value="${escapedId}"><span title="${escapedTitle}">${escapedTitle}</span></label>`;
+    return `<label><input type="radio" name="${escapeStudioHtml(group)}" value="${escapedId}"><span title="${escapedTitle}">${escapedTitle}</span></label>`;
   }).join('') || '<div class="sac-mention-empty" role="status">没有匹配的对话</div>';
 }
 

@@ -22,26 +22,27 @@ const sameIdentity = (a: PendingRoomSend, b: Pick<PendingRoomSend, 'deviceId' | 
   a.deviceId === b.deviceId && a.accountUserId === b.accountUserId;
 const copy = (item: PendingRoomSend): PendingRoomSend => ({ ...item });
 
+export function parsePendingRoomSends(value: unknown): Data {
+  if (value === undefined || value === null || value === '') return { schema: 1, items: [] };
+  if (!record(value) || Object.keys(value).length !== 2 || !Object.hasOwn(value, 'schema') || !Object.hasOwn(value, 'items') ||
+      value.schema !== 1 || !Array.isArray(value.items)) {
+    throw new Error('EKKO 未决发送记录损坏或版本不兼容；已停止覆盖，请恢复备份');
+  }
+  const items: unknown[] = value.items;
+  if (!items.every(valid) || items.some((item, index) =>
+    items.slice(0, index).some(prior => valid(prior) && valid(item) &&
+      (roomKey(prior) === roomKey(item) || prior.connectionId === item.connectionId && !sameIdentity(prior, item))))) {
+    throw new Error('EKKO 未决发送记录损坏或版本不兼容；已停止覆盖，请恢复备份');
+  }
+  return { schema: 1, items: items.map(item => copy(item as PendingRoomSend)) };
+}
+
 /** Only stores the identifier needed to reconcile an uncertain send; never the message body. */
 export class PendingRoomSendStore {
   private mutations: Promise<unknown> = Promise.resolve();
   constructor(private readonly storage: StoragePort) {}
 
-  private async data(): Promise<Data> {
-    const value = await this.storage.loadData(KEY);
-    if (value === undefined || value === null || value === '') return { schema: 1, items: [] };
-    if (!record(value) || Object.keys(value).length !== 2 || !Object.hasOwn(value, 'schema') || !Object.hasOwn(value, 'items') ||
-        value.schema !== 1 || !Array.isArray(value.items)) {
-      throw new Error('EKKO 未决发送记录损坏或版本不兼容；已停止覆盖，请恢复备份');
-    }
-    const items: unknown[] = value.items;
-    if (!items.every(valid) || items.some((item, index) =>
-      items.slice(0, index).some(prior => valid(prior) && valid(item) &&
-        (roomKey(prior) === roomKey(item) || prior.connectionId === item.connectionId && !sameIdentity(prior, item))))) {
-      throw new Error('EKKO 未决发送记录损坏或版本不兼容；已停止覆盖，请恢复备份');
-    }
-    return { schema: 1, items: items.map(item => copy(item as PendingRoomSend)) };
-  }
+  private async data(): Promise<Data> { return parsePendingRoomSends(await this.storage.loadData(KEY)); }
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {
     const next = this.mutations.then(operation, operation);
     this.mutations = next.then(() => undefined, () => undefined);

@@ -45,25 +45,26 @@ const copyLink = (link: RoomLink): RoomLink => ({
   roomNameAtLink: link.roomNameAtLink,
 });
 
+export function parseRoomLinks(value: unknown): RoomData {
+  if (value === undefined || value === null || value === '') return empty();
+  if (!isRecord(value) || value.schema !== 1 || !Array.isArray(value.links)) {
+    throw new Error('房间关系数据损坏或版本不兼容；已停止写入，请先恢复备份');
+  }
+  const links: unknown[] = value.links;
+  if (!links.every(isStoredLink) ||
+      links.some((item, index) => links.slice(0, index).some(prior =>
+        sameKey(prior, item) ||
+        (prior.connectionId === item.connectionId && !sameIdentity(prior, item))))) {
+    throw new Error('房间关系数据损坏或版本不兼容；已停止写入，请先恢复备份');
+  }
+  return value as RoomData;
+}
+
 export class RoomLinkStore {
   private mutations: Promise<unknown> = Promise.resolve();
   constructor(private readonly storage: StoragePort, private readonly listWorks: () => Promise<string[]>) {}
 
-  private async data(): Promise<RoomData> {
-    const value = await this.storage.loadData(KEY);
-    if (value === undefined || value === null || value === '') return empty();
-    if (!isRecord(value) || value.schema !== 1 || !Array.isArray(value.links)) {
-      throw new Error('房间关系数据损坏或版本不兼容；已停止写入，请先恢复备份');
-    }
-    const links: unknown[] = value.links;
-    if (!links.every(isStoredLink) ||
-        links.some((item, index) => links.slice(0, index).some(prior =>
-          sameKey(prior, item) ||
-          (prior.connectionId === item.connectionId && !sameIdentity(prior, item))))) {
-      throw new Error('房间关系数据损坏或版本不兼容；已停止写入，请先恢复备份');
-    }
-    return value as RoomData;
-  }
+  private async data(): Promise<RoomData> { return parseRoomLinks(await this.storage.loadData(KEY)); }
 
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
     const next = this.mutations.then(task, task);
@@ -80,7 +81,7 @@ export class RoomLinkStore {
     return (await this.data()).links.filter(item => item.workId === null && item.documentRootId === documentRootId).map(copyLink);
   }
 
-  async linkRoom(link: RoomLink): Promise<void> {
+  async linkRoom(link: RoomLink, beforeWrite?: () => Promise<void>): Promise<void> {
     await this.enqueue(async () => {
       const data = await this.data();
       if (!isLink(link)) throw new Error('房间关联信息无效');
@@ -89,6 +90,7 @@ export class RoomLinkStore {
         throw new Error('房间关联身份冲突，请核对连接和账号');
       }
       const existing = data.links.find(item => sameKey(item, link));
+      if (beforeWrite) await beforeWrite();
       if (existing) {
         if (!sameIdentity(existing, link)) throw new Error('房间关联身份冲突，请核对连接和账号');
         return;
@@ -98,13 +100,14 @@ export class RoomLinkStore {
     });
   }
 
-  async unlinkRoom(link: RoomLink): Promise<void> {
+  async unlinkRoom(link: RoomLink, beforeWrite?: () => Promise<void>): Promise<void> {
     await this.enqueue(async () => {
       const data = await this.data();
       if (!isLink(link)) throw new Error('房间关联信息无效');
       const existing = data.links.find(item => sameKey(item, link));
       if (!existing) return;
       if (!sameIdentity(existing, link)) throw new Error('房间关联身份冲突，请核对连接和账号');
+      if (beforeWrite) await beforeWrite();
       data.links = data.links.filter(item => !sameKey(item, link));
       await this.storage.saveData(KEY, data);
     });

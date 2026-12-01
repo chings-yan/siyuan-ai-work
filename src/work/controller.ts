@@ -1,15 +1,32 @@
 import { isValidDocumentRootId } from '../core.ts';
+import { foregroundNativeEditorPanel } from '../editor-context.ts';
 import { decideNavigation, resolveCandidates } from './navigation.ts';
 import { WorkService } from './service.ts';
 import { SiYuanWorkHost } from './siyuan-host.ts';
-import { WorkStore } from './store.ts';
+import { WorkStore, type TaskLink } from './store.ts';
 import { NativeTaskReader, shouldClearCurrentTask, type TaskView } from '../task/reader.ts';
 import { bindDismissibleMenu } from './dismissible-menu.ts';
 
 const esc = (value: string) => value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 export type ContextChoice = { mode: 'none' | 'selection' | 'document'; documentIds: string[] };
 type CreateDraft = { documentId: string; goal: string; taskId: string; suggestions: TaskView[]; taskError: string; loading: boolean; submitting: boolean };
+type WorkEntryGuard = { isCurrent: () => boolean; beforeSelect: () => Promise<void> };
 type ChatScopeGuard = { isCurrent: () => boolean; beforeSceneChange: (workId: string | null) => void };
+export type TaskDocument = { workId: string; taskId: string; documentId: string; completed?: true };
+type NativeDocumentTab = { id: string; headElement: HTMLElement; panelElement: HTMLElement;
+  model?: { editor?: { protyle?: { block?: { rootID?: string } } } } };
+
+function nativeDocumentTab(opened: unknown): NativeDocumentTab | null {
+  const tab = opened as Partial<NativeDocumentTab> | null;
+  return typeof tab?.id === 'string' && tab.headElement?.nodeType === 1 && tab.panelElement?.nodeType === 1 ? tab as NativeDocumentTab : null;
+}
+function isSelectedNativeTab({ id, headElement, panelElement }: NativeDocumentTab): boolean {
+  return headElement.isConnected && headElement.dataset.id === id && panelElement.dataset.id === id
+    && headElement.matches('.layout-tab-bar .item--focus') && foregroundNativeEditorPanel(headElement.ownerDocument) === panelElement;
+}
+function nativeTabRoot(tab: NativeDocumentTab): string {
+  return tab.model?.editor?.protyle?.block?.rootID || tab.panelElement.querySelector<HTMLElement>('.protyle-title[data-node-id]')?.dataset.nodeId || '';
+}
 
 export class WorkController {
   private workId: string | null = null;
@@ -30,6 +47,7 @@ export class WorkController {
   private currentTaskId: string | null = null;
   private currentTaskTitle: string | null = null;
   private currentTaskIssue = '';
+  private taskDocumentRoute?: { target: TaskDocument; navigation: number; connection?: string };
   private recentTasks: { kind: 'found'; value: TaskView[] } | { kind: 'unavailable'; reason: string } | null = null;
   private readonly recentTaskMenuVersions = new Map<HTMLElement, number>();
   private readonly recentTaskSearchTimers = new Map<HTMLElement,ReturnType<typeof setTimeout>>();
@@ -42,6 +60,7 @@ export class WorkController {
   private listeners=new Map<HTMLElement,{contextTarget:HTMLElement;click:(event:MouseEvent)=>void;change:(event:Event)=>void;input:(event:Event)=>void;taskInput:(event:Event)=>void;dismiss:()=>void;layout:()=>void}>();
   constructor(private readonly options: {
     host: SiYuanWorkHost; store: WorkStore; service: WorkService; taskReader: NativeTaskReader;
+    readTaskLinks?: () => Promise<TaskLink[]>;
     currentDocumentId: () => string; currentFocusBlockId: () => string | null; currentChatId: () => string | null;
     currentConnection?: () => string;
     currentChat?: () => { title: string; linked: boolean } | null;
@@ -58,11 +77,20 @@ export class WorkController {
     status: (message: string) => void;
   }) {}
   get currentWorkId(): string | null { return this.workId; }
-  get isTransitioning(): boolean { return this.transition !== 0 || [...this.restoringWorks.values()].includes(this.workId || ''); }
+  private get restoringCurrentWork(): boolean { return [...this.restoringWorks.values()].includes(this.workId || ''); }
+  get isTransitioning(): boolean { return this.transition !== 0 || this.restoringCurrentWork; }
   get navigationVersion(): number { return this.navigationSequence; }
   get currentDocumentId(): string { return this.documentId; }
   get activeDocumentId(): string { return this.sceneDocumentId || this.documentId; }
   get currentTask(): string | null { return this.currentTaskId; }
+  get currentTaskDocument(): TaskDocument | null {
+    const route = this.taskDocumentRoute;
+    if (!route || route.navigation !== this.navigationSequence || route.connection !== this.options.currentConnection?.()) return null;
+    const target = route.target;
+    if (target.workId !== this.workId || (!target.completed && target.taskId !== this.currentTaskId)
+      || target.documentId !== this.documentId || target.documentId !== this.options.currentDocumentId()) return null;
+    return { ...target };
+  }
   get contextChoice(): ContextChoice { return { mode: this.contextMode, documentIds: [...this.selectedDocuments] }; }
   restoreContext(choice: ContextChoice): void { this.contextMode=choice.mode; this.selectedDocuments=new Set(choice.documentIds); void this.renderAll(); }
   updateReferenceSummary(count:number):void {this.referenceCount=count;for(const root of this.roots){const value=root.querySelector('[data-context-references]');if(value)value.textContent='引用 '+count+' 项';const mode=root.querySelector('[data-context-mode-label]');if(mode&&this.contextMode==='none')mode.textContent=this.selectedDocuments.size||count?'不附当前文档':'仅对话';}}
@@ -192,7 +220,7 @@ export class WorkController {
   private checkDocumentSequence(sequence: number): void {
     if(this.disposed || sequence!==this.navigationSequence)throw new Error('导航已变化，请重新打开所选文档');
   }
-  async selectWork(workId: string, priorResumeFlushed = false, sequence = ++this.navigationSequence, beforeSceneChange?: () => void): Promise<void> {
+  async selectWork(workId: string, priorResumeFlushed = false, sequence = ++this.navigationSequence, beforeSceneChange?: () => void | Promise<void>): Promise<void> {
     this.checkNavigation(sequence);
     const finishTransition=this.beginTransition(sequence);
     try {
@@ -203,25 +231,43 @@ export class WorkController {
     this.checkNavigation(sequence);
     if (!priorResumeFlushed) await this.flushResume();
     this.checkNavigation(sequence);
-    beforeSceneChange?.();
-    this.workId = workId;
-    this.sceneDocumentId = '';
+    const preparing=beforeSceneChange?.();
+    if(preparing){await preparing;this.checkNavigation(sequence);}
     this.resumeAllowed = priorResumeFlushed || this.documentId===workId;
-    this.choiceWorkIds = [];
-    this.currentTaskId = saved?.taskId || null;
-    this.currentTaskTitle = null;
-    this.currentTaskIssue = '';
-    this.selectedDocuments.clear();
-    this.resolveMessage = '';
-    // A newer document navigation inside this Work must not unlock its pending session restore.
-    this.restoringWorks.set(sequence,workId);
-    try {await this.options.onWorkChanged(workId);}
-    finally {this.restoringWorks.delete(sequence);}
+    await this.restoreWorkScene(workId, saved?.taskId || null, sequence);
     if(this.disposed || sequence!==this.navigationSequence)return;
     this.queueResume();
     this.renderAll();
     if (this.currentTaskId) void this.loadCurrentTaskTitle(workId, this.currentTaskId);
     } finally {finishTransition();}
+  }
+  private async restoreWorkScene(workId: string, taskId: string | null, sequence: number, afterRestore?: () => void): Promise<void> {
+    const chat = this.options.currentChatId(), connection = this.options.currentConnection?.();
+    const previous = { workId: this.workId, sceneDocumentId: this.sceneDocumentId, choiceWorkIds: this.choiceWorkIds,
+      currentTaskId: this.currentTaskId, currentTaskTitle: this.currentTaskTitle, currentTaskIssue: this.currentTaskIssue,
+      selectedDocuments: this.selectedDocuments, contextMode: this.contextMode, resolveMessage: this.resolveMessage };
+    this.workId = workId;
+    this.sceneDocumentId = '';
+    this.choiceWorkIds = [];
+    this.currentTaskId = taskId;
+    this.currentTaskTitle = null;
+    this.currentTaskIssue = '';
+    this.selectedDocuments = new Set();
+    this.resolveMessage = '';
+    // A newer document navigation inside this Work must not unlock its pending session restore.
+    this.restoringWorks.set(sequence,workId);
+    try {await this.options.onWorkChanged(workId); afterRestore?.();}
+    catch (error) {
+      // A failed relationship read can leave the original chat active. Keep it in its verified scene.
+      if (!this.disposed && this.workId === workId && chat === this.options.currentChatId() && connection === this.options.currentConnection?.()) {
+        if (sequence === this.navigationSequence) Object.assign(this, previous);
+        this.resumeAllowed = false;
+        void this.renderAll();
+      }
+      throw error;
+    }
+    finally {this.restoringWorks.delete(sequence);}
+    if (sequence !== this.navigationSequence && this.workId === workId && connection === this.options.currentConnection?.()) this.queueResume();
   }
   private async loadCurrentTaskTitle(workId: string, taskId: string): Promise<void> {
     let title: string | null = null;
@@ -254,7 +300,7 @@ export class WorkController {
   async flushResume(): Promise<void> {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = undefined; this.firstQueuedAt = 0;
-    if (!this.resumeAllowed || !this.workId || !this.documentId) return;
+    if (!this.resumeAllowed || !this.workId || !this.documentId || this.restoringCurrentWork) return;
     await this.options.store.saveResume({ workId: this.workId, documentId: this.documentId, focusBlockId: this.focusBlockId, chatId: this.options.currentChatId(), taskId: this.currentTaskId, updatedAt: new Date().toISOString() });
   }
   async resumeWork(workId: string): Promise<void> {
@@ -377,6 +423,109 @@ export class WorkController {
         this.renderAll();
         return;
   }
+  private async nativeTaskOwner(taskId: string): Promise<string | null> {
+    const links = await (this.options.readTaskLinks?.() ?? this.options.store.listAllTasksReadOnly());
+    const native = links.filter(link => link.taskId === taskId && link.connectionId === 'siyuan-native-local');
+    if (native.length > 1) throw new Error('任务有多个正式关联，请先核对 Work 归属');
+    return native[0]?.workId ?? null;
+  }
+
+  async assertTaskDocument(workId: string, taskId: string, documentId: string, isCurrent = () => true, expectedCompleted = false): Promise<TaskView> {
+    if (!isValidDocumentRootId(workId) || !taskId.trim() || !isValidDocumentRootId(documentId)) throw new Error('工作区、任务或文档标识无效');
+    const sequence = this.navigationSequence, connection = this.options.currentConnection?.();
+    const check = () => {
+      this.checkDocumentSequence(sequence);
+      if (!isCurrent() || this.options.currentConnection?.() !== connection) throw new Error('页面或连接已变化，请重新打开任务');
+    };
+    const checkOwner = async () => {
+      const owner = await this.nativeTaskOwner(taskId);
+      check();
+      if (owner !== workId) throw new Error('任务与此 Work 的正式关联已变化，请刷新核对');
+    };
+    check(); await checkOwner();
+    const [work, path, checked] = await Promise.all([
+      this.options.service.readWork(workId), this.options.host.getDocumentPath(documentId), this.options.taskReader.getTask(taskId),
+    ]);
+    check();
+    if (work?.id !== workId) throw new Error('Work 不存在或标记损坏，请刷新核对');
+    if (checked.kind === 'unavailable') throw new Error(`任务状态暂不可读取：${checked.reason}`);
+    if (checked.kind === 'missing') throw new Error('任务已不存在，请刷新核对');
+    if (checked.value.id !== taskId) throw new Error('任务接口返回的 ID 不一致，请刷新核对');
+    if (checked.value.completed !== expectedCompleted) throw new Error(checked.value.completed ? '任务已完成，请刷新后重新打开' : '任务已恢复为未完成，请刷新后重新打开');
+    if (checked.value.documentId !== documentId) throw new Error('任务关联的原文档已变化，请刷新核对');
+    if (!path) throw new Error('任务原文档不存在或暂不可读取');
+    // A task plugin or document read may have suspended while another window changed ownership.
+    await checkOwner();
+    return checked.value;
+  }
+
+  async enterTaskDocument(workId: string, taskId: string, documentId: string, isCurrent = () => true, afterNativeOpen = isCurrent, expectedCompleted = false): Promise<void> {
+    if (!isCurrent() || this.disposed) throw new Error('页面已变化，请重新打开任务');
+    if (this.isTransitioning) throw new Error('工作区正在切换，请稍后重新打开任务');
+    this.checkNavigation(this.navigationSequence);
+    const sequence = ++this.navigationSequence, connection = this.options.currentConnection?.();
+    const originWork = this.workId, originChat = this.options.currentChatId(), originDocument = this.options.currentDocumentId();
+    let current = isCurrent;
+    const check = (expectedWork: string | null, expectedChat: string | null, expectedDocument?: string) => {
+      this.checkNavigation(sequence);
+      if (!current() || connection !== this.options.currentConnection?.() || this.workId !== expectedWork
+        || this.options.currentChatId() !== expectedChat || expectedDocument !== undefined && this.options.currentDocumentId() !== expectedDocument) {
+        throw new Error('页面、文档或对话已变化，请重新打开任务');
+      }
+    };
+    const verify = () => this.assertTaskDocument(workId, taskId, documentId, current, expectedCompleted);
+    const finishTransition = this.beginTransition(sequence);
+    try {
+      await verify();
+      check(originWork, originChat, originDocument);
+      // The current task may have finished in the native task plugin since the last Resume.
+      if (expectedCompleted && originWork === workId && this.currentTaskId === taskId) {
+        this.currentTaskId = null; this.currentTaskTitle = null; this.currentTaskIssue = '';
+      }
+      if (this.saveTimer) {
+        await this.flushResume();
+        check(originWork, originChat, originDocument);
+        await verify();
+        check(originWork, originChat, originDocument);
+      }
+      const tab = nativeDocumentTab(await this.openNativeDocument(documentId, null, sequence));
+      if (tab) {
+        // SiYuan resolves openTab with the selected tab before its Protyle has a root ID.
+        current = () => afterNativeOpen() && isSelectedNativeTab(tab);
+        const deadline = Date.now() + 5000;
+        for (;;) {
+          check(originWork, originChat);
+          const active = this.options.currentDocumentId(), root = nativeTabRoot(tab);
+          if (active && active !== documentId || root && root !== documentId) throw new Error('原生文档已变化，请重新打开任务');
+          if (active === documentId && root === documentId) break;
+          if (Date.now() >= deadline) throw new Error('原生文档编辑器尚未就绪，请重新打开任务');
+          await new Promise<void>(resolve => setTimeout(resolve, 25));
+        }
+        current = () => afterNativeOpen() && isSelectedNativeTab(tab) && nativeTabRoot(tab) === documentId;
+      } else current = afterNativeOpen;
+      check(originWork, originChat, documentId);
+      let task = await verify();
+      check(originWork, originChat, documentId);
+      if (originWork !== workId) {
+        // Keep Resume disabled until the target Work has restored its own conversation and the task still belongs to it.
+        await this.restoreWorkScene(workId, null, sequence, () => {
+          if (sequence === this.navigationSequence && originChat && this.options.currentChatId() === originChat) {
+            throw new Error('仍选中了原工作区的对话，请重新核对目标工作区');
+          }
+        });
+        const restoredChat = this.options.currentChatId();
+        check(workId, restoredChat, documentId);
+        task = await verify();
+        check(workId, restoredChat, documentId);
+      }
+      const target: TaskDocument = { workId, taskId, documentId };
+      if (task.completed) target.completed = true;
+      else { this.currentTaskId = taskId; this.currentTaskTitle = task.title; this.currentTaskIssue = ''; }
+      this.taskDocumentRoute = { target, navigation: sequence, connection };
+      this.resumeAllowed = true; this.queueResume(true); void this.renderAll();
+    } finally { finishTransition(); }
+  }
+
   async enterTask(taskId: string): Promise<void> {
         const sequence=++this.navigationSequence;this.checkNavigation(sequence);
         const finishTransition=this.beginTransition(sequence);
@@ -390,9 +539,8 @@ export class WorkController {
         const linkedDocument = await this.options.host.getDocumentPath(checked.value.documentId) ? checked.value.documentId : null;
         this.checkNavigation(sequence);
         if (!linkedDocument) throw new Error('任务关联的文档不存在或暂不可读取；本次未跳转');
-        const owners = await Promise.all((await this.options.store.listWorks()).map(async id => ({ id, tasks: await this.options.store.listTasks(id) })));
+        const owner = await this.nativeTaskOwner(taskId);
         this.checkNavigation(sequence);
-        const owner = owners.find(x => x.tasks.some(task => task.taskId === taskId && task.connectionId === 'siyuan-native-local'))?.id;
         if (!owner) {
           await this.openTaskDocumentOnly(linkedDocument,sequence);
           this.currentTaskId = null; this.currentTaskTitle = null; this.currentTaskIssue = ''; this.queueResume(true);
@@ -436,33 +584,37 @@ export class WorkController {
   private async openDocumentKeepingWork(documentId:string,focus:string|null,sequence:number,check:()=>void,afterOpen=check):Promise<void> {
     await this.flushResume();
     check();
+    await this.openNativeDocument(documentId, focus, sequence);
+    afterOpen();
+  }
+  private async openNativeDocument(documentId:string,focus:string|null,sequence:number):Promise<unknown> {
     const previous={documentId:this.documentId,focusBlockId:this.focusBlockId,resumeAllowed:this.resumeAllowed};
     // Freeze the native target before its switch event; this task does not establish Work ownership.
     this.documentId=documentId;this.focusBlockId=focus;this.resumeAllowed=false;
-    try {await this.options.openDocument(documentId,focus);}
+    try {return await this.options.openDocument(documentId,focus);}
     catch(error){
       if(!this.disposed&&sequence===this.navigationSequence&&this.options.currentDocumentId()===previous.documentId){
         this.documentId=previous.documentId;this.focusBlockId=previous.focusBlockId;this.resumeAllowed=previous.resumeAllowed;
       }
       throw error;
     }
-    afterOpen();
   }
-  async enterWork(workId: string): Promise<void> { await this.openWorkDocument(workId, workId); }
-  async openWorkDocument(workId: string, documentId: string, focus: string | null = null, sequence = ++this.navigationSequence): Promise<void> {
-    this.checkDocumentNavigation(sequence);const browseOnly=this.options.isBusy();const finishTransition=this.beginTransition(sequence);
+  async enterWork(workId: string, guard?: WorkEntryGuard): Promise<void> { await this.openWorkDocument(workId, workId,null,undefined,guard); }
+  async openWorkDocument(workId: string, documentId: string, focus: string | null = null, sequence = ++this.navigationSequence, guard?: WorkEntryGuard): Promise<void> {
+    const beforeOpen=()=>{this.checkDocumentNavigation(sequence);if(guard&&!guard.isCurrent())throw Error('阅读页面或原对话已变化，请重新核对。');};
+    beforeOpen();const browseOnly=this.options.isBusy();const finishTransition=this.beginTransition(sequence);
     try {
     if (!(await this.options.service.readWork(workId))) throw new Error('Work 不存在或标记损坏');
     if (!(await this.options.host.getDocumentPath(documentId))) throw new Error('文档不存在或暂不可读取');
     this.checkDocumentNavigation(sequence);
     // Native editor readiness precedes lazy chat creation in onWorkChanged.
-    await this.openDocumentKeepingWork(documentId,focus,sequence,()=>this.checkDocumentNavigation(sequence),()=>this.checkDocumentSequence(sequence));
+    await this.openDocumentKeepingWork(documentId,focus,sequence,beforeOpen,()=>this.checkDocumentSequence(sequence));
     if(browseOnly || this.options.isBusy() || this.options.hasPendingWrite()){
       this.choiceWorkIds=[];
       this.resolveMessage='已打开工作文档；回复或待处理修改仍属于原 Work。处理完成后可再次进入此 Work，切换工作上下文。';
       this.options.status(this.resolveMessage);this.renderAll();return;
     }
-    await this.selectWork(workId, true, sequence);
+    await this.selectWork(workId, true, sequence,guard?.beforeSelect);
     this.checkNavigation(sequence);this.resumeAllowed=true;
     this.queueResume();
     } finally {finishTransition();}
@@ -627,7 +779,11 @@ export class WorkController {
       const panel = root.querySelector<HTMLElement>('[data-work-panel]'); if (!panel) continue;
       const workTitle=root.querySelector<HTMLElement>('[data-work-title]');
       if(workTitle){
-        workTitle.textContent=work?.title||'文档对话';workTitle.title=work?.title||'文档对话 · Work 可选';
+        workTitle.textContent=work?.title||'选择工作区';
+        workTitle.title=work?.title||'查看全部工作区';
+        const picker=workTitle.closest('button');
+        picker?.toggleAttribute('data-has-work',!!work);
+        picker?.setAttribute('aria-label',work?`当前工作区 ${work.title}，切换工作区`:'选择工作区');
         const open=panel.querySelector<HTMLDetailsElement>('[data-context-details]')?.open||false;
         const mode=this.contextMode==='document'?'当前文档全文':this.contextMode==='selection'?'当前选区':this.selectedDocuments.size||this.referenceCount?'不附当前文档':'仅对话';
         const documentTitle=this.documentId?await this.options.host.getDocumentTitle(this.documentId).catch(()=>this.documentId):'未选择文档';

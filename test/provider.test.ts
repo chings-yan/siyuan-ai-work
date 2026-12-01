@@ -1,8 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { analyze, streamChatSession, streamThreadChat } from '../src/provider.ts';
+import { analyze, chat, streamChatSession, streamThreadChat } from '../src/provider.ts';
 import { ReferenceBasket } from '../src/references.ts';
 import type { Snapshot } from '../src/core.ts';
+test('direct provider marks new requests with the Workbench plugin identity', async () => {
+  const previous = globalThis.fetch;
+  const sources:string[] = [];
+  globalThis.fetch = async (_url,init) => {
+    sources.push(JSON.parse(String(init?.body)).metadata.source);
+    return Response.json({choices:[{message:{content:'{"text":"ok","plan":[]}'}}]});
+  };
+  try {
+    const config={baseUrl:'http://127.0.0.1',apiKey:'synthetic'};
+    await analyze(snapshot,'fixture','analyze',config);
+    await chat([],snapshot,config);
+    assert.deepEqual(sources,['siyuan-ai-collab','siyuan-ai-collab']);
+  } finally { globalThis.fetch=previous; }
+});
 const snapshot = {documentId:'d',title:'t',focusBlockId:'b1',selection:'',nearby:[{blockId:'b1',text:'x',sourceMarkdown:'x',expectedOriginal:'x'}],recent:[],contextText:'b1: x',createdAt:'now',degraded:true} as Snapshot;
 test('provider requires explicit apiKey and sends bearer authorization', async () => { const oldFetch=globalThis.fetch; let request:RequestInit|undefined; globalThis.fetch=async (_url,init) => {request=init; return new Response(JSON.stringify({choices:[{message:{content:'{"text":"ok","plan":[]}'}}]}),{status:200});}; try { await assert.rejects(() => analyze(snapshot,'q','suggest',{baseUrl:'http://localhost:1234'}),/api key/i); await analyze(snapshot,'q','suggest',{baseUrl:'http://localhost:1234',apiKey:'secret'}); assert.equal((request?.headers as Record<string,string>).Authorization,'Bearer secret'); } finally {globalThis.fetch=oldFetch;} });
 test('provider parses safe suggest plan and rejects invalid plan with warning', async () => { const oldFetch=globalThis.fetch; globalThis.fetch=async () => new Response(JSON.stringify({choices:[{message:{content:'```json\n{"text":"改","plan":[{"blockId":"b1","expectedOriginal":"x","replacement":"y"}]}\n```'}}]}),{status:200}); try {const result=await analyze(snapshot,'q','suggest',{baseUrl:'http://x',apiKey:'k'}); assert.equal(result.plan[0].replacement,'y');} finally {globalThis.fetch=oldFetch;} globalThis.fetch=async () => new Response(JSON.stringify({choices:[{message:{content:'{"text":"改","plan":[{"blockId":"evil","expectedOriginal":"x","replacement":"y"}]}'}}]}),{status:200}); try {const result=await analyze(snapshot,'q','suggest',{baseUrl:'http://x',apiKey:'k'}); assert.deepEqual(result.plan,[]); assert.match(result.warning||'',/plan/i);} finally {globalThis.fetch=oldFetch;} });

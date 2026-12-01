@@ -124,13 +124,49 @@ export class WorkStore {
     await this.enqueue(async () => { const data = await this.formal(); if (!data.works.includes(workId)) { data.works.push(workId); await this.saveFormal(data); } });
   }
   async listChats(workId: string): Promise<ChatLink[]> { return (await this.formal()).chats.filter(x => x.workId === workId); }
-  /** Background inspection never creates or migrates formal relationship files. */
-  async listAllChatsReadOnly(storage = this.storage): Promise<ChatLink[]> {
+  /** Inspection reads one validated relationship snapshot and never creates or migrates the file. */
+  private async readFormalReadOnly(storage: StoragePort): Promise<Formal> {
     const value = await storage.loadData(FORMAL);
-    return structuredClone((missing(value) ? await this.readLegacyFormal(storage) : validateV2(value)).chats);
+    return missing(value) ? this.readLegacyFormal(storage) : validateV2(value);
+  }
+  async listWorksReadOnly(storage = this.storage): Promise<string[]> {
+    return [...(await this.readFormalReadOnly(storage)).works];
+  }
+  async listAllChatsReadOnly(storage = this.storage): Promise<ChatLink[]> {
+    return structuredClone((await this.readFormalReadOnly(storage)).chats);
+  }
+  async listAllTasksReadOnly(storage = this.storage): Promise<TaskLink[]> {
+    return structuredClone((await this.readFormalReadOnly(storage)).tasks);
   }
   async listDocumentChats(documentRootId: string): Promise<ChatLink[]> { return (await this.formal()).chats.filter(x => x.workId === null && x.documentRootId === documentRootId); }
   async chatLink(chatId: string): Promise<ChatLink | null> { return (await this.formal()).chats.find(x => x.chatId === chatId) ?? null; }
+  /** Strict Reader operations share this instance's queue without the SDK read-cache fallback. */
+  checkedChatPort(storage: StoragePort) {
+    const run = <T>(operation:(store:WorkStore)=>Promise<T>,check:()=>void=()=>{}) => this.enqueue(async()=>{
+      const strict:StoragePort={
+        loadData:async key=>{check();const value=await storage.loadData(key);check();return value;},
+        saveData:async(key,value)=>{check();await storage.saveData(key,value);check();const readback=await storage.loadData(key);check();if(JSON.stringify(readback)!==JSON.stringify(value))throw new Error('Work 正式关系写后读回不一致');}
+      };
+      check();const result=await operation(new WorkStore(strict));check();return result;
+    });
+    const unique=async(store:WorkStore,link:ChatLink)=>{
+      if(!link.storedSessionId)return;
+      const aliases=(await store.listAllChatsReadOnly()).filter(c=>c.chatId!==link.chatId&&c.storedSessionId===link.storedSessionId&&c.connectionId===link.connectionId&&c.adapter===link.adapter&&c.profile===link.profile&&c.installId===link.installId);
+      if(aliases.length)throw new Error('此权威历史已属于其他聊天；独立 Reader 会话不能共用');
+    };
+    const binding=<T>(operation:(store:WorkStore)=>Promise<T>,check?:()=>void)=>{
+      const execute=()=>run(operation,check);
+      if(!globalThis.navigator?.locks)return execute();
+      return navigator.locks.request('hermes-reader-ai-canonical-v1',{ifAvailable:true},async lock=>{if(!lock)throw new Error('另一个窗口正在核对会话绑定，请稍后重试');return execute();});
+    };
+    return {
+      listWorks:()=>run(s=>s.listWorksReadOnly()),
+      chatLink:(id:string)=>run(s=>s.chatLink(id)),
+      listAllChatsReadOnly:()=>run(s=>s.listAllChatsReadOnly()),
+      linkChat:(link:ChatLink,check?:()=>void)=>binding(async s=>{await unique(s,link);return s.linkChat(link);},check),
+      confirmChatSession:(expected:ChatLink,storedSessionId:string,check?:()=>void)=>binding(async s=>{await unique(s,{...expected,storedSessionId});return s.confirmChatSession(expected,storedSessionId);},check)
+    };
+  }
   async linkChat(link: ChatLink | LegacyChatLink): Promise<void> {
     await this.enqueue(async () => {
       const data = await this.formal(); const existing = data.chats.find(x => x.chatId === link.chatId);

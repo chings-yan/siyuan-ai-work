@@ -5,7 +5,7 @@ import {createChatShell,renderMessageMarkup} from '../src/ui.ts';
 import {DocumentAssociationPanel} from '../src/work/document-panel.ts';
 
 test('knowledge is a separate dock view and preserves chat nodes without reading task associations',()=>{
- const dom=new JSDOM(`<body>${createChatShell()}</body>`),root=dom.window.document.querySelector<HTMLElement>('.sac')!;
+ const dom=new JSDOM(`<body>${createChatShell()}</body>`),root=dom.window.document.querySelector<HTMLElement>('.hwb-chat')!;
  let reads=0;const panel=new DocumentAssociationPanel(root,{currentDocument:()=>null,documentTitle:async()=>'',loadWorks:async()=>{reads++;return [];},listTaskLinks:async()=>[],searchTasks:async()=>({kind:'found',value:[]}),linkWork:async()=>{},linkTask:async()=>{},unlinkTask:async()=>{},editTask:async()=>'',openWork:()=>{},createWork:async()=>{},confirm:()=>false});
  try{const input=root.querySelector('textarea')!;input.value='保留草稿';root.querySelector('[data-messages]')!.textContent='原历史';
   const button=root.querySelector<HTMLButtonElement>('[data-dock-tab="knowledge"]');assert.ok(button);button.click();

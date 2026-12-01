@@ -535,12 +535,95 @@ for(const action of ['new','associate'] as const)test(`initially confirmed other
 });
 
 async function associateEkko(f:Awaited<ReturnType<typeof fixture>>,room='room-a'){
- f.root.querySelector<HTMLButtonElement>('[data-action="associate-ekko"]')!.click();await until(()=>!!f.dom.window.document.querySelector(`[data-room-association] [data-ekko-action="link"][data-ekko-id="${room}"]`));
- const overlay=f.dom.window.document.querySelector<HTMLElement>('[data-room-association]')!;overlay.querySelector<HTMLButtonElement>(`[data-ekko-action="link"][data-ekko-id="${room}"]`)!.click();await until(()=>!!overlay.querySelector(`[data-ekko-linked-room="${room}"]`));return overlay;
+ f.root.querySelector<HTMLButtonElement>('[data-action="associate-ekko"]')!.click();await until(()=>!!f.dom.window.document.querySelector(`[data-workbench-room-association] [data-ekko-action="link"][data-ekko-id="${room}"]`));
+ const overlay=f.dom.window.document.querySelector<HTMLElement>('[data-workbench-room-association]')!;overlay.querySelector<HTMLButtonElement>(`[data-ekko-action="link"][data-ekko-id="${room}"]`)!.click();await until(()=>!!overlay.querySelector(`[data-ekko-linked-room="${room}"]`));return overlay;
 }
+async function ekkoWorkPage(f: Awaited<ReturnType<typeof fixture>>) {
+ const element = f.dom.window.document.createElement('main');
+ f.dom.window.document.body.append(element);
+ f.marks.add(W); await f.p.workStore.registerWork(W);
+ const page = f.p.mountWorkPage(element, null);
+ page.show({kind:'detail', workId:W, section:'sessions'}); await page.refresh();
+ const associate = element.querySelector<HTMLButtonElement>('[data-page-action="associate-room"]');
+ assert.ok(associate, '选中的工作区有 Ekko 房间入口');
+ return {page, element, associate};
+}
+for (const origin of ['standalone','different-work','no-editor'] as const)
+test('cold Work Ekko entry links and reopens in the chosen Work · ' + origin, async () => {
+ const f = await fixture();
+ let page: ReturnType<typeof f.p.mountWorkPage> | undefined;
+ try {
+  if (origin === 'different-work') { f.marks.add(A); await f.p.workStore.registerWork(A); await f.navigate(A); }
+  if (origin === 'no-editor') f.setBackgroundEditor('');
+  f.draft('原草稿'); const originalWork = f.p.workController.currentWorkId, chat = f.p.activeThreadId;
+  const from = await ekkoWorkPage(f); page = from.page; from.associate.click();
+  const overlay = () => f.dom.window.document.querySelector<HTMLElement>('[data-workbench-room-association]');
+  await until(() => !!overlay()?.querySelector('[data-ekko-action="link"][data-ekko-id="room-a"]'));
+  assert.match(overlay()!.querySelector('h2')?.textContent || '',new RegExp('虚构 '+W),'关联前能看到选中的工作区名称');
+  overlay()!.querySelector<HTMLButtonElement>('[data-ekko-action="link"][data-ekko-id="room-a"]')!.click();
+  await until(() => !!overlay()?.querySelector('[data-ekko-linked-room="room-a"]'));
+  assert.equal((await f.p.roomStore.listForWork(W))[0]?.roomId,'room-a');
+  assert.deepEqual(await f.p.roomStore.listForWork(A),[]); assert.deepEqual(await f.p.roomStore.listForDocument(A),[]);
+  overlay()!.querySelector<HTMLButtonElement>('[data-ekko-action="open"]')!.click();
+  await until(() => !!overlay()?.querySelector('[data-ekko-composer]'));
+  const sources = Array.from(overlay()!.querySelectorAll('[data-ekko-source]'), input => input.closest('label')?.textContent);
+  assert.ok(sources.some(label => label?.includes(W))); assert.ok(sources.every(label => !label?.includes(A)));
+  const composer = overlay()!.querySelector<HTMLTextAreaElement>('[data-ekko-composer]')!;
+  composer.value='工作区房间草稿'; composer.dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));
+  overlay()!.querySelector<HTMLButtonElement>('[data-close-room]')!.click(); await page.refresh();
+  const linked = from.element.querySelector<HTMLButtonElement>('[data-session-kind="ekko"] [data-page-action="session"]');
+  assert.ok(linked); linked.click(); await until(() => !!overlay()?.querySelector('[data-ekko-composer]'));
+  assert.equal(overlay()!.querySelector<HTMLTextAreaElement>('[data-ekko-composer]')!.value,'工作区房间草稿');
+  assert.equal(f.p.workController.currentWorkId,originalWork); assert.equal(f.p.activeThreadId,chat);
+  assert.equal(f.input.value,'原草稿'); assert.deepEqual(f.openedDocuments,[]);
+  assert.equal(f.root.querySelector<HTMLElement>('.hwb-chat')!.dataset.surface,'chat');
+ } finally { f.p.closeRoomAssociation?.(); page?.dispose(); f.close(); }
+});
+for (const change of ['route','bridge','work-marker'] as const)
+test('cold Work Ekko entry rechecks a pending room association · ' + change, async () => {
+ const f = await fixture(), pending = gate();
+ let page: ReturnType<typeof f.p.mountWorkPage> | undefined;
+ try {
+  const from = await ekkoWorkPage(f); page=from.page; from.associate.click();
+  const selector = '[data-workbench-room-association] [data-ekko-action="link"][data-ekko-id="room-a"]';
+  await until(() => !!f.dom.window.document.querySelector(selector));
+  let checking = false; const read = f.p.workService.readWork.bind(f.p.workService);
+  f.p.workService.readWork = async (id:string) => { if (id === W) { checking=true; await pending.promise; } return read(id); };
+  f.dom.window.document.querySelector<HTMLButtonElement>(selector)!.click(); await until(() => checking);
+  if (change === 'route') from.element.querySelector<HTMLButtonElement>('[data-section="tasks"]')!.click();
+  else if (change === 'bridge') f.p.bridgeToken = 'synthetic-other-capability';
+  else f.marks.delete(W);
+  pending.release(); await tick(); await tick();
+  assert.deepEqual(await f.p.roomStore.listForWork(W),[]); assert.deepEqual(await f.p.roomStore.listForDocument(A),[]);
+ } finally { pending.release(); f.p.closeRoomAssociation?.(); page?.dispose(); f.close(); }
+});
+test('cold Work Ekko entry checks source membership again before sending any selected document', async () => {
+ const f=await fixture(); let page: ReturnType<typeof f.p.mountWorkPage>|undefined;
+ try {
+  const from=await ekkoWorkPage(f); page=from.page;
+  let includesB=true,exports=0;
+  const api=f.p.api.bind(f.p);
+  f.p.api=async(path:string,body:any)=>{
+   if(path==='/api/query/sql'&&body.stmt?.includes('path like')&&body.stmt.includes(W))return includesB?[{id:B}]:[];
+   if(path==='/api/export/exportMdContent'&&body.id===B)exports++;
+   return api(path,body);
+  };
+  await f.p.roomStore.linkRoom({workId:W,roomId:'room-a',roomNameAtLink:'虚构房间',connectionId:'ekko-a',deviceId:'device-a',accountUserId:7});
+  await page.refresh();from.element.querySelector<HTMLButtonElement>('[data-session-kind="ekko"] [data-page-action="session"]')!.click();
+  const overlay=()=>f.dom.window.document.querySelector<HTMLElement>('[data-workbench-room-association]');
+  await until(()=>!!overlay()?.querySelector('[data-ekko-composer]'));
+  const source=[...overlay()!.querySelectorAll<HTMLInputElement>('[data-ekko-source]')].find(input=>input.closest('label')?.textContent?.includes(B));
+  assert.ok(source);source.checked=true;source.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));
+  const composer=overlay()!.querySelector<HTMLTextAreaElement>('[data-ekko-composer]')!;composer.value='核对工作区资料';
+  composer.dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));includesB=false;
+  overlay()!.querySelector('form[data-ekko-send-form]')!.dispatchEvent(new f.dom.window.Event('submit',{bubbles:true,cancelable:true}));
+  await until(()=>!!overlay()!.querySelector('[data-ekko-status]')?.textContent?.includes('移出'));
+  assert.equal(exports,0);assert.equal(f.calls.filter(call=>call.path==='/ekko/rooms/room-a/messages').length,0);
+ }finally{f.p.closeRoomAssociation?.();page?.dispose();f.close();}
+});
 test('actual plus-menu links standalone EKKO without Hermes target and explicit open/select keeps document drafts',async()=>{
  const f=await fixture();try{
-  f.p.connectionViews=[];f.p.confirmedConnectionId='';f.p.selectedConnectionId='';f.draft('Hermes 原草稿');const chat=f.p.activeThreadId;const overlay=await associateEkko(f);assert.equal(f.p.activeThreadId,chat);assert.equal(f.input.value,'Hermes 原草稿');assert.equal(f.root.querySelector<HTMLElement>('.sac')!.dataset.surface,'chat');assert.deepEqual(await f.p.workStore.listWorks(),[]);
+  f.p.connectionViews=[];f.p.confirmedConnectionId='';f.p.selectedConnectionId='';f.draft('Hermes 原草稿');const chat=f.p.activeThreadId;const overlay=await associateEkko(f);assert.equal(f.p.activeThreadId,chat);assert.equal(f.input.value,'Hermes 原草稿');assert.equal(f.root.querySelector<HTMLElement>('.hwb-chat')!.dataset.surface,'chat');assert.deepEqual(await f.p.workStore.listWorks(),[]);
   overlay.querySelector<HTMLButtonElement>('[data-ekko-action="open"]')!.click();await until(()=>!!f.root.querySelector('[data-ekko-composer]')&&!overlay.isConnected);assert.equal(f.p.roomViews.get(f.root).activeLink.documentRootId,A);
   const compose=()=>f.root.querySelector<HTMLTextAreaElement>('[data-ekko-composer]')!;compose().value='房间 A 草稿';compose().dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));
   await f.navigate(B);const b=await associateEkko(f);b.querySelector<HTMLButtonElement>('[data-ekko-action="open"]')!.click();await until(()=>!b.isConnected&&f.p.roomViews.get(f.root).activeLink?.documentRootId===B);assert.equal(compose().value,'');compose().value='房间 B 草稿';compose().dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));
@@ -553,24 +636,24 @@ test('room association resolves unrelated retained Work from current document in
 
 for(const owner of ['child','external','multiple','error'] as const)test('EKKO menu authoritative ownership '+owner,async()=>{
  const f=await fixture();try{
-  if(owner==='error'){f.setReadError('虚构归属失败');await f.p.associateRoom(undefined,()=>true,f.root);assert.equal(f.dom.window.document.querySelector('[data-room-association]'),null);assert.match(f.root.querySelector('[data-status]')?.textContent||'',/读取|归属|失败/);return;}
+  if(owner==='error'){f.setReadError('虚构归属失败');await f.p.associateRoom(undefined,()=>true,f.root);assert.equal(f.dom.window.document.querySelector('[data-workbench-room-association]'),null);assert.match(f.root.querySelector('[data-status]')?.textContent||'',/读取|归属|失败/);return;}
   f.marks.add(W);if(owner==='child'||owner==='multiple')f.paths.set(A,`/${W}/${A}.sy`);else{await f.p.workStore.registerWork(W);f.p.workService.listExternalDocuments=async(id:string)=>id===W?[A]:[];}
-  if(owner==='multiple'){f.marks.add(A);await f.navigate(A);await f.p.associateRoom(undefined,()=>true,f.root);assert.equal(f.dom.window.document.querySelector('[data-room-association]'),null);assert.match(f.root.querySelector('[data-status]')?.textContent||'',/多个|选择/);f.root.querySelector<HTMLButtonElement>(`[data-work-action="choose-owner"][data-work-id="${W}"]`)!.click();await until(()=>f.p.workController.currentWorkId===W&&!f.p.workController.isTransitioning);}else await f.navigate(A);
+  if(owner==='multiple'){f.marks.add(A);await f.navigate(A);await f.p.associateRoom(undefined,()=>true,f.root);assert.equal(f.dom.window.document.querySelector('[data-workbench-room-association]'),null);assert.match(f.root.querySelector('[data-status]')?.textContent||'',/多个|选择/);f.root.querySelector<HTMLButtonElement>(`[data-work-action="choose-owner"][data-work-id="${W}"]`)!.click();await until(()=>f.p.workController.currentWorkId===W&&!f.p.workController.isTransitioning);}else await f.navigate(A);
   const overlay=await associateEkko(f);assert.equal((await f.p.roomStore.listForWork(W)).length,1);assert.deepEqual(await f.p.roomStore.listForDocument(A),[]);assert.equal(f.p.currentDocumentId(),A);overlay.querySelector<HTMLButtonElement>('[data-close-room]')!.click();
  }finally{f.p.closeRoomAssociation?.();f.close();}
 });
 for(const destination of ['document','bridge','navigation','view','settings'] as const)test('late ordinary room association persistence cannot publish into '+destination,async()=>{
  const f=await fixture();const delayed=gate();let saving=false;try{
   const save=f.p.saveData;f.p.saveData=async(key:string,value:any)=>{if(key==='work-rooms-v1'){saving=true;await delayed.promise;}return save(key,value);};
-  f.root.querySelector<HTMLButtonElement>('[data-action="associate-ekko"]')!.click();await until(()=>!!f.dom.window.document.querySelector('[data-room-association] [data-ekko-action="link"]'));const overlay=f.dom.window.document.querySelector<HTMLElement>('[data-room-association]')!;overlay.querySelector<HTMLButtonElement>('[data-ekko-action="link"]')!.click();await until(()=>saving);
+  f.root.querySelector<HTMLButtonElement>('[data-action="associate-ekko"]')!.click();await until(()=>!!f.dom.window.document.querySelector('[data-workbench-room-association] [data-ekko-action="link"]'));const overlay=f.dom.window.document.querySelector<HTMLElement>('[data-workbench-room-association]')!;overlay.querySelector<HTMLButtonElement>('[data-ekko-action="link"]')!.click();await until(()=>saving);
   if(destination==='document')await f.navigate(B);else if(destination==='bridge')f.p.bridgeToken='fictional-replacement';else if(destination==='navigation')await f.p.workController.refreshDocument(A);else if(destination==='view'){f.p.render(f.root);await until(()=>!f.p.workController.isTransitioning);}else f.p.settingsSaving=true;
-  f.p.setStatus(f.root,'新场景现状');delayed.release();await until(()=>f.data.has('work-rooms-v1'));await tick();assert.equal(f.root.querySelector('[data-status]')?.textContent,'新场景现状');assert.equal(f.root.querySelector<HTMLElement>('.sac')!.dataset.surface,'chat');assert.equal(overlay.querySelector('[data-ekko-linked-room]'),null);assert.equal((await f.p.roomStore.listForDocument(A)).length,1);assert.equal(f.calls.filter(x=>x.path.endsWith('/messages')&&x.doc).length,0);
+  f.p.setStatus(f.root,'新场景现状');delayed.release();await until(()=>f.data.has('work-rooms-v1'));await tick();assert.equal(f.root.querySelector('[data-status]')?.textContent,'新场景现状');assert.equal(f.root.querySelector<HTMLElement>('.hwb-chat')!.dataset.surface,'chat');assert.equal(overlay.querySelector('[data-ekko-linked-room]'),null);assert.equal((await f.p.roomStore.listForDocument(A)).length,1);assert.equal(f.calls.filter(x=>x.path.endsWith('/messages')&&x.doc).length,0);
  }finally{f.p.settingsSaving=false;delayed.release();f.p.closeRoomAssociation?.();f.close();}
 });
 test('completed settings replacement attempt invalidates a delayed room association even with same Bridge',async()=>{
  const f=await fixture();const delayed=gate();let saving=false;try{
   const save=f.p.saveData;f.p.saveData=async(key:string,value:any)=>{if(key==='work-rooms-v1'){saving=true;await delayed.promise;}return save(key,value);};
-  f.root.querySelector<HTMLButtonElement>('[data-action="associate-ekko"]')!.click();await until(()=>!!f.dom.window.document.querySelector('[data-room-association] [data-ekko-action="link"]'));const overlay=f.dom.window.document.querySelector<HTMLElement>('[data-room-association]')!;overlay.querySelector<HTMLButtonElement>('[data-ekko-action="link"]')!.click();await until(()=>saving);
+  f.root.querySelector<HTMLButtonElement>('[data-action="associate-ekko"]')!.click();await until(()=>!!f.dom.window.document.querySelector('[data-workbench-room-association] [data-ekko-action="link"]'));const overlay=f.dom.window.document.querySelector<HTMLElement>('[data-workbench-room-association]')!;overlay.querySelector<HTMLButtonElement>('[data-ekko-action="link"]')!.click();await until(()=>saving);
   await f.p.connectSettingsBridge({url:f.p.bridgeUrl,token:'',detect:false}).catch(()=>undefined);assert.equal(f.p.settingsSaving,false);delayed.release();await until(()=>f.data.has('work-rooms-v1'));await tick();assert.equal(overlay.querySelector('[data-ekko-linked-room]'),null);
  }finally{delayed.release();f.p.closeRoomAssociation?.();f.close();}
 });
@@ -592,7 +675,7 @@ for(const entry of ['ekko','hermes'] as const)for(const failed of [false,true])t
   const view=f.p.roomViews.get(f.root),chat=f.p.activeThreadId,link=view.activeLink;const compose=f.root.querySelector<HTMLTextAreaElement>('[data-ekko-composer]')!;compose.value='原场景保留草稿';f.root.querySelector<HTMLInputElement>('[data-ekko-source]')!.checked=true;f.root.querySelector<HTMLInputElement>('[data-ekko-agent]')!.checked=true;compose.dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));
   if(failed)f.setReadError('fictional transient ownership read failure');
   if(entry==='hermes'&&!failed)await f.bind();else if(entry==='hermes')await f.p.associateStudio(f.root);else await f.p.associateRoom(undefined,()=>true,f.root);
-  f.setReadError('');assert.equal(view.activeLink,link);assert.equal(f.p.activeThreadId,chat);assert.equal(f.root.querySelector<HTMLElement>('.sac')!.dataset.surface,'ekko');assert.equal(compose.value,'原场景保留草稿');assert.equal(f.root.querySelectorAll('[data-ekko-source]:checked').length,1);assert.equal(f.root.querySelectorAll('[data-ekko-agent]:checked').length,1);
+  f.setReadError('');assert.equal(view.activeLink,link);assert.equal(f.p.activeThreadId,chat);assert.equal(f.root.querySelector<HTMLElement>('.hwb-chat')!.dataset.surface,'ekko');assert.equal(compose.value,'原场景保留草稿');assert.equal(f.root.querySelectorAll('[data-ekko-source]:checked').length,1);assert.equal(f.root.querySelectorAll('[data-ekko-agent]:checked').length,1);
   if(failed)assert.match(f.root.querySelector('[data-ekko-status]')?.textContent||'',/fictional transient ownership read failure/,'ownership failure must be visible on current EKKO surface');
   await until(()=>f.roomStreams.get('room-a')?.length===2);f.emitRoom('room-a','原房间准备后继续');await until(()=>!!f.root.querySelector('[data-ekko-messages]')?.textContent?.includes('原房间准备后继续'));assert.equal(f.roomStreams.get('room-b'),undefined);
   await view.sendCurrent();assert.equal(f.calls.filter(x=>x.path==='/ekko/rooms/room-a/messages').length,1);assert.equal(f.calls.find(x=>x.path==='/ekko/rooms/room-a/messages')?.doc,A);
@@ -620,7 +703,7 @@ for(const entry of ['ekko','hermes'] as const)test(`late ${entry} ownership fail
   view.showScopePreparationError('新房间独立状态');const compose=f.root.querySelector<HTMLTextAreaElement>('[data-ekko-composer]')!;compose.value='新房间草稿';
   assert.ok(f.p.roomViews.get(f.root)===view&&view===originalView,'B must belong to the original live view');assert.equal(compose.isConnected,true);assert.ok(f.root.querySelector('[data-ekko-composer]')===compose,'B must own the current composer');
   assert.equal(f.root.querySelector('[data-ekko-status]')?.textContent,'新房间独立状态','B must own its independent status before oldrelease');assert.equal(compose.value,'新房间草稿');assert.equal(gateCount,1,'room recovery must not be mistaken for another ownership read');
-  bLink=view.activeLink;bVersion=view.version;snapshot('b-established');snapshot('oldrelease');delayed.release();await pending;snapshot('pending-returned');assert.equal(view.activeLink?.roomId,'room-b');assert.equal(f.root.querySelector('[data-ekko-status]')?.textContent,'新房间独立状态');assert.equal(compose.value,'新房间草稿');assert.equal(f.dom.window.document.querySelector('[data-room-association]'),null);
+  bLink=view.activeLink;bVersion=view.version;snapshot('b-established');snapshot('oldrelease');delayed.release();await pending;snapshot('pending-returned');assert.equal(view.activeLink?.roomId,'room-b');assert.equal(f.root.querySelector('[data-ekko-status]')?.textContent,'新房间独立状态');assert.equal(compose.value,'新房间草稿');assert.equal(f.dom.window.document.querySelector('[data-workbench-room-association]'),null);
   assert.ok(f.p.roomViews.get(f.root)===view,'late ownership must retain the B view');assert.ok(view.activeLink===bLink,'late ownership must retain the exact B link');assert.equal(view.version,bVersion);assert.ok(f.root.querySelector('[data-ekko-composer]')===compose,'late ownership must retain the B composer');
  }catch(error){snapshot('failure');console.error('late-ownership-phases',JSON.stringify(phases));throw error;
  }finally{delayed.release();f.p.closeAssociation?.();f.p.closeRoomAssociation?.();f.close();}
@@ -638,7 +721,7 @@ for(const entry of ['ekko','hermes'] as const)for(const failed of [false,true])t
 });
 for(const entry of ['ekko','hermes'] as const)for(const failed of [false,true])test(`inactive document room manager survives its own ${entry} ${failed?'failed':'successful'} scope preparation`,async()=>{
  const f=await fixture();try{
-  const overlay=await associateEkko(f);overlay.querySelector<HTMLButtonElement>('[data-ekko-action="open"]')!.click();await until(()=>!overlay.isConnected&&!!f.root.querySelector('[data-ekko-composer]'));await f.navigate(B);const view=f.p.roomViews.get(f.root);assert.equal(view.activeLink,null);assert.equal(f.root.querySelector<HTMLElement>('.sac')!.dataset.surface,'ekko');
+  const overlay=await associateEkko(f);overlay.querySelector<HTMLButtonElement>('[data-ekko-action="open"]')!.click();await until(()=>!overlay.isConnected&&!!f.root.querySelector('[data-ekko-composer]'));await f.navigate(B);const view=f.p.roomViews.get(f.root);assert.equal(view.activeLink,null);assert.equal(f.root.querySelector<HTMLElement>('.hwb-chat')!.dataset.surface,'ekko');
   const before=f.calls.filter(x=>x.path.startsWith('/ekko/rooms/')).length,formal=structuredClone(f.data.get('work-rooms-v1'));
   if(failed)f.setReadError('fictional document B ownership read failed');
   if(entry==='hermes'&&!failed)await f.bind();else if(entry==='hermes')await f.p.associateStudio(f.root);else await f.p.associateRoom(undefined,()=>true,f.root);
@@ -654,7 +737,7 @@ for(const entry of ['ekko','hermes'] as const)for(const destination of ['documen
   const preparing=entry==='ekko'?f.p.associateRoom(undefined,()=>true,f.root):f.p.associateStudio(f.root);await until(()=>reading);
   if(destination==='document')await f.navigate(A);else if(destination==='bridge')f.p.bridgeToken='fictional-other-token';else if(destination==='settings')await f.p.connectSettingsBridge({url:f.p.bridgeUrl,token:'',detect:false}).catch(()=>undefined);else if(destination==='view'){f.p.render(f.root);await until(()=>!f.p.workController.isTransitioning);}else await f.p.workController.refreshDocument(B);
   const current=f.p.roomViews.get(f.root);await current.enter();current.showScopePreparationError('新管理页独立状态');const events=f.calls.filter(x=>x.path.endsWith('/events')).length;delayed.release();await preparing;
-  assert.equal(current.activeLink,null);assert.equal(f.root.querySelector('[data-ekko-status]')?.textContent,'新管理页独立状态');assert.equal(f.calls.filter(x=>x.path.endsWith('/events')).length,events);assert.deepEqual(f.data.get('work-rooms-v1'),formal);assert.equal(f.dom.window.document.querySelector('[data-room-association], [data-studio-options]'),null);
+  assert.equal(current.activeLink,null);assert.equal(f.root.querySelector('[data-ekko-status]')?.textContent,'新管理页独立状态');assert.equal(f.calls.filter(x=>x.path.endsWith('/events')).length,events);assert.deepEqual(f.data.get('work-rooms-v1'),formal);assert.equal(f.dom.window.document.querySelector('[data-workbench-room-association], [data-studio-options]'),null);
  }finally{delayed.release();f.p.closeAssociation?.();f.p.closeRoomAssociation?.();f.close();}
 });
 
@@ -803,7 +886,7 @@ test('full iteration adoption previews the immutable completed answer and refuse
   f.root.querySelector<HTMLButtonElement>('[data-message-action="adopt"]')!.click();await until(()=>!!f.dom.window.document.querySelector('[data-adoption-action="prepare"]'));
   f.dom.window.document.querySelector<HTMLButtonElement>('[data-adoption-action="prepare"]')!.click();await until(()=>!!f.dom.window.document.querySelector('[data-adoption-action="confirm"]'));
   assert.equal(source.content,'虚构回复');assert.equal(source.messageId,undefined,'local streaming IDs never pretend to be remote IDs');assert.doesNotMatch(source.conversationKey,/fictional-token/);assert.equal(writes,0);
-  f.setBackgroundEditor(B);f.dom.window.document.querySelector<HTMLButtonElement>('[data-adoption-action="confirm"]')!.click();await tick();assert.equal(writes,0);assert.match(f.dom.window.document.querySelector('[data-answer-adoption]')!.textContent||'',/变化/);
+  f.setBackgroundEditor(B);f.dom.window.document.querySelector<HTMLButtonElement>('[data-adoption-action="confirm"]')!.click();await tick();assert.equal(writes,0);assert.match(f.dom.window.document.querySelector('[data-workbench-answer-adoption]')!.textContent||'',/变化/);
  }finally{f.close();}
 });
 test('full iteration linked reply check uses read-only snapshots, shares view state and preserves drafts and pending',async()=>{
@@ -835,6 +918,6 @@ test('full iteration room ordinary answer uses exact message workflow and retain
   f.p.answerAdoption={isBusy:false,pending:async()=>[],prepare:async(s:any,t:any)=>{source=s;return {operationId:'fixture',preview:s.content,target:t,mode:'formatted'};},commit:async()=>{writes++;return {state:'complete',message:'done'};}};
   f.root.querySelector<HTMLButtonElement>('[data-ekko-action="adopt-answer"]')!.click();await until(()=>!!f.dom.window.document.querySelector('[data-adoption-action="prepare"]'));f.dom.window.document.querySelector<HTMLButtonElement>('[data-adoption-action="prepare"]')!.click();await until(()=>!!f.dom.window.document.querySelector('[data-adoption-action="confirm"]'));
   assert.equal(source.messageId,message.id);assert.equal(source.content,message.content);assert.equal(source.documentId,A);assert.doesNotMatch(source.conversationKey,/fictional-token/);assert.match(source.conversationKey,/ekko-answer-v1/);
-  f.roomStreams.get('room-a')!.at(-1)!.write('event: room.message\ndata: '+JSON.stringify({...message,content:'修订回答'})+'\n\n');await until(()=>f.root.querySelector('[data-ekko-messages]')?.textContent?.includes('修订回答')===true);f.dom.window.document.querySelector<HTMLButtonElement>('[data-adoption-action="confirm"]')!.click();await tick();assert.equal(writes,0);assert.match(f.dom.window.document.querySelector('[data-answer-adoption]')?.textContent||'',/变化/);assert.equal(composer.value,'独立房间草稿');assert.equal(f.calls.filter(c=>c.path.endsWith('/messages')&&c.doc).length,0);
+  f.roomStreams.get('room-a')!.at(-1)!.write('event: room.message\ndata: '+JSON.stringify({...message,content:'修订回答'})+'\n\n');await until(()=>f.root.querySelector('[data-ekko-messages]')?.textContent?.includes('修订回答')===true);f.dom.window.document.querySelector<HTMLButtonElement>('[data-adoption-action="confirm"]')!.click();await tick();assert.equal(writes,0);assert.match(f.dom.window.document.querySelector('[data-workbench-answer-adoption]')?.textContent||'',/变化/);assert.equal(composer.value,'独立房间草稿');assert.equal(f.calls.filter(c=>c.path.endsWith('/messages')&&c.doc).length,0);
  }finally{f.close();}
 });

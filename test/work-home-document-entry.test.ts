@@ -27,12 +27,20 @@ async function fixture(){
 test('zero Work Home opens the displayed frozen document after a background editor change without changing context or relations',async()=>{
  const f=await fixture();try{
   f.controller.restoreContext({mode:'none',documentIds:[B]});const before=f.controller.contextChoice;const changed=[...f.changed];f.setEditor(B);await f.page.refresh();
-  assert.match(f.root.textContent||'',/已捕获的虚构文档/);const button=f.root.querySelector<HTMLButtonElement>('[data-page-action="start-document"]');assert.ok(button);assert.equal(button.textContent,'在这篇文档开始');button.click();await tick();
+  assert.match(f.root.textContent||'',/已捕获的虚构文档/);const button=f.root.querySelector<HTMLButtonElement>('[data-page-action="start-document"]');assert.ok(button);assert.match(button.textContent||'',/当前文档.*协作/);button.click();await tick();
   assert.deepEqual(f.opened,[{id:A,focus:BLOCK}]);assert.deepEqual(f.controller.contextChoice,before);assert.deepEqual(f.changed,changed);assert.deepEqual(f.writes,[]);assert.equal(f.controller.currentWorkId,null);
  }finally{f.close();}
 });
-for(const context of [null,{documentId:'not-a-document',title:'无效',focusBlockId:null}])test('Home has guidance and no executable document entry for '+JSON.stringify(context),async()=>{
- const f=await fixture();try{f.page.setContext(context);assert.equal(f.root.querySelector('[data-page-action="start-document"]'),null);assert.match(f.root.textContent||'',/先打开一篇文档/);}finally{f.close();}
+for(const context of [null,{documentId:'not-a-document',title:'无效',focusBlockId:null}])test('Home keeps workspace creation available while waiting for a valid current document: '+JSON.stringify(context),async()=>{
+ const f=await fixture();try{
+  f.page.setContext(context);
+  assert.equal(f.root.querySelector('[data-page-action="start-document"]'),null);
+  assert.ok(f.root.querySelector('[data-page-action="create"]'));
+  assert.ok(f.root.querySelector('[data-page-action="create-existing"]'));
+  assert.deepEqual(f.opened,[]);assert.deepEqual(f.writes,[]);
+  f.page.setContext(f.context);
+  assert.ok(f.root.querySelector('[data-page-action="start-document"]'));
+ }finally{f.close();}
 });
 test('deleted captured document is reported and does not open or mutate the scene',async()=>{
  const f=await fixture();try{f.host.getDocumentPath=async()=>null;await assert.rejects(f.controller.openDocumentFromPage(A,null,f.current),/不存在|读取/);assert.deepEqual(f.opened,[]);assert.equal(f.controller.currentDocumentId,A);assert.deepEqual(f.writes,[]);}finally{f.close();}

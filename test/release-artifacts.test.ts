@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile, writeFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, mkdtemp, rm, chmod, symlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,42 +19,48 @@ function git(root: string, args: string[], input?: string) {
 async function fixture() {
   await mkdir(cache, { recursive: true });
   const root = await mkdtemp(join(cache, 'release-fixture-'));
-  await mkdir(join(root, 'src'));
-  await mkdir(join(root, 'dist'));
-  const license = await readFile(join(project, 'LICENSE'));
-  const pkg = { name: 'siyuan-ai-collab', version: '0.3.25', license: 'AGPL-3.0-only' };
-  const plugin = { name: pkg.name, version: pkg.version, author: 'chings-yan', url: 'https://github.com/chings-yan/siyuan-ai-work' };
+  const pkg = {name: 'siyuan-ai-collab', version: '0.4.0', license: 'AGPL-3.0-only', dependencies: {'simple-mind-map': '0.14.0-fix.3', 'socket.io-client': '^4.8.3'}};
+  const plugin = {name: pkg.name, version: pkg.version, icon: 'icon.png', author: 'chings-yan', url: 'https://github.com/chings-yan/siyuan-ai-work'};
+  const lock = JSON.parse(await readFile(join(project, 'package-lock.json'), 'utf8'));
+  for (const part of [lock, lock.packages['']]) { part.name = pkg.name; part.version = pkg.version; }
   const sources: Record<string, Uint8Array | string> = {
-    '.gitignore': 'dist/\n.cache/\n.env\nprivate/\n',
-    'README.md': '# Public fixture\n', 'LICENSE': license,
-    'package.json': JSON.stringify(pkg), 'plugin.json': JSON.stringify(plugin),
+    '.gitignore': 'dist/\nnode_modules/\n.cache/\n.env\nprivate/\n',
+    'README.md': '# Public fixture\n', 'LICENSE': await readFile(join(project, 'LICENSE')),
+    'package.json': JSON.stringify(pkg), 'package-lock.json': JSON.stringify(lock), 'plugin.json': JSON.stringify(plugin),
+    'icon.png': await readFile(join(project, 'icon.png')),
+    'licenses/simple-mind-map-MIT.txt': await readFile(join(project, 'licenses/simple-mind-map-MIT.txt')),
+    'tsconfig.json': '{}',
     'src/example.ts': 'export const publicSource = true;\n',
+    'src/index.ts': "export {default as MindMap} from 'simple-mind-map/index.js'; export * from './example';",
+    'scripts/bridge.mjs': "export {io} from 'socket.io-client'; export const version = __SAC_BRIDGE_VERSION__;",
+    'scripts/pair.mjs': 'export const pair = true;', 'scripts/bridge-supervisor.mjs': 'export const supervisor = true;',
+    'scripts/hermes-serve-launcher.mjs': 'export const launcher = true;', 'scripts/.env.example': '# Public defaults\n',
+    'scripts/hermes-serve.env.example': '# Optional server defaults\n',
+    'scripts/prepare-bridge.cmd': '@echo off\r\n', 'scripts/start-bridge.cmd': '@echo off\r\n',
+    'docs/BRIDGE-SETUP.md': '# Public companion\n', 'docs/WORKBENCH-GUIDE.md': '# Public Workbench\n',
+    '.github/workflows/publish-0.4.0.yml': 'name: fixture\n',
+    'scripts/package.mjs': await readFile(join(project, 'scripts/package.mjs')),
+    'scripts/release-artifacts.mjs': await readFile(command),
   };
-  for (const [path, bytes] of Object.entries(sources)) await writeFile(join(root, path), bytes);
-  async function archive(name: string, entries: Record<string, Uint8Array | string>) {
-    const zip = new JSZip();
-    for (const [path, bytes] of Object.entries(entries)) zip.file(path, bytes, { createFolders: false });
-    const bytes = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
-    await writeFile(join(root, 'dist', name), bytes);
-    return { file: name, sha256: hash(bytes), files: Object.fromEntries(Object.entries(entries).map(([path, value]) => [path, hash(value)])) };
+  for (const [path, bytes] of Object.entries(sources)) {
+    await mkdir(dirname(join(root, path)), {recursive: true});
+    await writeFile(join(root, path), bytes);
   }
-  const frontend = await archive('package.zip', { 'LICENSE': license, 'README.md': sources['README.md'], 'index.js': 'module.exports = {};\n', 'plugin.json': JSON.stringify(plugin) });
-  const companion = await archive('bridge-companion.zip', {
-    'LICENSE': license, 'README.md': '# Public companion\n',
-    'THIRD-PARTY-NOTICES.md': 'Project license: AGPL-3.0-only. Third-party notices are retained.\n',
-    'companion-manifest.json': JSON.stringify({ schemaVersion: 1, pluginName: pkg.name, pluginVersion: pkg.version, track: 'shared-service' }),
-  });
-  await writeFile(join(root, 'dist/package-manifest.json'), JSON.stringify({ name: pkg.name, version: pkg.version, track: 'shared-service', plugin: frontend, companion }));
+  await chmod(join(root, 'scripts/pair.mjs'), 0o755);
+  await symlink(join(project, 'node_modules'), join(root, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+  const built = spawnSync(process.execPath, [join(root, 'scripts/package.mjs')], {cwd: root, encoding: 'utf8', timeout: 20000});
+  assert.equal(built.status, 0, built.stderr);
   git(root, ['init', '--initial-branch=main']);
   git(root, ['add', '--', ...Object.keys(sources)]);
+  git(root, ['update-index', '--chmod=+x', 'scripts/pair.mjs']);
   git(root, ['commit', '-m', 'Public source fixture']);
   await writeFile(join(root, '.env'), 'PRIVATE_UNTRACKED_FIXTURE=not-a-real-secret\n');
   await mkdir(join(root, 'private'));
   await writeFile(join(root, 'private/state.json'), '{"synthetic":true}');
   return { root, sources, commit: git(root, ['rev-parse', 'HEAD']) };
 }
-function run(root: string) {
-  return spawnSync(process.execPath, [command, root], { cwd: project, encoding: 'utf8', timeout: 20000, windowsHide: true });
+function run(root: string, timezone = 'UTC') {
+  return spawnSync(process.execPath, [command, root], {cwd: project, encoding: 'utf8', timeout: 20000, windowsHide: true, env: {...process.env, TZ: timezone}});
 }
 async function cleanup(root: string) {
   assert.match(relative(cache, root), /^release-fixture-[^\\/]+$/);
@@ -64,7 +70,7 @@ async function rejects(root: string, expected: RegExp) {
   const result = run(root);
   assert.notEqual(result.status, 0, 'Unsafe inputs must stop source release generation');
   assert.match(result.stderr, expected);
-  await assert.rejects(readFile(join(root, 'dist/siyuan-ai-collab-0.3.25-source.zip')), { code: 'ENOENT' });
+  await assert.rejects(readFile(join(root, 'dist/siyuan-ai-collab-0.4.0-source.zip')), { code: 'ENOENT' });
   await assert.rejects(readFile(join(root, 'dist/source-manifest.json')), { code: 'ENOENT' });
   await assert.rejects(readFile(join(root, 'dist/SHA256SUMS')), { code: 'ENOENT' });
 }
@@ -74,12 +80,19 @@ test('release artifacts contain only exact tracked source and six verifiable rel
   try {
     const result = run(root);
     assert.equal(result.status, 0, result.stderr || String(result.error));
-    const zip = await JSZip.loadAsync(await readFile(join(root, 'dist/siyuan-ai-collab-0.3.25-source.zip')), { checkCRC32: true });
+    const zip = await JSZip.loadAsync(await readFile(join(root, 'dist/siyuan-ai-collab-0.4.0-source.zip')), { checkCRC32: true });
     assert.deepEqual(Object.keys(zip.files).sort(), Object.keys(sources).sort());
     for (const [path, bytes] of Object.entries(sources)) assert.deepEqual(await zip.file(path)!.async('nodebuffer'), Buffer.from(bytes));
     const manifest = JSON.parse(await readFile(join(root, 'dist/source-manifest.json'), 'utf8'));
     assert.equal(manifest.commit, commit);
-    assert.equal(manifest.version, '0.3.25');
+    assert.equal(manifest.tree, git(root, ['rev-parse', 'HEAD^{tree}']));
+    for (const entry of manifest.files) {
+      const mode = entry.path === 'scripts/pair.mjs' ? '100755' : '100644';
+      assert.equal(entry.mode, mode);
+      assert.equal(zip.file(entry.path)!.unixPermissions, Number.parseInt(mode, 8));
+      assert.equal(zip.file(entry.path)!.date.toISOString(), '1980-01-01T00:00:00.000Z');
+    }
+    assert.equal(manifest.version, '0.4.0');
     assert.equal(manifest.license, 'AGPL-3.0-only');
     assert.deepEqual(manifest.files.map((entry: any) => entry.path).sort(), Object.keys(sources).sort());
     for (const entry of manifest.files) { assert.equal(entry.sha256, hash(sources[entry.path])); assert.equal(entry.bytes, Buffer.byteLength(sources[entry.path])); }
@@ -87,8 +100,32 @@ test('release artifacts contain only exact tracked source and six verifiable rel
     assert.equal(sums.length, 5);
     const names = [];
     for (const line of sums) { const match = /^([a-f0-9]{64})  ([a-zA-Z0-9.-]+)$/.exec(line); assert.ok(match); names.push(match[2]); assert.equal(match[1], hash(await readFile(join(root, 'dist', match[2])))); }
-    assert.deepEqual(names.sort(), ['bridge-companion.zip', 'package-manifest.json', 'package.zip', 'siyuan-ai-collab-0.3.25-source.zip', 'source-manifest.json'].sort());
+    assert.deepEqual(names.sort(), ['bridge-companion.zip', 'package-manifest.json', 'package.zip', 'siyuan-ai-collab-0.4.0-source.zip', 'source-manifest.json'].sort());
   } finally { await cleanup(root); }
+});
+test('two clean Git checkouts in different time zones produce six byte-identical release assets', async () => {
+  const {root} = await fixture();
+  const checkouts: string[] = [];
+  try {
+    for (const timezone of ['Pacific/Honolulu', 'Asia/Tokyo']) {
+      const checkout = await mkdtemp(join(cache, 'release-fixture-'));
+      checkouts.push(checkout);
+      git(root, ['clone', '--no-local', '--', root, checkout]);
+      await symlink(join(project, 'node_modules'), join(checkout, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+      const build = spawnSync(process.execPath, [join(checkout, 'scripts/package.mjs')], {cwd: checkout, encoding: 'utf8', timeout: 20000, env: {...process.env, TZ: timezone}});
+      assert.equal(build.status, 0, build.stderr);
+      const result = run(checkout, timezone);
+      assert.equal(result.status, 0, result.stderr);
+      const inventory = JSON.parse(result.stdout).assets;
+      assert.deepEqual(inventory, ['package.zip', 'bridge-companion.zip', 'siyuan-ai-collab-0.4.0-source.zip', 'package-manifest.json', 'source-manifest.json', 'SHA256SUMS']);
+      if (checkouts.length === 2) {
+        for (const name of inventory) assert.deepEqual(await readFile(join(checkout, 'dist', name)), await readFile(join(checkouts[0], 'dist', name)), name);
+      }
+    }
+  } finally {
+    for (const checkout of checkouts) await cleanup(checkout);
+    await cleanup(root);
+  }
 });
 test('release artifacts reject a mistakenly tracked private environment file', async () => {
   const { root } = await fixture();
@@ -119,4 +156,94 @@ test('release artifacts reject a tracked link mode before reading its target', a
   const { root } = await fixture();
   try { const sha = git(root, ['hash-object', '-w', '--stdin'], 'outside-target'); git(root, ['update-index', '--add', '--cacheinfo', `120000,${sha},src/link.ts`]); await rejects(root, /regular|mode|link/i); }
   finally { await cleanup(root); }
+});
+
+for (const [path, contents] of [
+  ['src/reader/debug.exe', 'binary'],
+  ['src/reader/internal/private.ts', 'export default true;'],
+  ['scripts/.cache/build.mjs', 'export default true;'],
+  ['src/reader/extra.ts', 'MZ\0binary'],
+] as const) {
+  test(`release rejects tracked non-public source at ${path}`, async () => {
+    const {root} = await fixture();
+    try {
+      await mkdir(dirname(join(root, path)), {recursive: true});
+      await writeFile(join(root, path), contents);
+      git(root, ['add', '--force', '--', path]);
+      git(root, ['commit', '-m', 'Synthetic non-public source']);
+      await rejects(root, /private|non-public|text|binary/i);
+    } finally { await cleanup(root); }
+  });
+}
+
+for (const [archive, part, entry, content, reason] of [
+  ['bridge-companion.zip', 'companion', 'LICENSES/private-snapshot.dat', 'unapproved', /inventory differs/],
+  ['bridge-companion.zip', 'companion', 'scripts/bridge.mjs', 'export const substituted = true;', /bytes differ from source: scripts\/bridge\.mjs/],
+  ['package.zip', 'plugin', 'LICENSES/deepmerge-license.txt', null, /inventory differs/],
+  ['package.zip', 'plugin', 'tools/inherit-workbench.mjs', 'export const unwanted = true;', /inventory differs/],
+  ['package.zip', 'plugin', 'index.js', 'module.exports = 0;', /bytes differ from source: index\.js/],
+] as const) {
+  test(`release rejects a matching replacement manifest for ${archive} member ${entry}`, async () => {
+    const {root} = await fixture();
+    try {
+      const dist = join(root, 'dist');
+      const zip = await JSZip.loadAsync(await readFile(join(dist, archive)));
+      const manifest = JSON.parse(await readFile(join(dist, 'package-manifest.json'), 'utf8'));
+      if (content === null) {
+        zip.remove(entry);
+        delete manifest[part].files[entry];
+      } else {
+        zip.file(entry, content, {createFolders: false, date: new Date('1980-01-01T00:00:00Z'), unixPermissions: 0o100644});
+        manifest[part].files[entry] = hash(content);
+      }
+      const forged = await zip.generateAsync({type: 'nodebuffer', platform: 'UNIX', compression: 'DEFLATE', compressionOptions: {level: 6}});
+      manifest[part].sha256 = hash(forged);
+      await writeFile(join(dist, archive), forged);
+      await writeFile(join(dist, 'package-manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+      await rejects(root, reason);
+    } finally { await cleanup(root); }
+  });
+}
+
+test('release rejects a recompressed ZIP with an accurate manifest and unchanged member bytes', async () => {
+  const {root} = await fixture();
+  try {
+    const dist = join(root, 'dist');
+    const archivePath = join(dist, 'package.zip');
+    const original = await readFile(archivePath);
+    const zip = await JSZip.loadAsync(original);
+    const stored = await zip.generateAsync({type: 'nodebuffer', platform: 'UNIX', compression: 'STORE'});
+    assert.notEqual(hash(stored), hash(original));
+    const manifest = JSON.parse(await readFile(join(dist, 'package-manifest.json'), 'utf8'));
+    manifest.plugin.sha256 = hash(stored);
+    await writeFile(archivePath, stored);
+    await writeFile(join(dist, 'package-manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+    await rejects(root, /compressed package bytes differ/i);
+  } finally { await cleanup(root); }
+});
+
+test('release requires its own tracked packaging tools and all frontend import sources', async () => {
+  const {root} = await fixture();
+  try {
+    git(root, ['rm', '--cached', '--', 'scripts/package.mjs']);
+    git(root, ['commit', '-m', 'Omit synthetic build entry from Git']);
+    await rejects(root, /required public source is not tracked: scripts\/package\.mjs/i);
+    const buildScript = join(root, 'scripts/package.mjs');
+    const reviewed = await readFile(buildScript, 'utf8');
+    await writeFile(buildScript, reviewed + '\n// Different packaging implementation\n');
+    git(root, ['add', '--', 'scripts/package.mjs']);
+    git(root, ['commit', '-m', 'Different synthetic packager']);
+    await rejects(root, /packaging tool differs from the tracked release source/i);
+    await writeFile(buildScript, reviewed);
+    git(root, ['add', '--', 'scripts/package.mjs']);
+    git(root, ['commit', '-m', 'Restore reviewed build entry']);
+    await writeFile(join(root, 'src/local-only.ts'), "export const extra = 'not tracked';");
+    const entry = join(root, 'src/index.ts');
+    await writeFile(entry, await readFile(entry, 'utf8') + "\nexport * from './local-only';");
+    git(root, ['add', '--', 'src/index.ts']);
+    git(root, ['commit', '-m', 'Synthetic unresolved public import']);
+    const built = spawnSync(process.execPath, [join(root, 'scripts/package.mjs')], {cwd: root, encoding: 'utf8', timeout: 20000});
+    if (built.status === 0) await rejects(root, /untracked|build input|tracked source/i);
+    else assert.match(built.stderr, /untracked|build input|tracked source/i);
+  } finally { await cleanup(root); }
 });

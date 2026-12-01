@@ -1,3 +1,4 @@
+import {markPluginRoot} from '../plugin-identity.ts';
 import type { WorkCreator } from './create.ts';
 
 const esc=(value:string)=>value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
@@ -8,11 +9,11 @@ type Draft={workId:string;title:string;goal:string;pending:boolean;attempted:boo
 export class WorkGoalForm {
   private element?:HTMLElement;
   private draft?:Draft;
-  constructor(private readonly creator:Pick<WorkCreator,'goalPending'|'addGoal'>,private readonly onComplete:()=>Promise<void>){}
+  constructor(private readonly creator:Pick<WorkCreator,'goalPending'|'addGoal'>,private readonly onComplete:()=>Promise<void>,private readonly pluginName?:string){}
   async open(workId:string,title:string,currentGoal=''):Promise<void>{
     if(this.element){this.element.querySelector<HTMLElement>('button')?.focus();return;}
     const draft:Draft={workId,title,goal:currentGoal,pending:false,attempted:false,busy:true,done:false,error:'',notice:''};
-    this.draft=draft;this.element=document.createElement('div');this.element.className='sac-create-overlay';
+    this.draft=draft;this.element=document.createElement('div');markPluginRoot(this.element,this.pluginName);this.element.className='sac-create-overlay';
     this.element.addEventListener('click',event=>{void this.click(event);});
     this.element.addEventListener('input',event=>{const target=event.target as HTMLTextAreaElement;if(this.draft===draft&&target.name==='goal'&&!draft.pending)draft.goal=target.value;});
     document.body.appendChild(this.element);this.render();

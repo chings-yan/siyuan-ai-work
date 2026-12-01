@@ -8,7 +8,7 @@ test('Work 资料确认读取原生可编辑标题，分清资料文档与目标
   editor.innerHTML='<div class="protyle-title__input" contenteditable="true">虚构访谈记录</div>';dom.window.document.body.append(editor);
   p.currentDocumentId=()=>source;p.currentEditor=()=>({protyle:{element:editor,block:{rootID:source}}});
   p.workService.readWork=async(id:string)=>({id,title:'虚构工作计划',goal:'',status:'active'});
-  const writes:any[]=[];p.workService.linkExternalDocument=async(...args:any[])=>{writes.push(args);};
+  const writes:any[]=[];p.workService.linkExternalDocument=async(id:string,sourceId:string,approved:boolean,check:()=>void)=>{check();writes.push([id,sourceId,approved]);};
   let confirmation='';dom.window.confirm=(message:string)=>{confirmation=message;return false;};
   const chat=p.activeThreadId,input=root.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;input.value='虚构草稿';
   root.querySelector<HTMLButtonElement>('[data-action="work-picker"]')!.click();await tick();
@@ -21,6 +21,26 @@ test('Work 资料确认读取原生可编辑标题，分清资料文档与目标
  }finally{f.close();}
 });
 
+test('实际工作区选择器关闭后，原生关联在读取资料标题完成时取消写入',async()=>{
+ const f=await fixture();try{
+  const {p,root,dom}=f,source='20261009120000-ccccccc';p.currentDocumentId=()=>source;
+  dom.window.confirm=()=>true;let release!:()=>void,writes=0;
+  const originalTitle=p.workHost.getDocumentTitle.bind(p.workHost);
+  p.workHost.getDocumentTitle=async(id:string)=>{
+   if(id!==source)return originalTitle(id);
+   await new Promise<void>(resolve=>{release=resolve;});return '虚构资料';
+  };
+  p.workHost.appendMarkdown=async()=>{writes++;return '20261009120001-ccccccc';};
+  const link=p.workService.linkExternalDocument.bind(p.workService);let pending:Promise<void>|undefined;
+  p.workService.linkExternalDocument=(...args:any[])=>pending=link(...args);
+  root.querySelector<HTMLButtonElement>('[data-action="work-picker"]')!.click();await tick();
+  root.querySelector<HTMLButtonElement>(`[data-quick-action="link"][data-work-id="${W}"]`)!.click();await tick();
+  assert.equal(typeof release,'function');assert.ok(pending);
+  root.querySelector<HTMLButtonElement>('[data-quick-action="close"]')!.click();release();
+  await pending.catch(()=>{});assert.equal(writes,0);assert.equal(root.querySelector<HTMLElement>('[data-work-quick-menu]')!.hidden,true);
+ }finally{f.close();}
+});
+
 for(const invalidation of ['closed-page','unloaded-plugin'] as const)test(`资料关联读取目标 Work 时${invalidation}，迟到结果不能确认或写入`,async()=>{
  const f=await fixture();try{
   const {p,dom}=f,source='20261009120000-ccccccc';p.currentDocumentId=()=>source;
@@ -29,11 +49,71 @@ for(const invalidation of ['closed-page','unloaded-plugin'] as const)test(`资�
   let release!:(value:any)=>void,confirmed=0,writes=0;
   p.workService.readWork=()=>new Promise(resolve=>{release=resolve;});
   dom.window.confirm=()=>{confirmed++;return true;};p.workService.linkExternalDocument=async()=>{writes++;};
+  element.querySelector<HTMLButtonElement>('[data-page-action="link-list"]')!.click();
   element.querySelector<HTMLButtonElement>(`[data-work-card="${W}"] [data-page-action="link"]`)!.click();await tick();assert.equal(typeof release,'function');
   if(invalidation==='closed-page')page.dispose();else p.disposed=true;
   release({id:W,title:'虚构工作计划',goal:'',status:'active'});await tick();
   assert.equal(confirmed,0);assert.equal(writes,0);page.dispose();
  }finally{f.close();}
+});
+
+test('captured document association · a changed list filter cancels the original target before confirmation', async () => {
+  const f = await fixture();
+  let finish!: () => void;
+  const read = new Promise<void>(resolve => { finish = resolve; });
+  try {
+    const { p, page, doc, dom } = f;
+    f.setDocument(D); page.setContext({ documentId: D, title: '访谈原文', focusBlockId: null });
+    doc.querySelector<HTMLButtonElement>('[data-page-action="link-list"]')!.click();
+    let reading = false, confirmations = 0, writes = 0;
+    p.workService.readWork = async (id: string) => {
+      assert.equal(id, W); reading = true; await read;
+      return { id: W, title: '冻结 Work', goal: '', status: 'active' };
+    };
+    dom.window.confirm = () => { confirmations++; return true; };
+    p.workService.linkExternalDocument = async () => { writes++; };
+    doc.querySelector<HTMLButtonElement>(`[data-work-card="${W}"] [data-page-action="link"]`)!.click();
+    assert.equal(reading, true);
+    const filter = doc.querySelector<HTMLInputElement>('[data-work-search]')!;
+    filter.focus(); filter.value = '另一工作区'; filter.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    assert.equal(doc.querySelector(`[data-work-card="${W}"]`), null);
+    filter.value = ''; filter.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    assert.ok(doc.querySelector(`[data-work-card="${W}"]`));
+    finish(); await tick();
+    assert.equal(confirmations, 0, 'restoring the filter cannot revive a previous choice');
+    assert.equal(writes, 0);
+    assert.equal(doc.activeElement, filter);
+  } finally { finish(); f.close(); }
+});
+
+test('captured document association · leaving workspace materials after confirmation cancels the pending native write', async () => {
+  const f = await fixture();
+  let finish!: () => void;
+  const reading = new Promise<void>(resolve => { finish = resolve; });
+  try {
+    const { p, page, doc, dom } = f;
+    f.setDocument(D); page.setContext({ documentId: D, title: '访谈原文', focusBlockId: null });
+    doc.querySelector<HTMLButtonElement>(`[data-work-card="${W}"] [data-page-action="detail"]`)!.click();
+    doc.querySelector<HTMLButtonElement>('[data-section="documents"]')!.click();
+    let confirmations = 0, titleRequested = false;
+    const writes: string[] = [];
+    dom.window.confirm = () => { confirmations++; return true; };
+    p.workHost.getDocumentTitle = async (id: string) => {
+      assert.equal(id, D); titleRequested = true; await reading; return '访谈原文';
+    };
+    p.workHost.appendMarkdown = async (id: string) => { writes.push(id); return '20261009120001-ccccccc'; };
+    p.workService.listExternalDocuments = async () => writes.length ? [D] : [];
+    const link = p.workService.linkExternalDocument.bind(p.workService);
+    let pending: Promise<void> | undefined;
+    p.workService.linkExternalDocument = (...args: unknown[]) => pending = link(...args);
+    doc.querySelector<HTMLButtonElement>('[data-page-action="link"]')!.click(); await tick();
+    assert.equal(confirmations, 1); assert.equal(titleRequested, true); assert.ok(pending);
+    doc.querySelector<HTMLButtonElement>('[data-section="sessions"]')!.click();
+    finish(); await pending.catch(() => {}); await tick();
+    assert.deepEqual(writes, []);
+    assert.equal(doc.querySelector('[data-section="sessions"]')?.getAttribute('aria-current'), 'page');
+    assert.equal(doc.querySelector('[data-page-notice]'), null);
+  } finally { finish(); f.close(); }
 });
 
 test('工作状态入口确认具体目标，取消、请求处理中和旧页面均不修改状态',async()=>{
@@ -58,7 +138,7 @@ test('侧栏会话选择器按 AI 对话与协作房间分组，切换房间时�
   p.roomStore.listForWork=async()=>[room];p.renderThreads(root);await tick();
   const select=root.querySelector<HTMLSelectElement>('[data-thread-selector]')!;
   assert.deepEqual([...select.querySelectorAll('optgroup')].map(group=>group.label),['AI 对话 · Hermes','协作房间 · EKKO']);
-  const view=p.roomViews.get(root);view.active={link:room};root.querySelector<HTMLElement>('.sac')!.dataset.surface='ekko';p.renderThreads(root);await tick();
+  const view=p.roomViews.get(root);view.active={link:room};root.querySelector<HTMLElement>('.hwb-chat')!.dataset.surface='ekko';p.renderThreads(root);await tick();
   assert.equal(root.querySelector('[data-current-session-kind]')!.textContent,'协作房间');
   assert.equal(JSON.parse(select.value)[0],'ekko');assert.equal(JSON.parse(select.value)[5],room.roomId);
  }finally{f.close();}

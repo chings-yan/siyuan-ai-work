@@ -35,14 +35,14 @@ test('connections reports only authenticated companion metadata and preserves se
   assert.equal(reply.status,200);
   assert.deepEqual(reply.body.data,[{id:'studio-default',kind:'studio',displayName:'Hermes Studio',state:'ready',profile:'default',installId:null}]);
   assert.equal(calls.length,2);
-  assert.deepEqual(reply.body.meta,{schemaVersion:1,bridgeVersion:null,capabilities:['hermes-connection-inspection-v1','ekko-authorization-record-v1','hermes-shared-session-v1','hermes-history-snapshot-v1','hermes-session-model-settings-v1']});
+  assert.deepEqual(reply.body.meta,{schemaVersion:1,bridgeVersion:null,capabilities:['hermes-connection-inspection-v1','ekko-authorization-record-v1','hermes-shared-session-v1','hermes-history-snapshot-v1','hermes-session-model-settings-v1','hermes-bot-rooms-v1']});
   assert.deepEqual(await readdir(directory),[]);
 });
 
 const ROOT='20260923123456-abcdefg';
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
 function attachHermesRoomView(plugin:any,root:HTMLElement):void {
-  const shell=root.querySelector<HTMLElement>('.sac')!;
+  const shell=root.querySelector<HTMLElement>('.hwb-chat')!;
   const room=new EkkoRoomUI(shell,{
     client:()=>assert.fail('Hermes-only fixture must not request EKKO'),
     store:plugin.roomStore,pendingStore:plugin.pendingRoomSendStore,
@@ -259,7 +259,7 @@ test('a completed bind after floating close cannot assign a second Chat ID to th
   try{
     await plugin.associateStudio(root as HTMLElement);const radio=root.querySelector<HTMLInputElement>('input[type=radio]')!;radio.checked=true;radio.dispatchEvent(new (root.ownerDocument.defaultView as any).Event('change',{bubbles:true}));const first=root.querySelector<HTMLButtonElement>('[data-studio-confirm]')!.onclick!(new (root.ownerDocument.defaultView as any).MouseEvent('click'));
     await tick();plugin.toggleFloatingPanel();release();await first;
-    const next=root.ownerDocument.createElement('div');next.className='sac';root.ownerDocument.body.appendChild(next);next.innerHTML=createChatShell();attachHermesRoomView(plugin,next);
+    const next=root.ownerDocument.createElement('div');next.className='hwb-chat';root.ownerDocument.body.appendChild(next);next.innerHTML=createChatShell();attachHermesRoomView(plugin,next);
     await plugin.associateStudio(next);const nextRadio=next.querySelector<HTMLInputElement>('input[type=radio]')!;nextRadio.checked=true;nextRadio.dispatchEvent(new (root.ownerDocument.defaultView as any).Event('change',{bubbles:true}));next.querySelector<HTMLButtonElement>('[data-studio-confirm]')!.click();await tick();await tick();
     assert.equal(binds,1);assert.equal(saved.length,1);assert.match(next.querySelector('[data-status]')!.textContent||'',/已关联.*打开对话/);assert.equal(next.querySelector<HTMLButtonElement>('[data-action="open-associated-chat"]')!.dataset.chatId,saved[0].chatId);assert.equal((next.querySelector('[data-status]')!.textContent||'').includes(saved[0].chatId),false);
   }finally{globalThis.fetch=originalFetch;}

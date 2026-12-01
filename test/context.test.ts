@@ -107,6 +107,49 @@ test('uses focused or active visible editor and never falls back to a hidden edi
   assert.equal(selectActiveEditor({ document, editors: [hiddenEditor, visibleEditor] }), visibleEditor);
 });
 
+test('the foreground native tab owns editor selection while its Protyle registers, including after a split switch', () => {
+  document.body.innerHTML = `<main class="layout__wnd--active" data-type="wnd"><ul class="layout-tab-bar"><li data-id="old"></li><li class="item--focus" data-id="new"></li></ul>
+    <div class="layout-tab-container"><div data-id="old" class="fn__none"><div class="protyle protyle--active">旧选区</div></div><div data-id="new" class="protyle"></div></div></main>
+    <aside data-type="wnd"><ul class="layout-tab-bar"><li class="item--focus" data-id="split"></li></ul><div class="layout-tab-container"><div data-id="split" class="protyle"></div></div></aside>`;
+  const [old, next, split] = [...document.querySelectorAll('.protyle')].map((element, i) => ({ protyle: { element, block: { rootID: ['old', 'next', 'split'][i] } } }));
+  const range = document.createRange(); range.selectNodeContents(old.protyle.element);
+  window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range);
+  assert.equal(selectActiveEditor({ document, editors: [old, split] }), undefined, 'a different split cannot stand in for the loading foreground editor');
+  assert.equal(selectActiveEditor({ document, editors: [old, split, next] }), next);
+  document.querySelector('main')!.classList.remove('layout__wnd--active'); document.querySelector('aside')!.classList.add('layout__wnd--active');
+  assert.equal(selectActiveEditor({ document, editors: [old, next, split] }), split);
+});
+
+test('a Custom page retains the sole ordinary editor behind it as context', () => {
+  document.body.innerHTML = '<main data-type="wnd" class="layout__wnd--active"><ul class="layout-tab-bar"><li class="item--focus" data-id="work"></li></ul><div class="layout-tab-container"><div data-id="doc" class="protyle fn__none"></div><div data-id="work" class="sac-work-page"></div></div></main>';
+  const editor = { protyle: { element: document.querySelector<HTMLElement>('.protyle')!, block: { rootID: 'previous' } } };
+  assert.equal(selectActiveEditor({ document, editors: [editor] }), editor);
+});
+
+test('when the dock has focus, a selection in a hidden ancestor cannot replace a visible split’s editor', () => {
+  document.body.innerHTML = '<div class="fn__none"><div class="protyle protyle--active">旧选区</div></div><div class="protyle"></div>';
+  const [old, visible] = [...document.querySelectorAll('.protyle')].map(element => ({ protyle: { element } }));
+  const range = document.createRange(); range.selectNodeContents(old.protyle.element);
+  window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range);
+  assert.equal(selectActiveEditor({ document, editors: [old, visible] }), visible);
+});
+
+test('reading or selecting Reader notes never gives the original Work chat their document scope', () => {
+  const native=document.createElement('div');native.className='protyle';
+  const reader=document.createElement('section');reader.className='hermes-reader';
+  reader.innerHTML='<div data-reader-source-editor><div class="protyle">阅读资料</div></div><div data-reader-notes-editor><div class="protyle protyle--active">共享笔记</div></div>';
+  document.body.append(native,reader);
+  const original={protyle:{element:native,block:{rootID:'work-document'}}};
+  const nested=Array.from(reader.querySelectorAll('.protyle'),(element,i)=>({protyle:{element,block:{rootID:i?'notes':'source'}}}));
+  const selection=window.getSelection()!;
+  for(const editor of nested){
+    const range=document.createRange();range.selectNodeContents(editor.protyle.element);
+    selection.removeAllRanges();selection.addRange(range);
+    assert.equal(selectActiveEditor({document,editors:[...nested,original]}),original);
+    assert.equal(selectActiveEditor({document,editors:nested}),undefined);
+  }
+});
+
 test('falls back to the only recognizable editor', () => {
   const protyle = document.createElement('div'); protyle.className = 'protyle'; document.body.append(protyle);
   const editor = { protyle: { element: protyle, block: { rootID: 'only' } } };

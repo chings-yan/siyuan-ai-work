@@ -8,7 +8,7 @@ const tick=()=>new Promise(r=>setTimeout(r,10));
 async function until(check:()=>boolean){for(let i=0;i<100;i++){if(check())return;await tick();}assert.fail('panel operation did not settle');}
 async function fixture(){
  const m=await import('../src/work/document-panel.ts').catch((e:any)=>{if(e.code!=='ERR_MODULE_NOT_FOUND')throw e;return {} as any;});assert.equal(typeof m.DocumentAssociationPanel,'function','production document panel must exist');
- const dom=new JSDOM(`<body>${createChatShell()}</body>`);const root=dom.window.document.querySelector<HTMLElement>('.sac')!;
+ const dom=new JSDOM(`<body>${createChatShell()}</body>`);const root=dom.window.document.querySelector<HTMLElement>('.hwb-chat')!;
  let doc={id:D,title:'普通文档'},linked=false,workLinked=false,edits=0,sends=0,confirm=true,searches=0;let lookup:any={kind:'found',value:task};
  const options:any={currentDocument:()=>doc,documentTitle:async(id:string)=>id===OTHER?'原主文档':'另一主文档',loadWorks:async()=>[{id:OTHER,title:'原 Work',goal:'工作目标',status:'active',relation:workLinked?'reference':'none'}],
   linkWork:async(id:string,w:any,current:()=>boolean)=>{assert.equal(id,D);assert.equal(w.id,OTHER);assert.ok(current());workLinked=true;},

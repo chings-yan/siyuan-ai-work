@@ -10,7 +10,7 @@ async function runtime(name: string) { return import(pathToFileURL(join(scripts,
 test('public companion scripts do not contain personal machine defaults or SiYuan data writes', async () => {
   for (const name of ['bridge.mjs', 'bridge-supervisor.mjs', 'pair.mjs', 'ekko-private-file.mjs']) {
     const text = await readFile(join(scripts, name), 'utf8');
-    assert.doesNotMatch(text, /E:\/[A-Za-z]|C:\/Users\/ching|SIYUAN_PLUGIN_DATA_FILE|data\/storage\/petal/);
+    assert.doesNotMatch(text, /\b[A-Za-z]:[\\/][A-Za-z]|SIYUAN_PLUGIN_DATA_FILE|data[\\/]storage[\\/]petal/);
   }
 });
 test('portable configuration uses its own source and user data with explicit overrides first', async () => {

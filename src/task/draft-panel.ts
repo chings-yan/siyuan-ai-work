@@ -1,8 +1,10 @@
+import {markPluginRoot} from '../plugin-identity.ts';
 import { trapDialogKey } from '../work/dialog-focus';
 import { draftCharacterCount, prepareTaskDrafts, serializeTaskDraft, taskDraftIssue, TASK_DRAFT_CONTENT_LIMIT, TASK_DRAFT_TITLE_LIMIT } from './draft';
 import type { TaskDraftInput, TaskDraftItem, TaskDraftSet, TaskDraftSource } from './draft';
 
 export type TaskDraftPorts = {
+  pluginName?: string;
   isCurrent(source: TaskDraftSource): boolean;
   copyText(text: string): Promise<void>;
   /** unknown.reason is a local, public explanation; never pass remote payloads or raw errors here. */
@@ -134,6 +136,7 @@ export class TaskDraftPanel {
   private mount(): void {
     const doc = this.document;
     const overlay = doc.createElement('div');
+    markPluginRoot(overlay,this.ports.pluginName);
     overlay.dataset.taskDraft = '';
     overlay.tabIndex = -1;
     this.overlay = overlay;

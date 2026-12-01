@@ -1,4 +1,5 @@
 import { assertEkkoBaseUrl } from './ekko-auth.mjs';
+import { canMentionAgent, projectRoomAgents, projectRoomMembers } from './ekko-room-roster.mjs';
 
 const READ_TIMEOUT_MS = 10_000;
 const ACK_TIMEOUT_MS = 8_000;
@@ -56,7 +57,8 @@ async function loadRoomPage(connection, roomId, { offset = 0, before, limit = 15
   if (result.status !== 'ok') return result;
   const body = result.body;
   if (!validPage(body) || body.room.id !== roomId || body.messages.some(message => message?.roomId !== roomId)) return status('unknown', 'invalid_response');
-  return status('ok', null, {room:body.room,messages:body.messages,agents:body.agents,members:body.members || [],total:body.total,offset:body.offset,limit:body.limit,hasMore:body.hasMore});
+  return status('ok', null, {room:body.room,messages:body.messages,agents:projectRoomAgents(roomId, body.agents),
+    members:projectRoomMembers(roomId, body.members),total:body.total,offset:body.offset,limit:body.limit,hasMore:body.hasMore});
 }
 export async function loadEkkoRoom(connection, roomId, options = {}) {
   const identity = await verifyIdentity(connection, options.fetchImpl || fetch);
@@ -119,19 +121,19 @@ function mentionsName(content, name) {
   }
   return false;
 }
-function checkedMentions(content, mentions, agents) {
+function checkedMentions(roomId, content, mentions, agents) {
   if (!Array.isArray(mentions) || !Array.isArray(agents)) return null;
+  const roster = projectRoomAgents(roomId, agents);
   const chosen = new Set();
   for (const mention of mentions) {
     if (!mention || mention.type !== 'agent' || typeof mention.participantId !== 'string' || typeof mention.displayName !== 'string' || chosen.has(mention.participantId)) return null;
-    const candidate = agents.find(agent => agent.agentId === mention.participantId && agent.name === mention.displayName);
-    if (!candidate || !mentionsName(content,candidate.name)) return null;
+    const candidate = roster.find(agent => agent.agentId === mention.participantId);
+    if (!candidate || !canMentionAgent(candidate) || candidate.name !== mention.displayName || !mentionsName(content,candidate.name)) return null;
     chosen.add(mention.participantId);
   }
-  for (const candidate of agents) if (mentionsName(content,candidate.name) && !chosen.has(candidate.agentId)) return null;
   return mentions.map(({type,participantId,displayName})=>({type,participantId,displayName}));
 }
-export async function sendEkkoRoomMessage(connection, {roomId,clientMessageId,content,mentions = []} = {}, {socketFactory,fetchImpl = fetch,ackTimeoutMs = ACK_TIMEOUT_MS} = {}) {
+export async function sendEkkoRoomMessage(connection, {roomId,clientMessageId,content,mentions = []} = {}, {socketFactory,fetchImpl = fetch,ackTimeoutMs = ACK_TIMEOUT_MS,assertStillPaired} = {}) {
   if (!roomIdValue(roomId) || !messageIdValue(clientMessageId) || typeof content !== 'string' || !content.trim() || !Array.isArray(mentions)) return status('denied','message_invalid');
   const identity = await verifyIdentity(connection,fetchImpl);
   if (identity.status !== 'ok') return identity;
@@ -144,7 +146,8 @@ export async function sendEkkoRoomMessage(connection, {roomId,clientMessageId,co
     const joined=await ack(socket,'join',{roomId,historyLimit:1},ACK_TIMEOUT_MS);
     if (joined.status !== 'ok') return joined;
     if (joined.ack.roomId !== roomId) return status('denied','join_room_mismatch');
-    const validated=checkedMentions(content,mentions,joined.ack.agents);
+    if (assertStillPaired) await assertStillPaired();
+    const validated=checkedMentions(roomId,content,mentions,joined.ack.agents);
     if (!validated) return status('denied','mention_invalid');
     const sent=await ack(socket,'message',{roomId,id:clientMessageId,content,mentions:validated},ackTimeoutMs);
     if (sent.status === 'ok' && sent.ack.id === clientMessageId) return status('ok',null,{messageId:clientMessageId});
@@ -161,7 +164,8 @@ export async function watchEkkoRoom(connection, roomId, {socketFactory,fetchImpl
   const socket=opened.socket,seen=new Set(),streamSnapshots=new Map();
   let active=true,backfilling=false,gap=false,synchronizedMessageId=null;
   const pending=[];
-  const events=['message','message_stream_start','message_stream_delta','message_reasoning_delta','message_stream_end'];
+  const rosterEvents = new Set(['agents_updated','member_joined','member_left','member_updated']);
+  const events=['message','message_stream_start','message_stream_delta','message_reasoning_delta','message_stream_end',...rosterEvents];
   const handlers=new Map();
   const markGap=()=>{if(active)gap=true;};
   const close=()=>{if(!active)return;active=false;socket.off?.('connect',rejoin);socket.off?.('disconnect',markGap);for(const [event,handler] of handlers)socket.off?.(event,handler);signal?.removeEventListener('abort',close);socket.disconnect?.();};
@@ -175,6 +179,7 @@ export async function watchEkkoRoom(connection, roomId, {socketFactory,fetchImpl
       if(result.status!=='ok')return result;
       if(result.ack.roomId!==roomId)return status('denied','join_room_mismatch');
       if(!Array.isArray(result.ack.messages))return status('unknown','history_invalid');
+      deliver('join_roster',result.ack,true);
       const pages=[result.ack.messages];
       let more=result.ack.hasMore===true;
       while(checkpoint && more && !pages.at(-1).some(message=>message?.id===checkpoint)) {
@@ -202,7 +207,12 @@ export async function watchEkkoRoom(connection, roomId, {socketFactory,fetchImpl
   const deliver=(type,payload,fromHistory=false)=>{
     if(!active || payload?.roomId!==roomId)return;
     if(backfilling && !fromHistory){pending.push([type,payload]);return;}
-    if(type==='message'){
+    if(type==='join_roster' || rosterEvents.has(type)){
+      const data={roomId};
+      if((type==='join_roster' || type==='agents_updated') && Array.isArray(payload.agents))data.agents=projectRoomAgents(roomId,payload.agents);
+      if(type!=='agents_updated' && Array.isArray(payload.members))data.members=projectRoomMembers(roomId,payload.members);
+      if(data.agents || data.members)onEvent({type:'roster',data});
+    }else if(type==='message'){
       if(typeof payload.id!=='string')return;
       if(payload.isStreaming===true){
         if(seen.has(payload.id))return;

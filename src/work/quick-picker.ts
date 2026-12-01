@@ -1,83 +1,228 @@
 import { bindDismissibleMenu } from './dismissible-menu.ts';
 import { documentLinkName, documentLinkConfirmation } from './document-link.ts';
-type QuickWork = { id: string; title: string; goal: string; status: string; error?: string };
-type CurrentDocument = { id: string; title: string };
-const esc = (value: string) => value.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 
-/** The dock selector stays in place. Entering a Work and linking the open document are separate operations. */
+type QuickWork = { id: string; title: string; goal: string; status: string; error?: string; hasReadingProgress?: boolean };
+type CurrentDocument = { id: string; title: string };
+type Intent = 'read' | 'tasks';
+type OpenWorkAction = (id: string, isCurrent: () => boolean) => Promise<void>;
+type PickerOptions = {
+  load(): Promise<QuickWork[]>;
+  hasReadingProgress?(id: string): Promise<boolean>;
+  currentDocument(): CurrentDocument | null;
+  currentWork(): string | null;
+  enter: OpenWorkAction;
+  read?: OpenWorkAction;
+  tasks?: OpenWorkAction;
+  settings?: OpenWorkAction;
+  link(id: string, document: CurrentDocument, isCurrent: () => boolean): Promise<void>;
+  create(): Promise<void>;
+  browse(): void;
+  status(message: string): void;
+  confirm(message: string): boolean;
+};
+const esc = (value: string) => value.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
+const readingLabel = (work: QuickWork) => work.hasReadingProgress ? '继续阅读' : '阅读资料';
+
+/** Each opening freezes its destination and source document. Linking remains an explicit choice. */
 export class WorkQuickPicker {
   private readonly button: HTMLButtonElement;
   private readonly menu: HTMLElement;
+  private readonly anchor: HTMLElement;
+  private opener: HTMLButtonElement;
   private rows: QuickWork[] = [];
   private captured: CurrentDocument | null = null;
+  private workAtOpen: string | null = null;
+  private intent: Intent | null = null;
   private version = 0;
   private busy = false;
   private disposed = false;
-  private readonly dismiss:()=>void;
-  constructor(private readonly root: HTMLElement, private readonly options: {
-    load(): Promise<QuickWork[]>;
-    currentDocument(): CurrentDocument | null;
-    currentWork(): string | null;
-    enter(id: string): Promise<void>;
-    link(id: string, document: CurrentDocument): Promise<void>;
-    create(): Promise<void>;
-    browse(): void;
-    status(message: string): void;
-    confirm(message: string): boolean;
-  }) {
-    this.button=root.querySelector<HTMLButtonElement>('[data-action="work-picker"]')!;
-    this.menu=root.querySelector<HTMLElement>('[data-work-quick-menu]')!;
-    this.button.addEventListener('click',this.toggle);
-    this.menu.addEventListener('click',this.click);
-    this.menu.addEventListener('input',this.search);
-    this.dismiss=bindDismissibleMenu(root.querySelector('[data-work-quick-anchor]'),this.menu,this.button,()=>this.close());
+  private dismiss = () => {};
+
+  constructor(private readonly root: HTMLElement, private readonly options: PickerOptions) {
+    this.button = root.querySelector<HTMLButtonElement>('[data-action="work-picker"]')!;
+    this.menu = root.querySelector<HTMLElement>('[data-work-quick-menu]')!;
+    this.anchor = root.querySelector<HTMLElement>('[data-work-quick-anchor]')!;
+    this.opener = this.button;
+    this.button.addEventListener('click', this.toggle);
+    this.menu.addEventListener('click', this.click);
+    this.menu.addEventListener('input', this.search);
   }
+
+  openFor(intent: Intent): Promise<void> {
+    return this.open(intent);
+  }
+
   dispose(): void {
-    this.disposed=true;this.version++;
-    this.button.removeEventListener('click',this.toggle);
-    this.menu.removeEventListener('click',this.click);
-    this.menu.removeEventListener('input',this.search);
+    this.disposed = true;
+    this.close();
+    this.button.removeEventListener('click', this.toggle);
+    this.menu.removeEventListener('click', this.click);
+    this.menu.removeEventListener('input', this.search);
+  }
+
+  private close(restoreFocus = false): void {
     this.dismiss();
+    this.version++;
+    this.menu.hidden = true;
+    this.button.setAttribute('aria-expanded', 'false');
+    this.intent = null;
+    this.rows = [];
+    this.captured = null;
+    if (restoreFocus) this.opener.focus();
   }
-  private close(): void {this.version++;this.menu.hidden=true;this.button.setAttribute('aria-expanded','false');}
-  private toggle = (): void => {if(this.menu.hidden)void this.open();else this.close();};
-  private async open(): Promise<void> {
-    const version=++this.version;this.captured=this.options.currentDocument();this.menu.hidden=false;this.button.setAttribute('aria-expanded','true');
-    this.menu.innerHTML='<p role="status">正在读取 Work…</p>';
-    try { const rows=await this.options.load();if(this.disposed||version!==this.version)return;this.rows=rows;this.render('');this.menu.querySelector<HTMLInputElement>('[data-quick-search]')?.focus(); }
-    catch(error) {if(this.disposed||version!==this.version)return;this.menu.innerHTML=`<p role="alert">Work 列表读取失败：${esc(error instanceof Error?error.message:String(error))}</p><button type="button" data-quick-action="retry">重试</button>`;}
+
+  private current(version: number): boolean {
+    return !this.disposed && this.root.isConnected && !this.menu.hidden && this.version === version;
   }
-  private render(query: string): void {
-    this.menu.innerHTML=`<label>查找 Work<input data-quick-search aria-label="查找 Work" placeholder="搜索名称或目标" value="${esc(query)}"></label><p class="sac-quick-context">${this.captured?`当前文档：${esc(documentLinkName(this.captured))}。选择下方 Work 后可关联这篇文档。`:'没有打开可关联的文档。'}</p><div class="sac-quick-results">${this.results(query)}</div><div class="sac-quick-footer"><button type="button" data-quick-action="create">＋ 新建 Work</button><button type="button" data-quick-action="browse">打开 Work 主页</button></div>`;
+
+  private sameWork(): boolean {
+    if (this.options.currentWork() === this.workAtOpen) return true;
+    this.close(true);
+    this.options.status('当前工作区已变化，请重新选择工作区');
+    return false;
   }
-  private results(query:string):string {
-    const items=this.rows.filter(row=>`${row.title} ${row.goal}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
-    return items.map(row=>`<div class="sac-quick-row"><strong>${esc(row.title)}${this.options.currentWork()===row.id?' · 当前':''}</strong><small>${esc(row.goal||'未设置目标')}</small>${row.error?`<small role="alert">${esc(row.error)}</small>`:`<div><button type="button" data-quick-action="enter" data-work-id="${esc(row.id)}">进入 Work</button>${this.captured&&this.captured.id!==row.id?`<button type="button" data-quick-action="link" data-work-id="${esc(row.id)}">关联当前文档</button>`:''}</div>`}</div>`).join('')||'<p>没有符合条件的 Work</p>';
+
+  private toggle = (): void => {
+    if (this.menu.hidden || this.intent) void this.open(null);
+    else this.close();
+  };
+
+  private async open(intent: Intent | null): Promise<void> {
+    if (this.disposed) return;
+    this.dismiss();
+    const version = ++this.version;
+    this.intent = intent;
+    this.workAtOpen = this.options.currentWork();
+    const doc = this.options.currentDocument();
+    this.captured = doc ? {...doc} : null;
+    this.rows = [];
+    this.busy = false;
+    this.opener = intent ? this.root.querySelector<HTMLButtonElement>(`[data-action="work-${intent}"]`)! : this.button;
+    this.menu.hidden = false;
+    this.button.setAttribute('aria-expanded', 'true');
+    this.dismiss = bindDismissibleMenu(this.anchor, this.menu, this.opener, () => this.close());
+    const heading = intent === 'read' ? '选择工作区阅读资料' : intent === 'tasks' ? '选择工作区查看待办' : '全部工作区';
+    this.menu.setAttribute('aria-label', heading);
+    this.menu.innerHTML = `<div class="sac-quick-heading"><h2>${heading}</h2><button type="button" data-quick-action="close" aria-label="关闭工作区列表">×</button></div>
+      <div data-quick-body><p role="status">正在读取工作区…</p></div>`;
+    const body = this.menu.querySelector<HTMLElement>('[data-quick-body]')!;
+    try {
+      const rows = await this.options.load();
+      if (!this.current(version) || !this.sameWork()) return;
+      this.rows = rows.map(row => ({...row}));
+      this.render(body);
+      this.menu.querySelector<HTMLInputElement>('[data-quick-search]')?.focus();
+      if (intent !== 'tasks' && this.options.read && this.options.hasReadingProgress) {
+        this.rows.forEach((row, index) => {
+          if (!row.error && row.hasReadingProgress === undefined) void this.updateProgress(row, index, version);
+        });
+      }
+    } catch (error) {
+      if (!this.current(version)) return;
+      body.innerHTML = `<p role="alert">工作区列表读取失败：${esc(errorText(error))}</p><button type="button" data-quick-action="retry">重试</button>`;
+      body.querySelector('button')?.focus();
+    }
   }
+
+  private async updateProgress(row: QuickWork, index: number, version: number): Promise<void> {
+    let hasProgress: boolean;
+    try { hasProgress = await this.options.hasReadingProgress!(row.id); }
+    catch { return; } // Reading and task navigation remain available when progress cannot be read.
+    if (!this.current(version) || !hasProgress) return;
+    row.hasReadingProgress = true;
+    const label = this.menu.querySelector<HTMLElement>(`[data-quick-progress="${index}"]`);
+    if (label) {
+      label.textContent = readingLabel(row);
+      label.closest('button')?.setAttribute('aria-label', `${readingLabel(row)}：${row.title}`);
+    }
+  }
+
+  private render(body: HTMLElement): void {
+    const currentWork = this.rows.find(row => row.id === this.workAtOpen && !row.error);
+    const documentContext = !this.intent && this.captured ? `<p class="sac-quick-context">可关联的当前文档：${esc(documentLinkName(this.captured))}</p>` : '';
+    const settings = currentWork && this.options.settings ? `<button type="button" data-quick-action="settings" data-work-id="${esc(currentWork.id)}">当前工作区设置</button>` : '';
+    body.innerHTML = `<label>查找工作区<input data-quick-search aria-label="查找工作区" placeholder="搜索名称或目标"></label>
+      ${documentContext}<div class="sac-quick-results">${this.results('')}</div>
+      <p data-quick-status role="alert" hidden></p>
+      ${this.intent ? '' : `<div class="sac-quick-footer">${settings}<button type="button" data-quick-action="create">新建工作区</button><button type="button" data-quick-action="browse">打开完整工作区列表</button></div>`}`;
+  }
+
+  private results(query: string): string {
+    const needle = query.trim().toLocaleLowerCase();
+    return this.rows.map((row, index) => {
+      if (!`${row.title} ${row.goal}`.toLocaleLowerCase().includes(needle)) return '';
+      const id = esc(row.id), title = esc(row.title);
+      const summary = `<strong>${title}${this.workAtOpen === row.id && !row.error ? ' · 当前' : ''}</strong><small>${esc(row.goal || '未设置目标')}</small>`;
+      const progress = `<span data-quick-progress="${index}">${readingLabel(row)}</span>`;
+      if (row.error) return `<div class="sac-quick-row">${summary}<small role="alert">${esc(row.error)}</small></div>`;
+      if (this.intent) {
+        const label = this.intent === 'tasks' ? '工作区待办' : readingLabel(row);
+        return `<button type="button" class="sac-quick-choice" data-quick-action="${this.intent}" data-work-id="${id}" aria-label="${label}：${title}">${summary}${this.intent === 'read' ? progress : '<span>工作区待办</span>'}</button>`;
+      }
+      const read = this.options.read ? `<button type="button" data-quick-action="read" data-work-id="${id}" aria-label="${readingLabel(row)}：${title}">${progress}</button>` : '';
+      const link = this.captured && this.captured.id !== row.id ? `<button type="button" data-quick-action="link" data-work-id="${id}" aria-label="关联当前文档到${title}">关联当前文档</button>` : '';
+      return `<div class="sac-quick-row">${summary}<div>${read}<button type="button" data-quick-action="enter" data-work-id="${id}" aria-label="进入工作区：${title}">进入工作区</button>${link}</div></div>`;
+    }).join('') || '<p role="status">没有符合条件的工作区</p>';
+  }
+
   private search = (event: Event): void => {
-    const target=event.target as HTMLInputElement;if(!target.matches('[data-quick-search]'))return;
-    const list=this.menu.querySelector<HTMLElement>('.sac-quick-results');if(list)list.innerHTML=this.results(target.value);
+    const input = event.target as HTMLInputElement;
+    if (!input.matches('[data-quick-search]')) return;
+    const list = this.menu.querySelector<HTMLElement>('.sac-quick-results');
+    if (list) list.innerHTML = this.results(input.value);
   };
+
   private click = (event: Event): void => {
-    const button=(event.target as Element).closest<HTMLButtonElement>('[data-quick-action]');if(!button||this.busy)return;
-    const action=button.dataset.quickAction,id=button.dataset.workId||'';
-    if(action==='retry'){void this.open();return;}
-    if(action==='browse'){this.close();this.options.browse();return;}
-    if(action==='create'){this.close();void this.options.create().catch(e=>this.options.status(e instanceof Error?e.message:String(e)));return;}
-    const row=this.rows.find(row=>row.id===id&&!row.error);if(!row)return;
-    this.busy=true;
-    void (async()=>{
-      try {
-        if(action==='enter'){await this.options.enter(id);this.close();}
-        else if(action==='link'){
-          const doc=this.captured;
-          if(!doc||this.options.currentDocument()?.id!==doc.id)throw new Error('当前文档已变化，请重新打开 Work 列表关联');
-          if(!this.options.confirm(documentLinkConfirmation(doc,row)))return;
-          if(this.options.currentDocument()?.id!==doc.id)throw new Error('当前文档已变化，请重新核对关联目标');
-          await this.options.link(id,doc);this.options.status(`“${documentLinkName(doc)}”已关联到“${row.title}”；当前文档和对话保持不变`);this.close();
-        }
-      }catch(e){this.options.status(e instanceof Error?e.message:String(e));}
-      finally{this.busy=false;}
-    })();
+    const button = (event.target as Element).closest<HTMLButtonElement>('[data-quick-action]');
+    if (!button || !this.current(this.version) || !this.menu.contains(button)) return;
+    const action = button.dataset.quickAction;
+    if (action === 'close') { this.close(true); return; }
+    if (this.busy || !this.sameWork()) return;
+    if (action === 'retry') { void this.open(this.intent); return; }
+    if (action === 'browse') { this.close(); this.options.browse(); return; }
+    if (action === 'create') {
+      this.close(true);
+      const version = this.version;
+      void this.options.create().catch(error => {
+        if (!this.disposed && this.version === version && this.root.isConnected) this.options.status(errorText(error));
+      });
+      return;
+    }
+    const row = this.rows.find(item => item.id === button.dataset.workId && !item.error);
+    if (row && (!this.intent || this.intent === action)) void this.choose(action, row);
   };
+
+  private async choose(action: string | undefined, row: QuickWork): Promise<void> {
+    const version = this.version, current = () => this.current(version);
+    this.busy = true;
+    try {
+      if (action === 'read' || action === 'tasks' || action === 'settings') {
+        const run = this.options[action];
+        if (!run || (action === 'settings' && row.id !== this.options.currentWork())) return;
+        await run(row.id, current);
+      } else if (action === 'enter') {
+        await this.options.enter(row.id, () => current() && this.options.currentWork() === this.workAtOpen);
+      } else if (action === 'link') {
+        const doc = this.captured;
+        if (!doc || this.options.currentDocument()?.id !== doc.id) throw Error('当前文档已变化，请重新打开工作区列表关联');
+        if (!this.options.confirm(documentLinkConfirmation(doc, row))) return;
+        if (!current() || !this.sameWork()) return;
+        if (this.options.currentDocument()?.id !== doc.id) throw Error('当前文档已变化，请重新核对关联目标');
+        const originalWork = this.workAtOpen;
+        const linkCurrent = () => current() && this.options.currentWork() === originalWork && this.options.currentDocument()?.id === doc.id;
+        await this.options.link(row.id, doc, linkCurrent);
+        if (linkCurrent()) this.options.status(`“${documentLinkName(doc)}”已关联到“${row.title}”`);
+      } else return;
+      if (current()) this.close(action === 'link');
+    } catch (error) {
+      if (!current()) return;
+      const message = errorText(error);
+      const notice = this.menu.querySelector<HTMLElement>('[data-quick-status]');
+      if (notice) { notice.textContent = message; notice.hidden = false; }
+      this.options.status(message);
+    } finally {
+      if (this.version === version) this.busy = false;
+    }
+  }
 }

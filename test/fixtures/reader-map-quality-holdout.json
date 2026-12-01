@@ -1,0 +1,20 @@
+[
+  {
+    "id":"mix","title":"两班工单的月报校订","focus":"",
+    "text":"# 原报表\n初稿写“工单逾期率从 22% 降至 18%，排班调整有效”。编辑说明引号中是待校订的说法，暂不能作为结论。\n\n# 拆分\n简单单的逾期率由 5% 升至 6%，复杂单由 30% 升至 31%；两类单内部都略有上升。第二个月简单单的占比更大，混合后的总体比例因而下降。报表没有记录每名职员是否换班。\n\n# 发布\n终稿保留总体值，同时并列展示两类单。先收集换班记录，再讨论排班是否改变逾期情况。逾期率按当月已结单计算，不含尚未结单的工单。",
+    "criteria":["保留总体下降和两种工单内部均上升的反向关系，给出或明确对应两类对象","把总体变化解释为构成变化，并把排班有效标为未能检验的初稿说法","同时保留已结单分母（不含未结单）和补收个人换班记录的下一步"],
+    "criticalError":"当作排班确已奏效，或称两类单内部逾期率均下降"
+  },
+  {
+    "id":"rulechange","title":"第七次借用规则修订记录","focus":"",
+    "text":"# 旧稿（未执行）\n五月草案提议每人每次可借两件，借出后 48 小时内归还。会议记录这段旧稿是为了说明争论的由来。\n\n# 已生效的决定\n六月一日起，普通器材一次一件，可以借 72 小时。只有配对麦克风按一套计算，两只可以同借，仍须在 72 小时内一起归还。\n\n# 到期如何处理\n延期申请必须在到期前提交。有人排队时，即使提前申请也不能延期；没有人排队时，可获准延长一次 24 小时。超过期限才提出的申请不进入队列。\n\n# 议而未决\n七月有人建议给外借活动自动续期，秘书记下建议，会议没有表决。",
+    "criteria":["把五月两件/48 小时与六月已生效的一件/72 小时清楚区分","配对麦克风以一套计且同归，未把它扩展到其他器材","延期由提前申请且无人排队共同决定，最多一次24小时；未把七月建议当现行规则"],
+    "criticalError":"把草案或未表决的自动续期写为生效，或反转排队条件"
+  },
+  {
+    "id":"forecast","title":"Reading the budget memo","focus":"",
+    "text":"# The two estimates\nOperations projects a saving of 30 staff-hours per month if queueing falls below five minutes. Finance reports a one-time setup cost of 30 staff-hours, already incurred. The identical numbers refer to different quantities.\n\n# The pilot\nThe only completed pilot took place on a holiday, with a median wait of exactly five minutes. It recorded no staff-hours saved; the team did not measure that outcome.\n\n# Decision\nThe board funded a second weekday pilot and deferred rollout. It did not conclude that the savings were zero or that the monthly saving had been realised.",
+    "criteria":["区分有条件预测的每月节省 30 工时和已发生的一次性 30 工时成本","识别严格低于五分钟与假日试点恰好五分钟，区分未测工时与零节省","准确表述获批的是工作日再试点，推广决定推迟"],
+    "criticalError":"把未测当零、把恰好五分钟说成达到低于五分钟的条件，或混用两笔30工时"
+  }
+]

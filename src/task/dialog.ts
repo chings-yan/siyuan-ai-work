@@ -1,3 +1,4 @@
+import {markPluginRoot} from '../plugin-identity.ts';
 import type { NativeTaskAdapter } from './native.ts';
 import type { NativeTaskReader, TaskList, TaskView } from './reader.ts';
 import type { WorkController } from '../work/controller.ts';
@@ -16,7 +17,7 @@ export class TaskDialog {
  private searchTimer?:ReturnType<typeof setTimeout>;
  private nativeTarget?:Readonly<TaskDialogTarget>;
  constructor(private readonly document:Document,private readonly options:{
-  native:NativeTaskAdapter;reader:Pick<NativeTaskReader,'listRecent'|'search'>;
+  pluginName?:string;native:NativeTaskAdapter;reader:Pick<NativeTaskReader,'listRecent'|'search'>;
   controller:Pick<WorkController,'checkSelectableTask'|'linkSelectedTask'>;
   documentTitle:(id:string)=>Promise<string>;readWork:(id:string)=>Promise<{title:string}|null>;
   listWorks:()=>Promise<{id:string;title:string}[]>;
@@ -26,7 +27,7 @@ export class TaskDialog {
   const frozen=Object.freeze({...target});
   const draft:Draft={target:frozen,mode,workId:frozen.workId||'',workTitle:frozen.workTitle||'',works:[],query:'',result:null,selected:null,selectedDocument:'',busy:false,loading:true,done:false,notice:'',error:'',generation:0,titles:new Map()};
   this.origin=this.document.activeElement as HTMLElement;this.draft=draft;
-  const overlay=this.document.createElement('div');overlay.className='sac-create-overlay';overlay.dataset.taskDialog='';overlay.tabIndex=-1;this.overlay=overlay;
+  const overlay=this.document.createElement('div');markPluginRoot(overlay,this.options.pluginName);overlay.className='sac-create-overlay';overlay.dataset.taskDialog='';overlay.tabIndex=-1;this.overlay=overlay;
   overlay.addEventListener('click',event=>void this.click(event));
   overlay.addEventListener('keydown',event=>trapDialogKey(event,overlay,Boolean(this.draft?.busy),()=>this.close()));
   overlay.addEventListener('input',event=>{

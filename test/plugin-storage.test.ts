@@ -5,6 +5,7 @@ import { CheckedPluginStorage } from '../src/work/plugin-storage.ts';
 import { AnswerAdoptionController, type AdoptionNative, type AdoptionSource, type AdoptionTarget } from '../src/work/answer-adoption.ts';
 import { WorkStore } from '../src/work/store.ts';
 
+const LOCAL_TEST = 'siyuan-hermes-workbench';
 const ROOT = '/data/storage/petal/siyuan-ai-collab/';
 const KEY = 'answer-adoption-v1-operation-fixture';
 const VALUE = { schema: 1, state: 'unknown', nested: { message: '虚构记录', ids: ['one', 'two'] } };
@@ -38,6 +39,26 @@ function timed<T>(value: Promise<T>) {
     return true;
   });
 }
+
+test('the official Workbench cannot read or overwrite the separate local test installation, even when a key is missing', async () => {
+  const k = kernel();
+  const local = new CheckedPluginStorage({ pluginName: LOCAL_TEST, request: k.request });
+  const workbench = new CheckedPluginStorage({ request: k.request });
+  await local.saveData(KEY, 'original');
+  assert.equal(await workbench.loadData(KEY), undefined);
+  await workbench.saveData(KEY, 'workbench');
+  assert.equal(await local.loadData(KEY), 'original');
+  assert.equal(k.files.get(ROOT + KEY), '"workbench"');
+  assert.equal(k.files.get('/data/storage/petal/siyuan-hermes-workbench/' + KEY), '"original"');
+});
+
+test('an invalid plugin directory fails before any kernel request', () => {
+  const k = kernel();
+  for (const pluginName of ['', '..', '../siyuan-ai-collab', 'a/b', 'a\\b', 'con', 'a:b', 'name.json']) {
+    assert.throws(() => new CheckedPluginStorage({ pluginName, request: k.request }));
+  }
+  assert.equal(k.calls.length, 0);
+});
 
 test('successful disk save verifies exact JSON and survives a new adapter instance', async () => {
   const k = kernel(), notices: unknown[] = [];

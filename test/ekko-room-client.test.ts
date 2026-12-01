@@ -34,6 +34,56 @@ class FakeSocket extends EventEmitter {
 }
 function socketSetup(ack:FakeSocket['ack']) { const socket=new FakeSocket();socket.ack=ack;let address='';let options:any; return {socket,socketFactory:(url:string,config:any)=>{address=url;options=config;queueMicrotask(()=>socket.connect());return socket;},get address(){return address},get options(){return options}}; }
 
+const roomAgent832 = {
+ id:'record-a', roomId:room.id, agentId:'executor-a', agent:'ekko', agentMode:'scoped',
+ profile:'default', provider:'', model:'', apiMode:'', reasoningEffort:'', name:'审校员',
+ description:'', avatar:'', invited:1, executorType:'server', connectionStatus:'online',
+};
+const member832 = {id:'member-row',userId:'auth:9',name:'小鹤',description:'',joinedAt:1,avatar:''};
+const chosen832 = {type:'agent',participantId:'executor-b',displayName:'审校员'};
+async function joinedSend832(agents: unknown[], mentions: unknown[] = [chosen832], content = '@审校员 核对本页') {
+ const io=socketSetup((event,payload,cb)=>{
+  if(event==='join')cb({roomId:room.id,roomName:room.name,members:[member832],agents,messages:[],rooms:[room.id],hasMore:false});
+  if(event==='message')cb({id:payload.id});
+ });
+ const result=await sendEkkoRoomMessage(connection,{roomId:room.id,clientMessageId:'send-832',content,mentions},
+  {socketFactory:io.socketFactory,fetchImpl:identityFetch,ackTimeoutMs:40});
+ return {result,emits:io.socket.sent.filter(row=>row.event==='message')};
+}
+test('Ekko 0.8.32 uses one explicitly selected participant when names coincide',async()=>{
+ const second={...roomAgent832,id:'record-b',agentId:'executor-b',agent:'plugin:sample/reviewer'};
+ const {result,emits}=await joinedSend832([roomAgent832,second]);
+ assert.equal(result.status,'ok');
+ assert.deepEqual(emits.map(row=>row.payload),[{roomId:room.id,id:'send-832',content:'@审校员 核对本页',mentions:[chosen832]}]);
+});
+for(const [condition,agents,mention] of [
+ ['offline',[{...roomAgent832,agentId:'executor-b',connectionStatus:'offline'}],chosen832],
+ ['foreign room',[{...roomAgent832,agentId:'executor-b',roomId:'other-room'}],chosen832],
+ ['removed historical record',[{...roomAgent832,agentId:'executor-b',historical:true}],chosen832],
+ ['conflicting records',[{...roomAgent832,agentId:'executor-b'}, {...roomAgent832,id:'record-2',agentId:'executor-b',name:'另一位'}],chosen832],
+ ['renamed',[{...roomAgent832,agentId:'executor-b',name:'新名称'}],chosen832],
+ ['storage row ID',[roomAgent832],{...chosen832,participantId:'record-a'}],
+ ['reserved alias',[{...roomAgent832,agentId:'executor-b',name:'ALL'}],{...chosen832,displayName:'ALL'}],
+ ['all recipients',[roomAgent832],{type:'all',displayName:'all'}],
+] as const)test('Ekko 0.8.32 refuses '+condition+' before emitting a message',async()=>{
+ const {result,emits}=await joinedSend832([...agents],[mention],'@'+mention.displayName+' 核对本页');
+ assert.equal(result.reason,'mention_invalid');assert.equal(emits.length,0);
+});
+test('Ekko 0.8.32 watch delivers joined roster and scoped membership changes without inventing chat messages',async()=>{
+ const seen:any[]=[];const controller=new AbortController();
+ const io=socketSetup((event,_payload,cb)=>{if(event==='join')cb({roomId:room.id,agents:[roomAgent832],members:[{...member832,connectionStatus:'online'}],messages:[],hasMore:false});});
+ try{
+  const watched=await watchEkkoRoom(connection,room.id,{socketFactory:io.socketFactory,fetchImpl:identityFetch,signal:controller.signal,onEvent:(event:any)=>seen.push(event)});
+  assert.equal(watched.status,'ok');
+  io.socket.server('agents_updated',{roomId:'elsewhere',agents:[]});
+  io.socket.server('agents_updated',{roomId:room.id,agents:[]});
+  io.socket.server('member_left',{roomId:room.id,members:[{...member832,connectionStatus:'offline'}]});
+  assert.deepEqual(seen.map(event=>[event.type,event.data.roomId,event.data.agents?.length,event.data.members?.[0]?.connectionStatus]),[
+   ['roster',room.id,1,'online'],['roster',room.id,0,undefined],['roster',room.id,undefined,'offline']
+  ]);
+ }finally{controller.abort();}
+});
+
 test('rooms use paginated REST and preserve Chinese labels',async()=>{
  const api=fakeFetch(url=>Response.json({rooms:[{id:'room-1',name:'研发讨论'}],total:2,offset:1,limit:1,hasMore:false}));
  const result=await listEkkoRooms(connection,{offset:1,limit:1,fetchImpl:api.fetchImpl});

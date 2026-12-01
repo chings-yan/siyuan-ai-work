@@ -47,6 +47,35 @@ test('未知的非空 Work 状态需人工核对，不能被默认状态覆盖',
   f.attrs.set(root,{'custom-ai-work-v0':'1'});
   assert.equal((await f.service.readWork(root))?.status,'active');
 });
+
+test('待进行经确认写入，旧版可按已暂停读取，普通暂停和没有任务的工作区保持原来的状态', async () => {
+  const f = fixture();
+  f.attrs.set(root, {'custom-user-note': '保留'});
+  assert.equal((await f.service.createFromDocument({documentId: root, goal: '', approved: true})).status, 'active');
+  await f.service.setStatus(root, 'paused', true);
+  assert.equal((await f.service.readWork(root))?.status, 'paused');
+  await assert.rejects(f.service.setStatus(root, 'planned', false), /确认/);
+  await f.service.setStatus(root, 'planned', true, {expectedStatus: 'paused'});
+  const reopened = new WorkService(f.host, f.store);
+  assert.equal((await reopened.readWork(root))?.status, 'planned');
+  assert.equal(f.attrs.get(root)?.['custom-ai-work-status'], 'paused');
+  assert.equal(f.attrs.get(root)?.['custom-user-note'], '保留');
+  await assert.rejects(reopened.setStatus(root, 'active', true, {expectedStatus: 'paused'}), /状态已变化/);
+  await reopened.setStatus(root, 'paused', true, {expectedStatus: 'planned'});
+  assert.equal((await reopened.readWork(root))?.status, 'paused');
+  assert.equal(f.attrs.get(root)?.['custom-user-note'], '保留');
+});
+
+test('旧版修改基础状态后优先读取基础状态，新版起动工作会一并清除旧计划标记', async () => {
+  const f = fixture();
+  f.attrs.set(root, {'custom-ai-work-v0': '1', 'custom-ai-work-status': 'paused', 'custom-ai-work-planned': '1'});
+  assert.equal((await f.service.readWork(root))?.status, 'planned');
+  await f.host.setAttrs(root, {'custom-ai-work-status': 'completed'});
+  assert.equal((await f.service.readWork(root))?.status, 'completed');
+  await f.service.setStatus(root, 'active', true, {expectedStatus: 'completed'});
+  await f.host.setAttrs(root, {'custom-ai-work-status': 'paused'});
+  assert.equal((await f.service.readWork(root))?.status, 'paused', '旧版再次暂停时不会复用已清除的标记');
+});
 function fixture() {
   const attrs = new Map<string, Record<string, string>>();
   const children = new Map<string, string[]>();

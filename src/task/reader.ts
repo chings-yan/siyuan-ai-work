@@ -1,6 +1,9 @@
+import manifest from '../../plugin.json';
+
 export type TaskView = { id: string; title: string; completed: boolean; documentId: string | null; projectId: string | null; createdAt: string; blockId?:string|null; customProgress?:number|null; kanbanStatus?:string|null };
 export type TaskLookup = { kind: 'found'; value: TaskView } | { kind: 'missing' } | { kind: 'unavailable'; reason: string };
-export type TaskList = {kind:'found';value:TaskView[]} | {kind:'unavailable';reason:string};
+export type TaskList = { kind: 'found'; value: TaskView[]; unverifiedCount?: number } | { kind: 'unavailable'; reason: string };
+type TaskListOptions = { allowPartial?: boolean };
 type RpcResponse = { result?: { tools?: { name: string }[]; structuredContent?: unknown; content?: { type: string; text?: string }[] }; error?: { message?: string } };
 type Transport = typeof fetch;
 const PREFIX = 'plugin__siyuan_plugin_task_note_management__task__';
@@ -35,7 +38,7 @@ export class NativeTaskReader {
       return value.result;
     };
     try {
-      await send(1, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'siyuan-ai-work', version: '0.2.0' } });
+      await send(1, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: manifest.name, version: manifest.version } });
       const listed = await send(2, 'tools/list', {});
       const tool = listed?.tools?.find(x => x.name.startsWith(PREFIX));
       if (!tool) throw new Error('任务笔记管理 MCP 工具未注册');
@@ -51,18 +54,24 @@ export class NativeTaskReader {
       return record.data;
     } finally { clearTimeout(timeout); }
   }
-  async listRecent(limit = 5): Promise<TaskList> { return this.search('',limit); }
-  async search(query: string, limit = 30): Promise<TaskList> {
+  async listRecent(limit = 5, options?: TaskListOptions): Promise<TaskList> { return this.search('', limit, options); }
+  async search(query: string, limit = 30, options: TaskListOptions = {}): Promise<TaskList> {
     try {
       const keyword=query.trim();if(keyword.length>100)throw new Error('搜索关键字不能超过 100 字');
       const data = await this.call('search_task', { completed: false, limit: RECENT_SCAN_LIMIT, ...(keyword?{keyword}:{}) });
       if (!Array.isArray(data)) throw new Error('任务列表格式错误');
       if (data.length >= RECENT_SCAN_LIMIT) throw new Error(keyword?'匹配任务超过 1000 条，请缩小搜索范围':'未完成任务超过 1000 条，无法可靠推荐最近任务');
-      const parsed = data.map(taskView);
-      if (parsed.some(task=>task===null)) throw new Error('任务字段或完成状态格式错误，无法核对');
-      const tasks = (parsed as TaskView[]).filter(task=>!task.completed);
+      // A malformed row can share an ID with a valid one. Reserve its ID before deciding which tasks to show.
+      const byId = new Map<string, TaskView | null>();
+      for (const row of data) {
+        if (typeof row?.id === 'string') byId.set(row.id, byId.has(row.id) ? null : taskView(row));
+      }
+      const verified = [...byId.values()].filter((task): task is TaskView => task !== null);
+      const unverifiedCount = data.length - verified.length;
+      if (unverifiedCount && !options.allowPartial) throw new Error('任务字段或完成状态格式错误，无法核对');
+      const tasks = verified.filter(task => !task.completed);
       tasks.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      return { kind: 'found', value: tasks.slice(0, Math.max(1, Math.min(50, limit))) };
+      return { kind: 'found', value: tasks.slice(0, Math.max(1, Math.min(50, limit))), ...(unverifiedCount ? { unverifiedCount } : {}) };
     } catch (error) { return { kind: 'unavailable', reason: error instanceof Error ? error.message : String(error) }; }
   }
   async getTask(id: string): Promise<TaskLookup> {

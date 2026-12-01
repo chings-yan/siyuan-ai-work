@@ -16,8 +16,8 @@ function fixture(){
  const page=new WorkPage(root,{catalog:{load:async()=>snapshot},context:null,taskReader:reader,actions});
  return {dom,root,row,snapshot,reader,reads,actions,edits,changes,page,setAllow:(value:boolean)=>allow=value,close(){page.dispose();dom.window.close();}};
 }
-test('详情常显完成与恢复，取消不写入，次要状态仍可明确进入',async()=>{
- const f=fixture();try{await f.page.refresh();f.page.show({kind:'detail',workId:W});
+test('工作区设置常显完成与恢复，取消不写入，次要状态仍可明确进入',async()=>{
+ const f=fixture();try{await f.page.refresh();f.page.show({kind:'detail',workId:W,section:'settings'});
   const finish=f.root.querySelector<HTMLButtonElement>('[data-page-action="set-status"][data-next-status="completed"]');assert.ok(finish);assert.equal(finish.closest('details'),null);
   f.setAllow(false);finish.click();await tick();assert.deepEqual(f.changes,[]);
   f.setAllow(true);finish.click();await tick();assert.deepEqual(f.changes,['completed']);
@@ -45,11 +45,23 @@ test('迟到编辑结果不能覆盖新页面',async()=>{
   await f.page.refresh();f.page.show({kind:'detail',workId:W,section:'tasks'});f.root.querySelector<HTMLButtonElement>('[data-page-action="edit-task"]')!.click();f.page.show({kind:'list'});assert.equal(current(),false);finish('不应出现的迟到说明');await tick();assert.doesNotMatch(f.root.textContent||'',/迟到说明/);
  }finally{f.close();}
 });
-test('只读刷新保持详情分类、工作状态选择与输入节点，失败保留任务关联',async()=>{
- const f=fixture();try{await f.page.refresh();f.page.show({kind:'detail',workId:W,section:'tasks'});
-  const select=f.root.querySelector<HTMLSelectElement>('[data-work-next-status]')!;select.value='closed';select.focus();await f.page.refreshTasks();
-  assert.equal(f.root.querySelector('[data-work-next-status]'),select);assert.equal(select.value,'closed');assert.equal(f.dom.window.document.activeElement,select);assert.equal(f.root.querySelector('[data-section="tasks"]')!.getAttribute('aria-current'),'page');assert.match(f.root.querySelector('[data-task-progress]')!.textContent||'',/已完成 1\/1/);
-  f.reader.getTask=async()=>{throw Error('虚构读取失败');};await f.page.refreshTasks();assert.equal(f.root.querySelectorAll('[data-page-action="edit-task"]').length,0);assert.match(f.root.textContent||'',/虚构读取失败/);assert.match(f.root.textContent||'',/one/);assert.equal(f.row.tasks.value.length,1);
+test('只读刷新保留设置中的状态选择和焦点，返回工作区后任务读取失败仍保留关联',async()=>{
+ const f=fixture();try{
+  await f.page.refresh();
+  f.root.querySelector<HTMLButtonElement>('[data-work-card] [data-page-action="detail"]')!.click();
+  f.root.querySelector<HTMLButtonElement>('[data-page-action="work-settings"]')!.click();
+  const select=f.root.querySelector<HTMLSelectElement>('[data-work-next-status]')!;
+  const advanced=select.closest('details');if(advanced)advanced.open=true;
+  select.value='closed';select.focus();await f.page.refreshTasks();
+  assert.equal(f.root.querySelector('[data-work-next-status]'),select);
+  assert.equal(select.value,'closed');assert.equal(f.dom.window.document.activeElement,select);
+  assert.ok(f.root.querySelector('[data-work-lifecycle]'));
+  f.root.querySelector<HTMLButtonElement>('[data-page-action="back"]')!.click();
+  assert.equal(f.root.querySelector('[data-section="tasks"]')?.getAttribute('aria-current'),'page');
+  assert.match(f.root.querySelector('[data-task-progress]')!.textContent||'',/已完成 1\/1/);
+  f.reader.getTask=async()=>{throw Error('虚构读取失败');};await f.page.refreshTasks();
+  assert.equal(f.root.querySelectorAll('[data-page-action="edit-task"]').length,0);
+  assert.match(f.root.textContent||'',/虚构读取失败/);assert.match(f.root.textContent||'',/one/);assert.equal(f.row.tasks.value.length,1);
  }finally{f.close();}
 });
 test('刷新保持主页搜索、光标、滚动及实际搜索结果，返回任务事件不清空查询',async()=>{
@@ -109,10 +121,14 @@ test('刷新在精确任务读取后页面已卸载，不继续读取推荐或�
 test('旧页任务读取在途时新页收到保存通知，串行转交新页并显示最新状态',async()=>{
  const f=fixture();let release!:(value:unknown)=>void;try{await f.page.refresh();let calls=0,inflight=0,peak=0;
   f.reader.getTask=async()=>{calls++;inflight++;peak=Math.max(peak,inflight);try{if(calls===1)return await new Promise(resolve=>release=resolve);return {kind:'found',value:task('one',true)};}finally{inflight--;}};
-  const first=f.page.refreshTasks();f.page.show({kind:'detail',workId:W,section:'tasks'});const select=f.root.querySelector<HTMLSelectElement>('[data-work-next-status]')!;select.value='closed';select.focus();
+  const first=f.page.refreshTasks();f.page.show({kind:'detail',workId:W,section:'settings'});const select=f.root.querySelector<HTMLSelectElement>('[data-work-next-status]')!;select.value='closed';select.focus();
   const second=f.page.refreshTasks();assert.equal(first,second);release({kind:'found',value:task('one',false)});await Promise.all([first,second]);
-  assert.equal(calls,2);assert.equal(peak,1);assert.match(f.root.querySelector('[data-task-progress]')!.textContent||'',/已完成 1\/1/);assert.match(f.root.querySelector('[data-linked-tasks]')!.textContent||'',/已完成/);
+  assert.equal(calls,2);assert.equal(peak,1);
   assert.equal(f.root.querySelector('[data-work-next-status]'),select);assert.equal(select.value,'closed');assert.equal(f.dom.window.document.activeElement,select);assert.equal(f.row.tasks.value.length,1);
+  const workspace=[...f.root.querySelectorAll<HTMLButtonElement>('[data-workspace-settings] button')].find(button=>button.textContent?.includes('返回工作区'));
+  assert.ok(workspace);workspace.click();
+  assert.match(f.root.querySelector('[data-task-progress]')!.textContent||'',/已完成 1\/1/);
+  assert.match(f.root.querySelector('[data-linked-tasks]')!.textContent||'',/已完成/);
  }finally{release?.({kind:'found',value:task('one')});f.close();}
 });
 
@@ -184,8 +200,10 @@ test('原生页签替换实例忽略旧观察和排队读取，旧destroy不销�
  const tab=new WorkNativeTab({name:'fixture',app:{},addTab:(value:any)=>registration=value} as any,async()=>({} as any),element=>element===first.root?first.page:second.page);
  try{registration.init.call({element:first.root});await tick();first.dom.window.dispatchEvent(new first.dom.window.Event('reminderUpdated'));registration.init.call({element:second.root});await tick();assert.deepEqual(first.reads,[]);assert.deepEqual(second.reads,[]);
   registration.destroy.call({element:first.root});first.root.hidden=true;await tick();first.root.hidden=false;await tick();assert.deepEqual(second.reads,[]);
-  second.page.show({kind:'detail',workId:W,section:'tasks'});const select=second.root.querySelector<HTMLSelectElement>('[data-work-next-status]')!;select.value='closed';select.focus();const panel=second.root.querySelector<HTMLElement>('.sac-work-page')!;panel.scrollTop=48;
-  second.root.classList.add('fn__none');await tick();first.dom.window.dispatchEvent(new first.dom.window.Event('reminderUpdated'));await tick();assert.deepEqual(second.reads,[]);second.root.classList.remove('fn__none');await tick();assert.deepEqual(second.reads,['one']);assert.match(second.root.querySelector('[data-linked-tasks]')!.textContent||'',/已完成/);assert.equal(second.root.querySelector('[data-work-next-status]'),select);assert.equal(select.value,'closed');assert.equal(second.dom.window.document.activeElement,select);assert.equal(panel.scrollTop,48);
+  second.root.querySelector<HTMLButtonElement>('[data-work-card] [data-page-action="detail"]')!.click();
+  second.root.querySelector<HTMLButtonElement>('[data-page-action="work-settings"]')!.click();const select=second.root.querySelector<HTMLSelectElement>('[data-work-next-status]')!;select.value='closed';select.focus();const panel=second.root.querySelector<HTMLElement>('.sac-work-page')!;panel.scrollTop=48;
+  second.root.classList.add('fn__none');await tick();first.dom.window.dispatchEvent(new first.dom.window.Event('reminderUpdated'));await tick();assert.deepEqual(second.reads,[]);second.root.classList.remove('fn__none');await tick();assert.deepEqual(second.reads,['one']);assert.equal(second.root.querySelector('[data-work-next-status]'),select);assert.equal(select.value,'closed');assert.equal(second.dom.window.document.activeElement,select);assert.equal(panel.scrollTop,48);
+  second.root.querySelector<HTMLButtonElement>('[data-page-action="back"]')!.click();assert.match(second.root.querySelector('[data-linked-tasks]')!.textContent||'',/已完成/);
   registration.destroy.call({element:second.root});second.root.hidden=true;await tick();second.root.hidden=false;first.dom.window.dispatchEvent(new first.dom.window.Event('reminderUpdated'));await tick();assert.deepEqual(second.reads,['one']);
  }finally{tab.dispose();first.close();second.close();Object.assign(globalThis,previous);}
 });

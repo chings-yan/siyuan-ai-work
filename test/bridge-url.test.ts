@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BridgeError, DEFAULT_BRIDGE_URL, HermesBridgeClient, isValidByteStringHeaderValue, isValidDocumentRootId, resolveBridgeUrl } from '../src/bridge.ts';
 
-const VALID_ROOT = '20260826094850-kronins';
+const VALID_ROOT = '20990101000000-fixture';
 
 test('default Bridge URL is the local Bridge service', () => {
   assert.equal(DEFAULT_BRIDGE_URL, 'http://127.0.0.1:8782');
@@ -60,7 +60,7 @@ test('CRLF and non-ByteString capability or document root values fail closed', a
       {capabilityToken:'safe\r\nInjected: yes', documentRootId:VALID_ROOT},
       {capabilityToken:'中文密钥', documentRootId:VALID_ROOT},
       {capabilityToken:'private-capability', documentRootId:`${VALID_ROOT}\r\nInjected: yes`},
-      {capabilityToken:'private-capability', documentRootId:'20260826094850-中文值'},
+      {capabilityToken:'private-capability', documentRootId:'20990101000000-中文值'},
     ];
     for (const config of invalidConfigs) {
       const client = new HermesBridgeClient({bridgeUrl:DEFAULT_BRIDGE_URL, ...config});
@@ -113,7 +113,7 @@ test('session creation normalizes the default Hermes API data response', async (
   const oldFetch=globalThis.fetch;
   globalThis.fetch=async()=>new Response(JSON.stringify({data:{id:'api-test',title:'siyuan:doc-1:test',source:'api_server'}}));
   try {
-    const client=new HermesBridgeClient({bridgeUrl:DEFAULT_BRIDGE_URL,capabilityToken:'x',documentRootId:'20260826094850-kronins'});
+    const client=new HermesBridgeClient({bridgeUrl:DEFAULT_BRIDGE_URL,capabilityToken:'x',documentRootId:'20990101000000-fixture'});
     const result=await client.createSession('siyuan:doc-1:test');
     assert.equal(result.session.id,'api-test');
     assert.equal(result.session.title,'siyuan:doc-1:test');

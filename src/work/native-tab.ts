@@ -1,8 +1,11 @@
-import type { Plugin, openTab as sdkOpenTab } from 'siyuan';
+import type { Plugin, getAllTabs, openTab as sdkOpenTab } from 'siyuan';
+import {hasCompetingTabFactory,registerNativeTab,type NativeTabPlugin} from '../native-tab.ts';
+import {pluginIdentity,publicPluginName,publicWorkIcon} from '../plugin-identity.ts';
 import { isWorkPageVisible, type WorkPage, type WorkPageContext, type WorkPageRoute } from './page.ts';
 
 /** Register during onload, before settings or other asynchronous work. */
 export class WorkNativeTab {
+  private readonly id: string;
   private page?: WorkPage;
   private element?: HTMLElement;
   private route: WorkPageRoute = {kind:'home'};
@@ -16,10 +19,11 @@ export class WorkNativeTab {
   private readonly eventWindow=globalThis.window;
   private readonly eventDocument=globalThis.document;
   private readonly invalidate=()=>this.refreshTasks();
-  constructor(private readonly plugin: Pick<Plugin,'name'|'app'|'addTab'>, private readonly openTab: typeof sdkOpenTab,
-    private readonly mount: (element: HTMLElement, context: WorkPageContext | null) => WorkPage) {
+  constructor(private readonly plugin: NativeTabPlugin & Pick<Plugin,'app'>, private readonly openTab: typeof sdkOpenTab,
+    private readonly mount: (element: HTMLElement, context: WorkPageContext | null) => WorkPage,
+    private readonly listTabs?: typeof getAllTabs) {
     const owner=this;
-    plugin.addTab({type:'ai-work-home',init:function(this:{element:HTMLElement}) {
+    this.id=registerNativeTab(plugin,'work',{init:function(this:{element:HTMLElement}) {
       if(owner.disposed)return;
       owner.bindEvents();
       owner.stopObserving();
@@ -47,12 +51,30 @@ export class WorkNativeTab {
     if(this.disposed)return;
     this.route=route;this.context=context;
     const existing=this.page;
-    existing?.setContext(context);existing?.show(route);
-    await this.openTab({app:this.plugin.app,custom:{id:this.plugin.name+'ai-work-home',title:'AI Work',icon:'iconSiyuanAICollab'},openNewTab:false});
-    if(existing)void existing.refresh();
+    existing?.setContext(context);
+    const startedRefresh=existing?.show(route);
+    const identity=pluginIdentity(this.plugin.name);
+    const open=(id:string)=>this.openTab({app:this.plugin.app,custom:{id,data:{},title:identity.workTitle,icon:identity.iconId},openNewTab:false});
+    const legacy=publicPluginName+'ai-work-home';
+    // Let SiYuan activate an unopened 0.3.29 tab before creating a second Work. Its resolver owns the saved data.
+    if(!existing&&this.plugin.name===publicPluginName&&!hasCompetingTabFactory(this.plugin,legacy)&&
+        this.listTabs?.(legacy).some(tab=>!tab.model&&tab.icon===publicWorkIcon&&tab.headElement?.hasAttribute('data-initdata')&&!tab.panelElement.childElementCount)){
+      await open(legacy);
+      if(this.page||this.disposed)return;
+    }
+    await open(this.id);
+    if(existing&&!startedRefresh)void existing.refresh();
   }
   refresh(): void { if(!this.disposed)void this.page?.refresh(); }
+  closeBotRooms():void {this.page?.closeBotRooms?.();}
   private visible():boolean {return !!this.element&&isWorkPageVisible(this.element);}
+  private updateVisibility():boolean {
+    const visible=this.visible(),returned=visible&&!this.wasVisible;
+    if(this.wasVisible&&!visible)this.closeBotRooms();
+    this.wasVisible=visible;
+    if(returned)this.page?.refreshReadingProgress();
+    return returned;
+  }
   private stopObserving():void {
     this.visibilityObserver?.disconnect();this.visibilityObserver=undefined;
     this.queued=undefined;this.tasksInvalidated=false;this.wasVisible=false;
@@ -63,8 +85,8 @@ export class WorkNativeTab {
     if(!Observer)return;
     this.visibilityObserver=new Observer(()=>{
       if(this.disposed||this.element!==element)return;
-      const visible=this.visible(),returned=visible&&!this.wasVisible;this.wasVisible=visible;
-      if(visible&&(returned||this.tasksInvalidated))this.refreshTasks();
+      const returned=this.updateVisibility();
+      if(this.wasVisible&&(returned||this.tasksInvalidated))this.refreshTasks();
     });
     // SiYuan switches Custom panels with fn__none, without calling Custom.update.
     // Observe only this instance's visibility attributes and necessary ancestors.
@@ -74,7 +96,7 @@ export class WorkNativeTab {
   }
   refreshTasks():void {
     if(this.disposed||!this.page)return;
-    this.tasksInvalidated=true;this.wasVisible=this.visible();
+    this.tasksInvalidated=true;this.updateVisibility();
     if(this.queued||!this.wasVisible)return;
     const ticket={},page=this.page,element=this.element;this.queued=ticket;
     queueMicrotask(()=>{
@@ -83,5 +105,9 @@ export class WorkNativeTab {
       this.tasksInvalidated=false;void page.refreshTasks();
     });
   }
-  dispose(): void {this.disposed=true;this.unbindEvents();this.stopObserving();this.page?.dispose();this.page=undefined;this.element=undefined;}
+  dispose(): void {
+    this.disposed=true;this.unbindEvents();this.stopObserving();this.page?.dispose();
+    if(this.element)this.element.textContent=pluginIdentity(this.plugin.name).workTitle+' 已停用，重新启用插件后可继续。';
+    this.page=undefined;this.element=undefined;
+  }
 }

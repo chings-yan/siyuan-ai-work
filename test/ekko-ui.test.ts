@@ -18,7 +18,7 @@ const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
 function fixture() {
   const dom = new JSDOM(`<!doctype html><html><body>${createChatShell()}</body></html>`, { url: 'http://localhost' });
-  const root = dom.window.document.querySelector<HTMLElement>('.sac')!;
+  const root = dom.window.document.querySelector<HTMLElement>('.hwb-chat')!;
   let workId = A;
   let documentId = DOC;
   let currentConnection = { ...connection };
@@ -630,7 +630,7 @@ test('两个面板同房间并发发送只允许一个落盘 claim 进入网络'
   const secondRoot = f.dom.window.document.createElement('div');
   secondRoot.innerHTML = createChatShell();
   f.dom.window.document.body.append(secondRoot);
-  const second = new EkkoRoomUI(secondRoot.querySelector<HTMLElement>('.sac')!, f.options);
+  const second = new EkkoRoomUI(secondRoot.querySelector<HTMLElement>('.hwb-chat')!, f.options);
   await second.enter(); await second.openRoom(room.id);
   f.root.querySelector<HTMLTextAreaElement>('[data-ekko-composer]')!.value = '第一面板';
   secondRoot.querySelector<HTMLTextAreaElement>('[data-ekko-composer]')!.value = '第二面板';
@@ -1188,6 +1188,102 @@ function roomKey(f: ReturnType<typeof fixture>, key: string, isComposing = false
 function robotOptions(f: ReturnType<typeof fixture>) {
   return [...f.root.querySelectorAll<HTMLButtonElement>('[data-ekko-mention-list] [role="option"]')];
 }
+
+const reviewer832 = {id:'row-a',roomId:room.id,agentId:'exec-a',agent:'codex',agentMode:'scoped',profile:'default',provider:'',model:'',apiMode:'',
+ reasoningEffort:'',name:'审校员',description:'',avatar:'',invited:1,executorType:'server',connectionStatus:'online'};
+const human832 = {userId:'auth:7',name:'小鹤'};
+test('Ekko 0.8.32 roster distinguishes runtime, availability and members and selects the exact same-name bot',async t=>{
+ const f=fixture();t.after(()=>{f.ui.dispose();f.dom.window.close();});
+ f.client.room=async()=>({room,messages:[],agents:[
+  reviewer832,{...reviewer832,id:'row-b',agentId:'exec-b',agent:'plugin:sample/reviewer'},
+  {...reviewer832,id:'row-off',agentId:'exec-off',name:'归档员',connectionStatus:'offline'},
+  {...reviewer832,id:'row-all',agentId:'exec-all',name:'All'},
+  {...reviewer832,id:'row-out',agentId:'exec-out',name:'外房',roomId:secondRoom.id},
+  {roomId:room.id,agentId:'legacy',name:'旧助手'},
+ ],members:[human832],hasMore:false});
+ await linked(f);
+ const roster=f.root.querySelector<HTMLElement>('[data-ekko-roster]');
+ assert.ok(roster,'room roster appears with its actual bots');assert.match(roster.textContent!,/审校员/);
+ assert.match(roster.querySelector('[data-ekko-robot="exec-a"]')!.textContent!,/Codex.*在线/);
+ assert.match(roster.querySelector('[data-ekko-robot="exec-off"]')!.textContent!,/离线/);
+ assert.match(roster.querySelector('[data-ekko-robot="legacy"]')!.textContent!,/状态未提供/);
+ assert.doesNotMatch(roster.textContent!,/外房/);
+ assert.equal(roster.querySelector('[data-ekko-member="auth:7"]')!.textContent!.includes('小鹤'),true);
+ assert.equal(roster.querySelector('[data-ekko-member] input'),null);
+ const input=roomInput(f,'核对正文');openRobotButton(f);
+ const options=robotOptions(f);assert.equal(options.length,3);
+ assert.ok(options[0].textContent!.includes('exec-a'));assert.ok(options[1].textContent!.includes('exec-b'));
+ options[1].click();assert.equal(input.value,'核对正文');
+ assert.match(f.root.querySelector('[data-ekko-selected-agents]')!.textContent!,/exec-b/);
+ await f.ui.sendCurrent();assert.equal(f.sent.length,1);
+ assert.deepEqual(f.sent[0].payload.mentions,[{type:'agent',participantId:'exec-b',displayName:'审校员'}]);
+ assert.equal(f.sent[0].payload.content,'@审校员 核对正文');
+});
+test('Ekko 0.8.32 room roster changes keep the active draft and refuse stale picker options',async t=>{
+ const f=fixture();t.after(()=>{f.ui.dispose();f.dom.window.close();});
+ f.client.room=async()=>({room,messages:[],agents:[reviewer832],members:[human832],hasMore:false});
+ await linked(f);const input=roomInput(f,'保留草稿');openRobotButton(f);
+ const old=robotOptions(f)[0];const event=(roomId:string,data:any)=>f.emitEvent(room.id,{event:'room.roster',data:{roomId,...data}});
+ event(secondRoom.id,{agents:[],members:[]});assert.equal(robotOptions(f).length,1);
+ event(room.id,{agents:[{...reviewer832,connectionStatus:'offline'}]});
+ assert.equal(robotOptions(f).length,0);old.click();
+ assert.match(f.root.querySelector('[data-ekko-mention-list]')!.textContent!,/暂无可.*机器人/);
+ assert.equal(f.root.querySelectorAll('[data-ekko-agent]:checked').length,0);
+ event(room.id,{members:[{...human832,connectionStatus:'online'}]});
+ assert.match(f.root.querySelector('[data-ekko-member]')!.textContent!,/小鹤.*在线/);
+ assert.match(f.root.querySelector('[data-ekko-robot]')!.textContent!,/离线/);
+ assert.equal(f.root.querySelector('[data-ekko-composer]'),input);
+ assert.equal(input.value,'保留草稿');assert.equal(f.sent.length,0);
+ assert.equal(f.root.querySelectorAll('[data-message-id]').length,0);
+});
+test('Ekko 0.8.32 historical and compact sender records stay readable without creating mentionable bots',async t=>{
+ const f=fixture();t.after(()=>{f.ui.dispose();f.dom.window.close();});
+ f.client.room=async()=>({room,messages:[
+  {...message('old-bot','原文一'),senderId:'retired-exec',senderName:'折折',senderType:'agent',senderAgentRecordId:'old-row',senderAgentType:'codex',role:'assistant'},
+  {...message('compact','原文二'),senderId:'retired-exec',senderName:'折折',senderType:'agent',senderAgentRecordId:'old-row',role:'assistant'},
+  {...message('human','原文三'),senderId:'auth:9',senderName:'折折',senderType:'member',role:'user'},
+  {...message('legacy','旧原文'),senderId:'old-id',senderName:'折折'}
+ ],agents:[],members:[],hasMore:false});
+ await linked(f);
+ const meta=(id:string)=>f.root.querySelector('[data-message-id="'+id+'"] .sac-ekko-message-meta')!.textContent!;
+ assert.match(meta('old-bot'),/Codex/);assert.match(meta('compact'),/机器人/);assert.match(meta('human'),/成员/);
+ assert.doesNotMatch(meta('legacy'),/机器人|Codex/);assert.equal(f.root.querySelectorAll('[data-message-id]').length,4);
+ openRobotButton(f);assert.equal(robotOptions(f).length,0);assert.equal(f.root.querySelectorAll('[data-ekko-robot]').length,0);assert.equal(f.sent.length,0);
+});
+test('Ekko 0.8.32 withdrawn bot keeps its selected identity on the pending draft through status lookup',async t=>{
+ const f=fixture();t.after(()=>{f.ui.dispose();f.dom.window.close();});
+ f.client.room=async()=>({room,messages:[],agents:[reviewer832],members:[human832],hasMore:false});
+ await linked(f);const input=roomInput(f,'请核对资料');openRobotButton(f);robotOptions(f)[0].click();
+ f.setSendResult('unknown');await f.ui.sendCurrent();
+ const id=f.ui.unknownMessageId(),pendingBefore=JSON.stringify([...f.pendingData]);
+ assert.ok(id);
+ f.emitEvent(room.id,{event:'room.roster',data:{roomId:room.id,agents:[]}});
+ await f.ui.checkUnknown();
+ assert.equal(f.ui.unknownMessageId(),id);assert.equal(JSON.stringify([...f.pendingData]),pendingBefore);
+ assert.match(f.root.querySelector('[data-ekko-selected-agents]')!.textContent!,/审校员/);
+ assert.equal(input.value,'请核对资料');assert.equal(f.sent.length,1);
+ assert.equal(f.root.querySelectorAll('[data-message-id]').length,0);
+});
+test('Ekko 0.8.32 current socket roster wins even when a repeated online event precedes a stale REST completion',async t=>{
+ const f=fixture();t.after(()=>{f.ui.dispose();f.dom.window.close();});
+ f.client.room=async()=>({room,messages:[],agents:[reviewer832],members:[human832],hasMore:false});
+ await linked(f);
+ let release!:()=>void;const gate=new Promise<void>(resolve=>release=resolve);
+ f.client.room=async()=>{await gate;return {room,messages:[],agents:[{...reviewer832,connectionStatus:'offline'}],members:[],hasMore:false};};
+ const state=f.ui as any;const reload=state.reloadHistory(state.active,state.version);
+ f.emitEvent(room.id,{event:'room.roster',data:{roomId:room.id,agents:[reviewer832]}});
+ release();await reload;
+ openRobotButton(f);assert.equal(robotOptions(f).length,1);assert.match(f.root.querySelector('[data-ekko-robot]')!.textContent!,/在线/);
+ assert.equal(f.sent.length,0);
+});
+test('Ekko 0.8.32 roster identifies the registered DeepSeek, Qwen, Kimi, Copilot and Claude runtimes',async t=>{
+ const f=fixture();t.after(()=>{f.ui.dispose();f.dom.window.close();});
+ const runtimes=[['dsh','DeepSeek Harness'],['qwen','Qwen Code'],['kimi','Kimi Code'],['copilot','GitHub Copilot'],['claude','Claude Code']];
+ f.client.room=async()=>({room,messages:[],agents:runtimes.map(([agent])=>({...reviewer832,id:'row-'+agent,agentId:'exec-'+agent,agent,name:'助手 '+agent})),members:[],hasMore:false});
+ await linked(f);
+ for(const [agent,label] of runtimes)assert.ok(f.root.querySelector('[data-ekko-robot="exec-'+agent+'"]')!.textContent!.includes(label),label);
+ assert.equal(f.sent.length,0);
+});
 function openRobotButton(f: ReturnType<typeof fixture>) {
   const button = f.root.querySelector<HTMLButtonElement>('[data-ekko-action="mention-agents"]');
   assert.ok(button, 'visible robot selection button exists'); button.click();
@@ -2744,7 +2840,7 @@ for (const destination of ['outside', 'panel-control', 'null', 'other-form', 'ot
     let target: HTMLElement | undefined;
     if (destination.startsWith('other-')) {
       const holder = doc.createElement('div'); holder.innerHTML = createChatShell(); doc.body.append(holder);
-      const root = holder.querySelector<HTMLElement>('.sac')!;
+      const root = holder.querySelector<HTMLElement>('.hwb-chat')!;
       const other = new EkkoRoomUI(root, { ...f.options }); t.after(() => other.dispose());
       await other.enter(); await other.openRoom(room.id);
       if (destination === 'other-form') target = root.querySelector<HTMLElement>('[data-ekko-composer]')!;

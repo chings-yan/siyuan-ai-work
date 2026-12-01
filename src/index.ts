@@ -1,4 +1,5 @@
 import pluginManifest from '../plugin.json';
+import {pluginIdentity, markPluginRoot, scopePluginStyles} from './plugin-identity.ts';
 import {SessionModelControls} from './session-model-controls.ts';
 import {MODEL_SETTINGS_CAPABILITY,readSessionModelSettings,updateSessionModelSettings,type SessionModelTarget} from './session-model-settings.ts';
 import {resolveThreadRoute} from './bridge.ts';
@@ -13,12 +14,13 @@ import { WorkQuickPicker } from './work/quick-picker.ts';
 import { DocumentTaskLinks } from './task/document-links.ts';
 import { DocumentAssociations } from './work/document-association.ts';
 import { DocumentAssociationPanel } from './work/document-panel.ts';
+import { WorkDockNavigation } from './work/dock-navigation.ts';
 import { WorkGoalForm } from './work/goal-form.ts';
 import { WorkCreateForm, WORK_CREATE_CSS } from './work/create-form.ts';
 import { WorkCreator } from './work/create.ts';
 import { WorkNativeTab } from './work/native-tab.ts';
 import { WorkPage, WORK_PAGE_CSS, type WorkPageContext, type WorkPageRoute } from './work/page.ts';
-import { WorkCatalog } from './work/catalog.ts';
+import { WorkCatalog, WorkMaterials } from './work/catalog.ts';
 import { SessionMemory, sessionChoices, sessionKey, sessionLabel, sessionDetails, stableChatTitle, type SessionChoice, type SessionChat, type HermesDraft } from './work/sessions.ts';
 import {TaskDraftPanel,TASK_DRAFT_CSS} from './task/draft-panel.ts';
 import type {TaskDraftSource} from './task/draft.ts';
@@ -27,9 +29,15 @@ import {SiYuanAnswerAdoptionNative} from './work/answer-adoption-native.ts';
 import {AnswerAdoptionPanel} from './work/answer-actions.ts';
 import { TaskDialog } from './task/dialog.ts';
 import { NativeTaskAdapter } from './task/native.ts';
-import type { RoomDraft } from './ekko/ui.ts';
+import type { RoomDraft, EkkoRoomUIOptions } from './ekko/ui.ts';
+import { trapDialogKey } from './work/dialog-focus.ts';
 import { MessageRenderer } from './message-renderer.ts';
-import { Plugin, getAllEditor, openTab } from 'siyuan';
+import { Plugin, getAllEditor, getAllTabs, openTab, Protyle } from 'siyuan';
+import { ReaderFeature } from './reader/feature.ts';
+import { supportsReaderVersion } from './reader/host.ts';
+import {ReaderWorkContext} from './reader/work-context.ts';
+import {ReaderWorkDocuments} from './reader/work-documents.ts';
+import { ReaderLibrary } from './reader/library.ts';
 import { buildSnapshot, parseKramdownResponse, isValidDocumentRootId, type Snapshot } from './core.ts';
 import { extractEditorContext, enrichEditorContext, selectActiveEditor, readEditorDocumentTitle } from './editor-context.ts';
 import { streamThreadChat } from './provider.ts';
@@ -41,19 +49,20 @@ import { ReplyActivityStore, ReplyActivityPanel, REPLY_ACTIVITY_CSS, type ReplyA
 import {KnowledgePanel,knowledgePanelCss,type KnowledgeScopeChoice} from './knowledge/panel.ts';
 import {freezeKnowledgeScope,type KnowledgeScope,type KnowledgeDocument} from './knowledge/scope.ts';
 import {boundedKnowledgeRead,type KnowledgeBlock} from './knowledge/search.ts';
+import {createWorkBotRoomPort} from './work/hermes-bot-rooms.ts';
 import {ReplySyncController,pairedBridgeNamespace} from './work/reply-sync.ts';
 import {ReplySyncPanel,REPLY_SYNC_CSS} from './work/reply-sync-panel.ts';
 import {HERMES_HISTORY_SNAPSHOT_CAPABILITY} from './bridge.ts';
 import { REFERENCE_PREVIEW_CSS } from './work/reference-preview.ts';
 import { appendAssistantTurn, appendUserTurn, upsertAssistantTurn, newThread, switchThread, type ChatThread } from './chat.ts';
-import { applyGeneratingState, applyMentionSelection, bindComposerResize, clampMentionIndex, createChatShell, filterMentionCandidates, isSendKey, mentionKeyAction, mentionQueryAtCursor, prepareOutgoingMessage, renderChatConnection, renderConnectionChoices, renderEmptyStateMarkup, renderMentionPickerMarkup, renderMessageMarkup, renderReferenceBasketMarkup, referenceMarker } from './ui.ts';
+import { applyGeneratingState, applyMentionSelection, bindComposerResize, bindDockTools, clampMentionIndex, createChatShell, filterMentionCandidates, isSendKey, mentionKeyAction, mentionQueryAtCursor, prepareOutgoingMessage, renderChatConnection, renderConnectionChoices, renderEmptyStateMarkup, renderMentionPickerMarkup, renderMessageMarkup, renderReferenceBasketMarkup, referenceMarker } from './ui.ts';
 import { mountStudioPicker, renderStudioSessionOptions } from './studio-picker.ts';
 import { connectionFailureMessage, connectionStatus } from './status.ts';
 import { ReconnectController } from './reconnect.ts';
 import { WorkStore, type ChatLink, type ContextRef } from './work/store.ts';
 import { WorkService } from './work/service.ts';
 import { SiYuanWorkHost } from './work/siyuan-host.ts';
-import { WorkController, WORK_CSS, type ContextChoice } from './work/controller.ts';
+import { WorkController, WORK_CSS, type ContextChoice, type TaskDocument } from './work/controller.ts';
 import { buildContextPayload, refreshSelection, freezeRequest } from './work/context.ts';
 import { parseProposal } from './work/proposal.ts';
 import { NativeTaskReader, type TaskLookup } from './task/reader.ts';
@@ -61,14 +70,19 @@ import { NativeTaskEditor } from './task/edit.ts';
 import { taskCompletionReminder } from './task/presentation.ts';
 import { applyApprovedProposal, WriteFailure, type FrozenProposal } from './work/write.ts';
 
-import { RoomLinkStore } from './work/room-store.ts';
+import { RoomLinkStore, type RoomLink } from './work/room-store.ts';
 import { EkkoBridgeClient } from './ekko/bridge.ts';
 import { EkkoRoomUI, type RoomSourceOption, type RoomAnswerSource } from './ekko/ui.ts';
 import type { SelectedRoomSource } from './ekko/context.ts';
 import { PendingRoomSendStore } from './ekko/pending.ts';
 
 declare const window:any;
-export default class SiyuanAICollab extends Plugin {
+type TaskChatOrigin={id:string;key:string;linked:boolean};
+type RoomDialogOptions = Omit<EkkoRoomUIOptions, 'client'|'pendingStore'|'getBridgeIdentity'|'openConnectionSettings'|'isCurrent'>;
+
+export default class HermesWorkbench extends Plugin {
+ private readonly identity = pluginIdentity(this.name);
+ private workToolbarAdded = false;
  private dock:any; private floatingPanel?:HTMLElement; private styleElement?:HTMLStyleElement; private snapshot:Snapshot|null=null; private pendingProposal:FrozenProposal|null=null; private proposalNeedsReview=false; private recentBlockIds:string[]=[]; private observer?:MutationObserver; private bridgeUrl=DEFAULT_BRIDGE_URL; private bridgeToken=''; private connectionText='Bridge 未配对'; private connectionOk=false; private connectionViews:ConnectionView[]=[]; private selectedConnectionId='serve-local'; private confirmedConnectionId?:string; private workLoadSeq=0; private newChatInFlight=false; private associationOpen=false; private associationRoot?:HTMLElement; private associationOverlay?:HTMLElement; private associationGeneration=0; private activeBindingKeys=new Set<string>(); private references=new ReferenceBasket(); private quoteSeq=0; private threads:ChatThread[]=[]; private activeThreadId=''; private pendingPinsByThread=new Map<string,ContextRef[]>(); private abortController?:AbortController; private sendInFlight=false; private activeRunPhase:'preparing'|'submitting'|null=null; private preSubmitCancelled=false; private activeRunChatId=''; private activeRunBridge?:{chatId:string;documentRootId:string;bridgeUrl:string;capabilityToken:string;runId?:string}; private mentionIndex=0; private mentionOpen=false; private readonly composingInputs=new WeakSet<HTMLTextAreaElement>(); private readonly mentionContexts=new WeakMap<HTMLElement,{textarea:HTMLTextAreaElement;explicit:boolean;current:()=>boolean}>(); private reconnectController?:ReconnectController;
  private readonly sessionMemory = new SessionMemory();
  private readonly replyActivities=new ReplyActivityStore();
@@ -80,7 +94,7 @@ export default class SiyuanAICollab extends Plugin {
  private readonly workflowSourceGuards=new Map<HTMLElement,Map<string,()=>boolean>>();
  private readonly knowledgePanels=new Map<HTMLElement,KnowledgePanel>();
  private readonly replySyncPanels=new Map<HTMLElement,ReplySyncPanel>();
- private readonly workflowStorage=new CheckedPluginStorage({appId:()=>{const id=(this.app as any)?.appId;if(typeof id!=='string'||!id)throw Error('宿主存储身份尚未就绪，请重新打开插件');return id;},onSaved:(key,value)=>{this.data??={};this.data[key]=structuredClone(value);}});
+ private readonly workflowStorage=new CheckedPluginStorage({pluginName:this.name,appId:()=>{const id=(this.app as any)?.appId;if(typeof id!=='string'||!id)throw Error('宿主存储身份尚未就绪，请重新打开插件');return id;},onSaved:(key,value)=>{this.data??={};this.data[key]=structuredClone(value);}});
  private readonly replySync=new ReplySyncController({storage:{loadData:key=>this.workflowStorage.loadData(key),saveData:(key,value)=>this.workflowStorage.saveData(key,value)},captureSource:async()=>{const url=this.bridgeUrl,token=this.bridgeToken;if(!token)return null;const namespace=await pairedBridgeNamespace(url,token);return {namespace,isCurrent:()=>!this.disposed&&this.bridgeUrl===url&&this.bridgeToken===token};},listTargets:async()=>{const links=await this.workStore.listAllChatsReadOnly(this.workflowStorage);return {links,unresolvedCount:links.filter(link=>link.adapter==='unresolved'||link.state!=='ready').length};},isTargetCurrent:link=>this.replyTargetCurrent(link),readSnapshot:(link,signal)=>this.readReplySnapshot(link,signal)});
  private readonly modelControls=new Map<HTMLElement,SessionModelControls>();
  private readonly unverifiedModelSettings=new Set<string>();
@@ -130,8 +144,11 @@ export default class SiyuanAICollab extends Plugin {
   private historyFailure:{workId:string|null;connection:string;chatId:string;documentRootId:string}|null=null;
  private readonly viewCleanup=new Map<HTMLElement,()=>void>();
  private readonly roomDrafts = new Map<string, RoomDraft>();
+ private readonly workPageRoomDrafts = new Map<string, Map<string, RoomDraft>>();
+ private workPageRoomView?: EkkoRoomUI;
  private activeDraft?: HermesDraft;
  private closeRoomAssociation?:()=>void;
+ private readerChatRestore?:{workId:string;connection:string;chatId:string;thread:ChatThread;links:ChatLink[];navigation:number};
  private threadWorkId = ''; private threadConnection = ''; private workLoadVersion=0; private newChatBusy=false;
  private readonly sessionRows = new WeakMap<HTMLElement, SessionChoice[]>();
  private readonly sessionVersions = new WeakMap<HTMLElement, number>();
@@ -146,15 +163,39 @@ export default class SiyuanAICollab extends Plugin {
  private readonly workService = new WorkService(this.workHost, this.workStore);
  private readonly taskReader = new NativeTaskReader();
  private readonly documentTaskLinks=new DocumentTaskLinks({loadData:key=>this.loadData(key),saveData:(key,value)=>this.saveData(key,value)});
+ private readonly readSupplementalTaskLinks=(ids:readonly string[])=>this.documentTaskLinks.listForDocuments(ids,this.workflowStorage);
+ private readonly readerDocuments=new ReaderWorkDocuments();
+ private readonly originalDescendants=(id:string)=>this.supportsReaderKernel()?this.readerDocuments.list(id):this.workHost.listDescendantDocuments(id);
+ private readonly catalogOriginals=(ids:string[])=>this.readerDocuments.readableDocuments(ids,this.supportsReaderKernel()?undefined:(path,body)=>this.api(path,body??{}));
+ private readonly readerWorkContext=new ReaderWorkContext({store:this.workStore,service:this.workService,host:this.workHost,taskReader:this.taskReader,taskLinks:this.documentTaskLinks,descendants:this.originalDescendants});
+ private readonly readerLibrary=new ReaderLibrary({storage:this.workflowStorage});
+ private readonly workMaterials=new WorkMaterials({storage:this.workflowStorage,inventory:{readableDocuments:this.catalogOriginals,sourcesWithReaderRecords:ids=>this.readerDocuments.sourcesWithReaderRecords(ids),sourcesWithPdfAttachments:ids=>this.readerDocuments.sourcesWithPdfAttachments(ids)},
+  library:this.readerLibrary,context:this.readerWorkContext,canInspectReader:()=>this.supportsReaderKernel(),
+  hasWork:async id=>(await this.workStore.listWorksReadOnly(this.workflowStorage)).includes(id)});
  private readonly documentAssociations=new DocumentAssociations({currentDocumentId:()=>this.currentDocumentId(),isBusy:()=>this.disposed||this.chatBusy()||Boolean(this.pendingProposal)||this.workController.isTransitioning||this.ekkoSettings.isPairing||[...this.roomViews.values()].some(view=>view.isSending),taskLinks:this.documentTaskLinks,taskReader:this.taskReader,store:this.workStore,host:this.workHost,service:this.workService});
  private readonly documentPanels=new Map<HTMLElement,DocumentAssociationPanel>();
+ private readonly dockNavigation=new Map<HTMLElement,WorkDockNavigation>();
+ private readonly openWorkbenchTab:typeof openTab=async options=>{
+  try{
+   const tab=await openTab(options);
+   for(const nav of this.dockNavigation.values())nav.nativeOpened(tab?.panelElement);
+   return tab;
+  }catch(error){
+   for(const nav of this.dockNavigation.values())nav.sync();
+   throw error;
+  }
+ };
  private readonly nativeTaskEditor = new NativeTaskEditor(this.app,this.taskReader);
  private readonly nativeTaskAdapter = new NativeTaskAdapter(this.app,{getAllEditor});
- private readonly taskDialog = new TaskDialog(document,{native:this.nativeTaskAdapter,reader:this.taskReader,controller:{checkSelectableTask:(taskId,workId)=>this.workController.checkSelectableTask(taskId,workId),linkSelectedTask:(workId,task,current)=>this.workController.linkSelectedTask(workId,task,current)},documentTitle:id=>this.workHost.getDocumentTitle(id),readWork:id=>this.workService.readWork(id),listWorks:async()=>Promise.all((await this.workStore.listWorks()).map(async id=>({id,title:await this.workHost.getDocumentTitle(id)})))});
+ private readonly taskDialog = new TaskDialog(document,{pluginName:this.name,native:this.nativeTaskAdapter,reader:this.taskReader,controller:{checkSelectableTask:(taskId,workId)=>this.workController.checkSelectableTask(taskId,workId),linkSelectedTask:(workId,task,current)=>this.workController.linkSelectedTask(workId,task,current)},documentTitle:id=>this.workHost.getDocumentTitle(id),readWork:id=>this.workService.readWork(id),listWorks:async()=>Promise.all((await this.workStore.listWorks()).map(async id=>({id,title:await this.workHost.getDocumentTitle(id)})))});
  private readonly workCreator = new WorkCreator(this.workHost,this.workStore,this.workService,this.taskReader);
- private readonly workCreateForm = new WorkCreateForm(this.workCreator,async id=>{await this.workController.enterWork(id);this.showChatDock();},()=>this.readWorkNotebookSetting(),async id=>{if(!(await this.workHost.getDocumentPath(id)))throw new Error('问题文档不存在或暂不可读取');await openTab({app:this.app,doc:{id}});});
-  private readonly workGoalForm = new WorkGoalForm(this.workCreator,async()=>{this.workTab?.refresh();});
+ private readonly workCreateForm = new WorkCreateForm(this.workCreator,id=>this.openWorkPage({kind:'detail',workId:id}),()=>this.readWorkNotebookSetting(),async id=>{if(!(await this.workHost.getDocumentPath(id)))throw new Error('问题文档不存在或暂不可读取');await openTab({app:this.app,doc:{id}});},this.name);
+  private readonly workGoalForm = new WorkGoalForm(this.workCreator,async()=>{this.workTab?.refresh();},this.name);
  private workTab?: WorkNativeTab;
+ private readerFeature?: ReaderFeature;
+ private openingTaskWork?:string;
+ private taskReaderScope?:{workId:string;taskId:string;documentId:string;navigation:number};
+ private chooseTaskChat?:{workId:string;connection:string};
  private settingsDialog?: SettingsDialog;
  private settingsSaving=false;
  private lastSettingsInspection:BridgeInspection|null=null;
@@ -168,8 +209,12 @@ export default class SiyuanAICollab extends Plugin {
  private readonly ekkoSettings=new EkkoSettingsConnection(()=>({bridgeUrl:this.bridgeUrl,capabilityToken:this.bridgeToken}),()=>this.disposed||this.chatBusy()||Boolean(this.pendingProposal)||[...this.roomViews.values()].some(view=>view.isSending),()=>{this.roomConnectionVersion++;if(!this.disposed)this.roomViews.forEach(view=>view.connectionChanged());});
  private defaultWorkNotebookId='';
  private readonly quickPickers=new Map<HTMLElement,WorkQuickPicker>();
- private readonly workCatalog = new WorkCatalog({store:{listWorks:()=>this.workStore.listWorks(),getResume:id=>this.workStore.getResume(id),listTasks:id=>this.workStore.listTasks(id),listChats:id=>this.listSessionChats(id)},rooms:this.roomStore,host:this.workHost,service:this.workService,taskReader:this.taskReader});
+ private readonly workCatalog = new WorkCatalog({store:{listWorks:()=>this.workStore.listWorks(),getResume:id=>this.workStore.getResume(id),listTasks:id=>this.workStore.listTasks(id),listChats:id=>this.listSessionChats(id)},rooms:this.roomStore,host:this.workHost,service:this.workService,taskReader:this.taskReader,
+  materials:this.workMaterials,originalDescendants:this.originalDescendants,
+  readSupplementalTaskLinks:this.readSupplementalTaskLinks,
+  readableDocuments:this.catalogOriginals,canOpenReader:()=>this.canReadInWorkbench()});
  private readonly workController: WorkController = new WorkController({ host: this.workHost, store: this.workStore, service: this.workService, taskReader: this.taskReader,
+   readTaskLinks:()=>this.workStore.listAllTasksReadOnly(this.workflowStorage),
    currentDocumentId: () => this.currentDocumentId(), currentFocusBlockId: () => this.currentFocusBlockId(), currentChatId: () => this.activeThreadId || null,
    currentConnection:()=>this.connectionIdentity(),
    currentChat: (): { title: string; linked: boolean } | null => { const active=this.threads.find(thread=>thread.id===this.activeThreadId); return active ? { title:active.title||'当前对话', linked:Boolean(active.connectionId) } : null; },
@@ -181,13 +226,92 @@ export default class SiyuanAICollab extends Plugin {
    isBusy: () => this.chatBusy(), hasPendingWrite: () => Boolean(this.pendingProposal),
    canBrowseDocuments: () => this.activeRunPhase==='submitting' && Boolean(this.abortController) && !this.preparing && !this.accepting && !this.settingsSaving,
    openDocument: (id, focus) => openTab({ app: this.app, doc: { id: focus || id, action: focus ? ['cb-get-focus'] : [] } }),
-   onWorkChanged: async id => { await this.onWorkChanged(id); await Promise.all([...this.roomViews.values()].map(view => view.workChanged())); }, onLinkCurrentChat: () => this.linkCurrentChat(), status: message => document.querySelectorAll<HTMLElement>('.sac').forEach(root => this.setStatus(root, message)) });
- private readonly onProtyleSwitch = () => { this.documentPanels.forEach(panel=>panel.documentChanged());this.knowledgePanels.forEach(panel=>panel.documentChanged());void this.workController.refreshFromEditor().then(() => this.roomViews.forEach(view => void view.documentChanged())); };
- private readonly onEditorActivity = (event: Event) => { if ((event.target as Element)?.closest?.('.protyle')) this.workController.noteFocus(); };
- onload(){ this.workTab=new WorkNativeTab(this,openTab,(element,context)=>this.mountWorkPage(element,context)); this.addIcons('<symbol id="iconSiyuanAICollab" viewBox="0 0 32 32"><path d="M6 5h4v9h12V5h4v22h-4v-9H10v9H6V5Z"/><path d="m27 1 1 2 2 1-2 1-1 2-1-2-2-1 2-1 1-2Z"/></symbol>'); const style=document.createElement('style');style.textContent=CSS+'\n'+WORK_CSS+'\n'+WORK_PAGE_CSS+'\n'+WORK_CREATE_CSS+'\n'+REPLY_ACTIVITY_CSS+'\n'+REFERENCE_PREVIEW_CSS+'\n'+knowledgePanelCss+'\n'+REPLY_SYNC_CSS+'\n'+TASK_DRAFT_CSS;document.head.appendChild(style);this.styleElement=style; const plugin=this; this.reconnectController=new ReconnectController({hasToken:()=>Boolean(plugin.bridgeToken),refresh:()=>plugin.syncHermesSessions(),onFailure:error=>plugin.updateConnectionUI(false,error),onSuccess:()=>plugin.updateConnectionUI(true)}); this.dock=this.addDock({config:{position:'RightTop',size:{width:360,height:360},title:'思源 AI 即时协作',icon:'iconSiyuanAICollab'},data:{},type:'siyuan-ai-collab',init:function(this:any){plugin.render(this.element);},destroy:function(this:any){plugin.disposeRoomView(this.element);}}); void this.restoreConnectionSettings().catch(error=>plugin.updateConnectionUI(false,error)); this.observer=new MutationObserver(m=>{for(const x of m){const b=(x.target as Element).closest?.('[data-node-id]');const id=b?.getAttribute('data-node-id');if(id)this.recentBlockIds=[id,...this.recentBlockIds.filter(v=>v!==id)].slice(0,20);}});this.observer.observe(document.body,{subtree:true,childList:true,characterData:true});this.eventBus.on('switch-protyle',this.onProtyleSwitch);document.addEventListener('pointerup',this.onEditorActivity,true);document.addEventListener('keyup',this.onEditorActivity,true);window.setTimeout(()=>{if(!this.disposed)void this.workController.refreshFromEditor();},0); }
- onLayoutReady(){this.addTopBar({icon:'iconSiyuanAICollab',title:pluginManifest.displayName['zh-CN'],position:'right',callback:()=>{void this.openWorkPage({kind:'home'});}});}
-  onunload(){this.disposed=true;this.replySync.dispose();this.settingsDialog?.dispose();++this.workLoadVersion;++this.historyVersion;this.closeAssociation();this.closeRoomAssociation?.();this.workCreateForm.dispose();this.workGoalForm.dispose();this.taskDialog.dispose();this.workTab?.dispose();this.workTab=undefined;this.reconnectController?.unload();this.observer?.disconnect();this.styleElement?.remove();this.eventBus.off('switch-protyle',this.onProtyleSwitch);document.removeEventListener('pointerup',this.onEditorActivity,true);document.removeEventListener('keyup',this.onEditorActivity,true);void this.workController.flushResume().catch(()=>undefined);this.workController.detach();for(const root of [...this.roomViews.keys()])this.disposeRoomView(root);this.floatingPanel?.remove();this.references.clear();this.threads=[];this.dock=undefined;}
- private toggleFloatingPanel(){const existing=document.getElementById('siyuan-ai-collab-panel');if(existing){this.disposeRoomView(existing);existing.remove();this.floatingPanel=undefined;return;}const panel=document.createElement('aside');panel.id='siyuan-ai-collab-panel';panel.className='sac-floating';document.body.appendChild(panel);this.floatingPanel=panel;this.render(panel);}
+   onWorkChanged: async id => { this.dockNavigation.forEach(nav=>nav.sync());await this.onWorkChanged(id); await Promise.all([...this.roomViews.values()].map(view => view.workChanged())); }, onLinkCurrentChat: () => this.linkCurrentChat(), status: message => this.roomViews.forEach((_view,root) => this.setStatus(root, message)) });
+ private readonly onProtyleSwitch = (event?:CustomEvent<{protyle?:{element?:Element}}>) => {
+  const editor=event?.detail?.protyle?.element;
+  if((editor||document.activeElement)?.closest('.hermes-reader'))return;
+  this.documentPanels.forEach(panel=>panel.documentChanged());this.knowledgePanels.forEach(panel=>panel.documentChanged());void this.workController.refreshFromEditor().then(() => {this.dockNavigation.forEach(nav=>nav.sync());this.roomViews.forEach(view => void view.documentChanged());}); };
+ private readonly onEditorActivity = (event: Event) => { const editor=(event.target as Element)?.closest?.('.protyle');if(editor&&!editor.closest('.hermes-reader'))this.workController.noteFocus(); };
+ onload():void {
+  try {
+   this.readerFeature=new ReaderFeature({
+    plugin:this,library:this.readerLibrary,storage:this.workflowStorage,
+    ai:{work:this.workStore.checkedChatPort(this.workflowStorage),pending:this.workStore.pendingPort(this.workflowStorage),config:()=>({bridgeUrl:this.bridgeUrl,capabilityToken:this.bridgeToken})},
+    workContext:this.readerWorkContext,pdfSources:ids=>this.readerDocuments.sourcesWithPdfAttachments(ids),
+    manageWorks:()=>this.openWorkPage({kind:'list'}),
+    openWorkChat:(id,current)=>this.openReaderWorkChat(id,current),
+    openWorkDetail:async(id,current)=>{if(current()&&!this.disposed)await this.openWorkPage({kind:'detail',workId:id});},
+    openWorkTasks:async(id,current)=>{if(current()&&!this.disposed)await this.openWorkPage({kind:'detail',workId:id,section:'tasks'});},
+    listGenerationWorks:async workId=>{
+     const ids=await this.workStore.listWorksReadOnly(this.workflowStorage);
+     return Promise.all(ids.filter(id=>!workId||id===workId).map(async id=>{
+      try {
+       const attrs=await this.workHost.getAttrs(id);
+       if(attrs['custom-ai-work-v0']==='1'){
+        const title=await this.workHost.getDocumentTitle(id);
+        if(title)return {id,title};
+       }
+      } catch { /* Other registered works can still be configured. */ }
+      return {id,title:'暂不可读取的工作区 · '+id,unavailable:true};
+     }));
+    },
+    openConnectionSettings:(source,onReturn)=>this.openSettings(source,'hermes',onReturn),currentDocumentId:()=>this.currentDocumentId(),
+    sdk:{openTab:this.openWorkbenchTab,createProtyle:(element,options)=>new Protyle(this.app,element,options)}
+   });
+  }catch(error){console.error('Reader initialization failed',error);}
+  this.workTab=new WorkNativeTab(this,this.openWorkbenchTab,(element,context)=>this.mountWorkPage(element,context),getAllTabs);
+  this.addIcons(`<symbol id="${this.identity.iconId}" viewBox="0 0 32 32"><path d="M6 5h4v9h12V5h4v22h-4v-9H10v9H6V5Z"/><path d="m27 1 1 2 2 1-2 1-1 2-1-2-2-1 2-1 1-2Z"/></symbol>`);
+  const style=document.createElement('style');
+  style.textContent=scopePluginStyles([CSS,WORK_CSS,WORK_PAGE_CSS,WORK_CREATE_CSS,REPLY_ACTIVITY_CSS,REFERENCE_PREVIEW_CSS,knowledgePanelCss,REPLY_SYNC_CSS,TASK_DRAFT_CSS].join('\n'),this.name);
+  document.head.appendChild(style);this.styleElement=style;
+  this.reconnectController=new ReconnectController({
+   hasToken:()=>Boolean(this.bridgeToken),refresh:()=>this.syncHermesSessions(),
+   onFailure:error=>this.updateConnectionUI(false,error),onSuccess:()=>this.updateConnectionUI(true)
+  });
+  const plugin=this;
+  this.dock=this.addDock({
+   config:{position:'RightTop',size:{width:360,height:360},title:this.identity.dockTitle,icon:this.identity.iconId},
+   data:{},type:this.identity.dockType,
+   init:function(this:any){plugin.render(this.element);},destroy:function(this:any){plugin.disposeRoomView(this.element);}
+  });
+  void this.restoreConnectionSettings().catch(error=>this.updateConnectionUI(false,error));
+  this.observer=new MutationObserver(records=>{
+   for(const record of records){
+    const target=(record.target as Element).closest?.('[data-node-id]');
+    if(!target||target.closest('.hermes-reader'))continue;
+    const id=target.getAttribute('data-node-id');
+    if(id)this.recentBlockIds=[id,...this.recentBlockIds.filter(value=>value!==id)].slice(0,20);
+   }
+  });
+  this.observer.observe(document.body,{subtree:true,childList:true,characterData:true});
+  this.eventBus.on('switch-protyle',this.onProtyleSwitch);
+  document.addEventListener('pointerup',this.onEditorActivity,true);document.addEventListener('keyup',this.onEditorActivity,true);
+  window.setTimeout(()=>{if(!this.disposed)void this.workController.refreshFromEditor();},0);
+ }
+ onLayoutReady():void {
+  if(this.disposed)return;
+  // The original Work toolbar occupied SiYuan's implicit slot zero. Its saved visibility and order use that slot.
+  if(!this.workToolbarAdded){
+   const entry={id:this.identity.workToolbarId,icon:this.identity.iconId,title:this.identity.workTitle,position:'right' as const,callback:()=>{void this.openWorkPage({kind:'home'});}};
+   this.addTopBar(entry);
+   this.workToolbarAdded=true;
+  }
+  try{this.readerFeature?.onLayoutReady();}catch(error){console.error('Reader topbar initialization failed',error);}
+ }
+ onunload():Promise<void>{
+  const readerUnload=this.readerFeature?.unload();this.readerFeature=undefined;
+  this.disposed=true;this.replySync.dispose();this.settingsDialog?.dispose();++this.workLoadVersion;++this.historyVersion;
+  this.closeAssociation();this.closeRoomAssociation?.();this.workCreateForm.dispose();this.workGoalForm.dispose();this.taskDialog.dispose();
+  this.workTab?.dispose();this.workTab=undefined;this.reconnectController?.unload();this.observer?.disconnect();this.styleElement?.remove();
+  this.eventBus.off('switch-protyle',this.onProtyleSwitch);
+  document.removeEventListener('pointerup',this.onEditorActivity,true);document.removeEventListener('keyup',this.onEditorActivity,true);
+  const resume=this.workController.flushResume();
+  this.workController.detach();
+  for(const root of [...this.roomViews.keys()])this.disposeRoomView(root);
+  this.floatingPanel?.remove();this.references.clear();this.threads=[];this.dock=undefined;
+  return Promise.all([readerUnload,resume]).then(()=>{});
+ }
+ private toggleFloatingPanel(){const existing=this.floatingPanel;if(existing?.isConnected){this.disposeRoomView(existing);existing.remove();this.floatingPanel=undefined;return;}const panel=document.createElement('aside');panel.id=this.identity.floatingPanelId;panel.className='sac-floating';document.body.appendChild(panel);this.floatingPanel=panel;this.render(panel);}
  private bridgeClient(documentRootId:string){return createBridgeClient({bridgeUrl:this.bridgeUrl,capabilityToken:this.bridgeToken},documentRootId);}
  private threadFromLink(link:ChatLink,previous?:ChatThread):ChatThread{return {id:link.chatId,storedSessionId:link.storedSessionId||undefined,hermesSessionId:link.state==='ready'?link.storedSessionId||undefined:undefined,adapter:link.adapter,state:link.state,profile:link.profile,installId:link.installId||undefined,legacyBridgeUrl:link.legacyBridgeUrl,documentRootId:link.documentRootId,connectionId:link.connectionId,title:link.title,messages:previous?.messages||[],createdAt:previous?.createdAt||new Date().toISOString()};}
  private chatLinkFromView(chat:ChatView,workId:string|null):ChatLink{
@@ -198,7 +322,7 @@ export default class SiyuanAICollab extends Plugin {
  private selectedConnection(){return this.connectionViews.find(view=>view.id===this.selectedConnectionId);}
  private checkSelectedConnection(){if(!this.confirmedConnectionId||this.confirmedConnectionId!==this.selectedConnectionId)throw Error('请先在 Hermes 设置中选择服务并检测连接，再新建或关联');const connection=this.selectedConnection();if(!connection)throw new Error('所选 Hermes 连接不可用，请刷新连接');if(connection.kind!=='legacy-api'&&connection.state!=='ready')throw new Error('Hermes 服务未连接，请检查服务或显式选择其他连接');if(connection.state==='offline'||connection.state==='auth_missing'||connection.state==='auth_failed'||connection.state==='incompatible'||connection.state==='install_changed'||connection.state==='install_mismatch')throw new Error('所选 Hermes 连接不可用，请核对后重试');return connection;}
   private setChatMenuOpen(root:HTMLElement,open:boolean){const menu=root.querySelector<HTMLElement>('[data-chat-menu]'),button=root.querySelector<HTMLButtonElement>('[data-action="chat-actions-menu"]');if(!menu||!button)return;const next=open&&!this.associationOpen;menu.hidden=!next;button.setAttribute('aria-expanded',String(next));if(next)menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();}
-  private setAssociationOpen(root:HTMLElement,open:boolean){this.associationOpen=open;if(open){this.associationRoot=root;this.setChatMenuOpen(root,false);}else if(this.associationRoot===root)this.associationRoot=undefined;document.querySelectorAll<HTMLButtonElement>('.sac [data-action="associate-studio"],.sac [data-action="chat-actions-menu"]').forEach(button=>button.disabled=open);}
+  private setAssociationOpen(root:HTMLElement,open:boolean){this.associationOpen=open;if(open){this.associationRoot=root;this.setChatMenuOpen(root,false);}else if(this.associationRoot===root)this.associationRoot=undefined;this.updateAssociationButtons(open);}
  private invalidateAssociationFor(root?:HTMLElement){if(!root||this.associationRoot!==root)return;this.associationGeneration++;this.associationOverlay?.remove();this.associationOverlay=undefined;this.setAssociationOpen(root,false);}
  private async priorUnknownCandidate(workId:string|null,documentRootId:string,connection:ConnectionView,storedSessionId:string):Promise<{chatId:string;state:string;link?:ChatLink}|null>{
   const links=workId?await this.workStore.listChats(workId):await this.workStore.listDocumentChats(documentRootId);
@@ -237,7 +361,7 @@ export default class SiyuanAICollab extends Plugin {
   const evidence=`${operation} 回执后本地正式关系保存失败；chatId=${link.chatId} connectionId=${link.connectionId} documentRootId=${link.documentRootId}${link.storedSessionId?` storedSessionId=${link.storedSessionId}`:''}`;
   let pendingSaved=false;
   try{await this.workStore.setPending({id:`chat:${link.chatId}`,kind:'chat',workId:link.workId,state:'unknown',details:evidence,updatedAt:new Date().toISOString()});pendingSaved=true;}catch{/* 显示 ID 供人工核对，不能重试外部写入 */}
-   if(current()&&this.chatScopeCurrent(link.workId,link.documentRootId)){if(activate)this.saveDraft(root);const unknown={...link,state:'unknown' as const};this.threads=[...this.threads.filter(thread=>thread.id!==link.chatId),this.threadFromLink(unknown)];if(activate){this.activeThreadId=link.chatId;this.activateDraft();this.rememberThreads();}document.querySelectorAll<HTMLElement>('.sac').forEach(panel=>{this.renderThreads(panel);if(activate)this.renderMessages(panel);});}
+   if(current()&&this.chatScopeCurrent(link.workId,link.documentRootId)){if(activate)this.saveDraft(root);const unknown={...link,state:'unknown' as const};this.threads=[...this.threads.filter(thread=>thread.id!==link.chatId),this.threadFromLink(unknown)];if(activate){this.activeThreadId=link.chatId;this.activateDraft();this.rememberThreads();}this.roomViews.forEach((_view,panel)=>{this.renderThreads(panel);if(activate)this.renderMessages(panel);});}
   if(current())this.setStatus(root,`${operation} 已获 Bridge 回执，但本地关系保存失败；Chat ID：${link.chatId}${pendingSaved?'，已记录未决事项':'，未决事项也未保存'}。请核对后处理，勿重复请求。`);
  }
  private async linkCurrentChat():Promise<void>{
@@ -247,12 +371,12 @@ export default class SiyuanAICollab extends Plugin {
   if(thread.adapter==='unresolved')throw new Error('请先新建或关联 Hermes Chat，不能把待确认来源的本地占位对话写成正式关系');
   await this.workStore.linkChat({chatId:thread.id,workId,documentRootId:thread.documentRootId,connectionId:thread.connectionId!,adapter:thread.adapter,profile:thread.profile,storedSessionId:thread.storedSessionId||null,installId:thread.installId||null,title:thread.title,state:thread.state});
   this.workController.noteChat();
-  document.querySelectorAll<HTMLElement>('.sac').forEach(root=>this.setStatus(root,'当前 Chat 已关联 Work'));
+  this.roomViews.forEach((_view,root)=>this.setStatus(root,'当前 Chat 已关联 Work'));
  }
  private async startNewChat(root:HTMLElement):Promise<void>{
   if(this.newChatInFlight)return;
-  this.newChatInFlight=true;this.renderConnectionChoices(root);document.querySelectorAll<HTMLElement>('.sac').forEach(panel=>this.renderConnectionChoices(panel));
-  try{await this.startNewChatOnce(root);}finally{this.newChatInFlight=false;this.renderConnectionChoices(root);document.querySelectorAll<HTMLElement>('.sac').forEach(panel=>this.renderConnectionChoices(panel));}
+  this.newChatInFlight=true;this.renderConnectionChoices(root);this.roomViews.forEach((_view,panel)=>this.renderConnectionChoices(panel));
+  try{await this.startNewChatOnce(root);}finally{this.newChatInFlight=false;this.renderConnectionChoices(root);this.roomViews.forEach((_view,panel)=>this.renderConnectionChoices(panel));}
  }
  private async startNewChatOnce(root:HTMLElement):Promise<void>{
   const documentRootId=this.currentDocumentId();
@@ -321,10 +445,10 @@ export default class SiyuanAICollab extends Plugin {
    const selected=this.threads.find(thread=>thread.id===chatId&&(!connectionId||thread.connectionId===connectionId));
    if(!selected){this.setStatus(root,'所选对话不属于当前 Work，请重新选择');return;}
    this.saveDraft(root);++this.historyVersion;this.roomViews.get(root)?.leave();this.activeThreadId=chatId;this.activateDraft();await this.restoreDurableNotice();this.rememberThreads();this.workController.noteChat();
-   document.querySelectorAll<HTMLElement>('.sac').forEach(panel=>{this.renderThreads(panel);this.renderMessages(panel);});
+   this.roomViews.forEach((_view,panel)=>{this.renderThreads(panel);this.renderMessages(panel);});
    if(selected.adapter==='unresolved'||selected.state!=='ready'){this.setStatus(root,'对话来源或创建结果仍待确认，暂不能读取历史');return;}
    const generation=this.workLoadSeq;
-   try{if(await this.loadThreadMessages(selected,generation)===false)return;if(this.activeThreadId===chatId&&generation===this.workLoadSeq){document.querySelectorAll<HTMLElement>('.sac').forEach(panel=>this.renderMessages(panel));this.setStatus(root,'Hermes · 已连接');}}
+   try{if(await this.loadThreadMessages(selected,generation)===false)return;if(this.activeThreadId===chatId&&generation===this.workLoadSeq){this.roomViews.forEach((_view,panel)=>this.renderMessages(panel));this.setStatus(root,'Hermes · 已连接');}}
    catch(error){if(this.activeThreadId===chatId&&generation===this.workLoadSeq)this.setStatus(root,`Chat 历史暂不可读取：${error instanceof Error?error.message:String(error)}`);}
   }
  private async onWorkChanged(workId:string|null,isCurrent:()=>boolean=()=>true,onSelected?:(chatId:string)=>void):Promise<void>{
@@ -334,19 +458,24 @@ export default class SiyuanAICollab extends Plugin {
   const documentId=this.workController.activeDocumentId||this.currentDocumentId(),scopeId=this.chatScopeKey(workId,documentId);
   const scope=this.sessionMemory.scope(scopeId,connection);
   const currentScope=()=>isCurrent()&&!this.disposed&&connection===this.connectionIdentity()&&generation===this.workLoadSeq&&this.workController.currentWorkId===workId&&(workId!==null||this.workController.activeDocumentId===documentId);
-  document.querySelectorAll<HTMLElement>('.sac').forEach(root=>{this.renderPendingChatNotice(root,'');this.setStatus(root,'');});
-  const links=workId?await this.workStore.listChats(workId):await this.workStore.listDocumentChats(documentId);
+  this.roomViews.forEach((_view,root)=>{this.renderPendingChatNotice(root,'');this.setStatus(root,'');});
+  const restore=this.readerChatRestore;
+  const expected=restore?.workId===workId&&restore.connection===connection&&restore.navigation===this.workController.navigationVersion?restore:undefined;
+  const links=expected?.links??(workId?await this.workStore.listChats(workId):await this.workStore.listDocumentChats(documentId));
   if(!currentScope())return;
-  if(!links.length){const doc=documentId||workId!;const fresh=scope.threads[0]||newThread(doc,'新对话');this.threads=[fresh];this.activeThreadId=fresh.id;}
+  this.chooseTaskChat=undefined;
+  if(!links.length){const doc=documentId||workId!;const fresh=expected?.thread||scope.threads[0]||newThread(doc,'新对话');this.threads=[fresh];this.activeThreadId=fresh.id;}
   else{
    const previous=new Map(scope.threads.map(thread=>[thread.id,thread]));
    this.threads=links.map(link=>this.threadFromLink(link,previous.get(link.chatId)));
-   const resume=workId?await this.workStore.getResume(workId):null;
+   const resume=workId&&!expected?await this.workStore.getResume(workId):null;
    if(!currentScope())return;
-   const desired=scope.selected||resume?.chatId;this.activeThreadId=this.threads.some(thread=>thread.id===desired)?desired!:this.threads[0].id;
+   const desired=[expected?.chatId,scope.selected,resume?.chatId].find(id=>id&&this.threads.some(thread=>thread.id===id));
+   if(!desired&&workId&&this.openingTaskWork===workId&&links.length>1)this.chooseTaskChat={workId,connection};
+   this.activeThreadId=desired||(this.chooseTaskChat?'':this.threads[0].id);
   }
   onSelected?.(this.activeThreadId);
-  document.querySelectorAll<HTMLElement>('.sac').forEach(root=>{this.renderThreads(root);this.renderMessages(root);});
+  this.roomViews.forEach((_view,root)=>{this.renderThreads(root);this.renderMessages(root);});
   this.threadWorkId=scopeId;this.threadConnection=connection;this.activateDraft();await this.restoreDurableNotice(currentScope);if(!currentScope())return;this.rememberThreads();
   for(const link of links.filter(item=>item.state==='source-unknown')){
    if(!currentScope())return;
@@ -367,20 +496,20 @@ export default class SiyuanAICollab extends Plugin {
      // A committed identity migration belongs to its original private scope even after navigation.
      if(draft)Object.assign(this.sessionMemory.draft(scopeId,this.draftIdentity(updated,connection),link.chatId),draft);
      scope.threads=scope.threads.map(thread=>thread.id===link.chatId?updated:thread);
-     if(current){this.threads=scope.threads;if(selected)this.activateDraft();this.rememberThreads();document.querySelectorAll<HTMLElement>('.sac').forEach(root=>this.renderThreads(root));}
+     if(current){this.threads=scope.threads;if(selected)this.activateDraft();this.rememberThreads();this.roomViews.forEach((_view,root)=>this.renderThreads(root));}
     }
-   }catch(error){if(currentScope()&&this.activeThreadId===link.chatId)document.querySelectorAll<HTMLElement>('.sac').forEach(root=>this.setStatus(root,`旧 Chat 来源仍待确认：${error instanceof Error?error.message:String(error)}`));}
+   }catch(error){if(currentScope()&&this.activeThreadId===link.chatId)this.roomViews.forEach((_view,root)=>this.setStatus(root,`旧 Chat 来源仍待确认：${error instanceof Error?error.message:String(error)}`));}
   }
   if(!currentScope())return;
   const active=this.threads.find(thread=>thread.id===this.activeThreadId);
   let historyIssue='';
   if(active&&active.adapter!=='unresolved')try{await this.loadThreadMessages(active,generation,currentScope);}catch(error){historyIssue=`Chat 历史暂不可读取：${error instanceof Error?error.message:String(error)}`;}
   if(currentScope()){
-   document.querySelectorAll<HTMLElement>('.sac').forEach(root=>this.renderMessages(root));
+   this.roomViews.forEach((_view,root)=>this.renderMessages(root));
    try{
     const pending=(await this.workStore.listPending()).filter(item=>item.kind==='chat'&&item.workId===workId&&item.state==='unknown'&&(workId!==null||links.some(link=>item.id===`chat:${link.chatId}`||item.id===`chat-run:${link.chatId}`)||item.details.split(/\s+/).includes(`documentRootId=${documentId}`)));
-    if(currentScope()){const ids=pending.map(item=>item.id.replace(/^chat:/,'')).join('、');const issue=pending.length?`Chat ID ${ids} 有未决关系，请人工核对；未自动关联或重发。`:'';document.querySelectorAll<HTMLElement>('.sac').forEach(root=>{this.renderPendingChatNotice(root,issue);if(historyIssue)this.setStatus(root,historyIssue);});}
-   }catch(error){if(currentScope())document.querySelectorAll<HTMLElement>('.sac').forEach(root=>{this.renderPendingChatNotice(root,`未决 Chat 记录读取失败；正式 Chat 仍可查看：${error instanceof Error?error.message:String(error)}`);if(historyIssue)this.setStatus(root,historyIssue);});}
+    if(currentScope()){const ids=pending.map(item=>item.id.replace(/^chat:/,'')).join('、');const issue=pending.length?`Chat ID ${ids} 有未决关系，请人工核对；未自动关联或重发。`:'';this.roomViews.forEach((_view,root)=>{this.renderPendingChatNotice(root,issue);if(historyIssue)this.setStatus(root,historyIssue);});}
+   }catch(error){if(currentScope())this.roomViews.forEach((_view,root)=>{this.renderPendingChatNotice(root,`未决 Chat 记录读取失败；正式 Chat 仍可查看：${error instanceof Error?error.message:String(error)}`);if(historyIssue)this.setStatus(root,historyIssue);});}
   }
  }
  private async associateStudio(root:HTMLElement,targetWorkId?:string,pageCurrent:()=>boolean=()=>true){
@@ -413,7 +542,7 @@ export default class SiyuanAICollab extends Plugin {
    const candidateErrors=new Map<string,{message:string;cause:unknown;blocked:boolean}>();
    const showSelectionFeedback=()=>{if(!isCurrent())return;const saved=candidateErrors.get(selected);confirm.disabled=bindingInFlight||!selected||Boolean(saved?.blocked);if(bindingInFlight)return;if(saved)feedback(saved.message,true,saved.cause);else{overlay.querySelector<HTMLElement>('[data-studio-feedback]')!.hidden=true;diagnostic.hidden=true;this.setStatus(root,'');}};
    const candidateError=(id:string,message:string,cause:unknown)=>{if(!isCurrent()){closePicker();return;}candidateErrors.set(id,{message,cause,blocked:cause instanceof BridgeError&&cause.status===409});showSelectionFeedback();};
-   const draw=()=>{options.innerHTML=renderStudioSessionOptions(sessions,search.value);options.querySelectorAll<HTMLInputElement>('input').forEach(input=>{input.checked=input.value===selected;input.onchange=()=>{selected=input.value;showSelectionFeedback();};});};
+   const draw=()=>{options.innerHTML=renderStudioSessionOptions(sessions,search.value,this.identity.key+'-studio-session');options.querySelectorAll<HTMLInputElement>('input').forEach(input=>{input.checked=input.value===selected;input.onchange=()=>{selected=input.value;showSelectionFeedback();};});};
    search.oninput=draw;cancel.addEventListener('click',()=>{if(!bindingInFlight)closePicker();});
     overlay.addEventListener('keydown',event=>{if(event.key==='Escape'&&!bindingInFlight){event.preventDefault();closePicker();}});
    confirm.onclick=async()=>{
@@ -456,7 +585,7 @@ export default class SiyuanAICollab extends Plugin {
      const link=this.chatLinkFromView(chat,workId);acceptedLink=link;await this.workStore.linkChat(link);formalSaved=true;
      const showUi=isCurrent();closePicker();
      if(!showUi)return;
-      const thread=this.threadFromLink(link);if(this.chatScopeCurrent(workId,documentRootId)){this.threads.push(thread);this.rememberThreads();document.querySelectorAll<HTMLElement>('.sac').forEach(panel=>this.renderThreads(panel));}
+      const thread=this.threadFromLink(link);if(this.chatScopeCurrent(workId,documentRootId)){this.threads.push(thread);this.rememberThreads();this.roomViews.forEach((_view,panel)=>this.renderThreads(panel));}
       this.workTab?.refresh();this.showAssociatedChatAction(root,thread.id,workId,`对话已关联到${workId?'所选 Work':'当前文档'}；当前对话未切换。可点击“打开对话”或在上方选择。`);
     }catch(error){
       if(shared&&error instanceof BridgeError&&error.status===409&&error.code==='session_claimed'&&isCurrent()){
@@ -474,7 +603,7 @@ export default class SiyuanAICollab extends Plugin {
      if(attempted&&(responseSeen||!(error instanceof BridgeError)||error.status>=500)){
       const unknown:ChatLink={chatId:local.id,workId,documentRootId,connectionId:connection.id,adapter:connection.kind,profile:connection.profile,storedSessionId:candidateId,installId:connection.installId,title:local.title,state:'unknown'};
        let showUi=false;
-       try{await this.workStore.linkChat(unknown);showUi=isCurrent();closePicker();if(showUi&&this.chatScopeCurrent(workId,documentRootId)){this.threads.push(this.threadFromLink(unknown));this.rememberThreads();document.querySelectorAll<HTMLElement>('.sac').forEach(panel=>this.renderThreads(panel));}}
+       try{await this.workStore.linkChat(unknown);showUi=isCurrent();closePicker();if(showUi&&this.chatScopeCurrent(workId,documentRootId)){this.threads.push(this.threadFromLink(unknown));this.rememberThreads();this.roomViews.forEach((_view,panel)=>this.renderThreads(panel));}}
        catch{const showUi=isCurrent();closePicker();await this.preserveUnstoredChat(root,unknown,'关联 Chat',showUi,false);return;}
        // Closing the picker invalidates isCurrent; retain only this freshly checked result,
        // and keep the independent scene guard for any synchronous rendering callbacks.
@@ -552,11 +681,12 @@ export default class SiyuanAICollab extends Plugin {
  private currentEditor(){return selectActiveEditor({document,editors:getAllEditor()});}
  private currentDocumentId(){const rootID=this.currentEditor()?.protyle?.block?.rootID||'';return isValidDocumentRootId(rootID)?rootID:'';}
  private currentFocusBlockId(){const editor=this.currentEditor();if(!editor)return null;const input=extractEditorContext({document,activeProtyle:editor.protyle?.element||null,rootID:this.currentDocumentId()});return input.focusBlockId||null;}
- private ensureThread():ChatThread|undefined{const existing=switchThread(this.threads,this.activeThreadId);if(existing)return existing;const documentRootId=this.currentDocumentId();if(!isValidDocumentRootId(documentRootId))return undefined;const thread=newThread(documentRootId,'当前对话');this.threads=[thread];this.activeThreadId=thread.id;return thread;}
- private async roomAvailableSources(workId:string|null):Promise<RoomSourceOption[]>{
-  const documentId=this.currentDocumentId();
+ private waitingForTaskChat():boolean{return !this.activeThreadId&&!!this.chooseTaskChat&&this.chooseTaskChat.workId===this.workController.currentWorkId&&this.chooseTaskChat.connection===this.connectionIdentity();}
+ private ensureThread():ChatThread|undefined{if(this.waitingForTaskChat())return undefined;const existing=switchThread(this.threads,this.activeThreadId);if(existing)return existing;const documentRootId=this.currentDocumentId();if(!isValidDocumentRootId(documentRootId))return undefined;const thread=newThread(documentRootId,'当前对话');this.threads=[thread];this.activeThreadId=thread.id;return thread;}
+ private async roomAvailableSources(workId:string|null, includeEditor = true):Promise<RoomSourceOption[]>{
+  const documentId=includeEditor ? this.currentDocumentId() : '';
   const options:RoomSourceOption[]=[];
-  const editor=this.currentEditor();
+  const editor=includeEditor ? this.currentEditor() : null;
   if(documentId&&editor){
    const selected=extractEditorContext({document,activeProtyle:editor.protyle?.element||null,rootID:documentId});
    if(selected.focusBlockId&&selected.selection){
@@ -579,8 +709,16 @@ export default class SiyuanAICollab extends Plugin {
  }
  private render(root:HTMLElement){
   this.disposeRoomView(root);
-  root.innerHTML=createChatShell();this.workController.attach(root);
-  const shell=root.querySelector<HTMLElement>('.sac')!;
+  markPluginRoot(root,this.name);root.innerHTML=createChatShell();this.workController.attach(root);
+  const shell=root.querySelector<HTMLElement>('.hwb-chat')!;
+  const navigation=new WorkDockNavigation(shell,()=>this.workController.currentWorkId,()=>{
+   const target=this.workController.currentTaskDocument,scope=this.taskReaderScope;
+   if(!target||!scope||scope.navigation!==this.workController.navigationVersion||scope.workId!==target.workId
+      ||scope.taskId!==target.taskId||scope.documentId!==target.documentId||!this.canReadInWorkbench())return null;
+   const editor=this.currentEditor()?.protyle;
+   return editor?.block?.rootID===target.documentId?editor.element??null:null;
+  });
+  this.dockNavigation.set(root,navigation);
   this.mountQuickPicker(root,shell);
   this.mountDocumentPanel(root,shell);
   this.activityPanels.set(root,new ReplyActivityPanel(shell,{rows:()=>this.replyActivities.list(this.connectionIdentity()),open:row=>this.openReplyActivity(root,row),acknowledge:row=>{this.replyActivities.acknowledge(row.key,row.revision);this.renderReplyActivities();}}));
@@ -591,9 +729,45 @@ export default class SiyuanAICollab extends Plugin {
    isCurrent:()=>!this.disposed&&!this.settingsSaving&&root.isConnected&&this.roomViews.get(root)===view,getSceneIdentity:()=>JSON.stringify([this.connectionIdentity(),this.roomConnectionVersion,this.workController.navigationVersion,this.workLoadSeq]),getBridgeIdentity:()=>JSON.stringify([this.connectionIdentity(),this.roomConnectionVersion]),getWorkId:()=>this.workController.currentWorkId,getDocumentRootId:()=>this.currentDocumentId(),
    availableSources:id=>this.roomAvailableSources(id),loadSource:source=>this.roomLoadSource(source)});
   this.roomViews.set(root,view);this.mountModelControls(root,shell);
-  const events=new (root.ownerDocument.defaultView as any).AbortController() as AbortController;this.bind(root,events.signal);root.querySelector<HTMLButtonElement>('[data-action="retry-connection"]')!.onclick=()=>void this.retryStatus(root);const resizeCleanup=bindComposerResize(root);const menuCleanup=bindDismissibleMenu(root.querySelector('.sac-chat-menu-anchor'),root.querySelector('[data-chat-menu]'),root.querySelector('[data-action="chat-actions-menu"]'),()=>this.setChatMenuOpen(root,false));this.viewCleanup.set(root,()=>{events.abort();resizeCleanup();menuCleanup();const area=root.querySelector<HTMLElement>('[data-messages]');if(area)this.messageRenderers.get(area)?.dispose();for(const el of root.querySelectorAll<HTMLElement>('*')){el.onclick=null;el.onchange=null;}});this.renderConnection(root);this.ensureThread();this.renderThreads(root);this.renderMessages(root);this.renderReferences(root);this.activateDraft();this.renderStatus(root);applyGeneratingState(root,this.chatBusy());void this.workController.refreshFromEditor();if(this.bridgeToken&&!this.connectionOk)void this.refreshConnection();
+  const events=new (root.ownerDocument.defaultView as any).AbortController() as AbortController;
+  this.bind(root,events.signal);
+  root.querySelector<HTMLButtonElement>('[data-action="retry-connection"]')!.onclick=()=>void this.retryStatus(root);
+  const resizeCleanup=bindComposerResize(root);
+  const toolsCleanup=bindDockTools(root);
+  const menuCleanup=bindDismissibleMenu(root.querySelector('.sac-chat-menu-anchor'),root.querySelector('[data-chat-menu]'),root.querySelector('[data-action="chat-actions-menu"]'),()=>this.setChatMenuOpen(root,false));
+  this.viewCleanup.set(root,()=>{events.abort();navigation.dispose();this.dockNavigation.delete(root);resizeCleanup();toolsCleanup();menuCleanup();const area=root.querySelector<HTMLElement>('[data-messages]');if(area)this.messageRenderers.get(area)?.dispose();for(const el of root.querySelectorAll<HTMLElement>('*')){el.onclick=null;el.onchange=null;}});
+  this.renderConnection(root);this.ensureThread();this.renderThreads(root);this.renderMessages(root);this.renderReferences(root);this.activateDraft();this.renderStatus(root);applyGeneratingState(root,this.chatBusy());void this.workController.refreshFromEditor();if(this.bridgeToken&&!this.connectionOk)void this.refreshConnection();
  }
  private bind(root:HTMLElement,signal?:AbortSignal){this.bindChatActions(root);
+  let navigationRequest=0;
+  const taskReader=root.querySelector<HTMLButtonElement>('[data-action="read-task-document"]')!;
+  taskReader.addEventListener('click',()=>{
+   this.dockNavigation.get(root)?.sync();
+   const target=this.workController.currentTaskDocument;
+   if(taskReader.hidden||!target)return;
+   const request=++navigationRequest,connection=this.connectionIdentity(),thread=this.activeThreadId;
+   const current=()=>!this.disposed&&!signal?.aborted&&request===navigationRequest&&connection===this.connectionIdentity()&&thread===this.activeThreadId;
+   const sourceVisible=()=>{
+    this.dockNavigation.get(root)?.sync();
+    return current()&&root.isConnected&&!taskReader.hidden&&!root.closest('.fn__none,[hidden],[aria-hidden="true"]');
+   };
+   void this.readFromTaskCollaboration(target,sourceVisible).then(opened=>{if(opened&&root===this.floatingPanel&&current())root.hidden=true;})
+    .catch(error=>{if(sourceVisible())this.setScopePreparationStatus(root,error instanceof Error?error.message:'关联文档暂不能阅读');});
+  },{signal});
+  root.querySelector<HTMLButtonElement>('[data-action="work-chat"]')!.addEventListener('click',event=>{
+   event.stopPropagation();
+   ++navigationRequest;
+   try{this.showWorkConversation(root);}catch(error){this.setScopePreparationStatus(root,error instanceof Error?error.message:'工作对话暂不可打开');}
+  },{signal});
+  for(const destination of ['read','tasks'] as const){
+   root.querySelector<HTMLButtonElement>(`[data-action="work-${destination}"]`)!.addEventListener('click',()=>{
+    const request=++navigationRequest,scene=this.iterationScene(root),workId=this.workController.currentWorkId,chat=this.activeThreadId;
+    const current=()=>!this.disposed&&!signal?.aborted&&request===navigationRequest&&this.workController.currentWorkId===workId&&this.activeThreadId===chat;
+    void this.openDockDestination(root,destination,workId,current).catch(error=>{
+     if(current()&&this.iterationScene(root)===scene)this.setScopePreparationStatus(root,error instanceof Error?error.message:'工作区暂不可打开');
+    });
+   },{signal});
+  }
   root.addEventListener('click',event=>{const button=(event.target as Element).closest<HTMLButtonElement>('[data-message-action]');if(button&&root.querySelector('[data-messages]')?.contains(button))void this.openAnswerWorkflow(root,button).catch(error=>this.setStatus(root,error instanceof Error?error.message:'回答操作未能打开'));},{signal});
   root.querySelector<HTMLButtonElement>('[data-action="selection-task-draft"]')!.onclick=()=>void this.openSelectionTaskDraft(root).catch(error=>this.setStatus(root,error instanceof Error?error.message:'选区暂不可读取'));
   root.querySelector<HTMLButtonElement>('[data-action="reconnect-hermes"]')!.onclick=async()=>{const button=root.querySelector<HTMLButtonElement>('[data-action="reconnect-hermes"]')!;if(!this.isHermesSurface(root)||button.disabled)return;button.disabled=true;try{await this.refreshConnection();}finally{if(this.roomViews.has(root))button.disabled=false;}};
@@ -683,9 +857,11 @@ export default class SiyuanAICollab extends Plugin {
   const draw=(rooms:Awaited<ReturnType<RoomLinkStore['listForWork']>>)=>{
    if(this.disposed||!this.roomViews.has(root)||this.sessionVersions.get(root)!==version||this.workController.currentWorkId!==(workId||null)||this.currentDocumentId()!==documentId||this.workController.navigationVersion!==navigation||this.roomViews.get(root)!==view)return;
    const rows=sessionChoices(workId,chats,rooms,documentId);this.sessionRows.set(root,rows);
-   const room=this.roomViews.get(root)?.activeLink;const inRoom=root.querySelector<HTMLElement>('.sac')?.dataset.surface==='ekko';
+   const room=this.roomViews.get(root)?.activeLink;const inRoom=root.querySelector<HTMLElement>('.hwb-chat')?.dataset.surface==='ekko';
    const current=inRoom&&room?sessionKey({kind:'ekko',link:room}):sessionKey({kind:'hermes',link:chats.find(t=>t.chatId===this.activeThreadId)||this.sessionChat(newThread('',''),workId)});
-   select.innerHTML=rows.length?(['hermes','ekko'] as const).map(kind=>{
+   const choose=!inRoom&&this.waitingForTaskChat();
+   const composer=root.querySelector<HTMLElement>('[data-composer]');if(composer)composer.inert=choose;
+   select.innerHTML=rows.length?(choose?'<option value="" disabled selected>选择工作对话</option>':'')+(['hermes','ekko'] as const).map(kind=>{
     const group=rows.filter(row=>row.kind===kind);
     return group.length?`<optgroup label="${kind==='hermes'?'AI 对话 · Hermes':'协作房间 · EKKO'}">${group.map(row=>`<option value="${escapeHtml(sessionKey(row))}" title="${escapeHtml(sessionDetails(row))}" ${sessionKey(row)===current?'selected':''}>${escapeHtml(sessionLabel(row))}</option>`).join('')}</optgroup>`:'';
    }).join(''):'<option value="">暂无会话</option>';select.disabled=!rows.length;const selected=rows.find(row=>sessionKey(row)===current);select.title=selected?sessionDetails(selected):'';
@@ -779,6 +955,7 @@ export default class SiyuanAICollab extends Plugin {
  }
  private async send(root:HTMLElement){
   if(!this.isHermesSurface(root)||this.disposed||this.chatBusy())return;
+  if(this.waitingForTaskChat()){this.setStatus(root,'请选择这个工作区要使用的工作对话。');return;}
   if(this.pendingProposal){this.setStatus(root,'请先接受或放弃待处理的修改建议');return;}
   const documentRootId=this.currentDocumentId();
   if(!isValidDocumentRootId(documentRootId)){this.setStatus(root,'请先打开一个思源文档');return;}
@@ -979,12 +1156,162 @@ export default class SiyuanAICollab extends Plugin {
   const context:WorkPageContext|null=input?{documentId,title:input.title,focusBlockId:input.focusBlockId||null}:null;
   await this.workTab?.open(route,context);
  }
+ private canReadInWorkbench():boolean{
+  return !!this.readerFeature&&this.supportsReaderKernel();
+ }
+ private supportsReaderKernel():boolean{
+  const version=window.siyuan?.config?.system?.kernelVersion;
+  return typeof version!=='string'||supportsReaderVersion(version);
+ }
+ private async openTaskPageDocument(mode:'collab'|'read',workId:string,taskId:string,documentId:string,isCurrent:()=>boolean,expectedCompleted=false):Promise<void>{
+  if(this.disposed||!isCurrent())return;
+  if(mode==='collab')return this.openTaskCollaboration(workId,taskId,documentId,isCurrent,undefined,expectedCompleted);
+  const reader=this.readerFeature;
+  if(!reader||!this.canReadInWorkbench())throw Error('当前思源环境暂不能使用 Reader，可打开文档协作。');
+  const task=await this.workController.assertTaskDocument(workId,taskId,documentId,isCurrent,expectedCompleted);
+  if(this.disposed||!isCurrent())return;
+  await reader.openWorkSource(workId,documentId,{
+   label:'返回待办「'+task.title+'」',
+   open:async current=>{if(!this.disposed&&current())await this.openWorkPage({kind:'detail',workId,section:'tasks',taskId});},
+  },async()=>{await this.workController.assertTaskDocument(workId,taskId,documentId,undefined,expectedCompleted);});
+ }
+ private taskChatIdentity(thread:ChatThread):string{
+  return JSON.stringify([thread.id,thread.documentRootId,thread.connectionId,thread.adapter,thread.state,thread.profile,thread.installId,thread.storedSessionId,thread.legacyBridgeUrl]);
+ }
+ private async assertTaskChatOrigin(workId:string,chat:TaskChatOrigin):Promise<void>{
+  const link=(await this.workStore.listAllChatsReadOnly(this.workflowStorage)).find(l=>l.workId===workId&&l.chatId===chat.id);
+  if(!link||this.taskChatIdentity(this.threadFromLink(link))!==chat.key)throw Error('原工作对话关联已变化，请重新选择工作对话。');
+ }
+ private async readFromTaskCollaboration(target:TaskDocument,current:()=>boolean):Promise<boolean>{
+  const {workId,taskId,documentId,completed}=target,reader=this.readerFeature;
+  if(!reader||!this.canReadInWorkbench())throw Error('当前思源环境暂不能使用 Reader。');
+  const connection=this.connectionIdentity(),navigation=this.workController.navigationVersion;
+  const sameDocument=()=>{
+   const route=this.workController.currentTaskDocument;
+   return current()&&this.workController.navigationVersion===navigation&&route?.workId===workId&&route.taskId===taskId&&route.documentId===documentId&&route.completed===completed;
+  };
+  await this.workController.assertTaskDocument(workId,taskId,documentId,sameDocument,completed);
+  const title=await this.workHost.getDocumentTitle(documentId);
+  if(!sameDocument())return false;
+  if(!title)throw Error('关联文档暂不可读取，请重新打开任务。');
+  const thread=this.threadWorkId===workId&&this.threadConnection===connection?this.threads.find(t=>t.id===this.activeThreadId):undefined;
+  const chat=thread?{id:thread.id,key:this.taskChatIdentity(thread),linked:!!thread.connectionId}:undefined;
+  await reader.openWorkSource(workId,documentId,{
+   label:'返回文档协作《'+title+'》',
+   open:async visible=>{
+    if(!visible()||this.disposed)return;
+    if(connection!==this.connectionIdentity())throw Error('工作对话连接已切换，请从待办重新打开文档协作。');
+    if(chat?.linked)await this.assertTaskChatOrigin(workId,chat);
+    if(visible())await this.openTaskCollaboration(workId,taskId,documentId,visible,chat,completed);
+   },
+  },async()=>{await this.workController.assertTaskDocument(workId,taskId,documentId,undefined,completed);});
+  return true;
+ }
+ private async openTaskCollaboration(workId:string,taskId:string,documentId:string,isCurrent:()=>boolean,original?:TaskChatOrigin,expectedCompleted=false):Promise<void>{
+  if(this.disposed||!isCurrent())return;
+  if(this.openingTaskWork||this.workController.isTransitioning||this.chatBusy()||this.pendingProposal||this.activeDraft?.pending||this.newChatInFlight||this.associationOpen||this.ekkoSettings.isPairing||[...this.roomViews.values()].some(room=>room.isSending))throw Error('请先完成当前对话或待核对操作，再打开文档协作。');
+  const connection=this.connectionIdentity();
+  const live=()=>!this.disposed&&this.openingTaskWork===workId&&this.connectionIdentity()===connection&&!this.settingsSaving
+   &&!this.newChatInFlight&&!this.associationOpen&&!this.ekkoSettings.isPairing&&![...this.roomViews.values()].some(room=>room.isSending);
+  this.openingTaskWork=workId;
+  try{
+   await this.workController.enterTaskDocument(workId,taskId,documentId,()=>live()&&!this.activeDraft?.pending&&isCurrent(),live,expectedCompleted);
+   if(!live()||this.workController.currentWorkId!==workId||this.currentDocumentId()!==documentId)return;
+   if(original?.linked){
+    const navigation=this.workController.navigationVersion,selected=this.activeThreadId;
+    await this.assertTaskChatOrigin(workId,original);
+    if(!live()||this.workController.navigationVersion!==navigation||this.workController.currentWorkId!==workId
+     ||this.currentDocumentId()!==documentId||this.activeThreadId!==selected)return;
+   }
+   if(original&&!this.threads.some(t=>t.id===original.id&&this.taskChatIdentity(t)===original.key))throw Error('原工作对话已变化，请从当前工作区选择对话。');
+   const root=this.showChatDock();
+   this.showWorkConversation(root);
+   if(original&&this.activeThreadId!==original.id)await this.selectChat(root,original.id);
+   this.taskReaderScope=undefined;
+   this.dockNavigation.forEach(nav=>nav.sync());
+   if(this.waitingForTaskChat())root.querySelector<HTMLSelectElement>('[data-thread-selector]')?.focus();
+  }finally{this.openingTaskWork=undefined;}
+  if(!this.canReadInWorkbench())return;
+  const navigation=this.workController.navigationVersion;
+  // A task can link to an ordinary document outside its Work's reading materials.
+  try{await this.readerWorkContext.assertSource(workId,documentId);}catch{return;}
+  const route=this.workController.currentTaskDocument;
+  if(this.disposed||this.connectionIdentity()!==connection||navigation!==this.workController.navigationVersion
+   ||route?.workId!==workId||route.taskId!==taskId||route.documentId!==documentId)return;
+  this.taskReaderScope={workId,taskId,documentId,navigation};
+  this.dockNavigation.forEach(nav=>nav.sync());
+ }
+ private async openDockDestination(root:HTMLElement,destination:'read'|'tasks',workId=this.workController.currentWorkId,current=()=>true):Promise<void>{
+  if(this.disposed||!root.isConnected)return;
+  if(this.workController.isTransitioning)throw Error('工作区正在切换，完成后请再打开。');
+  if(!workId){await this.quickPickers.get(root)?.openFor(destination);return;}
+  if(destination==='tasks')await this.openWorkPage({kind:'detail',workId,section:'tasks'});
+  else{
+   if(!this.readerFeature)throw Error('Reader 暂不可用，请核对思源版本及插件加载状态。');
+   await this.readerFeature.openWork(workId);
+  }
+  if(root===this.floatingPanel&&current())root.hidden=true;
+ }
+ private showWorkConversation(root:HTMLElement):void{
+  const room=this.roomViews.get(root);
+  if(!this.isHermesSurface(root)){
+   if(room?.isSending)throw Error('当前房间正在发送消息，完成后可返回工作对话。');
+   room?.leave();
+  }
+  this.documentPanels.get(root)?.show('chat');
+ }
+ private async openReaderWorkChat(workId:string,isCurrent:()=>boolean):Promise<void>{
+  if(this.disposed||!isCurrent())return;
+  const connection=this.connectionIdentity(),origin=this.workController.currentWorkId;
+  const targetActive=()=>this.workController.currentWorkId===workId&&this.threadWorkId===workId&&this.threadConnection===connection&&this.threads.some(thread=>thread.id===this.activeThreadId);
+  const reveal=()=>this.showWorkConversation(this.showChatDock());
+  const chooseChat=()=>this.openWorkPage({kind:'detail',workId,section:'sessions'});
+  const blocked=()=>this.chatBusy()||this.pendingProposal||this.activeDraft?.pending||this.newChatInFlight||this.ekkoSettings.isPairing||this.associationOpen||[...this.roomViews.values()].some(view=>view.isSending);
+  if(origin===workId){
+   if(this.workController.isTransitioning)throw Error('工作区正在切换，完成后可回到工作对话。');
+   if(targetActive()){reveal();return;}
+   if(blocked())throw Error('请先处理当前对话中的生成、关联或待核对操作。');
+   return chooseChat();
+  }
+  if(blocked()||this.workController.isTransitioning)throw Error('请先处理当前对话中的生成、关联或待核对操作。');
+  const navigation=this.workController.navigationVersion,generation=this.workLoadSeq,chat=this.activeThreadId;
+  const current=()=>!this.disposed&&isCurrent()&&this.connectionIdentity()===connection&&this.workController.currentWorkId===origin&&this.workController.navigationVersion===navigation&&this.workLoadSeq===generation&&this.activeThreadId===chat&&!blocked();
+  const [links,resume]=await Promise.all([this.workStore.listChats(workId),this.workStore.getResume(workId)]);
+  if(!current())return;
+  const memory=this.sessionMemory.scope(workId,connection);
+  const id=memory.selected||resume?.chatId||(links.length===1?links[0].chatId:!links.length&&memory.threads.length===1?memory.threads[0].id:undefined);
+  const original=links.find(link=>link.chatId===id);
+  const remembered=memory.threads.find(thread=>thread.id===id);
+  if(!id||(!original&&(links.length||!remembered)))return chooseChat();
+  // Only this navigation may restore this exact thread. A removed/rebound link must never fall back to a new chat.
+  const restore={workId,connection,chatId:id,thread:original?this.threadFromLink(original):remembered!,links,navigation:-1};
+  const sameOrigin=()=>!this.disposed&&this.connectionIdentity()===connection&&this.workController.currentWorkId===origin
+   &&this.workLoadSeq===generation&&this.activeThreadId===chat&&!blocked();
+  try {
+   const entering=this.workController.enterWork(workId,{
+    isCurrent:()=>sameOrigin()&&isCurrent(),
+    beforeSelect:async()=>{
+     const fresh=await this.workStore.listChats(workId);
+     const linked=fresh.find(link=>link.chatId===id);
+     const bindingKeys=['workId','documentRootId','connectionId','adapter','profile','installId','storedSessionId','legacyBridgeUrl','state'] as const;
+     const intact=original?linked&&bindingKeys.every(key=>original[key]===linked[key]):!fresh.length&&memory.threads.includes(remembered!);
+     if(!sameOrigin()||this.workController.navigationVersion!==restore.navigation||!intact)throw Error('原对话关系已变化，请回到 Work 详情核对。');
+     restore.links=fresh;this.readerChatRestore=restore;
+    }
+   });
+   restore.navigation=this.workController.navigationVersion;await entering;
+   if(this.disposed||this.connectionIdentity()!==connection||this.workController.navigationVersion!==restore.navigation)return;
+   if(!targetActive()||this.activeThreadId!==id)throw Error('原对话已变化，请从 Work 详情重新核对。');
+   reveal();
+  }finally{if(this.readerChatRestore===restore)this.readerChatRestore=undefined;}
+ }
  private showChatDock():HTMLElement{
-  const item=document.querySelector<HTMLElement>(`#dockRight [data-type="${this.name}siyuan-ai-collab"]`);
+  const item=[...document.querySelectorAll<HTMLElement>('.dock__item[data-type]')].find(button=>button.dataset.type===this.identity.dockId);
   if(item&&!item.classList.contains('dock__item--active'))item.click();
-  let root=[...this.roomViews.keys()].find(element=>element.isConnected);
-  if(!root){if(!this.floatingPanel?.isConnected)this.toggleFloatingPanel();root=this.floatingPanel;}
+  let root=[...this.roomViews.keys()].find(element=>element!==this.floatingPanel&&element.isConnected&&!element.closest('.fn__none,[hidden],[aria-hidden="true"]'))||this.floatingPanel;
+  if(!root?.isConnected){this.toggleFloatingPanel();root=this.floatingPanel;}
   if(!root)throw new Error('聊天侧栏暂不可打开，请重试');
+  if(root===this.floatingPanel)root.hidden=false;
   return root;
  }
  private async preparePageSession(workId:string,association=false):Promise<HTMLElement>{
@@ -995,7 +1322,39 @@ export default class SiyuanAICollab extends Plugin {
   return this.showChatDock();
  }
  private mountWorkPage(element:HTMLElement,context:WorkPageContext|null):WorkPage{
-  const page:WorkPage=new WorkPage(element,{catalog:this.workCatalog,context,taskReader:this.taskReader,taskDocumentTitle:id=>this.workHost.getDocumentTitle(id),actions:{
+  markPluginRoot(element,this.name);
+  const openMaterial=async(id:string,documentId:string,current:()=>boolean,mode:'document'|'pdf')=>{
+   if(this.disposed||!current())return;
+   const reader=this.readerFeature;
+   if(!reader)throw Error('Reader 暂不可用，请重新打开工作区。');
+   await reader.openWorkSource(id,documentId,{label:'返回工作区资料',open:async visible=>{
+    if(visible()&&!this.disposed)await this.openWorkPage({kind:'detail',workId:id,section:'documents'});
+   }},undefined,mode);
+  };
+  const page:WorkPage=new WorkPage(element,{catalog:this.workCatalog,context,taskReader:this.taskReader,taskDocumentTitle:id=>this.workHost.getDocumentTitle(id),
+   pluginName:this.name,botRooms:(workId,pageCurrent,signal)=>{
+    const bridgeUrl=this.bridgeUrl,capabilityToken=this.bridgeToken;
+    return createWorkBotRoomPort({workId,storage:this.workflowStorage,
+      current:()=>!this.disposed&&!this.settingsSaving&&pageCurrent()&&this.bridgeUrl===bridgeUrl&&this.bridgeToken===capabilityToken,
+      hasWork:async id=>(await this.workStore.listWorksReadOnly(this.workflowStorage)).includes(id)&&Boolean(await this.workService.readWork(id)),
+      client:createBridgeClient({bridgeUrl,capabilityToken,signal},'')});
+   },
+   readSupplementalTaskLinks:this.readSupplementalTaskLinks,
+   hasReadingProgress:id=>this.readerFeature?.hasReadingProgress(id)??Promise.resolve(false),actions:{
+   openReader:this.canReadInWorkbench()?async(id,current)=>{if(current()&&!this.disposed)await this.readerFeature?.openWork(id);}:undefined,
+   openTaskDocument:(...args)=>this.openTaskPageDocument(...args),
+   classifyMaterial:(workId,row,next,current)=>this.workMaterials.classify(workId,row,next,()=>!this.disposed&&current()),
+   resolveMaterial:(workId,row,current)=>this.workMaterials.resolve(workId,row,()=>!this.disposed&&current()),
+   openSharedNote:async(documentId,current)=>{if(!this.disposed&&current())await openTab({app:this.app,doc:{id:documentId}});},
+   openMaterial:this.canReadInWorkbench()?(id,documentId,current)=>openMaterial(id,documentId,current,'document'):undefined,
+   openPdfMaterial:this.canReadInWorkbench()?(id,documentId,current)=>openMaterial(id,documentId,current,'pdf'):undefined,
+   addPdfMaterial:this.canReadInWorkbench()?async(workId,file,current)=>{
+    if(this.disposed||!current())return;
+    const reader=this.readerFeature;
+    if(!reader)throw Error('Reader 暂不可用，请重新打开工作区。');
+    const sourceId=await reader.importWorkPdf(workId,file,current);
+    await openMaterial(workId,sourceId,current,'pdf');
+   }:undefined,
    startDocument:async(captured,pageCurrent)=>{
     const current=()=>!this.disposed&&pageCurrent();
     await this.workController.openDocumentFromPage(captured.documentId,captured.focusBlockId,current);
@@ -1003,7 +1362,10 @@ export default class SiyuanAICollab extends Plugin {
    },
    enter:async id=>{await this.workController.enterWork(id);this.showChatDock();},
    resume:async id=>{await this.workController.resumeWork(id);this.showChatDock();},
-   openDocument:async(id,documentId)=>{await this.workController.openWorkDocument(id,documentId);this.showChatDock();},
+   openDocument:async(id,documentId,current)=>{
+    const guard=current?{isCurrent:current,beforeSelect:async()=>{await this.readerWorkContext.assertReviewSource(id,documentId);}}:undefined;
+    await this.workController.openWorkDocument(id,documentId,null,undefined,guard);this.showChatDock();
+   },
    task:async id=>{await this.workController.enterTask(id);},
    editTask:async(id,taskId,pageCurrent)=>{
     const navigation=this.workController.navigationVersion,app=this.app;
@@ -1056,20 +1418,21 @@ export default class SiyuanAICollab extends Plugin {
     if(this.chatBusy()||this.pendingProposal||this.currentDocumentId()!==current)throw new Error('当前文档或会话状态已变化，请重新核对关联目标');
     if(!window.confirm(documentLinkConfirmation({id:captured.documentId,title:captured.title},work)))return false;
     if(!currentPage())return false;
-    if(this.chatBusy()||this.pendingProposal)throw new Error('当前会话状态已变化；未关联资料，请处理后重新确认');
-    const after=this.currentDocumentId();
-    if(after&&after!==captured.documentId)throw new Error('当前编辑器已切换文档；未关联旧文档');
-    await this.workService.linkExternalDocument(id,captured.documentId,true);
+    const checkCurrent=()=>{
+     if(!currentPage())throw new Error('资料选择已改变，请重新选择工作区');
+     if(this.chatBusy()||this.pendingProposal)throw new Error('当前会话状态已变化；未关联资料，请处理后重新确认');
+     const after=this.currentDocumentId();
+     if(after&&after!==captured.documentId)throw new Error('当前编辑器已切换文档；未关联旧文档');
+    };
+    checkCurrent();
+    await this.workService.linkExternalDocument(id,captured.documentId,true,checkCurrent);
     return true;
    },
    newChat:async id=>{const root=await this.preparePageSession(id);this.roomViews.get(root)?.leave();await this.startNewChat(root);},
    associateChat:async(id,current)=>{const root=this.showChatDock();await this.associateStudio(root,id,current);},
    openChat:async(id,link)=>{const root=await this.preparePageSession(id);this.roomViews.get(root)?.leave();await this.selectChat(root,link.chatId,link.connectionId);},
-   associateRoom:async(id,current)=>{await this.associateRoom(id,current);},
-   openRoom:async(id,link)=>{
-    const root=await this.preparePageSession(id),view=this.roomViews.get(root);if(!view)throw new Error('房间侧栏暂不可用');
-    await view.enter();await view.openRoom(link.roomId,link);
-   },
+   associateRoom:(id,current)=>this.openWorkRoom(element,id,current),
+   openRoom:(id,link,current)=>this.openWorkRoom(element,id,current,link),
   }});
   return page;
  }
@@ -1085,14 +1448,17 @@ export default class SiyuanAICollab extends Plugin {
   await this.taskDialog.open({documentId,title,workId,workTitle:work?.title,isCurrent:current,onLinked},mode);
  }
  private disposeRoomView(root:HTMLElement){this.modelControls.get(root)?.dispose();this.modelControls.delete(root);this.adoptionPanels.get(root)?.dispose();this.adoptionPanels.delete(root);this.adoptionSources.delete(root);this.taskDraftPanels.get(root)?.dispose();this.taskDraftPanels.delete(root);this.workflowSourceGuards.delete(root);this.knowledgePanels.get(root)?.dispose();this.knowledgePanels.delete(root);this.replySyncPanels.get(root)?.dispose();this.replySyncPanels.delete(root);this.activityPanels.get(root)?.dispose();this.activityPanels.delete(root);this.settingsDialog?.dispose();this.documentPanels.get(root)?.dispose();this.documentPanels.delete(root);this.quickPickers.get(root)?.dispose();this.quickPickers.delete(root);this.statusRetry.delete(root);this.operationNotices.delete(root);if(this.associationRoot===root)this.closeAssociation();if(this.roomViews.has(root))this.saveDraft(root);this.viewCleanup.get(root)?.();this.viewCleanup.delete(root);this.sessionVersions.set(root,(this.sessionVersions.get(root)||0)+1);this.workController.detachRoot(root);this.roomViews.get(root)?.dispose();this.roomViews.delete(root);}
- private chatBusy(){return [...this.modelControls.values()].some(control=>control.isSaving)||this.settingsSaving||this.sendInFlight||this.preparing||Boolean(this.abortController)||this.accepting||Boolean(this.answerAdoption?.isBusy);}
+ private chatBusy(){return Boolean(this.workPageRoomView?.isSending)||[...this.modelControls.values()].some(control=>control.isSaving)||this.settingsSaving||this.sendInFlight||this.preparing||Boolean(this.abortController)||this.accepting||Boolean(this.answerAdoption?.isBusy);}
  private bindChatActions(root:HTMLElement):void{
   root.querySelector<HTMLButtonElement>('[data-action="chat-actions-menu"]')!.onclick=()=>this.setChatMenuOpen(root,root.querySelector<HTMLElement>('[data-chat-menu]')!.hidden);
   root.querySelector<HTMLButtonElement>('[data-action="associate-ekko"]')!.onclick=()=>{this.setChatMenuOpen(root,false);void this.associateRoom(undefined,()=>true,root);};
   root.querySelector<HTMLButtonElement>('[data-action="chat-menu-new"]')!.onclick=()=>{this.setChatMenuOpen(root,false);void this.startNewChat(root);};
   root.querySelector<HTMLButtonElement>('[data-action="open-associated-chat"]')!.onclick=()=>this.openAssociatedChat(root);
  }
- private closeAssociation(){this.associationGeneration++;this.associationOverlay?.remove();this.associationOverlay=undefined;this.associationRoot=undefined;this.associationOpen=false;document.querySelectorAll<HTMLButtonElement>('.sac [data-action="associate-studio"],.sac [data-action="chat-actions-menu"]').forEach(button=>button.disabled=false);}
+ private updateAssociationButtons(disabled:boolean):void {
+  for(const root of this.roomViews.keys())root.querySelectorAll<HTMLButtonElement>('[data-action="associate-studio"],[data-action="chat-actions-menu"]').forEach(button=>button.disabled=disabled);
+ }
+ private closeAssociation(){this.associationGeneration++;this.associationOverlay?.remove();this.associationOverlay=undefined;this.associationRoot=undefined;this.associationOpen=false;this.updateAssociationButtons(false);}
  private chatScopeKey(workId=this.workController.currentWorkId,documentId=this.workController.activeDocumentId||this.currentDocumentId()){return workId||JSON.stringify(['document',documentId]);}
  private captureRoomScopeRetention(documentId:string):()=>void {
   const bridge=this.connectionIdentity(),connectionVersion=this.roomConnectionVersion;
@@ -1146,8 +1512,50 @@ export default class SiyuanAICollab extends Plugin {
  private setScopePreparationStatus(root:HTMLElement,message:string):void {
   if(this.isHermesSurface(root))this.setStatus(root,message);else this.roomViews.get(root)?.showScopePreparationError(message);
  }
+ private async openWorkRoom(root:HTMLElement, workId:string, pageCurrent:()=>boolean, link?:RoomLink):Promise<void> {
+  const bridge=this.connectionIdentity(), version=this.roomConnectionVersion;
+  const current=()=>!this.disposed && root.isConnected && pageCurrent() && !this.settingsSaving && !this.ekkoSettings.isPairing
+    && this.connectionIdentity()===bridge && this.roomConnectionVersion===version;
+  if(!current()||this.closeRoomAssociation)return;
+  if(this.chatBusy()||this.pendingProposal||[...this.roomViews.values()].some(view=>view.isSending))throw Error('请先完成当前生成、发送或修改。');
+  const verify=async(id:string|null,stillCurrent:()=>boolean)=>{
+   if(!stillCurrent()||id!==workId||!isValidDocumentRootId(id))throw Error('工作区或连接已变化，请重新打开房间。');
+   const [registered,record]=await Promise.all([this.workStore.listWorksReadOnly(),this.workService.readWork(id)]);
+   if(!stillCurrent())throw Error('工作区或连接已变化，请重新打开房间。');
+   if(!registered.includes(id)||record?.id!==id)throw Error('工作区已移除或标记已变化，请重新核对。');
+   return record.title;
+  };
+  let title:string;
+  try { title=await verify(link ? link.workId : workId,current); }
+  catch(error){if(current())throw error;return;}
+  await this.showRoomDialog(root,current,dialogCurrent=>{
+   const check=async(id:string|null)=>{await verify(id,dialogCurrent);};
+   const sources=async()=>{
+    await check(workId);
+    const rows=await this.roomAvailableSources(workId,false);
+    if(!dialogCurrent())throw Error('工作区或连接已变化，请重新选择资料。');
+    return rows;
+   };
+   const checkSource=async(source:SelectedRoomSource)=>{
+    if(source.kind!=='document'||!(await sources()).some(row=>row.source.documentId===source.documentId))
+     throw Error('资料已移出这个工作区，请重新选择。');
+   };
+   let drafts=this.workPageRoomDrafts.get(bridge);
+   if(!drafts){drafts=new Map();this.workPageRoomDrafts.set(bridge,drafts);}
+   return {
+    getWorkId:()=>workId,getDocumentRootId:()=>workId,drafts,availableSources:sources,
+    loadSource:async source=>{await checkSource(source);const value=await this.roomLoadSource(source);await checkSource(source);return value;},
+    store:{
+     listForWork:async id=>{await check(id);return this.roomStore.listForWork(id);},
+     linkRoom:async row=>{await this.roomStore.linkRoom(row,()=>check(row.workId));if(dialogCurrent())this.refreshSessionViews();},
+     unlinkRoom:async row=>{await this.roomStore.unlinkRoom(row,()=>check(row.workId));if(dialogCurrent())this.refreshSessionViews();},
+     assertLinked:async(id,identity,roomId,doc)=>{await check(id);return this.roomStore.assertLinked(id,identity,roomId,doc);},
+    },
+   };
+  },{id:workId,title,link});
+ }
  private async associateRoom(targetWorkId?:string|null,pageCurrent:()=>boolean=()=>true,originRoot?:HTMLElement){
-  if(document.querySelector('[data-room-association]'))return;
+  if(this.closeRoomAssociation)return;
   const root=originRoot||this.showChatDock(),documentId=this.currentDocumentId(),retainRooms=this.captureRoomScopeRetention(this.currentDocumentId());
   const viewIdentity=this.roomViews.get(root),cleanup=this.viewCleanup.get(root),bridgeUrl=this.bridgeUrl,bridgeToken=this.bridgeToken,connectionVersion=this.roomConnectionVersion,originalRoom=viewIdentity?.activeLink;
   let workId=this.workController.currentWorkId,navigation=this.workController.navigationVersion,scene=this.chatScopeKey(),generation=this.workLoadSeq,expectedRoom=originalRoom,scopePreparing=true;
@@ -1167,28 +1575,66 @@ export default class SiyuanAICollab extends Plugin {
    retainRooms();
    scopePreparing=false;
   }catch(error){if(current()){retainRooms();this.setScopePreparationStatus(root,error instanceof Error?error.message:String(error));}return;}
-  if(!current())return;
-  const overlay=document.createElement('div');overlay.className='sac-room-association';overlay.dataset.roomAssociation='';
-  overlay.innerHTML='<div role="dialog" aria-modal="true" aria-label="关联 EKKO 房间"><button type="button" data-close-room>关闭</button><section data-ekko-panel></section></div>';
-  document.body.append(overlay);
-  const close=()=>{view.dispose();overlay.remove();if(this.closeRoomAssociation===close)this.closeRoomAssociation=undefined;};
-  const dialogCurrent=()=>current()&&overlay.isConnected&&this.closeRoomAssociation===close;
-  const view=new EkkoRoomUI(overlay,{getBridgeIdentity:()=>JSON.stringify([this.connectionIdentity(),this.roomConnectionVersion]),openConnectionSettings:()=>{close();this.openSettings(root,'ekko');},client:()=>new EkkoBridgeClient({bridgeUrl,capabilityToken:bridgeToken}),store:this.roomStore,pendingStore:this.pendingRoomSendStore,getWorkId:()=>workId,getDocumentRootId:()=>documentId,availableSources:id=>this.roomAvailableSources(id),loadSource:source=>this.roomLoadSource(source),isCurrent:dialogCurrent,onChanged:()=>this.refreshSessionViews(),onOpenLink:async link=>{
+  await this.showRoomDialog(root,current,(dialogCurrent,close)=>({
+   store:this.roomStore,getWorkId:()=>workId,getDocumentRootId:()=>documentId,availableSources:id=>this.roomAvailableSources(id),
+   loadSource:source=>this.roomLoadSource(source),onChanged:()=>this.refreshSessionViews(),onOpenLink:async link=>{
    if(!dialogCurrent()||this.chatBusy()||this.pendingProposal||this.workController.isTransitioning)return;
    const active=this.roomViews.get(root);if(!active)throw Error('房间侧栏暂不可用，请重新打开');
    this.saveDraft(root);await active.enter();
    if(!dialogCurrent()||this.roomViews.get(root)!==active)return;
    await active.openRoom(link.roomId,link);
    if(dialogCurrent()&&this.roomViews.get(root)===active&&active.activeLink){close();this.renderThreads(root);}
-  }});
+  }}));
+ }
+ private async showRoomDialog(root:HTMLElement,current:()=>boolean,options:(dialogCurrent:()=>boolean,close:()=>void)=>RoomDialogOptions,work?:{id:string;title:string;link?:RoomLink}):Promise<void>{
+  if(!current()||this.closeRoomAssociation)return;
+  const doc=root.ownerDocument,invoker=doc.activeElement as HTMLElement|null;
+  const bridgeUrl=this.bridgeUrl,capabilityToken=this.bridgeToken;
+  const overlay=doc.createElement('div');markPluginRoot(overlay,this.name);overlay.className='sac-room-association';overlay.dataset.workbenchRoomAssociation='';
+  overlay.innerHTML='<div role="dialog" aria-modal="true" aria-label="关联 EKKO 房间"><button type="button" data-close-room>关闭</button><section data-ekko-panel></section></div>';
+  doc.body.append(overlay);
+  const closeButton=overlay.querySelector<HTMLButtonElement>('[data-close-room]')!;
+  let observer: MutationObserver|undefined;
+  const checkPage=()=>{if(!current())close();};
+  const close=()=>{
+   observer?.disconnect();doc.removeEventListener('visibilitychange',checkPage);
+   if(this.closeRoomAssociation===close)this.closeRoomAssociation=undefined;
+   if(this.workPageRoomView===view)this.workPageRoomView=undefined;
+   view.dispose();overlay.remove();
+   if(work&&current()){
+    const origin=invoker?.isConnected&&root.contains(invoker)?invoker:root.querySelector<HTMLElement>('[data-page-action="associate-room"]');
+    origin?.focus({preventScroll:true});
+   }
+  };
+  const dialogCurrent=()=>this.closeRoomAssociation===close && overlay.isConnected && current();
+  const view=new EkkoRoomUI(overlay,{...options(dialogCurrent,close),isCurrent:dialogCurrent,
+   getBridgeIdentity:()=>JSON.stringify([this.connectionIdentity(),this.roomConnectionVersion]),openConnectionSettings:()=>{close();this.openSettings(root,'ekko');},
+   client:()=>new EkkoBridgeClient({bridgeUrl,capabilityToken}),pendingStore:this.pendingRoomSendStore,
+  });
   this.closeRoomAssociation=close;
-  overlay.querySelector('[data-close-room]')!.addEventListener('click',close);
+  closeButton.addEventListener('click',close);
+  if(work){
+   this.workPageRoomView=view;overlay.dataset.workRoom=work.id;
+   const heading=doc.createElement('h2'),header=doc.createElement('header');
+   heading.textContent=work.title+' · Ekko 房间';closeButton.before(header);header.append(heading,closeButton);
+   overlay.querySelector('[role="dialog"]')!.setAttribute('aria-label',heading.textContent);
+   overlay.addEventListener('keydown',event=>trapDialogKey(event,overlay,false,close));
+   closeButton.focus();
+   const Observer=doc.defaultView?.MutationObserver;
+   if(Observer){
+    observer=new Observer(checkPage);
+    for(let parent:HTMLElement|null=root;parent;parent=parent.parentElement)
+     observer.observe(parent,{childList:true,attributes:true,attributeFilter:['class','hidden','aria-hidden','style']});
+   }
+   doc.addEventListener('visibilitychange',checkPage);
+  }
   await view.enter();
+  if(work?.link&&dialogCurrent())await view.openRoom(work.link.roomId,work.link);
  }
  private workflowIdle(root:HTMLElement):boolean{return !this.disposed&&root.isConnected&&this.roomViews.has(root)&&!this.chatBusy()&&!this.pendingProposal&&!this.workController.isTransitioning;}
  private mountTaskDraftPanel(root:HTMLElement):void {
   this.workflowSourceGuards.set(root,new Map());
-  this.taskDraftPanels.set(root,new TaskDraftPanel(root.ownerDocument,{isCurrent:source=>Boolean(this.workflowSourceGuards.get(root)?.get(source.key)?.()),copyText:async text=>{const clipboard=root.ownerDocument.defaultView?.navigator.clipboard;if(!clipboard?.writeText)throw Error('剪贴板不可用，请手动复制草稿');await clipboard.writeText(text);},openNative:async(source,current)=>{if(!current()||!this.workflowIdle(root))throw Error('文档或操作状态已变化');const prior=this.nativeTaskAdapter.getState();if(prior.kind==='opened'||prior.kind==='unknown')return {kind:'unknown',reason:'原插件中还有此前发起的任务入口；本次未重新打开。请先核对，再明确准备下一次创建。'};const result=await this.nativeTaskAdapter.open({documentId:source.documentId,isCurrent:()=>current()&&this.workflowIdle(root)});return result.target?.documentId===source.documentId?result:{kind:'unknown',reason:'原任务入口的来源与本次草稿不一致，请先到原插件核对。'};},prepareNext:(source,current)=>{if(!current()||!this.workflowIdle(root))return false;if(!window.confirm('请先在原任务插件核对上一次创建结果。此操作不会撤销或证明已创建任务，只允许你明确打开下一次创建。已核对并继续？'))return false;return current()&&this.workflowIdle(root)&&this.nativeTaskAdapter.prepareNext();},associate:async(source,current)=>{if(!current()||!this.workflowIdle(root)||source.documentId!==this.currentDocumentId())throw Error('文档或操作状态已变化');if(this.workController.currentWorkId)await this.openTaskDialog(this.workController.currentWorkId,null,current,'link');else this.documentPanels.get(root)?.show('associations','tasks');}}));
+  this.taskDraftPanels.set(root,new TaskDraftPanel(root.ownerDocument,{pluginName:this.name,isCurrent:source=>Boolean(this.workflowSourceGuards.get(root)?.get(source.key)?.()),copyText:async text=>{const clipboard=root.ownerDocument.defaultView?.navigator.clipboard;if(!clipboard?.writeText)throw Error('剪贴板不可用，请手动复制草稿');await clipboard.writeText(text);},openNative:async(source,current)=>{if(!current()||!this.workflowIdle(root))throw Error('文档或操作状态已变化');const prior=this.nativeTaskAdapter.getState();if(prior.kind==='opened'||prior.kind==='unknown')return {kind:'unknown',reason:'原插件中还有此前发起的任务入口；本次未重新打开。请先核对，再明确准备下一次创建。'};const result=await this.nativeTaskAdapter.open({documentId:source.documentId,isCurrent:()=>current()&&this.workflowIdle(root)});return result.target?.documentId===source.documentId?result:{kind:'unknown',reason:'原任务入口的来源与本次草稿不一致，请先到原插件核对。'};},prepareNext:(source,current)=>{if(!current()||!this.workflowIdle(root))return false;if(!window.confirm('请先在原任务插件核对上一次创建结果。此操作不会撤销或证明已创建任务，只允许你明确打开下一次创建。已核对并继续？'))return false;return current()&&this.workflowIdle(root)&&this.nativeTaskAdapter.prepareNext();},associate:async(source,current)=>{if(!current()||!this.workflowIdle(root)||source.documentId!==this.currentDocumentId())throw Error('文档或操作状态已变化');if(this.workController.currentWorkId)await this.openTaskDialog(this.workController.currentWorkId,null,current,'link');else this.documentPanels.get(root)?.show('associations','tasks');}}));
  }
  private async openTaskDraft(root:HTMLElement,kind:TaskDraftSource['kind'],body:string,identity:string,current:()=>boolean):Promise<void>{
   const documentId=this.currentDocumentId(),scene=this.iterationScene(root),key=await adoptionDigest(JSON.stringify(['task-draft-source-v1',scene,identity,body]));
@@ -1227,8 +1673,8 @@ export default class SiyuanAICollab extends Plugin {
  }
  private showAnswerAdoption(root:HTMLElement,source?:AdoptionSource,isCurrent?:()=>boolean):void{
   if(!this.workflowIdle(root))throw Error('请先处理当前操作，再核对文档采纳');
-  if(this.adoptionPanels.has(root)){root.ownerDocument.querySelector<HTMLElement>('[data-answer-adoption] button')?.focus();return;}
-  const overlay=root.ownerDocument.createElement('div');overlay.className='sac-create-overlay';overlay.dataset.answerAdoption='';
+  const existing=this.adoptionPanels.get(root);if(existing){existing.focus();return;}
+  const overlay=root.ownerDocument.createElement('div');markPluginRoot(overlay,this.name);overlay.className='sac-create-overlay';overlay.dataset.workbenchAnswerAdoption='';
   if(source&&isCurrent)this.adoptionSources.set(root,{key:JSON.stringify(source),current:isCurrent});
   root.ownerDocument.body.append(overlay);
   const panel=new AnswerAdoptionPanel(overlay,{controller:this.getAnswerAdoption(),source,target:source?{documentId:source.documentId,title:readEditorDocumentTitle(this.currentEditor()?.protyle?.element)||'当前文档'}:undefined,listNotebooks:()=>this.workHost.listNotebooks(),copyText:async text=>{const clipboard=root.ownerDocument.defaultView?.navigator.clipboard;if(!clipboard?.writeText)throw Error('剪贴板不可用，请选择原文复制');await clipboard.writeText(text);},isCurrent,onClose:()=>{overlay.remove();if(this.adoptionPanels.get(root)===panel){this.adoptionPanels.delete(root);this.adoptionSources.delete(root);}}});
@@ -1243,7 +1689,7 @@ export default class SiyuanAICollab extends Plugin {
   const raw=await this.api('/api/block/getBlockKramdown',{id:input.focusBlockId});if(!current()||raw?.id!==input.focusBlockId||typeof raw.kramdown!=='string'||!raw.kramdown.includes(input.selection))throw Error('选区原文已变化，请重新选择');
   await this.openTaskDraft(root,'selection',input.selection,JSON.stringify([documentId,input.focusBlockId]),current);
  }
- private iterationScene(root:HTMLElement):string {return JSON.stringify([this.disposed,root.isConnected,this.currentDocumentId(),this.workController.currentWorkId,this.workController.navigationVersion,this.workLoadSeq,this.activeThreadId,this.connectionIdentity(),this.roomViews.get(root)?.activeLink,root.querySelector<HTMLElement>('.sac')?.dataset.surface]);}
+ private iterationScene(root:HTMLElement):string {return JSON.stringify([this.disposed,root.isConnected,this.currentDocumentId(),this.workController.currentWorkId,this.workController.navigationVersion,this.workLoadSeq,this.activeThreadId,this.connectionIdentity(),this.roomViews.get(root)?.activeLink,root.querySelector<HTMLElement>('.hwb-chat')?.dataset.surface]);}
  private getKnowledgeScope(choice:KnowledgeScopeChoice,signal?:AbortSignal):Promise<KnowledgeScope>{return boundedKnowledgeRead(readSignal=>this.readKnowledgeScope(choice,readSignal),signal);}
  private async readKnowledgeScope(choice:KnowledgeScopeChoice,signal:AbortSignal):Promise<KnowledgeScope>{
   signal?.throwIfAborted();if(choice==='all')return freezeKnowledgeScope({kind:'all'});
@@ -1283,7 +1729,7 @@ export default class SiyuanAICollab extends Plugin {
  private mountDocumentPanel(root:HTMLElement,shell:HTMLElement):void {
   const panel=new DocumentAssociationPanel(shell,{
    currentDocument:()=>{const id=this.currentDocumentId();return id?{id,title:readEditorDocumentTitle(this.currentEditor()?.protyle?.element)}:null;},
-   onViewChanged:view=>{const panel=this.knowledgePanels.get(root),area=shell.querySelector<HTMLElement>('[data-knowledge-panel]');if(area)area.hidden=view!=='knowledge';if(view==='knowledge')panel?.show();else panel?.hide();},
+   onViewChanged:view=>{this.dockNavigation.get(root)?.showDock(view);const panel=this.knowledgePanels.get(root),area=shell.querySelector<HTMLElement>('[data-knowledge-panel]');if(area)area.hidden=view!=='knowledge';if(view==='knowledge')panel?.show();else panel?.hide();},
    documentTitle:id=>this.workHost.getDocumentTitle(id),
    loadWorks:id=>this.documentAssociations.listWorks(id),linkWork:(id,work,current)=>this.documentAssociations.linkWork(id,work,current),
    listTaskLinks:id=>this.documentAssociations.listTaskLinks(id),searchTasks:query=>query.trim()?this.taskReader.search(query):this.taskReader.listRecent(5),
@@ -1301,11 +1747,27 @@ export default class SiyuanAICollab extends Plugin {
    })),
    currentDocument:()=>{const id=this.currentDocumentId();if(!id)return null;return {id,title:readEditorDocumentTitle(this.currentEditor()?.protyle?.element)};},
    currentWork:()=>this.workController.currentWorkId,
-   enter:async id=>{await this.workController.enterWork(id);this.showChatDock();},
-   link:async(id,doc)=>{if(this.chatBusy()||this.pendingProposal)throw new Error('生成或待处理修改期间不能关联资料');await this.workService.linkExternalDocument(id,doc.id,true);},
+   enter:async(id,current)=>{
+    if(this.disposed||!current())return;
+    await this.openWorkPage({kind:'detail',workId:id});
+    if(root===this.floatingPanel&&current())root.hidden=true;
+   },
+   hasReadingProgress:id=>this.readerFeature?.hasReadingProgress(id)??Promise.resolve(false),
+   read:async(id,current)=>{if(current())await this.openDockDestination(root,'read',id,current);},
+   tasks:async(id,current)=>{if(current())await this.openDockDestination(root,'tasks',id,current);},
+   settings:async(id,current)=>{if(current()&&!this.disposed&&this.workController.currentWorkId===id)await this.openWorkPage({kind:'detail',workId:id,section:'settings'});},
+   link:async(id,doc,current)=>{
+    const navigation=this.workController.navigationVersion;
+    const beforeWrite=()=>{
+     if(this.disposed||!root.isConnected||!current()||this.workController.isTransitioning||navigation!==this.workController.navigationVersion)throw Error('文档或工作区已变化，请重新确认关联。');
+     if(this.chatBusy()||this.pendingProposal)throw Error('生成或待处理修改期间不能关联资料');
+    };
+    beforeWrite();
+    await this.workService.linkExternalDocument(id,doc.id,true,beforeWrite);
+   },
    create:async()=>{const id=this.currentDocumentId();await this.workCreateForm.open(id?{documentId:id,title:await this.workHost.getDocumentTitle(id)}:null);},
-   browse:()=>{void this.openWorkPage({kind:'home'});},
-   status:message=>this.setStatus(root,message),
+   browse:()=>{void this.openWorkPage({kind:'list'}).catch(error=>this.setScopePreparationStatus(root,error instanceof Error?error.message:'全部工作区暂不可打开'));},
+   status:message=>this.setScopePreparationStatus(root,message),
    confirm:message=>window.confirm(message),
   });
   this.quickPickers.set(root,picker);
@@ -1358,7 +1820,7 @@ export default class SiyuanAICollab extends Plugin {
   if(input.connectionId&&!validConnectionId(input.connectionId))throw Object.assign(Error('请选择检测到的有效服务'),{saveOutcome:'failed'});
   const originalUrl=this.bridgeUrl,originalToken=this.bridgeToken,originalPreference=this.confirmedConnectionId;
   const candidateToken=input.token||originalToken;
-  this.roomConnectionVersion++;this.settingsSaving=true;let writeStarted=false,changed=false,result:BridgeInspection|undefined;
+  this.workTab?.closeBotRooms?.();this.roomConnectionVersion++;this.settingsSaving=true;let writeStarted=false,changed=false,result:BridgeInspection|undefined;
   const check=()=>{if(!current())throw Object.assign(Error(writeStarted?'设置可能已写入，但当前状态已变化；请重新打开设置核对，未切换当前会话':'文档、连接偏好或操作状态已变化，候选连接未保存，请重新核对'),{saveOutcome:writeStarted?'unknown':'stale'});};
   try{
    check();
@@ -1428,12 +1890,15 @@ export default class SiyuanAICollab extends Plugin {
    throw error;
   }
  }
- private openSettings(root:HTMLElement,pane:'work'|'hermes'|'ekko'='work'):void {
-  if(this.settingsDialog?.isBusy)return;
+ openSetting():void {if(!this.disposed)this.openSettings(document.activeElement as HTMLElement||document.body);}
+ private openSettings(root:HTMLElement,pane:'work'|'hermes'|'ekko'='work',onReturn?:()=>void):void {
+  if(this.disposed||this.settingsDialog?.isBusy){onReturn?.();return;}
   this.settingsDialog?.dispose();
   this.settingsDialog=new SettingsDialog(document,{
+   openReadingAI:!onReturn&&this.canReadInWorkbench()?source=>this.readerFeature?.openGenerationSettings(source):undefined,
+   onClose:onReturn,
    bridgeUrl:()=>this.bridgeUrl,bridgeStatus:()=>this.connectionText,pairingPresent:()=>Boolean(this.bridgeToken),
-   pluginVersion:()=>pluginManifest.version,confirmedKind:()=>this.connectionViews.find(view=>view.id===this.confirmedConnectionId)?.kind||null,lastInspection:()=>this.lastSettingsInspection,lastSaveOutcome:()=>this.lastSettingsSaveOutcome,
+   pluginName:this.name,pluginVersion:()=>pluginManifest.version,confirmedKind:()=>this.connectionViews.find(view=>view.id===this.confirmedConnectionId)?.kind||null,lastInspection:()=>this.lastSettingsInspection,lastSaveOutcome:()=>this.lastSettingsSaveOutcome,
    connections:()=>this.connectionViews,currentConnection:()=>this.confirmedConnectionId||'',
    inspectionMatchesSaved:inspection=>{const scope=this.settingsInspectionScopes.get(inspection);return scope?scope.url===this.bridgeUrl&&scope.token===this.bridgeToken&&scope.connectionId===this.confirmedConnectionId:undefined;},
    save:async()=>{throw Error('请点击“使用此连接”保存设置');},
@@ -1454,7 +1919,7 @@ export default class SiyuanAICollab extends Plugin {
   });
   this.settingsDialog.open(root,pane);
  }
- private isHermesSurface(root:HTMLElement){const shell=root.matches('.sac')?root:root.querySelector<HTMLElement>('.sac');return shell?.dataset.surface!=='ekko';}
+ private isHermesSurface(root:HTMLElement){const shell=root.matches('.hwb-chat')?root:root.querySelector<HTMLElement>('.hwb-chat');return shell?.dataset.surface!=='ekko';}
  private renderStatus(root:HTMLElement){
   this.syncModelControls(root);
   const inChat=this.isHermesSurface(root),pending=inChat?this.activeDraft?.pending:undefined,retry=inChat?this.statusRetry.get(root):undefined;

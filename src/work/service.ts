@@ -1,7 +1,15 @@
 import { isValidDocumentRootId, normalizeForReadback } from '../core.ts';
 import { WorkStore } from './store.ts';
 
-export type WorkStatus = 'active' | 'paused' | 'completed' | 'closed';
+export type WorkStatus = 'active' | 'planned' | 'paused' | 'completed' | 'closed';
+const plannedAttribute = 'custom-ai-work-planned';
+const isStoredStatus = (status: string): status is Exclude<WorkStatus, 'planned'> =>
+  status === 'active' || status === 'paused' || status === 'completed' || status === 'closed';
+
+// Older releases reject unknown status values. They can open planned work as paused.
+function statusAttributes(status: WorkStatus): Record<string, string> {
+  return {'custom-ai-work-status': status === 'planned' ? 'paused' : status, [plannedAttribute]: status === 'planned' ? '1' : ''};
+}
 export type WorkRecord = { id: string; title: string; goal: string; status: WorkStatus };
 export class WorkGoalError extends Error {
   constructor(readonly workId: string, readonly goalCount: number) { super('Work 目标角色块重复，已停止更新'); }
@@ -34,10 +42,10 @@ export class WorkService {
     const markdown = goals.length ? await this.host.getBlockMarkdown(goals[0].id) : '';
     const goal = markdown.replace(/\n\{:[^}]*\}\s*$/u, '').replace(/^\*\*目标\*\*：/u, '').trim();
     if (goals.length && !goal) throw new Error('Work 目标角色块内容为空，请先在文档中核对该块');
-    const status = attrs['custom-ai-work-status'];
-    const knownStatus=status==='active'||status==='paused'||status==='completed'||status==='closed';
-    if(status && !knownStatus)throw new Error('Work 状态未知，请核对原文档属性');
-    return { id: workId, title: await this.host.getDocumentTitle(workId), goal, status: knownStatus ? status : 'active' };
+    const stored = attrs['custom-ai-work-status'] || 'active';
+    if (!isStoredStatus(stored)) throw new Error('Work 状态未知，请核对原文档属性');
+    const status = stored === 'paused' && attrs[plannedAttribute] === '1' ? 'planned' : stored;
+    return { id: workId, title: await this.host.getDocumentTitle(workId), goal, status };
   }
   async createFromDocument(input: { documentId: string; goal: string; approved: boolean }): Promise<WorkRecord> {
     if (!input.approved) throw new Error('请先确认将当前文档设为 Work');
@@ -55,7 +63,7 @@ export class WorkService {
       await this.host.prependMarkdown(input.documentId, `**目标**：${goal}\n{: custom-ai-work-role="goal"}`);
       if ((await this.roleBlocks(input.documentId, 'goal')).length !== 1) throw new Error('目标块未能读回角色标记；已停止创建，请核对原文档');
     }
-    await this.host.setAttrs(input.documentId, { 'custom-ai-work-v0': '1', 'custom-ai-work-status': 'active' });
+    await this.host.setAttrs(input.documentId, { 'custom-ai-work-v0': '1', ...statusAttributes('active') });
     const work = await this.readWork(input.documentId);
     if (!work) throw new Error('Work 标记写入后未能读回，请核对文档');
     await this.store.registerWork(input.documentId);
@@ -95,13 +103,13 @@ export class WorkService {
   }
   async setStatus(workId: string, status: WorkStatus, approved: boolean, guard:{expectedStatus?:WorkStatus;isCurrent?:()=>boolean}={}): Promise<void> {
     if (!approved) throw new Error('请先确认修改 Work 状态');
-    if(!['active','paused','completed','closed'].includes(status))throw new Error('Work 状态无效');
+    if (status !== 'planned' && !isStoredStatus(status)) throw new Error('Work 状态无效');
     if(guard.isCurrent && !guard.isCurrent())throw new Error('页面或操作状态已变化，请重新确认');
     const work=await this.readWork(workId);
     if (!work) throw new Error('Work 不存在');
     if(guard.isCurrent && !guard.isCurrent())throw new Error('页面或操作状态已变化，请重新确认');
     if(guard.expectedStatus && work.status!==guard.expectedStatus)throw new Error('Work 状态已变化，请刷新后重新确认');
-    await this.host.setAttrs(workId, { 'custom-ai-work-status': status });
+    await this.host.setAttrs(workId, statusAttributes(status));
     if ((await this.readWork(workId))?.status !== status) throw new Error('Work 状态未能读回');
   }
   async listExternalDocuments(workId: string): Promise<string[]> {

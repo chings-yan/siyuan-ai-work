@@ -11,8 +11,8 @@ test('snapshot marks missing change feed as degraded', () => { assert.equal(buil
 test('sending rejects a snapshot whose document differs from the thread root', () => { assert.throws(() => assertSnapshotMatchesThread('doc-b', { documentId:'doc-a' }), /文档快照与当前对话不一致/); });
 test('Studio association is blocked for an unrecognized document root', () => { assert.equal(isBindableDocumentRoot(''), false); assert.equal(isBindableDocumentRoot('未识别文档'), false); });
 test('SiYuan document roots use the timestamp and seven-character node id format', () => {
-  assert.equal(isValidDocumentRootId('20260826094850-kronins'), true);
-  for (const value of ['', '未识别文档', 'doc-root', '20260826094850-KRONINS', '20260826094850-short', '20260826094850-kronins\n']) {
+  assert.equal(isValidDocumentRootId('20990101000000-fixture'), true);
+  for (const value of ['', '未识别文档', 'doc-root', '20990101000000-FIXTURE', '20990101000000-short', '20990101000000-fixture\n']) {
     assert.equal(isValidDocumentRootId(value), false, value);
     assert.equal(isBindableDocumentRoot(value), false, value);
   }

@@ -2,11 +2,15 @@ import { isValidDocumentRootId } from './core.ts';
 import type { ChatThread } from './chat.ts';
 import {boundedModelSettings,MODEL_SETTINGS_MESSAGES,type SessionModelChange,type ModelSettingsTimers} from './session-model-settings.ts';
 
+import type { BotRoomMessage, BotRoomRef } from './work/hermes-bot-rooms.ts';
+
 export { isValidDocumentRootId } from './core.ts';
 
 export type HermesSession = { id:string; title?:string; source?:string; message_count?:number; last_active?:number|string; preview?:string; [key:string]:unknown };
 export type HermesMessage = { id?:string|number; session_id?:string; role:string; content?:string; timestamp?:number|string; [key:string]:unknown };
 export type BridgeConfig = { bridgeUrl:string; capabilityToken?:string; documentRootId?:string; signal?:AbortSignal; modelSettingsTimers?:ModelSettingsTimers };
+export interface ReaderApiSettings {revision:number;baseUrl:string;model:string;keyPresent:boolean;configured:boolean}
+export interface ReaderApiSettingsInput {expectedRevision:number;baseUrl:string;model:string;apiKey?:string}
 export const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:8782';
 export function resolveBridgeUrl(settings: { bridgeUrl?: unknown; baseUrl?: unknown }|null|undefined): string {
   return typeof settings?.bridgeUrl === 'string' && settings.bridgeUrl.trim() ? settings.bridgeUrl : DEFAULT_BRIDGE_URL;
@@ -91,9 +95,39 @@ export async function readThreadMessages(thread:ChatRouteTarget&Pick<ChatThread,
   return client.messagesForChat(route.chatId);
 }
 
-const newRoute = (path:string) => /^\/(connections|chats|legacy-bindings)([/?]|$)/.test(path);
+const newRoute = (path:string) => /^\/(connections|chats|legacy-bindings|reader|hermes-bots)([/?]|$)/.test(path);
 const safeNewError:Record<string,string> = {
   ...MODEL_SETTINGS_MESSAGES,
+  reader_api_invalid:'请核对模型 API 基础地址、模型标识和密钥格式',
+  reader_api_key_required:'请为此地址输入 API 密钥；仅本机 HTTP 服务可明确选择无密钥',
+  reader_api_conflict:'模型 API 设置已变化，请刷新后重新核对',
+  reader_api_storage:'无法安全核对 Bridge 私有目录中的模型 API 设置',
+  reader_api_local:'模型 API 设置只接受本机配对请求',
+  reader_api_unsupported:'请更新配套 Bridge 后再配置模型 API',
+  reader_api_protocol:'Bridge 返回的模型 API 设置摘要无法核验',
+  reader_api_network:'模型 API 设置请求未获确认，请检查本机 Bridge 后刷新',
+  hermes_bots_unconfigured:'请在配套 Bridge 中连接支持 Bot 群聊的 Hermes Serve',
+  hermes_bots_offline:'Hermes 群聊服务当前未连接，请确认本机 Serve 已启动',
+  hermes_bots_auth:'Hermes 未授予这个连接访问群聊的权限，请核对 Serve 连接',
+  hermes_bots_unsupported:'当前 Hermes 网关未提供群聊能力，请核对 Serve 版本',
+  hermes_bots_stale:'群聊或连接身份已变化，请重新查找并核对关联',
+  hermes_bots_invalid:'群聊请求无效，请核对所选房间和消息',
+  hermes_bots_timeout:'Hermes 群聊请求超时，请重新核对当前房间',
+  hermes_bots_protocol:'Hermes 群聊响应无法核对，请检查配套版本',
+  hermes_bots_read_only:'当前群聊只允许查看',
+  hermes_bots_send_unknown:'Hermes 尚未确认这条消息，请重新打开原房间核对',
+  hermes_bots_send_refused:'Hermes 已确认未接收本次发送，可以修改草稿后再试',
+  hermes_bots_storage:'Bridge 暂时无法核对该房间的待确认消息，请保留原消息并检查私有数据目录',
+  hermes_bots_pending:'这个房间有待核对的发送，请先处理原消息',
+  reader_map_invalid:'阅读生成请求范围或格式无效', reader_map_too_large:'阅读生成请求或结果超出大小限制',
+  reader_map_digest_mismatch:'原文快照摘要不符，请重新核对资料', reader_map_unconfigured:'请为新版 Bridge 配置 Hermes A2A 和专用阅读 Agent',
+  reader_map_focus_mismatch:'阅读重点与原请求不符，请核对同一份导图生成记录',
+  reader_map_config_invalid:'Hermes A2A 地址或 Agent 配置无效', reader_map_agent_denied:'此 Agent 未在专用阅读 Agent 列表中启用',
+  reader_map_agent_changed:'Agent 身份已变化，请刷新目录', reader_map_upstream_auth:'Hermes A2A 认证失败，请核对配套服务凭证',
+  reader_map_unavailable:'Hermes A2A 暂时不可访问，请确认服务后核对原任务', reader_map_protocol:'Hermes A2A 响应不符合阅读生成接口要求',
+  reader_map_scope:'任务的工作区、资料或 Agent 归属不符', reader_map_not_found:'配套 Bridge 找不到原请求，请核对原连接与数据目录',
+  reader_map_unverified:'Hermes 未能核验同一 Agent 的生成结果，请核对原任务', reader_map_task_failed:'Hermes 任务未完成生成，请查看该任务状态',
+  reader_map_storage:'配套 Bridge 的生成记录未能核验，请检查原数据目录',
   install_mismatch:'Hermes 安装身份已变化，请核对连接后再继续', install_changed:'Hermes 安装身份已变化，请核对连接后再继续',
   session_busy:'这段对话正在处理；草稿已保留，请等待原轮次结束',
   session_result_unknown:'这段对话上次运行结果待核对；草稿已保留，请核对原会话',
@@ -144,22 +178,130 @@ function checkedHeaders(value:Record<string,string>):Record<string,string> {
   return value;
 }
 
+async function readerResponseJson(response:Response,botRoom=false):Promise<unknown>{
+  const limit=2*1024*1024;
+  const large=()=>botRoom?new BridgeError('群聊响应超过 2 MiB 大小上限',413,'hermes_bots_protocol'):new BridgeError('阅读生成响应超过 2 MiB 大小上限',413,'reader_map_too_large');
+  if(Number(response.headers.get('content-length'))>limit){void response.body?.cancel().catch(()=>{});throw large();}
+  if(!response.body)return {};
+  const reader=response.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true}),pieces:string[]=[];
+  let bytes=0,complete=false;
+  try{
+    while(true){
+      const {value,done}=await reader.read();if(done)break;
+      bytes+=value.byteLength;if(bytes>limit)throw large();pieces.push(decoder.decode(value,{stream:true}));
+    }
+    pieces.push(decoder.decode());complete=true;
+    try{return JSON.parse(pieces.join(''));}catch{return {};}
+  }finally{
+    if(!complete)void reader.cancel().catch(()=>{});
+    reader.releaseLock();
+  }
+}
+
+interface ReaderRunIdentity {
+  operationId:string;sourceId:string;sourceDigest:string;agentId:string;agentIdentity:string;connectionId?:'reader-model-api';
+}
+
+function readerApiSummary(value:unknown,submittedKey?:string):ReaderApiSettings{
+  const invalid=()=>new BridgeError(safeNewError.reader_api_protocol,502,'reader_api_protocol');
+  if(!value||typeof value!=='object'||Object.keys(value).length!==1||!('data' in value))throw invalid();
+  const data=value.data;
+  if(!data||typeof data!=='object'||Array.isArray(data))throw invalid();
+  const keys=['revision','baseUrl','model','keyPresent','configured'];
+  if(Object.keys(data).length!==keys.length||!keys.every(key=>Object.hasOwn(data,key)))throw invalid();
+  const {revision,baseUrl,model,keyPresent,configured}=data as ReaderApiSettings;
+  if(!Number.isSafeInteger(revision)||revision<0||typeof model!=='string'||typeof baseUrl!=='string'||
+      typeof configured!=='boolean'||typeof keyPresent!=='boolean')throw invalid();
+  if(configured){
+    if(!revision||!model.trim()||model.length>128||/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(model)||baseUrl.length>2048||/[\s\\?#%]/u.test(baseUrl))throw invalid();
+    let url:URL;try{url=new URL(baseUrl);}catch{throw invalid();}
+    const local=url.protocol==='http:'&&(url.hostname==='localhost'||url.hostname==='[::1]'||/^127\.(\d{1,3}\.){2}\d{1,3}$/.test(url.hostname));
+    if(url.username||url.password||!local&&(url.protocol!=='https:'||!keyPresent))throw invalid();
+    if(submittedKey&&(baseUrl.includes(submittedKey)||model.includes(submittedKey)))throw invalid();
+  }else if(revision||baseUrl||model||keyPresent)throw invalid();
+  return {revision,baseUrl,model,keyPresent,configured};
+}
+export interface ReaderMapRunKey extends ReaderRunIdentity {
+  qualityVersion?:2;focusDigest?:string;
+}
+export interface ReaderMapRunInput extends ReaderMapRunKey {sourceTitle:string;text:string;focus?:string}
+type ArticleReviewIdentity = ReaderRunIdentity & {reviewVersion:1|2;notesDigest?:never};
+type NotesReviewIdentity = ReaderRunIdentity & {reviewVersion:3;notesDigest:string};
+export type ReaderReviewRunKey = ArticleReviewIdentity | NotesReviewIdentity;
+export type ReaderReviewRunInput = {sourceTitle:string;text:string} & (
+  (ArticleReviewIdentity & {notesText?:never}) | (NotesReviewIdentity & {notesText:string})
+);
+
 export class HermesBridgeClient {
   constructor(private readonly config:BridgeConfig) {}
   private requestHeaders(path:string, initial?:HeadersInit):Record<string,string>{
     const headers:Record<string,string>={'Content-Type':'application/json',...headerRecord(initial)};
     if(path==='/health') return checkedHeaders(headers);
     if(newRoute(path) && !this.config.capabilityToken) throw new BridgeError('缺少 Bridge 能力凭证',401,'auth_failed');
-    if(path!=='/connections' && !isValidDocumentRootId(this.config.documentRootId)) throw new BridgeError('请先打开一个思源文档',400,'invalid_document_root');
+    const documentScoped=path!=='/connections'&&path!=='/reader/api-settings'&&!path.startsWith('/hermes-bots/');
+    if(documentScoped && !isValidDocumentRootId(this.config.documentRootId)) throw new BridgeError('请先打开一个思源文档',400,'invalid_document_root');
     if(this.config.capabilityToken) headers['X-Siyuan-Collab-Token']=this.config.capabilityToken;
-    if(path!=='/connections') headers['X-Siyuan-Document-Root']=this.config.documentRootId!;
+    if(documentScoped) headers['X-Siyuan-Document-Root']=this.config.documentRootId!;
     return checkedHeaders(headers);
   }
   private async request<T>(path:string, init:RequestInit={}):Promise<T>{
     const headers=this.requestHeaders(path,init.headers);
     const base=checkedBridgeUrl(this.config.bridgeUrl); const response=await fetch(`${base}${path}`,{...init,signal:init.signal??this.config.signal,headers,redirect:'error',credentials:'omit'});
-    const data:any=await response.json().catch(()=>({})); if(!response.ok) throw bridgeHttpError(response,data,path); return data as T;
+    const botRoom=path.startsWith('/hermes-bots/');
+    const data:any=path.startsWith('/reader/')||botRoom?await readerResponseJson(response,botRoom):await response.json().catch(()=>({}));
+    if(!response.ok){
+      const remoteCode=data?.error?.code;
+      if(botRoom&&response.status===401&&remoteCode==='unauthorized')
+        throw new BridgeError('Bridge 拒绝了当前配对，请在全局设置的「Hermes 连接」中核对原连接',401,'auth_failed');
+      if(botRoom&&response.status===403&&remoteCode==='origin_denied')
+        throw new BridgeError('Bridge 未允许当前思源来源，请核对配套连接',403,'auth_failed');
+      const missingGroupRoute=response.status===404&&!Object.hasOwn(safeNewError,remoteCode??'') || response.status===403&&remoteCode==='document_scope_required';
+      if(botRoom&&missingGroupRoute)
+        throw new BridgeError('当前 Bridge 找不到群聊接口，请核对已安装的配套 Bridge 版本',404,'hermes_bots_unsupported');
+      throw bridgeHttpError(response,data,path);
+    }
+    return data as T;
   }
+  private async groupRequest(path:string,body?:object):Promise<unknown>{
+    const scope=this.config.signal, controller=new AbortController();
+    const abort=()=>controller.abort();
+    if(scope?.aborted)abort();else scope?.addEventListener('abort',abort,{once:true});
+    const timeout=setTimeout(abort,30000);
+    try{
+      return await this.request(path,{signal:controller.signal,...(body?{method:'POST',body:JSON.stringify(body)}:{})});
+    }finally{clearTimeout(timeout);scope?.removeEventListener('abort',abort);}
+  }
+  botRooms(){return this.groupRequest('/hermes-bots/rooms');}
+  openBotRoom(ref:BotRoomRef){return this.groupRequest('/hermes-bots/rooms/open',{ref});}
+  sendBotRoom(ref:BotRoomRef,message:BotRoomMessage){return this.groupRequest('/hermes-bots/rooms/send',{ref,messageId:message.messageId,text:message.text});}
+  private async readerApiSettingsRequest(input?:ReaderApiSettingsInput):Promise<{data:ReaderApiSettings}>{
+    let response:unknown;
+    try{
+      const timeout=AbortSignal.timeout(45000);
+      const signal=this.config.signal?AbortSignal.any([this.config.signal,timeout]):timeout;
+      response=await this.request('/reader/api-settings',{signal,...(input?{method:'POST',body:JSON.stringify(input)}:{})});
+    }catch(error){
+      const status=error instanceof BridgeError?error.status:503;
+      let code='reader_api_network';
+      if(error instanceof BridgeError){
+        if(status===401||error.code==='origin_denied')code='auth_failed';
+        else if(status===404||error.code==='document_scope_required')code='reader_api_unsupported';
+        else if(error.code?.startsWith('reader_api_')&&Object.hasOwn(safeNewError,error.code))code=error.code;
+      }
+      throw new BridgeError(safeNewError[code],status,code);
+    }
+    return {data:readerApiSummary(response,input?.apiKey)};
+  }
+  readerApiSettings(){return this.readerApiSettingsRequest();}
+  saveReaderApiSettings(input:ReaderApiSettingsInput){return this.readerApiSettingsRequest(input);}
+  mapAgents():Promise<unknown>{
+    // Older companions ignore Accept; older readers keep their Hermes-only catalog.
+    return this.request('/reader/map-agents',{headers:{Accept:'application/vnd.hermes-workbench.reader-model-api+json, application/json'}});
+  }
+  startMapRun(body:ReaderMapRunInput):Promise<unknown>{return this.request('/reader/map-runs',{method:'POST',body:JSON.stringify(body)});}
+  inspectMapRun(body:ReaderMapRunKey):Promise<unknown>{return this.request('/reader/map-runs/inspect',{method:'POST',body:JSON.stringify(body)});}
+  startReviewRun(body:ReaderReviewRunInput):Promise<unknown>{return this.request('/reader/review-runs',{method:'POST',body:JSON.stringify(body)});}
+  inspectReviewRun(body:ReaderReviewRunKey):Promise<unknown>{return this.request('/reader/review-runs/inspect',{method:'POST',body:JSON.stringify(body)});}
   private settingsRequest(path:string,change?:{expectedRevision:string;change:SessionModelChange},signal?:AbortSignal){
     return boundedModelSettings(active=>this.request<unknown>(path,{signal:active,...(change?{method:'POST',body:JSON.stringify(change)}:{})}),Boolean(change),[signal,this.config.signal],this.config.modelSettingsTimers);
   }

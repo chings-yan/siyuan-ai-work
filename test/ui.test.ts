@@ -70,7 +70,15 @@ test('chat shell is message-led with compact header, local Work picker, and fixe
   assert.ok(root.querySelector('.sac-header'));
   assert.ok(root.querySelector('.sac-header-primary'));
   assert.ok(root.querySelector('.sac-header-secondary'));
-  assert.match(root.querySelector('[data-work-title]')?.textContent || '', /Work/);
+  assert.equal(root.querySelector('[data-work-title]')?.textContent, '选择工作区');
+  const workNav=root.querySelector('nav[aria-label="工作区导航"]');
+  assert.ok(workNav);
+  assert.deepEqual([...workNav.querySelectorAll('button')].map(button=>[button.dataset.action,button.textContent]),[
+    ['work-chat','工作对话'],['work-read','阅读资料'],['work-tasks','工作区待办'],
+  ]);
+  assert.deepEqual([...root.querySelectorAll('[data-dock-tab="chat"]')],[workNav.querySelector('[data-action="work-chat"]')]);
+  assert.equal(root.querySelector('header [data-work-action="home"],header [data-work-action="manage"]'),null);
+  assert.ok(root.querySelector('[data-work-action="recent-tasks"]')?.closest('[hidden]'));
   assert.equal(root.querySelector('[data-action="work-picker"]')?.getAttribute('aria-expanded'), 'false');
   assert.equal(root.querySelector('[data-work-quick-menu]')?.getAttribute('hidden'), '');
   assert.ok(root.querySelector('[data-status-alert][aria-live]'));
@@ -114,8 +122,8 @@ test('empty state is compact, document-led, and exposes three capabilities', () 
 
 test('reference basket is a compact escaped strip with count, sources, and stable removal hooks', () => {
   const html = renderReferenceBasketMarkup([
-    { id:'q1', blockId:'b1', documentRootId:'20260826094850-kronins', documentTitle:'文档 <一>', selectedText:'重点', startOffset:null, endOffset:null, capturedBlockKramdown:'重点', expectedOriginal:'重点', createdAt:'now' },
-    { id:'q2', blockId:'b2', documentRootId:'20260826094850-kronins', documentTitle:'文档二', selectedText:'另一段', startOffset:null, endOffset:null, capturedBlockKramdown:'另一段', expectedOriginal:'另一段', createdAt:'now' },
+    { id:'q1', blockId:'b1', documentRootId:'20990101000000-fixture', documentTitle:'文档 <一>', selectedText:'重点', startOffset:null, endOffset:null, capturedBlockKramdown:'重点', expectedOriginal:'重点', createdAt:'now' },
+    { id:'q2', blockId:'b2', documentRootId:'20990101000000-fixture', documentTitle:'文档二', selectedText:'另一段', startOffset:null, endOffset:null, capturedBlockKramdown:'另一段', expectedOriginal:'另一段', createdAt:'now' },
   ]);
   const dom = new JSDOM(html);
   assert.match(dom.window.document.body.textContent || '', /引用 2/);
@@ -156,17 +164,19 @@ test('native narrow-panel styles use actual dock width and height and cover inte
 test('messages retain flexible independent scrolling and bottom composer when status opens', () => {
   const dom=new JSDOM('<html><head></head><body></body></html>');const d=dom.window.document;
   const style=d.createElement('style');style.textContent=CSS;d.head.append(style);d.body.innerHTML=createChatShell();
-  const shell=d.querySelector<HTMLElement>('.sac')!,main=d.querySelector<HTMLElement>('[data-messages]')!,composer=d.querySelector<HTMLElement>('[data-composer]')!;
+  const shell=d.querySelector<HTMLElement>('.hwb-chat')!,main=d.querySelector<HTMLElement>('[data-messages]')!,composer=d.querySelector<HTMLElement>('[data-composer]')!;
   const css=(e:Element)=>dom.window.getComputedStyle(e);
   assert.equal(css(shell).display,'flex');assert.equal(css(shell).flexDirection,'column');
+  assert.equal(css(d.querySelector('[aria-label="工作区导航"]')!).flexWrap,'wrap','short docks must keep each Work action reachable');
+  assert.equal(css(d.querySelector('[data-dock-tools-menu]')!).position,'absolute','disclosing tools must not displace chat history');
   for(const hidden of [true,false]){d.querySelector<HTMLElement>('[data-status-alert]')!.hidden=hidden;assert.equal(css(main).overflow,'auto');assert.equal(css(main).flexGrow,'1');assert.equal(css(composer).flexShrink,'0');}
   assert.deepEqual([...d.querySelector('.sac-header')!.children].map(el=>el.className),['sac-header-primary','sac-dock-tabs','sac-header-secondary']);
-  assert.deepEqual([...d.querySelectorAll('[data-dock-tab]')].map(el=>el.getAttribute('aria-label')),['对话','文档关联','知识检索']);dom.window.close();
+  assert.deepEqual([...d.querySelectorAll('[data-dock-tab]')].map(el=>el.getAttribute('aria-label')).sort(),['工作对话','文档关联','知识检索'].sort());dom.window.close();
 });
 
 test('Studio picker titles stay on one ellipsized line while full title and preview remain searchable', () => {
   const title = '这是一个包含空格、换行\n以及 HTML <片段> 的超长 Hermes 对话标题';
-  const dom = new JSDOM('<!doctype html><html><head></head><body><div class="sac"><div data-studio-options></div></div></body></html>');
+  const dom = new JSDOM('<!doctype html><html><head></head><body><div class="hwb-chat"><div data-studio-options></div></div></body></html>');
   const styleElement = dom.window.document.createElement('style');
   styleElement.textContent = CSS;
   dom.window.document.head.appendChild(styleElement);
@@ -208,7 +218,7 @@ test('Studio picker stays inside the chat panel and constrains a long list to it
 
   mountStudioPicker(dock, overlay);
 
-  const panel = dock.querySelector<HTMLElement>('.sac')!;
+  const panel = dock.querySelector<HTMLElement>('.hwb-chat')!;
   const dialog = overlay.querySelector<HTMLElement>('[role="dialog"]')!;
   assert.equal(overlay.parentElement, panel.querySelector('[data-chat-menu-anchor]'));
   assert.equal(dom.window.getComputedStyle(overlay).position, 'absolute');

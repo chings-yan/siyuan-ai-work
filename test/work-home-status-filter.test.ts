@@ -1,0 +1,251 @@
+import test, { type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import { WorkPage, type WorkPageActions } from '../src/work/page.ts';
+import type { CatalogSnapshot, CatalogWork } from '../src/work/catalog.ts';
+import type { WorkStatus } from '../src/work/service.ts';
+
+function workspace(n: number, status: WorkStatus): CatalogWork {
+  const id = '20261130120000-' + String(n).padStart(7, '0');
+  return {
+    id, record: {value: {id, title: '工作区 ' + n, goal: '', status}}, resume: {value: null},
+    documents: {value: []}, tasks: {value: []}, rooms: {value: []}, chats: {value: []},
+  };
+}
+
+function home(t: TestContext, works: CatalogWork[], actions: Partial<WorkPageActions> = {}) {
+  const dom = new JSDOM('<main></main>', {pretendToBeVisual: true});
+  const root = dom.window.document.querySelector('main')!;
+  const task = {id: 'global', title: '全局待办', completed: false, documentId: null, projectId: null, createdAt: ''};
+  const snapshot: CatalogSnapshot = {works, continueWorks: [], recentTasks: {kind: 'found', value: [task]}};
+  const page = new WorkPage(root, {
+    catalog: {load: async workId => workId
+      ? {...snapshot, works: snapshot.works.filter(row => row.id === workId), continueWorks: []} : snapshot},
+    context: {documentId: '20261130120000-ccccccc', title: '当前文档', focusBlockId: null},
+    taskReader: {search: async () => ({kind: 'found', value: [task]})},
+    actions: {
+      enter: async () => {}, resume: async () => {}, openDocument: async () => {}, task: async () => {},
+      create: async () => {}, startDocument: async () => {}, linkDocument: async () => {}, ...actions,
+    },
+  });
+  const button = (selector: string) => {
+    const element = root.querySelector<HTMLButtonElement>(selector);
+    assert.ok(element, selector);
+    return element;
+  };
+  const filter = (value: string) => button('[data-home-status="' + value + '"]');
+  const action = (value: string) => button('[data-page-action="' + value + '"]');
+  const cards = () => Array.from(root.querySelectorAll<HTMLElement>('[data-work-card]'), el => el.dataset.workCard);
+  t.after(() => { page.dispose(); dom.window.close(); });
+  return {dom, root, page, snapshot, filter, action, cards, button};
+}
+
+const settle = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+function quick(f: ReturnType<typeof home>, id: string) {
+  const field = f.root.querySelector<HTMLSelectElement>('select[data-quick-work-status][data-work-id="' + id + '"]');
+  assert.ok(field, '应有独立的工作区状态下拉框 ' + id);
+  return field;
+}
+function choose(f: ReturnType<typeof home>, field: HTMLSelectElement, status: WorkStatus) {
+  field.value = status;
+  field.dispatchEvent(new f.dom.window.Event('input', {bubbles:true}));
+  field.dispatchEvent(new f.dom.window.Event('change', {bubbles:true}));
+}
+
+test('快捷状态 · 首页及普通列表中的状态选择独立于整行入口，确认后按原筛选重算结果', async t => {
+  const a = workspace(1,'active'), b = workspace(2,'paused'), records = [a,b];
+  const writes: string[][] = [];
+  const f = home(t, records, {setStatus: async (id,next,expected,current) => {
+    assert.ok(current()); writes.push([id,next,expected]);
+    records.find(row => row.id === id)!.record.value!.status=next; return true;
+  }});
+  await f.page.refresh();
+  for(const row of records){
+    const field=quick(f,row.id);
+    assert.equal(field.closest('button'),null);
+    assert.equal(field.closest('[data-work-card]')?.getAttribute('data-work-card'),row.id);
+    assert.match(field.getAttribute('aria-label') || '',new RegExp(row.record.value!.title));
+    assert.equal(field.value,row.record.value!.status);
+    assert.deepEqual([...field.options].map(option=>option.value),['active','planned','paused','completed','closed']);
+  }
+  f.filter('active').click(); const field=quick(f,a.id);field.focus();choose(f,field,'planned');await settle();
+  assert.deepEqual(writes,[[a.id,'planned','active']]);assert.deepEqual(f.cards(),[]);
+  assert.match(f.filter('planned').textContent!,/1/);assert.match(f.filter('active').textContent!,/0/);
+  assert.equal(f.dom.window.document.activeElement,f.filter('active'));
+  f.action('list').click();
+  const select=f.root.querySelector<HTMLSelectElement>('[data-work-status]')!;
+  choose(f,select,'paused');
+  assert.deepEqual(f.cards(),[b.id]);choose(f,quick(f,b.id),'completed');await settle();
+  assert.deepEqual(writes,[[a.id,'planned','active'],[b.id,'completed','paused']]);
+  assert.deepEqual(f.cards(),[]);assert.equal(f.root.querySelector<HTMLSelectElement>('[data-work-status]')!.value,'paused');
+  assert.equal(a.record.value!.status,'planned');
+});
+
+test('快捷状态 · 任务、资料和对话标题可直接更改当前工作区，取消或失败恢复已存的值', async t => {
+  const a=workspace(1,'active'), b=workspace(2,'paused');
+  const writes:string[][]=[];let result:'cancel'|'error'|'save'='cancel';
+  const f=home(t,[a,b],{setStatus:async(id,next,expected,current)=>{
+    writes.push([id,next,expected]);assert.ok(current());
+    if(result==='error')throw Error('原文档拒绝这次状态写入');
+    if(result==='cancel')return false;
+    b.record.value!.status=next;return true;
+  }});
+  await f.page.refresh();const entry=f.button('[data-work-card="'+b.id+'"] [data-page-action="detail"]');
+  entry.click();
+  for(const section of ['tasks','documents','sessions']){
+    f.button('[data-section="'+section+'"]').click();
+    const field=quick(f,b.id);assert.ok(field.closest('.sac-workspace-title'));
+    assert.equal(field.value,'paused');assert.equal(f.root.querySelector('[data-quick-work-status][data-work-id="'+a.id+'"]'),null);
+    choose(f,field,'paused');assert.deepEqual(writes,[]);
+  }
+  let field=quick(f,b.id);field.focus();choose(f,field,'closed');await settle();
+  assert.equal(quick(f,b.id).value,'paused');assert.equal(quick(f,b.id).disabled,false);
+  result='error';choose(f,quick(f,b.id),'planned');await settle();
+  assert.match(f.root.querySelector('[data-page-notice]')?.textContent||'',/拒绝这次状态写入/);
+  assert.equal(quick(f,b.id).value,'paused');
+  result='save';field=quick(f,b.id);field.focus();choose(f,field,'planned');await settle();
+  assert.equal(quick(f,b.id).value,'planned');assert.equal(f.dom.window.document.activeElement,quick(f,b.id));
+  assert.equal(f.root.querySelector('[data-section="sessions"]')?.getAttribute('aria-current'),'page');
+  result='cancel';choose(f,quick(f,b.id),'closed');await settle();
+  assert.doesNotMatch(f.root.querySelector('[data-page-notice]')?.textContent||'',/已更新/,'取消本次更改不能显示上次更改的成功提示');
+  assert.deepEqual(writes,[[b.id,'closed','paused'],[b.id,'planned','paused'],[b.id,'planned','paused'],[b.id,'closed','planned']]);
+  assert.equal(a.record.value!.status,'active');
+});
+
+for(const change of ['filter','workspace','refresh'] as const)
+test('快捷状态 · 等待写前核对时隔离过期的选择与错误（'+change+'）', async t => {
+  const a=workspace(1,'active'),b=workspace(2,'paused');
+  let release!:()=>void,requests=0,applied=false,valid=true;
+  const hold=new Promise<void>(resolve=>{release=resolve;});
+  const f=home(t,[a,b],{setStatus:async(_id,_next,_expected,current)=>{
+    requests++;assert.ok(current());await hold;valid=current();
+    if(!valid)throw Error('过期选择的错误');applied=true;return true;
+  }});
+  await f.page.refresh();
+  const old=quick(f,a.id);choose(f,old,'completed');choose(f,old,'closed');
+  assert.equal(requests,1);
+  if(change==='filter')f.filter('paused').click();
+  else if(change==='workspace')f.button('[data-work-card="'+b.id+'"] [data-page-action="detail"]').click();
+  else await f.page.refresh();
+  release();await settle();
+  assert.equal(valid,false);assert.equal(applied,false);
+  assert.doesNotMatch(f.root.textContent||'',/过期选择的错误/);assert.equal(quick(f,b.id).value,'paused');
+});
+
+test('快捷状态 · 关联目标、没有写入能力或身份损坏的记录保持只读', async t => {
+  const a=workspace(1,'active'), broken=workspace(2,'paused'), mismatched=workspace(3,'closed');
+  broken.record={error:'属性不可读'};mismatched.record.value!.id=a.id;
+  const f=home(t,[a,broken,mismatched],{setStatus:async()=>assert.fail('未确认身份不能修改')});
+  await f.page.refresh();assert.deepEqual([...f.root.querySelectorAll<HTMLElement>('[data-quick-work-status]')].map(el=>el.dataset.workId),[a.id]);
+  const field=quick(f,a.id);field.dataset.workId=mismatched.id;choose(f,field,'planned');await settle();
+  f.action('link-list').click();assert.equal(f.root.querySelector('[data-quick-work-status]'),null);
+  assert.ok(f.root.querySelector('[data-page-action="link"]'));assert.match(f.root.querySelector('[data-work-card="'+a.id+'"]')!.textContent!,/进行中/);
+  f.page.show({kind:'detail',workId:mismatched.id}); assert.equal(f.root.querySelector('[data-quick-work-status]'),null);
+  f.page.show({kind:'detail',workId:mismatched.id,section:'settings'});assert.equal(f.root.querySelector('[data-work-next-status], [data-next-status]'),null);
+  const readonly=home(t,[a]);await readonly.page.refresh();
+  assert.equal(readonly.root.querySelector('[data-quick-work-status]'),null);
+  readonly.action('detail').click();assert.equal(readonly.root.querySelector('[data-quick-work-status]'),null);
+  assert.match(readonly.root.querySelector('.sac-workspace-title')?.textContent||'',/进行中/);
+});
+
+test('首页按完整工作区目录过滤后再取前六个，保留排序、全局待办与文档入口', async t => {
+  const active = Array.from({length: 7}, (_, index) => workspace(index + 1, 'active'));
+  const p1 = workspace(8, 'planned'), p2 = workspace(9, 'planned'), paused = workspace(10, 'paused');
+  const f = home(t, [...active, p1, p2, paused, workspace(11, 'completed')]);
+  f.snapshot.continueWorks = [active[6], active[2]];
+  await f.page.refresh();
+  assert.deepEqual(f.cards(), [6, 2, 0, 1, 3, 4].map(index => active[index].id));
+  const filters = [...f.root.querySelectorAll<HTMLButtonElement>('button[data-home-status]')];
+  assert.deepEqual(filters.map(el => el.textContent!.replace(/\s/g, '')), ['全部11', '进行中7', '待进行2', '已暂停1', '已完成1', '已关闭0']);
+  assert.ok(filters.every(el => el.tabIndex === 0));
+  const search = f.root.querySelector<HTMLInputElement>('[data-page-task-search]')!;
+  const document = f.action('start-document'), link = f.action('link-list');
+  search.value = '全局'; search.dispatchEvent(new f.dom.window.Event('input', {bubbles: true}));
+  const planned = f.filter('planned');
+  planned.focus(); planned.click();
+  assert.deepEqual(f.cards(), [p1.id, p2.id]);
+  assert.equal(planned.getAttribute('aria-pressed'), 'true');
+  assert.equal(f.filter('all').getAttribute('aria-pressed'), 'false');
+  assert.equal(f.dom.window.document.activeElement, planned);
+  assert.equal(f.root.querySelector('[data-page-task-search]'), search); assert.equal(search.value, '全局');
+  assert.equal(f.action('start-document'), document); assert.equal(f.action('link-list'), link);
+  f.filter('closed').click();
+  assert.deepEqual(f.cards(), []);
+  assert.match(f.root.querySelector('[data-home-work-results]')!.textContent!, /(?:暂无|没有).*已关闭/);
+  assert.equal(f.root.querySelector('[data-first-use]'), null);
+  assert.equal(f.action('link-list'), link);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.match(f.root.querySelector('[data-page-task-results]')!.textContent!, /全局待办/);
+});
+
+test('从详情返回和刷新保留首页选择，全列表单独筛选', async t => {
+  const planned = workspace(1, 'planned'), paused = workspace(2, 'paused');
+  const f = home(t, [planned, paused]);
+  await f.page.refresh();
+  f.filter('planned').click(); f.action('detail').click();
+  assert.equal(f.root.querySelector('[data-workspace-screen]')?.getAttribute('data-workspace-screen'), planned.id);
+  f.action('back').click(); await f.page.refresh();
+  assert.equal(f.filter('planned').getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(f.cards(), [planned.id]);
+  const refresh = f.page.refresh();
+  f.filter('planned').focus();
+  await refresh;
+  assert.equal(f.dom.window.document.activeElement, f.filter('planned'), '目录刷新完成时保留筛选按钮上的键盘焦点');
+  f.action('list').click();
+  const listStatus = f.root.querySelector<HTMLSelectElement>('[data-work-status]')!;
+  assert.equal(listStatus.value, 'all'); assert.deepEqual(f.cards(), [planned.id, paused.id]);
+  listStatus.value = 'paused'; listStatus.dispatchEvent(new f.dom.window.Event('change', {bubbles: true}));
+  assert.deepEqual(f.cards(), [paused.id]);
+  f.action('back').click();
+  assert.equal(f.filter('planned').getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(f.cards(), [planned.id]);
+});
+
+test('首页分别处理目录读取失败、状态未核实和真正的首次使用', async t => {
+  const unreadable = workspace(1, 'active');
+  unreadable.record = {error: '原文档属性读取失败'};
+  const f = home(t, [unreadable]);
+  await f.page.refresh(); f.filter('planned').click();
+  assert.deepEqual(f.cards(), []);
+  const results = () => f.root.querySelector<HTMLElement>('[data-home-work-results]')!;
+  assert.match(results().textContent!, /1 个工作区.{0,6}状态.{0,5}(?:读取|核实|核对)/);
+  assert.ok(results().querySelector('[data-page-action="refresh"]'));
+  assert.equal(f.root.querySelector('[data-first-use]'), null);
+  f.filter('all').click(); assert.match(results().textContent!, /原文档属性读取失败/);
+  f.snapshot.works = []; f.snapshot.error = '工作区目录离线'; await f.page.refresh();
+  assert.match(f.root.querySelector('[role="alert"]')!.textContent!, /目录离线/);
+  assert.equal(f.root.querySelector('[data-first-use]'), null);
+  assert.doesNotMatch(f.filter('all').textContent!, /\d/);
+  delete f.snapshot.error; await f.page.refresh();
+  assert.ok(f.root.querySelector('[data-first-use] [data-page-action="create-existing"]'));
+});
+
+test('用户可在工作区设置确认待进行，并从同一工作区明确开始工作', async t => {
+  const row = workspace(1, 'active'), record = row.record.value!;
+  const changes: WorkStatus[] = [];
+  const f = home(t, [row], {setStatus: async (id, status, expected, current) => {
+    assert.equal(id, row.id); assert.equal(record.status, expected); assert.ok(current());
+    record.status = status; changes.push(status); return true;
+  }});
+  await f.page.refresh(); f.action('detail').click(); f.action('work-settings').click();
+  const select = f.root.querySelector<HTMLSelectElement>('[data-work-next-status]')!;
+  assert.ok([...select.options].some(option => option.value === 'planned' && option.text === '待进行'));
+  select.closest('details')!.open = true; select.value = 'planned';
+  select.dispatchEvent(new f.dom.window.Event('change', {bubbles: true}));
+  assert.deepEqual(changes, []);
+  f.button('[data-work-lifecycle] details [data-page-action="set-status"]').click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(changes, ['planned']);
+  f.action('home').click();
+  await f.page.refresh(); f.filter('planned').click(); f.action('detail').click();
+  assert.deepEqual(changes, ['planned'], '进入工作区本身不更改状态');
+  f.action('work-settings').click();
+  const start = f.button('[data-work-lifecycle] [data-next-status="active"]');
+  assert.match(start.textContent!, /开始工作/); start.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(changes, ['planned', 'active']);
+  f.action('return-workspace').click(); f.action('back').click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(f.filter('planned').getAttribute('aria-pressed'), 'true'); assert.deepEqual(f.cards(), []);
+  assert.equal(f.dom.window.document.activeElement, f.filter('planned'));
+});

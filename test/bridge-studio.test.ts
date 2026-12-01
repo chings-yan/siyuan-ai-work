@@ -10,7 +10,7 @@ import { fetchStudioSessionsPaginated } from '../scripts/studio-client.mjs';
 // @ts-expect-error runtime ESM helper has no declaration
 import { createBridgeServer, loadStudioToken, studioTokenPath } from '../scripts/bridge.mjs';
 
-const ROOT = '20260826094850-kronins';
+const ROOT = '20990101000000-fixture';
 
 async function listenForFetch(t: Pick<TestContext,'after'>, server: Server, probe: (url:string)=>Promise<Response> = url=>fetch(url,{signal:AbortSignal.timeout(2000)})) {
   const stop=async()=>{

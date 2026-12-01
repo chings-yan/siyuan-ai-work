@@ -12,7 +12,7 @@ const link: ChatLink = {
 };
 
 function fixture(open: (row: ReplyActivity) => Promise<string | void> = async () => undefined) {
-  const dom = new JSDOM('<main class="sac"><nav class="sac-dock-tabs"></nav><textarea>保留正在编辑的草稿</textarea></main>', { pretendToBeVisual: true });
+  const dom = new JSDOM('<main class="hwb-chat"><nav class="sac-dock-tabs"></nav><textarea>保留正在编辑的草稿</textarea></main>', { pretendToBeVisual: true });
   const root = dom.window.document.querySelector<HTMLElement>('main')!;
   const store = new ReplyActivityStore();
   const opened: ReplyActivity[] = [], acknowledged: ReplyActivity[] = [];

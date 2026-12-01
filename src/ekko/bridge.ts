@@ -2,11 +2,13 @@ import { BridgeError, isValidByteStringHeaderValue, type BridgeConfig } from '..
 import { isValidDocumentRootId } from '../core.ts';
 import type { RoomMention } from './context.ts';
 import {parseAuthorizationRecord,type AuthorizationRecord} from '../work/connection-report.ts';
+import type { EkkoAgent, EkkoMember } from '../../scripts/ekko-room-roster.mjs';
+export type { EkkoAgent, EkkoMember } from '../../scripts/ekko-room-roster.mjs';
 
 export type EkkoConnection = { id: string; deviceId: string; accountUserId: number; accountName: string; state: string; authorization?: AuthorizationRecord };
 export type EkkoRoom = { id: string; name: string; description?: string; createdAt?: string; updatedAt?: string };
-export type EkkoAgent = { id?: string; roomId?: string; agentId: string; name: string; agent?: string; avatar?: string };
 export type EkkoMessage = { id: string; roomId: string; senderId?: string | number; senderName?: string; content: string; timestamp?: string; role?: string; isStreaming?: boolean; mentions?: RoomMention[];
+  senderType?: 'agent' | 'member'; senderAgentRecordId?: string; senderAgentType?: string;
   /** Paired Bridge projection capability, generated locally; not an upstream service version or sender identity. */
   preservesStreamingFlagPresence?: boolean;
 };
@@ -102,7 +104,7 @@ export class EkkoBridgeClient {
     return this.request<{ rooms: EkkoRoom[]; total: number; hasMore: boolean }>(`/ekko/rooms${query(options, 50)}`, {}, undefined, identityHeaders(expectedIdentity));
   }
   room(roomId: string, options: { before?: string; limit?: number }, expectedIdentity: EkkoExpectedIdentity) {
-    return this.request<{ room: EkkoRoom; messages: EkkoMessage[]; agents: EkkoAgent[]; hasMore: boolean }>(
+    return this.request<{ room: EkkoRoom; messages: EkkoMessage[]; agents: EkkoAgent[]; members?: EkkoMember[]; hasMore: boolean }>(
       `/ekko/rooms/${pathId(roomId)}${query(options, 150)}`, {}, undefined, identityHeaders(expectedIdentity));
   }
   async send(roomId: string, payload: EkkoSendPayload, expectedIdentity: EkkoExpectedIdentity, documentRootId = this.config.documentRootId) {

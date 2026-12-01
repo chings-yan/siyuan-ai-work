@@ -5,7 +5,7 @@ import { WorkStore } from '../src/work/store.ts';
 import { RoomLinkStore } from '../src/work/room-store.ts';
 import { WorkController } from '../src/work/controller.ts';
 import { SiYuanWorkHost } from '../src/work/siyuan-host.ts';
-import { createChatShell } from '../src/ui.ts';
+import { bindDockTools, createChatShell } from '../src/ui.ts';
 
 const A = '20260929120000-aaaaaaa', B = '20260929120001-bbbbbbb', C = '20260929120002-ccccccc', DOC = '20260929120003-ddddddd';
 const tick = () => new Promise(resolve => setTimeout(resolve, 5));
@@ -25,6 +25,61 @@ function fixture() {
   const taskReader = { listRecent: async () => ({kind:'found' as const,value:[]}), getTask:async () => ({kind:'unavailable' as const,reason:'任务离线'}) };
   return { disk,store,rooms,records,host,service,taskReader };
 }
+
+test('one Work catalog never looks up another Work or globally enumerates pending tasks',async()=>{
+  const {WorkCatalog}=await modules(),f=fixture();
+  for(const id of [A,B]){
+    await f.store.registerWork(id);
+    await f.store.linkTask({taskId:'task-'+id,workId:id,connectionId:'siyuan-native-local'});
+  }
+  const lookups:string[]=[],documents:string[]=[];let recentCalls=0;
+  const catalog=new WorkCatalog({...f,
+    host:{...f.host,listDescendantDocuments:async id=>{documents.push(id);return [];}},
+    taskReader:{getTask:async id=>{lookups.push(id);return {kind:'missing'};},
+      listRecent:async()=>{recentCalls++;return {kind:'found',value:[]};}}
+  });
+  const snapshot=await catalog.load(B);
+  assert.deepEqual(snapshot.works.map(row=>row.id),[B]);
+  assert.deepEqual(lookups,['task-'+B]);assert.deepEqual(documents,[B]);assert.equal(recentCalls,0);
+  const missing=await catalog.load(C);
+  assert.deepEqual(missing.works,[]);assert.match(missing.error||'',/工作区/);
+  assert.deepEqual(lookups,['task-'+B]);assert.deepEqual(documents,[B]);assert.equal(recentCalls,0);
+});
+
+test('catalog checks the deduplicated native material inventory once and preserves Reader-managed rows',async()=>{
+  const {WorkCatalog}=await modules(),f=fixture();
+  f.disk.set('work-formal-v1',{schema:1,works:[A,B],chats:[],tasks:[],pins:{}});
+  f.service.listExternalDocuments=async()=>[DOC,C];
+  const checked:string[][]=[];
+  const catalog=new WorkCatalog({...f,readableDocuments:async ids=>{
+    checked.push(ids);return new Set([A,B,DOC]);
+  }});
+  const {works}=await catalog.load();
+  assert.deepEqual(works.map(row=>row.documents.value?.map(d=>[d.id,d.kind,d.readerEligible])),[
+    [[A,'root',true],[DOC,'child',true],[C,'external',false]],
+    [[B,'root',true],[DOC,'child',true],[C,'external',false]],
+  ]);
+  assert.equal(checked.length,1);
+  assert.deepEqual(checked[0].slice().sort(),[A,B,C,DOC].sort());
+  checked.length=0;
+  await catalog.load(B);
+  assert.deepEqual(checked,[[B,DOC,C]],'a scoped load only checks that Work’s material');
+});
+
+test('catalog keeps native materials and titles when the Reader check fails or is absent',async()=>{
+  const {WorkCatalog}=await modules(),f=fixture();
+  await f.store.registerWork(A);
+  const withoutReader=await new WorkCatalog(f as any).load(A);
+  const documents=withoutReader.works[0].documents.value!;
+  assert.ok(documents.every(doc=>!Object.hasOwn(doc,'readerEligible')));
+  for(const readableDocuments of [
+    async()=>{throw Error('索引无法核验');},
+    async()=>({} as ReadonlySet<string>),
+  ]){
+    const failed=await new WorkCatalog({...f,readableDocuments}).load(A);
+    assert.deepEqual(failed.works[0].documents.value,documents.map(doc=>({...doc,sourceState:'unverified',readerEligible:false})));
+  }
+});
 
 test('Home searches tasks outside the recent five and keeps the input while results arrive',async()=>{
   const {WorkPage}=await modules(),dom=new JSDOM('<main></main>'),root=dom.window.document.querySelector('main')!;let opened='';
@@ -83,8 +138,10 @@ test('a Work without a Goal remains enterable and offers a later Goal action in 
   const dom=new JSDOM('<main></main>'),root=dom.window.document.querySelector('main')!;let added='';
   const page=new WorkPage(root,{catalog:new WorkCatalog(f as any),context:null,actions:{enter:async()=>{},resume:async()=>{},openDocument:async()=>{},task:async()=>{},create:async()=>{},linkDocument:async()=>{},addGoal:async(id:string)=>{added=id;}}});
   await page.refresh();assert.doesNotMatch(root.querySelector('[data-work-card]')?.textContent||'',/未设置目标/);
-  assert.ok(root.querySelector('[data-work-card] [data-page-action="enter"]'));
-  root.querySelector<HTMLButtonElement>('[data-page-action="detail"]')!.click();
+  const entry=root.querySelector<HTMLButtonElement>('[data-work-card] [data-page-action="detail"]');assert.ok(entry);
+  entry.click();assert.ok(root.querySelector('[data-linked-tasks]'));
+  const native=root.querySelector('[data-page-action="enter"]');assert.ok(native?.closest('details'));
+  root.querySelector<HTMLButtonElement>('[data-page-action="work-settings"]')!.click();
   root.querySelector<HTMLButtonElement>('[data-page-action="add-goal"]')!.click();await tick();assert.equal(added,A);
   page.dispose();dom.window.close();
 });
@@ -94,8 +151,31 @@ test('management keeps Goal reconciliation reachable after a successful native w
   const dom=new JSDOM('<main></main>'),root=dom.window.document.querySelector('main')!;let selected='';
   const page=new WorkPage(root,{catalog:new WorkCatalog(f as any),context:null,actions:{enter:async()=>{},resume:async()=>{},openDocument:async()=>{},task:async()=>{},create:async()=>{},linkDocument:async()=>{},addGoal:async(id:string)=>{selected=id;}}});
   await page.refresh();root.querySelector<HTMLButtonElement>('[data-page-action="detail"]')!.click();
+  root.querySelector<HTMLButtonElement>('[data-page-action="work-settings"]')!.click();
   const button=root.querySelector<HTMLButtonElement>('[data-page-action="add-goal"]');assert.ok(button);
   button.click();await tick();assert.equal(selected,A);page.dispose();dom.window.close();
+});
+test('reading from Work detail targets that Work and a late error cannot replace another route',async()=>{
+  const {WorkCatalog,WorkPage}=await modules(),f=fixture();
+  await f.store.registerWork(A);await f.store.registerWork(B);
+  const dom=new JSDOM('<main></main>',{pretendToBeVisual:true}),root=dom.window.document.querySelector('main')!;
+  const opened:string[]=[];let live:()=>boolean=()=>false,reject!:(error:Error)=>void;
+  const page=new WorkPage(root,{catalog:new WorkCatalog(f as any),context:{documentId:DOC,title:'外部资料',focusBlockId:null},actions:{
+    enter:async()=>{assert.fail('reading must not switch the active Work chat');},resume:async()=>{},openDocument:async()=>{},task:async()=>{},create:async()=>{},linkDocument:async()=>{},
+    openReader:async(id:string,current:()=>boolean)=>{opened.push(id);live=current;await new Promise<void>((_,r)=>reject=r);}
+  }});
+  try{
+    await page.refresh();page.show({kind:'detail',workId:B});
+    root.querySelector<HTMLButtonElement>('[data-section="documents"]')!.click();
+    const entry=root.querySelector<HTMLButtonElement>('[data-page-action="open-reader"]');
+    assert.ok(entry,'the displayed Work offers access to its materials');entry.click();await tick();
+    assert.deepEqual(opened,[B]);assert.equal(live(),true);
+    page.show({kind:'detail',workId:A});assert.equal(live(),false);
+    reject(Error('旧工作区读取失败'));await tick();
+    assert.doesNotMatch(root.textContent??'',/旧工作区读取失败/);
+    root.querySelector<HTMLButtonElement>('[data-section="documents"]')!.click();
+    assert.equal(root.querySelector<HTMLElement>('[data-page-action="open-reader"]')?.dataset.workId,A);
+  }finally{page.dispose();dom.window.close();}
 });
 test('page secondary filtering/back and details never mutate composer or use Resume for a document', async () => {
   const { WorkCatalog, WorkPage } = await modules(); const f = fixture();
@@ -115,13 +195,17 @@ test('page secondary filtering/back and details never mutate composer or use Res
   const search=root.querySelector<HTMLInputElement>('[data-work-search]')!; search.value='交付';search.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
   assert.equal(root.querySelectorAll('[data-work-card]').length,1);
   click('[data-page-action="detail"]');
+  click('[data-section="documents"]');
   click('[data-page-action="document"]'); await tick();
   assert.deepEqual(calls,[`doc:${A}`]);
   click('[data-page-action="back"]');
   assert.equal(root.querySelector<HTMLInputElement>('[data-work-search]')!.value,'交付');
-  click('[data-page-action="enter"]');await tick();
+  click('[data-page-action="detail"]');
+  const native=root.querySelector<HTMLButtonElement>('[data-page-action="enter"]')!;
+  const more=native.closest('details');assert.ok(more);more.open=true;native.click();await tick();
   assert.deepEqual(calls,[`doc:${A}`,`enter:${A}`]);
   assert.equal(dom.window.document.querySelector('textarea')!.value,'原始草稿');
+  click('[data-page-action="back"]');
   const searchAgain=root.querySelector<HTMLInputElement>('[data-work-search]')!;searchAgain.value='不存在';searchAgain.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
   assert.match(root.textContent||'',/没有符合/);
   page.dispose();const count=calls.length;root.querySelector<HTMLButtonElement>('[data-page-action="back"]')?.click();await tick();assert.equal(calls.length,count);
@@ -134,7 +218,7 @@ test('native tab registers synchronously, opens one stable identity on demand an
   const tab=new module.WorkNativeTab(plugin,async (options:any)=>{opened++;ids.push(options.custom.id);if(mounted===0){registration.init.call({element:dom.window.document.querySelector('main')});}return {} as any;},()=>{mounted++;return {show:()=>{},dispose:()=>{disposed++;},setContext:()=>{},refresh:async()=>{}} as any;});
   assert.ok(registration);assert.equal(opened,0);
   await tab.open({kind:'home'},null);await tab.open({kind:'list'},null);
-  assert.equal(mounted,1);assert.deepEqual(ids,['plugin-ai-work-home','plugin-ai-work-home']);
+  assert.equal(mounted,1);assert.deepEqual(ids,[':hermes-work:v1:plugin-',':hermes-work:v1:plugin-']);
   registration.destroy.call({element:dom.window.document.querySelector('main')});assert.equal(disposed,1);
   mounted=0;await tab.open({kind:'home'},null);assert.equal(mounted,1);tab.dispose();assert.equal(disposed,2);dom.window.close();
 });
@@ -151,17 +235,24 @@ test('explicit Work entry opens root, Resume opens saved document; draft is outs
 
 test('list starts with all Works and Back restores the originating filters; cancelled association is not success', async () => {
   const {WorkCatalog,WorkPage}=await modules();const f=fixture();for(const id of [A,B,C])await f.store.registerWork(id);
-  const dom=new JSDOM('<main></main>'),root=dom.window.document.querySelector('main')!;
+  const dom=new JSDOM('<main></main>',{pretendToBeVisual:true}),root=dom.window.document.querySelector('main')!;
   const page=new WorkPage(root,{catalog:new WorkCatalog(f as any),context:{documentId:DOC,title:'参考',focusBlockId:null},actions:{enter:async()=>{},resume:async()=>{},openDocument:async()=>{},task:async()=>{},create:async()=>{},linkDocument:async()=>false}});
   await page.refresh();
-  assert.ok(root.querySelector('[data-work-card] [data-page-action="link"]'),'Home card should link the captured document directly without navigating away');
+  assert.equal(root.querySelector('[data-work-card] [data-page-action="link"]'),null);
+  assert.ok(root.querySelector('[data-page-action="link-list"]'),'Home keeps an explicit path for the captured document');
   assert.equal(root.querySelector('[data-work-search]'),null,'Home keeps full filtering in the secondary list');
   root.querySelector<HTMLButtonElement>('[data-page-action="list"]')!.click();
   assert.equal(root.querySelectorAll('[data-work-card]').length,3);
   const input=root.querySelector<HTMLInputElement>('[data-work-search]')!;input.value='交付';input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
-  root.querySelector<HTMLButtonElement>('[data-page-action="detail"]')!.click();
+  const status=root.querySelector<HTMLSelectElement>('[data-work-status]')!;status.value='active';status.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+  const entry=root.querySelector<HTMLButtonElement>('[data-page-action="detail"]')!;entry.focus();entry.click();
+  const settings=root.querySelector<HTMLButtonElement>('[data-page-action="work-settings"]')!;settings.focus();settings.click();
+  root.querySelector<HTMLButtonElement>('[data-page-action="back"]')!.click();
+  assert.equal(dom.window.document.activeElement,root.querySelector('[data-page-action="work-settings"]'));
   root.querySelector<HTMLButtonElement>('[data-page-action="back"]')!.click();
   assert.equal(root.querySelector<HTMLInputElement>('[data-work-search]')!.value,'交付');
+  assert.equal(root.querySelector<HTMLSelectElement>('[data-work-status]')!.value,'active');
+  assert.equal(dom.window.document.activeElement,root.querySelector(`[data-work-card="${A}"] [data-page-action="detail"]`));
   root.querySelector<HTMLButtonElement>('[data-page-action="home"]')!.click();
   root.querySelector<HTMLButtonElement>('[data-page-action="link-list"]')!.click();
   root.querySelector<HTMLButtonElement>('[data-page-action="link"]')!.click();await tick();
@@ -169,16 +260,34 @@ test('list starts with all Works and Back restores the originating filters; canc
   page.dispose();dom.window.close();
 });
 
-test('Home card links its captured document without entering a Work or leaving Home', async () => {
-  const {WorkCatalog,WorkPage}=await modules();const f=fixture();await f.store.registerWork(A);
+for (const surface of ['link list','workspace materials'] as const) test(`captured document association in ${surface} keeps the selected Work and document without opening native navigation`, async () => {
+  const {WorkCatalog,WorkPage}=await modules(),f=fixture();
+  await f.store.registerWork(A);await f.store.registerWork(B);
   const dom=new JSDOM('<main></main>'),root=dom.window.document.querySelector('main')!;
-  const links:string[]=[];let entries=0;
-  const page=new WorkPage(root,{catalog:new WorkCatalog(f as any),context:{documentId:DOC,title:'参考文档',focusBlockId:null},actions:{enter:async()=>{entries++;},resume:async()=>{},openDocument:async()=>{},task:async()=>{},create:async()=>{},linkDocument:async(id,context)=>{links.push(`${id}:${context.documentId}`);}}});
-  await page.refresh();root.querySelector<HTMLButtonElement>('[data-work-card] [data-page-action="link"]')!.click();await tick();
-  assert.deepEqual(links,[`${A}:${DOC}`]);assert.equal(entries,0);
-  assert.match(root.textContent||'',/今天想推进什么/);
-  assert.match(root.textContent||'',/当前文档已关联/);
-  page.dispose();dom.window.close();
+  const links:string[][]=[];let entries=0;
+  const page=new WorkPage(root,{catalog:new WorkCatalog(f as any),context:{documentId:DOC,title:'参考文档',focusBlockId:null},actions:{
+    enter:async()=>{entries++;},resume:async()=>{},openDocument:async()=>{},task:async()=>{},create:async()=>{},
+    linkDocument:async(id,context,current)=>{assert.equal(current?.(),true);links.push([id,context.documentId]);},
+  }});
+  try {
+    await page.refresh();
+    if(surface==='link list') {
+      root.querySelector<HTMLButtonElement>('[data-page-action="link-list"]')!.click();
+      assert.match(root.textContent||'',/参考文档/);
+    } else {
+      root.querySelector<HTMLButtonElement>(`[data-work-card="${B}"] [data-page-action="detail"]`)!.click();
+      root.querySelector<HTMLButtonElement>('[data-section="documents"]')!.click();
+    }
+    assert.deepEqual(links,[]);
+    const link=root.querySelector<HTMLButtonElement>(`[data-page-action="link"][data-work-id="${B}"]`);assert.ok(link);
+    link.click();await tick();
+    assert.deepEqual(links,[[B,DOC]]);assert.equal(entries,0);
+    if(surface==='link list') {
+      assert.match(root.querySelector('h2')?.textContent||'',/关联.*工作区/);
+      assert.ok(root.querySelector(`[data-work-card="${B}"] [data-page-action="link"]`));
+    } else assert.equal(root.querySelector('h2')?.textContent,'暂停项目');
+    assert.match(root.textContent||'',/当前文档已关联/);
+  } finally {page.dispose();dom.window.close();}
 });
 
 test('nested Work descendant discovery uses its actual path and reports truncated or failed reads', async () => {
@@ -306,21 +415,23 @@ test('failed entry to an unowned task preserves the current task and Resume', as
   controller.detach();
 });
 
-test('compact chat sidebar opens a recent task picker and enters a linked document', async () => {
+test('compact chat sidebar tools open a global recent task and its linked document', async () => {
   const f=fixture(),dom=new JSDOM(createChatShell());
-  const root=dom.window.document.querySelector<HTMLElement>('.sac')!;
+  const root=dom.window.document.querySelector<HTMLElement>('.hwb-chat')!;
   const opened:string[]=[],messages:string[]=[];
   const task={id:'task',title:'待办',completed:false,documentId:DOC,projectId:null,createdAt:'2026-09-29'};
   const controller=new WorkController({...f,host:f.host as any,service:f.service as any,taskReader:{listRecent:async()=>({kind:'found',value:[task]}),getTask:async()=>({kind:'found',value:task})} as any,currentDocumentId:()=>DOC,currentFocusBlockId:()=>null,currentChatId:()=>null,isBusy:()=>false,hasPendingWrite:()=>false,openDocument:async(id:string)=>{opened.push(id);},onWorkChanged:async()=>{},onLinkCurrentChat:async()=>{},status:(message:string)=>{messages.push(message);}});
   controller.attach(root);
+  const disposeTools=bindDockTools(root);
+  root.querySelector<HTMLButtonElement>('[data-action="dock-tools"]')!.click();
   const button=root.querySelector<HTMLButtonElement>('[data-work-action="recent-tasks"]');
-  assert.ok(button,'task access belongs in the compact header');
+  assert.ok(button);assert.equal(button.closest('[hidden]'),null);
   button.click();for(let i=0;i<10&&!root.querySelector('[data-recent-task-menu] [data-work-action="task"]');i++)await tick();
   assert.ok(root.querySelector('[data-recent-task-menu] [data-work-action="task"]'));
   root.querySelector<HTMLButtonElement>('[data-recent-task-menu] [data-work-action="task"]')!.click();
   for(let i=0;i<10&&!opened.length;i++)await tick();
   assert.deepEqual(opened,[DOC]);assert.match(messages.at(-1)||'',/已打开任务文档/);
-  controller.detach();dom.window.close();
+  disposeTools();controller.detach();dom.window.close();
 });
 
 test('document path read distinguishes missing documents from malformed SQL rows and path fields', async () => {
@@ -351,11 +462,14 @@ test('Resume path read failure stays visible with retry and never overwrites sav
   const page=new WorkPage(root,{catalog,context:null,actions:{enter:async()=>{},resume:async()=>{},openDocument:async()=>{},task:async()=>{},create:async()=>{},linkDocument:async()=>{}}});
   try {
     await page.refresh();
-    const retry=root.querySelector<HTMLButtonElement>('[data-work-card] .sac-page-error [data-page-action="refresh"]');
-    assert.ok(retry,'Work card must keep the failed Resume read and a retry action visible');
+    root.querySelector<HTMLButtonElement>('[data-work-card] [data-page-action="detail"]')!.click();
+    const more=root.querySelector('[data-page-action="enter"]')?.closest('details');assert.ok(more);more.open=true;
+    assert.match(more.textContent||'',/文档路径.*读取.*格式/);
+    const retry=more.querySelector<HTMLButtonElement>('[data-page-action="refresh"]');assert.ok(retry);
     response=[{path:`/${DOC}.sy`}];retry.click();
     for(let i=0;i<30&&!root.querySelector('[data-page-action="resume"]');i++)await tick();
-    assert.ok(root.querySelector('[data-page-action="resume"]'),'successful retry restores Continue');
+    assert.doesNotMatch(root.textContent||'',/文档路径.*读取.*格式/);
+    assert.ok(root.querySelector('[data-page-action="resume"]'),'successful retry restores Continue inside the workspace');
     response=[];const missing=await catalog.load();
     assert.deepEqual(missing.works[0].resume,{value:null},'a genuinely missing document is distinct from the failed read');
     assert.equal(missing.continueWorks.length,0);

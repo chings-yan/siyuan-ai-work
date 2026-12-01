@@ -4,6 +4,72 @@ import { JSDOM } from 'jsdom';
 import { createRequire } from 'node:module';
 import Module from 'node:module';
 import { readFileSync } from 'node:fs';
+import { WorkNativeTab } from '../src/work/native-tab.ts';
+
+test('a live 0.3.29 Work survives a same-ID upgrade with its tab, focus listener and public storage owner',async()=>{
+  const dom=new JSDOM('<body><main><div class="sac-work-page"><div class="sac-page-inner"><header class="sac-page-header">AI Work</header></div></div></main></body>');
+  const element=dom.window.document.querySelector('main')!;
+  const tab:any={panelElement:element,icon:'iconSiyuanAICollab'};
+  const old=tab.model={type:'siyuan-ai-collabai-work-home',data:undefined,element,tab,init(){},destroy(){}};
+  const foreignTab:any={panelElement:dom.window.document.createElement('main'),icon:'iconSiyuanAICollab'};
+  const foreign=foreignTab.model={type:'siyuan-hermes-workbenchai-work-home',element:foreignTab.panelElement,tab:foreignTab};
+  const unknownTab:any={panelElement:dom.window.document.createElement('main'),icon:'iconBook'};
+  const unknown=unknownTab.model={type:old.type,element:unknownTab.panelElement,tab:unknownTab};
+  Object.defineProperty(unknown,'data',{get(){throw Error('unexpected access to unknown saved data');}});
+  let focusCount=0,mounts=0,disposals=0,opens=0;
+  element.addEventListener('click',()=>focusCount++);
+  const plugin:any={name:'siyuan-ai-collab',app:{},models:{},addTab(options:any){
+    return this.models[this.name+options.type]=()=>{throw Error('a live upgrade must reuse its native Custom');};
+  },getOpenedTab(){return {'ai-work-home':[old,unknown], 'siyuan-hermes-workbenchai-work-home':[foreign]};}};
+  const replacement=new WorkNativeTab(plugin,async options=>{
+    opens++;assert.equal(options.custom?.id,tab.model.type);
+    assert.deepEqual(options.custom?.data,tab.model.data);
+    return tab;
+  },root=>{
+    mounts++;root.textContent='current Work';
+    return {show(){},setContext(){},refresh(){},dispose(){disposals++;}} as any;
+  });
+  try {
+    assert.equal(tab.model,old);
+    assert.equal(element.textContent,'current Work','the new instance must take over the real, already open 0.3.29 tab');
+    assert.equal(old.type,':hermes-work:v1:siyuan-ai-collab');
+    await replacement.open({kind:'home'},null);
+    assert.equal(mounts,1);assert.equal(opens,1);
+    element.click();assert.equal(focusCount,1);
+    assert.equal(foreign.type,'siyuan-hermes-workbenchai-work-home');
+    assert.equal(unknown.type,'siyuan-ai-collabai-work-home');
+    old.destroy();assert.equal(disposals,1);
+  } finally {replacement.dispose();dom.window.close();}
+});
+
+test('opening Work reuses a lazy 0.3.29 layout tab through the host and can recover when the host declines it',async()=>{
+  for(const hostAccepts of [true,false]){
+    const dom=new JSDOM('<body><main></main></body>');
+    const doc=dom.window.document,legacy='siyuan-ai-collabai-work-home',stable=':hermes-work:v1:siyuan-ai-collab';
+    const head=doc.createElement('li');head.setAttribute('data-initdata','untouched-by-plugin');
+    const saved:any={headElement:head,panelElement:doc.querySelector('main'),icon:'iconSiyuanAICollab'};
+    const ids:string[]=[];let mounts=0;
+    const plugin:any={name:'siyuan-ai-collab',app:{},models:{},addTab(options:any){
+      return this.models[this.name+options.type]=({tab,data}:any)=>{
+        const model={...options,element:tab.panelElement,tab,data};
+        model.init();return model;
+      };
+    }};
+    const work=new WorkNativeTab(plugin,async({custom}:any)=>{
+      ids.push(custom.id);
+      if(custom.id===legacy&&!hostAccepts)return saved;
+      const tab=custom.id===legacy?saved:{panelElement:doc.createElement('aside')};
+      tab.model=plugin.models[custom.id]({tab,data:custom.data});return tab;
+    },()=>{mounts++;return {show(){},refresh(){},setContext(){},dispose(){}} as any;},type=>type===legacy?[saved]:[]);
+    try{
+      await work.open({kind:'home'},null);
+      assert.deepEqual(ids,hostAccepts?[legacy]:[legacy,stable]);
+      assert.equal(mounts,1);
+      assert.equal(saved.model?.type,hostAccepts?stable:undefined);
+      assert.equal(head.getAttribute('data-initdata'),'untouched-by-plugin');
+    }finally{work.dispose();dom.window.close();}
+  }
+});
 
 test('plugin registers native Home during onload; topbar and Work picker share tab without touching chat', async () => {
   const dom=new JSDOM('<!doctype html><html><body><main id="page"></main><div class="protyle"><input class="protyle-title__input" value="实际文档"></div><textarea id="draft">保留草稿</textarea></body></html>');
@@ -13,8 +79,9 @@ test('plugin registers native Home during onload; topbar and Work picker share t
   (Module as any)._load=function(request:string,parent:any,isMain:boolean){if(request==='siyuan')return {Plugin:class{},getAllEditor:()=>[],openTab:async(options:any)=>{opened.push(options);if(options.custom&&mounts++===0)registration.init.call({element:dom.window.document.querySelector('#page')});return {};}};return originalLoad.call(this,request,parent,isMain);};
   const require=createRequire(import.meta.url);delete require.cache[require.resolve('../dist/index.js')];
   let PluginClass:any;try{PluginClass=require('../dist/index.js').default;}finally{(Module as any)._load=originalLoad;}
-  const plugin:any=new PluginClass();plugin.name='siyuan-ai-collab';plugin.app={};
-  plugin.addIcons=()=>{};plugin.addTab=(options:any)=>{registration=options;};plugin.addDock=()=>({});plugin.addTopBar=(options:any)=>{topbar=options;};plugin.loadData=async()=>undefined;plugin.eventBus={on:()=>{},off:()=>{}};
+  const manifest = JSON.parse(readFileSync(new URL('../plugin.json', import.meta.url), 'utf8'));
+  const plugin:any=new PluginClass();plugin.name=manifest.name;plugin.app={};plugin.models={};plugin.addCommand=()=>{};
+  plugin.addIcons=()=>{};plugin.addTab=(options:any)=>{registration=options;};plugin.addDock=()=>({});plugin.addTopBar=(options:any)=>{if(options.title.endsWith(' · Work'))topbar=options;};plugin.loadData=async()=>undefined;plugin.eventBus={on:()=>{},off:()=>{}};
   plugin.workController.refreshFromEditor=async()=>{};
   plugin.currentEditor=()=>({protyle:{element:dom.window.document.querySelector('.protyle'),block:{rootID:'20260929120000-aaaaaaa'}}});
   plugin.onload();
@@ -23,10 +90,10 @@ test('plugin registers native Home during onload; topbar and Work picker share t
     assert.equal(opened.length,0,'startup must not open Home');
     plugin.workCatalog.load=async()=>({works:[],continueWorks:[],recentTasks:{kind:'found',value:[]}});
     plugin.onLayoutReady();
-    const manifest = JSON.parse(readFileSync(new URL('../plugin.json', import.meta.url), 'utf8'));
-    assert.equal(topbar.title, manifest.displayName['zh-CN']);
+    assert.equal(topbar.title, manifest.displayName['zh-CN']+' · Work');
     topbar.callback();await new Promise(resolve=>setTimeout(resolve,10));
-    assert.equal(opened[0].custom.id,'siyuan-ai-collabai-work-home');
+    assert.equal(opened[0].custom.id,':hermes-work:v1:'+manifest.name);
+    assert.deepEqual(opened[0].custom.data,{});
     assert.equal(dom.window.document.querySelector('.sac-page-context'),null,'captured identifiers belong in explicit creation or association, not a permanent Home banner');
     plugin.workHost.listNotebooks=async()=>[{id:'20260929120001-aaaaaaa',name:'工作本'}];
     plugin.workHost.getDocumentNotebook=async()=>'20260929120001-aaaaaaa';
@@ -47,7 +114,7 @@ test('plugin registers native Home during onload; topbar and Work picker share t
     await plugin.openWorkPage({kind:'list'});
     assert.equal(opened[1].custom.id,opened[0].custom.id);assert.equal(mounts,2);
     assert.equal(dom.window.document.querySelector<HTMLTextAreaElement>('#draft')!.value,'保留草稿');
-    assert.match(dom.window.document.querySelector('#page')!.textContent||'',/选择已有 Work/);
+    assert.equal(dom.window.document.querySelector('#page h2')!.textContent,'全部工作区');
     assert.equal(plugin.currentDocumentId(),'20260929120000-aaaaaaa');
     const realController=plugin.workController;
     let entered=0,associated=0;
@@ -66,10 +133,11 @@ test('plugin registers native Home during onload; topbar and Work picker share t
     plugin.currentEditor=()=>({protyle:{element:dom.window.document.querySelector('.protyle'),block:{rootID:'20260929120003-aaaaaaa'}}});
     const page=plugin.mountWorkPage(dom.window.document.querySelector('#page'),{documentId:'20260929120000-aaaaaaa',title:'旧文档',focusBlockId:null});
     await page.refresh();
+    dom.window.document.querySelector<HTMLButtonElement>('[data-page-action="link-list"]')!.click();
     dom.window.document.querySelector<HTMLButtonElement>('[data-work-card] [data-page-action="link"]')!.click();
     await new Promise(resolve=>setTimeout(resolve,10));
     assert.equal(writes,0,'stale Home context must not link the previous document after editor navigation');
     assert.match(dom.window.document.querySelector('#page')!.textContent||'',/当前编辑器已切换文档/);
     page.dispose();
-  } finally {plugin.onunload();dom.window.close();}
+  } finally {await plugin.onunload();dom.window.close();}
 });

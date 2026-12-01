@@ -12,7 +12,7 @@ const link: ChatLink = {
   storedSessionId: 'synthetic-session', title: '虚构原会话', state: 'ready',
 };
 function fixture(options: { title?: string; legacy?: boolean; open?: (target: ChatLink) => Promise<void>; isCurrent?: () => boolean } = {}) {
-  const dom = new JSDOM('<main class="sac"><textarea>保留原草稿和选区</textarea><details data-reply-activity><summary>回复动态</summary><section class="sac-activity-tray"><div data-existing-activity>本次观察记录仍保留</div></section></details></main>', { pretendToBeVisual: true });
+  const dom = new JSDOM('<main class="hwb-chat"><textarea>保留原草稿和选区</textarea><details data-reply-activity><summary>回复动态</summary><section class="sac-activity-tray"><div data-existing-activity>本次观察记录仍保留</div></section></details></main>', { pretendToBeVisual: true });
   const root = dom.window.document.querySelector<HTMLElement>('main')!;
   const container = root.querySelector<HTMLElement>('.sac-activity-tray')!;
   const target: ChatLink = { ...link, title: options.title ?? link.title, ...(options.legacy ? { adapter: 'legacy-api' as const } : {}) };

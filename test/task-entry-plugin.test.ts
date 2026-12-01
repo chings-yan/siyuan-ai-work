@@ -50,8 +50,9 @@ test('actual Home and Work tasks hooks share native state and association preser
   assert.equal((await p.workStore.listTasks(W)).length,1);assert.equal(p.activeThreadId,chat);assert.equal(input.value,'原 Chat 草稿');assert.equal(p.workController.currentWorkId,W);assert.equal(f.opens(),1);
  }finally{f.close();}
 });
-test('actual sidebar recent task menu offers native creation and explicit association',async()=>{
- const f=await fixture();try{const {root,doc,p}=f;root.querySelector<HTMLButtonElement>('[data-work-action="recent-tasks"]')!.click();await tick();
+test('actual secondary tools offer global recent tasks, native creation and explicit association',async()=>{
+ const f=await fixture();try{const {root,doc,p}=f;root.querySelector<HTMLButtonElement>('[data-action="dock-tools"]')!.click();
+  const recent=root.querySelector<HTMLButtonElement>('[data-work-action="recent-tasks"]')!;assert.equal(recent.closest('[hidden]'),null);recent.click();await tick();
   const actions=root.querySelector<HTMLDetailsElement>('.sac-task-menu-actions');assert.ok(actions);assert.equal(actions.open,false);actions.querySelector<HTMLElement>('summary')!.click();assert.equal(actions.open,true);
   const native=root.querySelector<HTMLButtonElement>('[data-work-action="create-task"]');assert.ok(native,'sidebar must connect native entry');assert.ok(root.querySelector('[data-work-action="link-task"]'));
   assert.match(root.querySelector('[data-recent-task-results]')!.textContent||'',/任务实际文档/);native.click();await tick();assert.match(doc.querySelector('[data-task-dialog]')!.textContent||'',/冻结 Work 文档/);doc.querySelector<HTMLButtonElement>('[data-task-dialog-action="open-native"]')!.click();await tick();assert.equal(f.opens(),1);assert.equal((await p.workStore.listTasks(W)).length,0);
@@ -94,7 +95,7 @@ for(const nextStatus of ['completed','closed'])test(`actual ending Work as ${nex
   const linked=['甲','乙','丙','丁','戊','己','庚','done','unknown','foreign'];for(const id of linked)await p.workStore.linkTask({workId:W,taskId:id,connectionId:id==='foreign'?'other-native':'siyuan-native-local'});
   p.taskReader.getTask=async(id:string)=>id==='unknown'?{kind:'unavailable',reason:'offline'}:{kind:'found',value:{...task,id,title:id,completed:id==='done'}};
   let workStatus='active',writes=0;const reads:string[]=[];p.workService.readWork=async(id:string)=>({id,title:'虚构Work',goal:'',status:workStatus});p.workService.setStatus=async(id:string,status:string,confirmed:boolean,options:any)=>{assert.equal(id,W);assert.equal(confirmed,true);assert.equal(options.expectedStatus,'active');assert.equal(options.isCurrent(),true);workStatus=status;writes++;};
-  await page.refresh();const originalRead=p.taskReader.getTask;p.taskReader.getTask=async(id:string)=>{reads.push(id);return originalRead(id);};page.show({kind:'detail',workId:W});let message='';dom.window.confirm=(text:string)=>{message=text;return false;};
+  await page.refresh();const originalRead=p.taskReader.getTask;p.taskReader.getTask=async(id:string)=>{reads.push(id);return originalRead(id);};page.show({kind:'detail',workId:W,section:'settings'});let message='';dom.window.confirm=(text:string)=>{message=text;return false;};
   const select=doc.querySelector<HTMLSelectElement>('[data-work-next-status]')!;select.value=nextStatus;doc.querySelector<HTMLButtonElement>('[data-page-action="set-status"]:not([data-next-status])')!.click();await tick();assert.equal(writes,0);assert.deepEqual(reads,['甲','乙','丙','丁','戊','己','庚','done','unknown']);for(const name of ['甲','乙','丙','丁','戊'])assert.ok(message.includes(name));assert.doesNotMatch(message,/己|庚/);assert.match(message,/另有 2/);assert.match(message,/未知 2/);assert.match(message,/不会更改任务或项目/);
   dom.window.confirm=()=>true;select.value=nextStatus;doc.querySelector<HTMLButtonElement>('[data-page-action="set-status"]:not([data-next-status])')!.click();await tick();assert.equal(workStatus,nextStatus);assert.equal(writes,1);assert.equal((await p.workStore.listTasks(W)).length,10);
  }finally{f.close();}

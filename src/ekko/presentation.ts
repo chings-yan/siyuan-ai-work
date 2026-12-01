@@ -66,7 +66,7 @@ function runStatistics(value: Record<string, unknown>): boolean {
 /** Projects full history/room.message records, never raw stream fragments; raw fields stay intact. */
 export function roomMessageView(item: EkkoMessage, agents: ReadonlyArray<{ agentId: string }>): RoomMessageView | null {
   const content = item.content.trim();
-  const human = item.role === 'user' || typeof item.senderId === 'string' && item.senderId.startsWith('auth:');
+  const human = item.senderType === 'member' || item.role === 'user' || typeof item.senderId === 'string' && item.senderId.startsWith('auth:');
   const verifiedAgent = typeof item.senderId === 'string' && agents.some(agent => agent.agentId === item.senderId);
   const bot = !human && (item.role === 'assistant' || verifiedAgent);
   // Only a capable paired Bridge can distinguish a genuinely omitted flag from a filtered invalid one.

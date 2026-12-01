@@ -79,7 +79,7 @@ export class AnswerAdoptionPanel {
    else for(const attr of ['data-adoption-target','data-adoption-mode','data-adoption-notebook','data-adoption-title','data-adoption-preview','data-adoption-original-toggle'])if(active.hasAttribute(attr)){this.focusSelector=`[${attr}]`;break;}
   }
   const originalOpen=Boolean(this.container.querySelector<HTMLDetailsElement>('[data-adoption-original]')?.open);
-  const dialog=this.node('section');dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');dialog.setAttribute('aria-label',this.source?'采纳回答':'核对回答采纳');dialog.tabIndex=-1;dialog.dataset.answerAdoption='';
+  const dialog=this.node('section');dialog.setAttribute('role','dialog');dialog.setAttribute('aria-modal','true');dialog.setAttribute('aria-label',this.source?'采纳回答':'核对回答采纳');dialog.tabIndex=-1;dialog.dataset.workbenchAnswerAdoption='';
   dialog.style.cssText='box-sizing:border-box;width:min(640px,calc(100vw - 24px));max-width:100%;max-height:calc(100dvh - 24px);overflow:auto;overscroll-behavior:contain;padding:16px;display:grid;gap:12px;border:1px solid var(--b3-border-color);border-radius:9px;background:var(--b3-theme-background);color:var(--b3-theme-on-background);font:14px/1.5 var(--b3-font-family,system-ui,sans-serif)';
   const header=this.node('header');header.style.cssText='display:flex;justify-content:space-between;gap:12px;align-items:center';header.append(this.node('strong',this.source?'采纳回答':'核对回答采纳'),this.button('close','关闭'));dialog.append(header);
   if(this.source){
@@ -103,5 +103,6 @@ export class AnswerAdoptionPanel {
   this.container.replaceChildren(dialog);
   if(ownsFocus){const focus=this.container.querySelector<HTMLElement>(this.focusSelector);if(focus&&!focus.hasAttribute('disabled'))focus.focus();else dialog.focus();}
  }
+ focus():void{this.container.querySelector<HTMLElement>('[data-adoption-action="close"]')?.focus();}
  dispose():void{if(this.disposed)return;const ownedFocus=this.container.contains(this.container.ownerDocument.activeElement);this.disposed=true;this.generation++;this.container.removeEventListener('click',this.click);this.container.removeEventListener('change',this.change);this.container.removeEventListener('input',this.input);this.container.removeEventListener('keydown',this.key);this.container.replaceChildren();if(ownedFocus&&this.returnFocus?.isConnected)this.returnFocus.focus();this.options.onClose?.();}
 }

@@ -1,0 +1,254 @@
+import {BridgeError,BridgeRunRejectedError,checkedBridgeUrl,createBridgeClient,type BridgeConfig,type ChatView,type ConnectionView,type HermesHistorySnapshot,type HermesHistorySnapshotMessage} from '../bridge.ts';
+import type {ChatLink,PendingOperation,WorkStore} from '../work/store.ts';
+import {pairedBridgeNamespace} from '../work/reply-sync.ts';
+import {ReaderAiStore,checkedReaderConnection,type ReaderAiChat,type ReaderAiRun,type ReaderAiScope} from './ai-store.ts';
+import type {ReaderAiContextPort,ReaderQuestionScope} from './ai-context.ts';
+import {identifyReaderQuestion,prepareReaderQuestion,readerDisplayQuestion} from './question-turn.ts';
+import type {ReaderAnswerSource} from './answer-sources.ts';
+import {adoptionDigest} from '../work/answer-adoption.ts';
+
+export type ReaderAiClient=Pick<ReturnType<typeof createBridgeClient>,'listConnections'|'createChat'|'chatForChat'|'historySnapshotForChat'|'statusForChat'|'streamChatForChat'|'stopChat'>;
+export interface ReaderAiConnectionChoice extends ConnectionView {pairingNamespace:string}
+export interface ReaderAiConnectionCatalog {
+ choices:ReaderAiConnectionChoice[];
+ unavailable:Pick<ConnectionView,'id'|'kind'|'state'>[];
+}
+type Config=Pick<BridgeConfig,'bridgeUrl'|'capabilityToken'>;
+export interface ReaderAiOptions {
+ store:ReaderAiStore;work:ReturnType<WorkStore['checkedChatPort']>;
+ pending:Pick<WorkStore,'listPending'|'setPending'|'clearPending'>;context:ReaderAiContextPort;config:()=>Config;
+ client?:(config:BridgeConfig,root:string)=>ReaderAiClient;
+}
+export interface ReaderAiActivity {answerSources:Record<string,string>;busy:boolean;partial:string;notice:string;messages:HermesHistorySnapshotMessage[];canStop:boolean}
+interface Activity extends ReaderAiActivity {controller?:AbortController;runId?:string;config?:Config;materialUserRows:Set<string>;singleField?:boolean}
+const fault=(message:string)=>new Error(message);
+const same=(a:unknown,b:unknown):boolean=>{
+ if(a===b)return true;if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
+ const x=a as Record<string,unknown>,y=b as Record<string,unknown>,keys=Object.keys(x);return keys.length===Object.keys(y).length&&keys.every(k=>Object.hasOwn(y,k)&&same(x[k],y[k]));
+};
+const publicScope=(s:ReaderAiScope):ReaderAiScope=>s.kind==='selection'?
+ {kind:s.kind,documentId:s.documentId,title:s.title,digest:s.digest,blockId:s.blockId}:
+ {kind:s.kind,documentId:s.documentId,title:s.title,digest:s.digest};
+export const readerPendingRun=(workId:string,chatId:string,r:ReaderAiRun):PendingOperation=>({id:'chat-run:'+chatId,kind:'chat',workId,state:'unknown',details:'Reader 发送结果待核对；attemptId='+r.attemptId,updatedAt:r.intentAt});
+export function readerChatLink(workId:string,c:ReaderAiChat):ChatLink{return {chatId:c.id,workId,documentRootId:workId,connectionId:c.connection.id,adapter:c.connection.kind,profile:c.connection.profile,installId:c.connection.installId,storedSessionId:c.storedSessionId,title:c.title,state:c.bindingState==='ready'?'ready':'pending'};}
+
+/** Uses only the existing Bridge protocol. No simulated replies, reconstructed histories or Agent aliases. */
+export class ReaderAiService {
+ private readonly listeners=new Set<(workId:string)=>void>();private readonly activities=new Map<string,Activity>();private disposed=false;
+ private readonly catalogs=new Map<string,ReaderAiConnectionChoice[]>();private readonly publications=new Map<string,number>();
+ constructor(private readonly options:ReaderAiOptions){}
+ subscribe(fn:(workId:string)=>void):()=>void{this.listeners.add(fn);return ()=>this.listeners.delete(fn);}
+ private emit(workId:string){if(!this.disposed)for(const fn of this.listeners)fn(workId);}
+ private activity(id:string):Activity{let a=this.activities.get(id);if(!a){a={busy:false,partial:'',notice:'',messages:[],canStop:false,answerSources:{},materialUserRows:new Set()};this.activities.set(id,a);}return a;}
+ view(id:string):ReaderAiActivity{
+  const a=this.activity(id);
+  return {busy:a.busy,partial:a.partial,notice:a.notice,canStop:a.canStop,answerSources:{...a.answerSources},
+   messages:a.messages.map(m=>({...m,content:m.role==='user'?readerDisplayQuestion(m.content,a.materialUserRows.has(m.id),a.singleField===true):m.content}))};
+ }
+ async state(workId:string){return this.options.store.read(workId);}
+ private async work(workId:string){if(this.disposed)throw fault('Reader AI 已关闭');if(!(await this.options.work.listWorks()).includes(workId))throw fault('Work 正式关系已变化，请返回工作区重新选择');}
+ private configuration(origin?:string):Config{
+  const raw=this.options.config(),bridgeUrl=checkedBridgeUrl(raw.bridgeUrl);
+  if(!raw.capabilityToken)throw fault('Hermes Bridge 尚未配对，请先在原助手连接设置中完成配对');
+  if(origin&&origin!==bridgeUrl)throw fault('当前 Bridge 地址与聊天原连接不同；请恢复原连接后核对');
+  return {bridgeUrl,capabilityToken:raw.capabilityToken};
+ }
+ private current(c:Config){if(this.disposed||!same(c,this.configuration()))throw fault('Bridge 配置已变化；原请求结果须核对，未切换会话');}
+ private async pairing(c:ReaderAiChat):Promise<Config>{const config=this.configuration(c.origin),namespace=await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken!);this.current(config);if(namespace!==c.pairingNamespace)throw fault('Bridge 配对已变化，请恢复此聊天的原配对；未创建或发送');return config;}
+ private bump(id:string){const n=(this.publications.get(id)??0)+1;this.publications.set(id,n);return n;}
+ private publication(id:string,n:number){if(this.disposed||this.publications.get(id)!==n){const error=fault('旧历史读取已失效，保留较新的结果');error.name='ReaderAiStaleReadError';throw error;}}
+ private async request<T>(workId:string,config:Config,run:(client:ReaderAiClient)=>Promise<T>):Promise<T>{
+  this.current(config);const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;
+  try{const timeout=new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(fault('Bridge 请求超时；请核对原请求，勿重复发送'));},15000);});
+   const value=await Promise.race([run((this.options.client??createBridgeClient)({...config,signal:controller.signal},workId)),timeout]);this.current(config);return value;
+  }finally{clearTimeout(timer);controller.abort();}
+ }
+ async connectionCatalog(workId:string):Promise<ReaderAiConnectionCatalog>{
+  await this.work(workId);
+  const config=this.configuration(),pairingNamespace=await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken!);
+  this.current(config);
+  const result=await this.request(workId,config,c=>c.listConnections());
+  if(!Array.isArray(result.data))throw fault('Bridge 连接目录不可核验');
+  const choices=result.data.filter(c=>c?.state==='ready'&&['serve','studio'].includes(c.kind))
+   .map(c=>({...checkedReaderConnection(c),pairingNamespace}));
+  if(new Set(choices.map(c=>c.id)).size!==choices.length)throw fault('Bridge 连接目录存在重复身份');
+  const unavailable=result.data.filter(c=>c&&typeof c.id==='string'&&typeof c.state==='string'&&
+   (c.kind==='legacy-api'||(['serve','studio'].includes(c.kind)&&c.state!=='ready')))
+   .map(({id,kind,state})=>({id,kind,state}));
+  this.catalogs.set(workId,choices);
+  return {choices:structuredClone(choices),unavailable};
+ }
+ async connections(workId:string){return (await this.connectionCatalog(workId)).choices;}
+ private async chat(workId:string,id:string,allowArchived=false):Promise<ReaderAiChat>{await this.work(workId);const c=(await this.state(workId)).chats.find(c=>c.id===id);if(!c||c.lifecycle==='deleted-local'||!allowArchived&&c.lifecycle!=='active')throw fault('聊天不可用或已从 Reader 本地删除');return c;}
+ private mutate<T>(workId:string,run:Parameters<ReaderAiStore['mutate']>[1]):Promise<T>{return this.options.store.mutate(workId,run).then(result=>{this.emit(workId);return result as T;});}
+ async select(workId:string,id:string){await this.chat(workId,id);await this.mutate(workId,s=>{const c=s.chats.find(c=>c.id===id);if(c?.lifecycle!=='active')throw fault('聊天已归档或删除');s.activeChatId=id;});}
+ async draft(workId:string,id:string,text:string){await this.chat(workId,id);if(text.length>12000)throw fault('提问不能超过 12000 字符');await this.mutate(workId,s=>{const c=s.chats.find(c=>c.id===id)!;if(c.lifecycle!=='active')throw fault('聊天已归档或删除');c.draft=text;});}
+ async lifecycle(workId:string,id:string,next:'active'|'archived'|'deleted-local'){
+  await this.chat(workId,id,true);if(this.activity(id).busy)throw fault('本轮仍在运行，请先停止并核对历史');
+  this.bump(id);await this.mutate(workId,s=>{const c=s.chats.find(c=>c.id===id)!;if(c.lifecycle==='deleted-local'||!['active','archived','deleted-local'].includes(next))throw fault('聊天已删除或状态无效');c.lifecycle=next;if(next==='active')s.activeChatId=id;else if(s.activeChatId===id)s.activeChatId=s.chats.find(c=>c.lifecycle==='active')?.id??null;if(next==='deleted-local'&&!c.run)c.draft='';});
+  if(next==='deleted-local'){this.bump(id);this.activities.delete(id);}
+ }
+ private checkView(workId:string,c:ReaderAiChat,v:ChatView){
+  if(!v||v.chatId!==c.id||v.documentRootId!==workId||v.connectionId!==c.connection.id||v.kind!==c.connection.kind||v.profile!==c.connection.profile||v.installId!==c.connection.installId||!['pending','ready'].includes(v.state)||!(v.storedSessionId===null||typeof v.storedSessionId==='string'&&v.storedSessionId.length>0)||v.state==='ready'&&!v.storedSessionId||c.storedSessionId!==null&&v.storedSessionId!==c.storedSessionId||c.bindingState==='ready'&&v.state!=='ready')throw fault('Bridge Chat 身份或绑定状态不符；已停止发送');
+ }
+
+ private async formal(workId:string,c:ReaderAiChat){const link=await this.options.work.chatLink(c.id);if(!link||!same(link,readerChatLink(workId,c)))throw fault('Work Chat 正式绑定与 Reader 不符；已停止发送');return link;}
+ private async synchronize(workId:string,c:ReaderAiChat,remote:ChatView,config:Config,extraCheck:()=>void=()=>{}):Promise<ReaderAiChat>{
+  const check=()=>{this.current(config);extraCheck();};this.checkView(workId,c,remote);check();let link=await this.options.work.chatLink(c.id);check();
+  if(!link){await this.options.work.linkChat({...readerChatLink(workId,c),storedSessionId:remote.storedSessionId,state:remote.state as 'pending'|'ready'},check);}
+  else{const expected=readerChatLink(workId,c);
+   for(const key of ['chatId','workId','documentRootId','connectionId','adapter','profile','installId'] as const)if(link[key]!==expected[key])throw fault('Work 正式会话身份不符');
+   if(link.storedSessionId!==null&&link.storedSessionId!==remote.storedSessionId)throw fault('权威历史容器发生变化');
+   if(remote.state==='ready'&&remote.storedSessionId)await this.options.work.confirmChatSession(link,remote.storedSessionId,check);
+   else if(link.state!=='pending'||link.storedSessionId!==remote.storedSessionId)throw fault('远端会话状态与正式绑定不符');
+  }
+  check();await this.mutate(workId,s=>{check();const latest=s.chats.find(x=>x.id===c.id);if(!latest||latest.lifecycle==='deleted-local'||latest.pairingNamespace!==c.pairingNamespace||latest.origin!==c.origin||!same(latest.connection,c.connection)||latest.storedSessionId!==null&&latest.storedSessionId!==remote.storedSessionId)throw fault('本地会话绑定已变化');latest.storedSessionId=remote.storedSessionId;latest.bindingState=remote.state as 'pending'|'ready';});check();
+  const updated=await this.chat(workId,c.id,true);await this.formal(workId,updated);return updated;
+ }
+ async create(workId:string,connectionId:string,selection?:ReaderAiConnectionChoice):Promise<ReaderAiChat>{
+  await this.work(workId);const config=this.configuration(),pairingNamespace=await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken!);this.current(config);
+  const chosen=selection??this.catalogs.get(workId)?.find(c=>c.id===connectionId);if(chosen&&(chosen.id!==connectionId||chosen.pairingNamespace!==pairingNamespace))throw fault('连接目录的配对已变化，请刷新连接后重新选择');
+  const fresh=(await this.connections(workId)).find(c=>c.id===connectionId);this.current(config);
+  if(!fresh)throw fault('所选 Hermes 连接暂不可用，请查看连接状态。');
+  if(chosen&&!same(chosen,fresh))throw fault('所选连接身份已变化，请刷新连接后重新选择');
+  const connection=checkedReaderConnection(fresh);
+  const c:ReaderAiChat={id:crypto.randomUUID(),title:'Reader 阅读问答',origin:config.bridgeUrl,pairingNamespace,connection,storedSessionId:null,bindingState:'creating',lifecycle:'active',draft:'',lastScope:null,run:null};
+  await this.mutate(workId,s=>{this.current(config);if(s.chats.some(c=>c.bindingState==='creating'&&c.lifecycle!=='deleted-local'))throw fault('已有新建会话待核对，请恢复原请求');s.chats.push(c);s.activeChatId=c.id;});
+  try{const {chat}=await this.request(workId,config,b=>b.createChat(c.id,connection.id,c.title));return await this.synchronize(workId,c,chat,config);}
+  catch{this.activity(c.id).notice='创建结果待核对；点击「核对历史 / 恢复」，沿用原聊天 ID。';this.emit(workId);throw fault('聊天创建结果待核对，原 ID 已保留，请恢复原请求');}
+ }
+ private snapshotIdentity(workId:string,c:ReaderAiChat,s:HermesHistorySnapshot){
+  const identity={chatId:c.id,documentRootId:workId,connectionId:c.connection.id,kind:c.connection.kind,profile:c.connection.profile,storedSessionId:c.storedSessionId,installId:c.connection.installId};
+  if(s.schemaVersion!==1||s.complete!==true||s.completeness!=='display-history'||s.consistency!=='two-complete-reads-match'||!same(s.source,identity))throw fault('权威历史身份或完整性不可核验');
+ }
+ async history(workId:string,id:string):Promise<HermesHistorySnapshotMessage[]>{
+  const generation=this.bump(id),check=()=>this.publication(id,generation);
+  const c=await this.chat(workId,id,true),config=await this.pairing(c);await this.formal(workId,c);check();
+  const {chat}=await this.request(workId,config,b=>b.chatForChat(id));check();this.checkView(workId,c,chat);
+  if(c.bindingState==='pending'&&chat.state==='pending')return [];
+  const ready=await this.synchronize(workId,c,chat,config,check),snapshot=await this.request(workId,config,b=>b.historySnapshotForChat(id));check();this.snapshotIdentity(workId,ready,snapshot);
+  const latest=await this.chat(workId,id,true);this.current(config);check();if(!same(latest.connection,ready.connection)||latest.storedSessionId!==ready.storedSessionId)throw fault('历史发布前会话已变化');
+  const {answerSources,materialUserRows}=await this.options.store.answerSources.confirmed(workId,id,ready.storedSessionId!,snapshot.messages);
+  const pending=latest.run,user=pending?.acceptedUserId && snapshot.messages.find(m=>m.role==='user' && m.id===pending.acceptedUserId);
+  if(pending && user && await identifyReaderQuestion(pending,user.content)==='material')materialUserRows.add(user.id);
+  this.current(config);check();
+  const activity=this.activity(id);
+  activity.messages=structuredClone(snapshot.messages);activity.answerSources=answerSources;activity.materialUserRows=materialUserRows;activity.singleField=ready.connection.kind==='serve';
+  this.emit(workId);return snapshot.messages;
+ }
+ async answerForNotes(workId:string,id:string,sourceId:string,messageId:string){
+  const c=await this.chat(workId,id,true);
+  if(!c.storedSessionId || c.run || this.activity(id).busy)throw fault('本轮回答仍待核对，请先核对历史。');
+  await this.options.context.revalidate(workId,sourceId);
+  const rows=await this.history(workId,id),latest=await this.chat(workId,id,true);
+  const row=rows.find(m=>m.id===messageId && m.role==='assistant');
+  if(latest.storedSessionId!==c.storedSessionId || latest.run || this.activity(id).busy || !row || !row.content.trim() ||
+   this.activity(id).answerSources[messageId]!==sourceId)throw fault('这条回答的来源与本篇原文无法核对。');
+  return {workId,chatId:id,sessionId:c.storedSessionId,messageId,content:row.content};
+ }
+ async recover(workId:string,id:string):Promise<void>{if(this.activity(id).busy)throw fault('本次请求仍在运行，请稍后核对');return this.reconcile(workId,id);}
+ private async reconcile(workId:string,id:string):Promise<void>{
+  let c=await this.chat(workId,id,true);const config=await this.pairing(c),a=this.activity(id);
+  let remote:ChatView;
+  try{remote=(await this.request(workId,config,b=>b.chatForChat(id))).chat;}
+  catch(e){if(c.bindingState==='creating'&&e instanceof BridgeError&&e.status===404){remote=(await this.request(workId,config,b=>b.createChat(id,c.connection.id,c.title))).chat;}else throw e;}
+  c=await this.synchronize(workId,c,remote,config);
+  if(c.bindingState==='pending'){a.notice='会话已建立；首次发送后产生 Hermes 持久会话。';this.emit(workId);return;}
+  const messages=await this.history(workId,id),status=await this.request(workId,config,b=>b.statusForChat(id));
+  if(!status||status.chatId!==id||status.state!=='ready'||!(status.lastRunState===null||typeof status.lastRunState==='string')||Object.hasOwn(status,'run')&&(!status.run||typeof status.run!=='object'||!['intent','streaming','queued','unknown'].includes(status.run.state)||typeof status.run.isOwner!=='boolean'))throw fault('远端运行状态不可核验');
+  if(c.run){
+   const index=c.run.beforeId===null?-1:messages.findIndex(m=>m.id===c.run!.beforeId);
+   const later=index>=0||c.run.beforeId===null?messages.slice(index+1):[],users=later.filter(m=>m.role==='user');
+   const after=users.length===1?later.slice(later.indexOf(users[0])+1):[];
+   const receipt=c.run.acceptedUserId!==null&&users[0]?.id===c.run.acceptedUserId;
+   const replies=after.filter(m=>m.role==='assistant' && m.content.trim());
+   const matched=users.length===1?await identifyReaderQuestion(c.run,users[0].content):null;
+   const terminal=c.run.terminalReplyDigest;
+   const final=replies.length===1 ? replies[0] : undefined;
+   const matchesTerminal=!!terminal && !!final && await adoptionDigest(final.content)===terminal;
+   const ownedUser=c.run.acceptedUserId===null ? matchesTerminal : receipt;
+   const owns=!!matched && ownedUser && (!terminal || matchesTerminal);
+   // Older paired Studio Bridges expose no lastRunState. A previously observed terminal
+   // receipt can stand in only when that exact reply is in this same, currently idle history.
+   const complete=status.lastRunState==='complete' || (c.connection.kind==='studio' && status.lastRunState===null && matchesTerminal);
+   if(!Object.hasOwn(status,'run') && owns && ((complete && replies.length>0) || receipt && ['interrupted','failed'].includes(status.lastRunState??''))){
+    let proof:ReaderAnswerSource|undefined;
+    if(complete && final && matched==='material' && c.run.scope.documentId){
+     proof={turnId:c.run.attemptId,documentId:c.run.scope.documentId,userId:users[0].id,userDigest:await adoptionDigest(users[0].content),
+      messageId:final.id,answerDigest:await adoptionDigest(final.content)};
+    }
+    await this.clearRun(workId,c,c.run,true,proof);
+    if(proof){a.answerSources[proof.messageId]=proof.documentId;a.materialUserRows.add(proof.userId);}
+    a.partial='';a.notice='已按同一 Hermes 会话的显示历史核对；可以继续提问。';
+   }else a.notice='本轮仍未确认；历史已读取，未自动重发。请继续核对或在 Hermes 中处理。';
+  }else a.notice='已读取同一 Hermes 会话的显示历史。';this.emit(workId);
+ }
+ private async clearRun(workId:string,c:ReaderAiChat,run:ReaderAiRun,consumeDraft=true,proof?:ReaderAnswerSource){
+  const expected=readerPendingRun(workId,c.id,run),pending=(await this.options.pending.listPending()).find(p=>p.id===expected.id);
+  if(pending&&!same(pending,expected))throw fault('未决记录已变化，不能清除其他请求');
+  if(proof){
+   await this.options.store.mutate(workId,async state=>{
+    const latest=state.chats.find(chat=>chat.id===c.id);
+    if(latest?.run?.attemptId!==run.attemptId || !latest.storedSessionId || latest.storedSessionId!==c.storedSessionId)throw fault('回答所属的会话已变化。');
+    await this.options.store.answerSources.record(workId,c.id,latest.storedSessionId,proof);
+   });
+  }
+  if(pending&&await this.options.pending.clearPending(expected.id,expected)===false)throw fault('未决记录已变化，请重新核对');
+  await this.mutate(workId,s=>{const latest=s.chats.find(x=>x.id===c.id)!;if(!latest.run||latest.run.attemptId!==run.attemptId)throw fault('本轮请求身份已变化');latest.run=null;if(consumeDraft&&latest.draft.trim()===run.question)latest.draft='';});
+ }
+ async send(workId:string,id:string,sourceId:string,scope:ReaderQuestionScope,beforeCapture?:()=>Promise<void>,isCurrent:()=>boolean=()=>true):Promise<void>{
+  const a=this.activity(id);if(a.busy)throw fault('本次请求仍在运行');a.busy=true;a.notice='正在核对原文与会话…';a.partial='';this.emit(workId);
+  this.bump(id);
+  let c:ReaderAiChat|undefined,run:ReaderAiRun|undefined,submitted=false,config:Config|undefined,timer:ReturnType<typeof setTimeout>|undefined;
+  try{
+   c=await this.chat(workId,id);if(c.run||c.bindingState==='creating')throw fault('上一请求未决，请先核对历史');const question=c.draft.trim();if(!question)throw fault('请先输入问题');
+   config=await this.pairing(c);await this.formal(workId,c);
+   if((await this.options.pending.listPending()).some(p=>p.id==='chat-run:'+id))throw fault('Work 中有未决发送，请先核对');
+   await beforeCapture?.();if(!isCurrent())throw fault('资料已切换，未提交；草稿保留');
+   const context=await this.options.context.capture(workId,sourceId,scope);this.current(config);if(!isCurrent())throw fault('资料已切换，未提交；草稿保留');
+   const {chat}=await this.request(workId,config,b=>b.chatForChat(id));this.checkView(workId,c,chat);
+   if(chat.state!==c.bindingState||chat.storedSessionId!==c.storedSessionId)throw fault('会话已变化，请先核对历史');
+   const messages=c.bindingState==='ready'?await this.history(workId,id):[];
+   const attemptId=crypto.randomUUID(),wire=prepareReaderQuestion(question,context,attemptId);
+   run={attemptId,question,scope:publicScope(context),beforeId:messages.at(-1)?.id??null,acceptedUserId:null,state:'unknown',intentAt:new Date().toISOString()};
+   this.current(config);await this.formal(workId,c);if(!isCurrent())throw fault('资料已切换，未提交；草稿保留');
+   const frozen=c;
+   await this.mutate(workId,s=>{const latest=s.chats.find(x=>x.id===id)!;if(latest.lifecycle!=='active'||latest.run||latest.draft.trim()!==question||latest.storedSessionId!==frozen.storedSessionId)throw fault('草稿或会话发生变化，未提交');latest.run=run!;latest.lastScope=run!.scope.kind==='selection'?null:run!.scope;});
+   await this.options.pending.setPending(readerPendingRun(workId,id,run),{ifAbsent:true});
+   await this.formal(workId,c);await this.options.context.revalidate(workId,sourceId,context);
+   this.current(config);if(!isCurrent())throw fault('资料已切换，未提交；草稿保留');
+   const controller=new AbortController();a.controller=controller;a.config=config;timer=setTimeout(()=>controller.abort(),180000);
+   const client=(this.options.client??createBridgeClient)({...config,signal:controller.signal},workId);submitted=true;a.notice='已提交，等待 Hermes 回复…';this.emit(workId);
+   let receipt:Promise<unknown>=Promise.resolve(),receiptError:unknown;
+   const result=await client.streamChatForChat(id,wire.input,{systemMessage:wire.instructions},event=>{
+    try{this.current(config!);}catch{controller.abort();return;}
+    if(event.event==='run.started'&&event.runId){a.runId=event.runId;a.canStop=true;}
+    const rowId=(event.raw as {userRowId?:unknown}|undefined)?.userRowId;
+    if(event.event==='run.started'&&event.runId&&typeof rowId==='number'&&Number.isSafeInteger(rowId)&&rowId>0){receipt=receipt.then(()=>this.mutate(workId,s=>{const r=s.chats.find(x=>x.id===id)?.run;if(r?.attemptId!==run!.attemptId)throw fault('本轮接收回执身份已变化');r.acceptedUserId=String(rowId);})).catch(e=>{receiptError=e;});}
+    if(event.delta)a.partial+=event.delta;this.emit(workId);
+   },controller.signal);
+   await receipt;if(receiptError)throw receiptError;this.current(config);a.partial=result.text||a.partial;
+   const outcome=result.state;
+   const terminalReply=outcome==='complete' && a.runId && a.partial.trim()?await adoptionDigest(a.partial):undefined;
+   if(outcome!=='complete' || terminalReply)await this.mutate(workId,s=>{
+    const r=s.chats.find(x=>x.id===id)?.run;
+    if(!r || r.attemptId!==run!.attemptId)throw fault('运行回执所属的提问已变化。');
+    if(outcome!=='complete')r.state=outcome;
+    if(terminalReply)r.terminalReplyDigest=terminalReply;
+   });
+   a.notice=outcome==='complete'?'回复已收到，正在核对权威历史…':'本轮结果待核对；不会自动重发。';
+   await this.reconcile(workId,id);
+  }catch(e){
+   if(c&&run&&(!submitted||e instanceof BridgeRunRejectedError)){
+    // A known admission refusal or cancellation before POST cannot have run upstream.
+    // Keep the exact draft; clear only this attempt's own durable blocker.
+    try{const current=(await this.state(workId)).chats.find(x=>x.id===id);if(current?.run?.attemptId===run.attemptId)await this.clearRun(workId,current,run,false);}catch{a.notice='未决记录暂不能清除，请核对原请求。';}
+   }
+   a.notice=submitted&&!(e instanceof BridgeRunRejectedError)?'本轮结果未确认；请核对历史，勿重复发送。':e instanceof BridgeRunRejectedError?'Hermes 未接受本轮，草稿保留；请先核对远端运行。':e instanceof Error?e.message:'发送前检查失败，草稿保留';throw e;
+  }finally{clearTimeout(timer);a.busy=false;a.canStop=false;a.controller=undefined;a.runId=undefined;a.config=undefined;this.emit(workId);}
+ }
+ async stop(workId:string,id:string){await this.chat(workId,id);const a=this.activity(id);if(!a.busy||!a.runId||!a.config)throw fault('没有本次运行的停止凭证；请核对历史');
+  const response=await this.request(workId,a.config,b=>b.stopChat(id,a.runId));a.notice=response.state==='interrupted'?'Hermes 已确认停止，请核对历史后继续。':'停止结果未确认，请核对历史。';this.emit(workId);
+ }
+ dispose(){this.disposed=true;for(const a of this.activities.values())a.controller?.abort();this.activities.clear();this.catalogs.clear();this.listeners.clear();}
+}

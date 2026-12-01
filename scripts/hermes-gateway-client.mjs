@@ -52,6 +52,17 @@ function historyMessage(row) {
   return message;
 }
 
+// Only fixed protocol classifications cross into the Bots adapter.
+function groupRefusal(error) {
+  const reason = error.data?.reason ?? error.message;
+  if (error.code === -32601 || reason === 'unknown_method') return 'unsupported';
+  if (['permission_denied', 'unauthorized'].includes(reason)) return 'auth';
+  if (['room_not_found', 'room_history_expired', 'profile_mismatch', 'authority_conflict'].includes(reason) ||
+      error.code === 4114) return 'stale';
+  if (error.code === 5124) return 'offline';
+  return 'protocol';
+}
+
 export function createGatewayClient({ baseUrl, token, profile = 'default', socketFactory = url => new WebSocket(url), fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS, turnTimeoutMs = DEFAULT_TURN_TIMEOUT_MS }) {
   const url = assertLoopbackServeUrl(baseUrl);
   if (typeof token !== 'string' || !token.trim()) throw new Error('Hermes Serve 凭证缺失');
@@ -62,6 +73,7 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
   wsUrl.search = `?token=${encodeURIComponent(token)}`;
 
   let socket;
+  let botRoomSocket;
   let connecting;
   let ready = false;
   let sessionAuthority = false;
@@ -131,6 +143,8 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
     pending.delete(frame.id);
     clearTimeout(request.timer);
     if (frame.error) request.reject(Object.assign(new Error(`Hermes RPC ${request.method} 失败`), { kind: 'rejected',
+      ...(request.method.startsWith('groups.') ? { roomFailure: groupRefusal(frame.error),
+        admittedNothing: frame.error.data?.admitted === false } : {}),
       // Only a fixed protocol classification crosses the transport boundary.
       settingsFailure: frame.error.code === -32601 ? 'unsupported'
         : ['revision_conflict', 'stale_generation', 'unknown_execution', 'session_busy'].includes(frame.error.data?.reason ?? frame.error.message) ? 'revision_conflict'
@@ -174,7 +188,11 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
     return promise;
   }
   async function rpc(method, params = {}, signal) {
+    // Capabilities, room evidence and a possible Send belong to one authenticated socket.
+    const botRoom = method.startsWith('groups.');
+    if (botRoom && botRoomSocket && (!ready || socket !== botRoomSocket)) throw new Error('Hermes 群聊连接已断开');
     await connect();
+    if (botRoom) botRoomSocket = socket;
     if (signal?.aborted) throw Object.assign(new Error('Hermes 请求已取消'), { kind: 'aborted' });
     const id = ++sequence;
     return new Promise((resolve, reject) => {
@@ -225,6 +243,13 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
   }
 
   const client = {
+    botCapabilities: signal => rpc('groups.capabilities', {}, signal),
+    botRooms: (offset, limit, signal) => rpc('groups.list', { offset, limit }, signal),
+    botRoom: (roomId, signal) => rpc('groups.state', { room_id: roomId }, signal),
+    botRoomLog: (roomId, sinceSeq, limit, signal) => rpc('groups.log', { room_id: roomId, since_seq: sinceSeq, limit }, signal),
+    botRoomSend: (roomId, eventId, text, signal) => rpc('groups.send', {
+      room_id: roomId, event_id: eventId, payload: { text, thread_id: eventId },
+    }, signal),
     ping: () => rpc('gateway.ping'),
     list: () => rpc('session.list'),
     async modelSettingsProtocol({ signal } = {}) {

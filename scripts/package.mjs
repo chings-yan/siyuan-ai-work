@@ -1,7 +1,7 @@
-import { copyFile, lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHash } from 'node:crypto';
 import { build } from 'esbuild';
 import JSZip from 'jszip';
 
@@ -9,13 +9,32 @@ const scriptRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const companionEntries = ['bridge.mjs', 'bridge-supervisor.mjs', 'pair.mjs'];
 const windowsEntries = ['prepare-bridge.cmd', 'start-bridge.cmd'];
 const serveLauncher = 'hermes-serve-launcher.mjs';
-const hash = value => createHash('sha256').update(value).digest('hex');
-// Standard SPDX AGPL-3.0-only text; normalize Windows line endings for validation only.
+const fixedDate = new Date('1980-01-01T00:00:00Z');
 const projectLicenseDigest = 'd8a6cc31abc16b6748c7a21f21611f5a1ec33f67d22ca23d7da1c19b95496bee';
-const slash = value => value.split(sep).join('/');
+const mapLicenseDigest = '8a19b651678a6a644640524d984ed89d0b9a78c662545715218a05130c7329c7';
+
+// License files of the packages reached by the pinned browser and Node bundles.
+const readerLicenses = {
+  '@svgdotjs/svg.js': 'LICENSE.txt', deepmerge: 'license.txt', eventemitter3: 'LICENSE',
+  'simple-mind-map': 'MIT.txt', uuid: 'LICENSE.md',
+};
+const bridgeLicenses = {
+  '@socket.io/component-emitter': 'LICENSE', debug: 'LICENSE', 'engine.io-client': 'LICENSE',
+  'engine.io-parser': 'LICENSE', ms: 'license.md', 'socket.io-client': 'LICENSE',
+  'socket.io-parser': 'LICENSE', ws: 'LICENSE', 'xmlhttprequest-ssl': 'LICENSE',
+};
+
+export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const slash = path => path.split(sep).join('/');
+const json = value => Buffer.from(JSON.stringify(value, null, 2) + '\n');
+const comparePaths = (a, b) => Buffer.from(a).compare(Buffer.from(b));
 
 async function optionalStat(path) {
   try { return await lstat(path); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+}
+async function regularFile(path, label = 'Package input') {
+  if (!(await optionalStat(path))?.isFile()) throw new Error(`${label} must be a regular file without links: ${path}`);
+  return readFile(path);
 }
 export function frontendPackageFiles(manifest) {
   const files = ['plugin.json', 'README.md', 'index.js'];
@@ -24,167 +43,228 @@ export function frontendPackageFiles(manifest) {
   return [...files, manifest.icon];
 }
 export async function readProjectLicense(root, pkg) {
-  // Historical unlicensed fixtures retain their original distribution contract.
+  // Unlicensed historical packages predate the public AGPL declaration.
   if (pkg.license === undefined) return null;
   if (pkg.license !== 'AGPL-3.0-only') throw new Error('Project license must be AGPL-3.0-only');
-  const path = join(root, 'LICENSE');
-  const info = await optionalStat(path);
-  if (!info?.isFile() || info.isSymbolicLink()) throw new Error('Project license must be a regular LICENSE file, without links');
-  const bytes = await readFile(path);
-  if (hash(bytes.toString('utf8').replace(/\r\n/g, '\n')) !== projectLicenseDigest) {
+  const bytes = await regularFile(join(root, 'LICENSE'), 'Project license');
+  if (sha256(bytes.toString('utf8').replace(/\r\n/g, '\n')) !== projectLicenseDigest) {
     throw new Error('Project license text does not match the complete standard AGPL-3.0-only text');
   }
   return bytes;
 }
-function assertChild(parent, path) {
-  const child = relative(parent, path);
-  if (!child || child.startsWith('..') || isAbsolute(child)) throw new Error('Package output must stay inside the project dist directory');
+
+export function safeArchivePath(path) {
+  return typeof path === 'string' && !isAbsolute(path) && !/[\\\u0000-\u001f\u007f<>:"|?*]/.test(path) &&
+    path.split('/').every(part => part && part !== '.' && part !== '..' && !/[. ]$/.test(part) &&
+      !/^(?:aux|con|nul|prn|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part));
 }
-async function outputPaths(root) {
-  const dist = join(root, 'dist');
-  if ((await optionalStat(dist))?.isSymbolicLink()) throw new Error('Refusing a symbolic-link dist directory');
-  await mkdir(dist, { recursive: true });
-  assertChild(await realpath(root), await realpath(dist));
-  const directories = [join(dist, 'siyuan-ai-collab'), join(dist, 'bridge-companion')];
-  // Validate every destination before removing any previous generated output.
-  for (const path of [...directories, join(dist, 'package.zip'), join(dist, 'bridge-companion.zip'), join(dist, 'package-manifest.json')]) {
-    assertChild(dist, path);
-    if ((await optionalStat(path))?.isSymbolicLink()) throw new Error('Refusing a symbolic-link package output');
-  }
-  for (const path of directories) {
-    if (dirname(path) !== dist) throw new Error('Invalid package output');
-    await rm(path, { recursive: true, force: true });
-    await mkdir(path);
-  }
-  return { dist, plugin: directories[0], companion: directories[1] };
-}
-async function filesBelow(root, path = root) {
-  const result = [];
-  for (const item of await readdir(path, { withFileTypes: true })) {
-    const full = join(path, item.name);
-    if (item.isSymbolicLink()) throw new Error('Symbolic links are not allowed in distribution files');
-    if (item.isDirectory()) result.push(...await filesBelow(root, full));
-    else if (item.isFile()) result.push(slash(relative(root, full)));
-  }
-  return result.sort();
-}
-async function writeVerifiedZip(directory, paths, destination) {
+export async function zipFiles(entries, modes = new Map()) {
   const zip = new JSZip();
-  const checksums = {};
-  for (const name of paths) {
-    if (name.startsWith('/') || name.split('/').includes('..')) throw new Error('Invalid archive entry');
-    const data = await readFile(join(directory, name));
-    checksums[name] = hash(data);
-    zip.file(name, data, { createFolders: false });
+  for (const name of [...entries.keys()].sort(comparePaths)) {
+    if (!safeArchivePath(name)) throw new Error('Invalid archive member: ' + name);
+    zip.file(name, entries.get(name), {createFolders: false, date: fixedDate, unixPermissions: parseInt(modes.get(name) ?? '100644', 8)});
   }
-  const bytes = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
-  await writeFile(destination, bytes);
-  const readback = await readFile(destination);
-  const reopened = await JSZip.loadAsync(readback, { checkCRC32: true });
-  const actual = Object.keys(reopened.files).sort();
-  if (JSON.stringify(actual) !== JSON.stringify([...paths].sort())) throw new Error('Archive entry verification failed');
-  for (const name of paths) {
-    if (hash(await reopened.file(name).async('nodebuffer')) !== checksums[name]) throw new Error('Archive content verification failed');
-  }
-  return { file: slash(relative(dirname(destination), destination)), sha256: hash(readback), files: checksums };
+  return zip.generateAsync({type: 'nodebuffer', platform: 'UNIX', compression: 'DEFLATE', compressionOptions: {level: 6}});
 }
-async function dependencyNotices(root, output, inputs, projectLicense) {
+export async function verifyZip(bytes, expected, modes = new Map()) {
+  const archive = await JSZip.loadAsync(bytes, {checkCRC32: true});
+  if (Object.keys(archive.files).length !== expected.size) throw new Error('Archive member inventory differs from allowlist');
+  for (const [name, original] of expected) {
+    const entry = archive.file(name);
+    if (!entry || entry.unsafeOriginalName !== name || !safeArchivePath(name) || entry.dir) throw new Error('Unexpected or missing archive member: ' + name);
+    if (entry.unixPermissions !== parseInt(modes.get(name) ?? '100644', 8) || entry.date.getTime() !== fixedDate.getTime()) {
+      throw new Error('Archive member mode or timestamp differs: ' + name);
+    }
+    if (!(await entry.async('nodebuffer')).equals(original)) throw new Error('Archive member bytes differ from source: ' + name);
+  }
+}
+export async function writeArtifact(path, bytes) {
+  const existing = await optionalStat(path);
+  if (existing && !existing.isFile()) throw new Error('Package output must be a regular file without links');
+  const temporary = join(dirname(path), '.package-' + randomUUID());
+  try {
+    await writeFile(temporary, bytes, {flag: 'wx'});
+    await rename(temporary, path);
+  } finally {
+    await rm(temporary, {force: true});
+  }
+}
+
+function inspectInputs(inputs, tracked) {
   const packages = new Map();
   for (const input of Object.keys(inputs)) {
-    if (!slash(input).includes('node_modules/')) continue;
-    let folder = dirname(resolve(root, input));
-    // Build subdirectories may repeat package identity but omit the license.
-    // Select the actual installed package root at its node_modules boundary.
-    while (dirname(folder) !== folder) {
-      const parent = dirname(folder);
-      if (basename(parent) === 'node_modules' || (basename(parent).startsWith('@') && basename(dirname(parent)) === 'node_modules')) break;
-      folder = dirname(folder);
+    const name = slash(input);
+    // Tests of historical layouts may resolve dependencies from a parent directory.
+    const dependency = /^((?:.*\/)?node_modules\/)((?:@[^/]+\/)?[^/]+)\//.exec(name);
+    if (dependency) {
+      const folder = dependency[1] + dependency[2];
+      if (tracked && !folder.startsWith('node_modules/')) throw new Error('Release dependency must resolve inside project node_modules: ' + name);
+      const previous = packages.get(dependency[2]);
+      if (previous && previous !== folder) throw new Error('Multiple bundled versions require distinct dependency notices');
+      packages.set(dependency[2], folder);
+    } else if (tracked && !tracked.has(name)) {
+      throw new Error('Untracked source build input: ' + name);
     }
-    const info = JSON.parse(await readFile(join(folder, 'package.json'), 'utf8'));
-    if (typeof info.name !== 'string' || typeof info.version !== 'string') throw new Error('Bundled dependency package identity was not found');
-    if (!packages.has(info.name)) packages.set(info.name, { folder, info });
   }
-  const notes = ['# Bundled runtime dependency notices', '', projectLicense
+  return packages;
+}
+
+async function addNotices(root, files, packages, policy, license, lock, requireCompleteGraph) {
+  const notes = ['# Bundled runtime dependency notices', '', license
     ? 'Project license: AGPL-3.0-only. See LICENSE. Third-party dependencies retain their own licenses.'
     : 'The plugin project license is not assigned by this packaging tool.', ''];
-  for (const [name, { folder, info }] of [...packages].sort(([a], [b]) => a.localeCompare(b))) {
-    notes.push(`- ${name} ${info.version} (${typeof info.license === 'string' ? info.license : 'See package notice'})`);
-    const licenses = (await readdir(folder)).filter(name => /^(licen[cs]e|copying|notice)([-.]|$)/i.test(name));
-    for (const license of licenses) {
-      const source = join(folder, license);
-      if (!(await lstat(source)).isFile()) continue;
-      const target = join(output, 'LICENSES', `${name.replace(/[^a-z0-9_.-]/gi, '_')}-${license}`);
-      await mkdir(dirname(target), { recursive: true });
-      await copyFile(source, target);
-    }
+  if (requireCompleteGraph && Object.keys(policy).some(name => !packages.has(name))) {
+    throw new Error('The bundle is missing a reviewed runtime dependency');
   }
-  await writeFile(join(output, 'THIRD-PARTY-NOTICES.md'), notes.join('\n') + '\n');
+  for (const [name, relativeFolder] of [...packages].sort(([a], [b]) => comparePaths(a, b))) {
+    if (!Object.hasOwn(policy, name)) throw new Error('Bundled dependency needs a reviewed license file: ' + name);
+    const folder = resolve(root, relativeFolder);
+    const info = JSON.parse(await regularFile(join(folder, 'package.json')));
+    const locked = lock?.packages?.[relativeFolder.replace(/^.*?(?=node_modules\/)/, '')];
+    if (info.name !== name || typeof info.version !== 'string' || (lock && info.version !== locked?.version)) {
+      throw new Error('Bundled runtime dependency differs from package-lock.json: ' + name);
+    }
+    const licenseName = policy[name];
+    let licenseBytes;
+    if (name === 'simple-mind-map') {
+      // The exact published npm tarball omits its upstream license file.
+      licenseBytes = await regularFile(join(root, 'licenses/simple-mind-map-MIT.txt'), 'Reader mind-map MIT license');
+      if (info.version !== '0.14.0-fix.3' || info.license !== 'MIT' ||
+          sha256(licenseBytes.toString('utf8').replace(/\r\n/g, '\n')) !== mapLicenseDigest) throw new Error('Unexpected Reader mind-map MIT license or version');
+    } else {
+      licenseBytes = await regularFile(join(folder, licenseName), 'Bundled dependency license');
+      if (!licenseBytes.length) throw new Error('Empty bundled dependency license');
+    }
+    files.set(`LICENSES/${name.replace(/[^a-z0-9_.-]/gi, '_')}-${licenseName}`, licenseBytes);
+    const declared = typeof info.license === 'string' ? info.license : info.licenses?.map(item => item.type).join(', ');
+    notes.push(`- ${name} ${info.version} (${declared || 'See package notice'})`);
+  }
+  files.set('THIRD-PARTY-NOTICES.md', Buffer.from(notes.join('\n') + '\n'));
+}
+
+// The release verifier calls the same build against clean, tracked inputs. It never
+// derives allowed members or expected bundle bytes from an existing ZIP/manifest.
+export async function prepareDistribution(root, tracked) {
+  const pkg = JSON.parse(await regularFile(join(root, 'package.json')));
+  const pluginJson = await regularFile(join(root, 'plugin.json'));
+  const manifest = JSON.parse(pluginJson);
+  if (manifest.name !== 'siyuan-ai-collab' || manifest.name !== pkg.name || manifest.version !== pkg.version) throw new Error('Plugin identity and version must match package.json');
+  const official = manifest.version === '0.4.0';
+  const license = await readProjectLicense(root, pkg);
+  const lock = official ? JSON.parse(await regularFile(join(root, 'package-lock.json'))) : null;
+  if (official && (!license || manifest.icon !== 'icon.png' || manifest.author !== 'chings-yan' ||
+      manifest.url !== 'https://github.com/chings-yan/siyuan-ai-work' ||
+      pkg.dependencies?.['simple-mind-map'] !== '0.14.0-fix.3' || !pkg.dependencies?.['socket.io-client'] ||
+      [lock, lock.packages?.['']].some(item => item?.name !== pkg.name || item.version !== pkg.version))) {
+    throw new Error('Official plugin, dependency lock or project license identity differs');
+  }
+  const plugin = new Map(), companion = new Map();
+  for (const name of frontendPackageFiles(manifest)) {
+    if (name === 'index.js') continue;
+    const bytes = name === 'plugin.json' ? pluginJson : await regularFile(join(root, name));
+    if (name === manifest.icon && (!bytes.length || bytes.length > 64 * 1024)) throw new Error('The marketplace icon must be up to 64 KiB');
+    plugin.set(name, bytes);
+  }
+  if (license) {
+    plugin.set('LICENSE', license);
+    companion.set('LICENSE', license);
+  }
+  for (const name of windowsEntries) {
+    const file = await optionalStat(join(root, 'scripts', name));
+    if (!file?.isFile()) throw new Error('Windows entry must be a regular public source file: ' + name);
+    companion.set(name, await readFile(join(root, 'scripts', name)));
+  }
+
+  let frontendProof;
+  if (pkg.dependencies?.['simple-mind-map'] || tracked) {
+    const frontend = await build({absWorkingDir: root, entryPoints: ['src/index.ts'], outfile: 'dist/index.js', write: false,
+      bundle: true, format: 'cjs', platform: 'browser', external: ['siyuan'], minify: true, preserveSymlinks: true, metafile: true, logLevel: 'silent'});
+    const bytes = Buffer.from(frontend.outputFiles[0].contents);
+    const inputs = Object.keys(frontend.metafile.inputs).map(slash);
+    if (inputs.some(path => /(?:^|\/)node_modules\/(?:pdf-lib|pdfjs[^/]*|tesseract[^/]*)\//.test(path))) throw new Error('Reader frontend must not bundle a PDF/OCR engine');
+    if (frontend.outputFiles.length !== 1 || Object.values(frontend.metafile.outputs)[0].imports.some(item => item.path !== 'siyuan')) throw new Error('Unexpected external frontend entry');
+    plugin.set('index.js', bytes);
+    const dependencies = inspectInputs(frontend.metafile.inputs, tracked);
+    if (pkg.dependencies?.['simple-mind-map']) await addNotices(root, plugin, dependencies, readerLicenses, license, lock, official);
+    frontendProof = json({schemaVersion: 1, inputs, sha256: sha256(bytes)});
+  } else {
+    // Historical pre-Reader package callers run the separate frontend build first.
+    plugin.set('index.js', await regularFile(join(root, 'dist/index.js')));
+  }
+
+  const entries = [...companionEntries];
+  const launcher = await optionalStat(join(root, 'scripts', serveLauncher));
+  if (launcher) {
+    if (!launcher.isFile()) throw new Error('Serve launcher must be a regular public source file');
+    entries.push(serveLauncher);
+    companion.set('scripts/hermes-serve.env.example', await regularFile(join(root, 'scripts/hermes-serve.env.example')));
+  } else if (official) throw new Error('The official shared Bridge requires the Serve launcher');
+  const bundled = await build({
+    absWorkingDir: root, entryPoints: entries.map(file => 'scripts/' + file), outdir: 'dist/bridge-companion/scripts',
+    outExtension: {'.js': '.mjs'}, write: false, bundle: true, preserveSymlinks: true, platform: 'node', format: 'esm', target: 'node24',
+    legalComments: 'eof', metafile: true, logLevel: 'silent', define: {__SAC_BRIDGE_VERSION__: JSON.stringify(pkg.version)},
+    banner: {js: "import { createRequire as __packageCreateRequire } from 'node:module'; const require = __packageCreateRequire(import.meta.url);"},
+  });
+  for (const file of bundled.outputFiles) {
+    const name = slash(relative(join(root, 'dist/bridge-companion/scripts'), file.path));
+    if (!entries.includes(name)) throw new Error('Unexpected companion output: ' + name);
+    companion.set('scripts/' + name, Buffer.from(file.contents));
+  }
+  const dependencies = inspectInputs(bundled.metafile.inputs, tracked);
+  await addNotices(root, companion, dependencies, bridgeLicenses, license, lock, official);
+  companion.set('scripts/.env.example', await regularFile(join(root, 'scripts/.env.example')));
+  const track = launcher ? 'shared-service' : 'studio-compatible';
+  const identity = {schemaVersion: 1, pluginName: manifest.name, pluginVersion: manifest.version, track};
+  companion.set('companion-manifest.json', json(identity));
+  const trackLabel = launcher ? '统一兼容版' : 'Studio 兼容版';
+  const header = `# Bridge Companion\n\n插件：${identity.pluginName}  \n版本：${identity.pluginVersion}  \n发布轨道：${track}（${trackLabel}）\n\n---\n\n`;
+  companion.set('README.md', Buffer.concat([Buffer.from(header), await regularFile(join(root, 'docs/BRIDGE-SETUP.md'))]));
+  return {name: manifest.name, version: manifest.version, track, plugin, companion, frontendProof};
+}
+
+export function describeArchive(file, entries, bytes) {
+  const files = Object.fromEntries([...entries.keys()].sort(comparePaths).map(name => [name, sha256(entries.get(name))]));
+  return {file, sha256: sha256(bytes), files};
 }
 
 export async function buildPackages(root = scriptRoot) {
   root = resolve(root);
-  const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
-  const manifest = JSON.parse(await readFile(join(root, 'plugin.json'), 'utf8'));
-  if (pkg.name !== 'siyuan-ai-collab' || manifest.name !== pkg.name || manifest.version !== pkg.version) {
-    throw new Error('Plugin identity and version must match package.json');
+  const result = await prepareDistribution(root);
+  const {name, version, track} = result;
+  const dist = join(root, 'dist');
+  if ((await optionalStat(dist))?.isSymbolicLink()) throw new Error('Refusing a symbolic-link dist directory');
+  await mkdir(dist, {recursive: true});
+  if (dirname(await realpath(dist)) !== await realpath(root)) throw new Error('Output must stay in project dist');
+  const programs = [[name, 'package.zip', result.plugin], ['bridge-companion', 'bridge-companion.zip', result.companion]];
+  for (const path of [name, 'bridge-companion', 'index.js', 'reader-frontend-build.json', 'package.zip', 'bridge-companion.zip', 'package-manifest.json']) {
+    if ((await optionalStat(join(dist, path)))?.isSymbolicLink()) throw new Error('Refusing a symbolic-link package output');
   }
-  const frontendFiles = frontendPackageFiles(manifest);
-  if (manifest.icon) {
-    const icon = await optionalStat(join(root, manifest.icon));
-    if (!icon?.isFile() || icon.size === 0 || icon.size > 64 * 1024) {
-      throw new Error('The marketplace icon must be a regular icon.png file up to 64 KiB');
+  const archives = [];
+  for (const [folder, file, entries] of programs) {
+    const directory = join(dist, folder);
+    await rm(directory, {recursive: true, force: true});
+    await mkdir(directory);
+    for (const [path, bytes] of entries) {
+      await mkdir(dirname(join(directory, path)), {recursive: true});
+      await writeFile(join(directory, path), bytes);
     }
+    const bytes = await zipFiles(entries);
+    await writeArtifact(join(dist, file), bytes);
+    const published = await regularFile(join(dist, file));
+    if (!published.equals(bytes)) throw new Error('Archive write verification failed');
+    await verifyZip(published, entries);
+    archives.push(describeArchive(file, entries, published));
   }
-  const projectLicense = await readProjectLicense(root, pkg);
-  for (const file of windowsEntries) {
-    const source = await optionalStat(join(root, 'scripts', file));
-    if (!source?.isFile() || source.isSymbolicLink()) throw new Error(`Windows entry must be a regular public source file: ${file}`);
+  if (result.frontendProof) {
+    await writeArtifact(join(dist, 'index.js'), result.plugin.get('index.js'));
+    await writeArtifact(join(dist, 'reader-frontend-build.json'), result.frontendProof);
   }
-  const out = await outputPaths(root);
-  for (const file of frontendFiles) await copyFile(join(root, file === 'index.js' ? 'dist/index.js' : file), join(out.plugin, file));
-  const packageFrontendFiles = projectLicense ? [...frontendFiles, 'LICENSE'] : frontendFiles;
-  if (projectLicense) {
-    await writeFile(join(out.plugin, 'LICENSE'), projectLicense);
-    await writeFile(join(out.companion, 'LICENSE'), projectLicense);
-  }
-  const scripts = join(out.companion, 'scripts');
-  await mkdir(scripts);
-  for (const file of windowsEntries) await copyFile(join(root, 'scripts', file), join(out.companion, file));
-  const entries = [...companionEntries];
-  const launcherStat = await optionalStat(join(root, 'scripts', serveLauncher));
-  if (launcherStat) {
-    if (!launcherStat.isFile() || launcherStat.isSymbolicLink()) throw new Error('Serve launcher must be a regular public source file');
-    entries.push(serveLauncher);
-  }
-  // Bundle runtime dependencies; users need Node.js, not this project's development dependencies.
-  const bundled = await build({
-    absWorkingDir: root, entryPoints: entries.map(file => `scripts/${file}`),
-    outdir: scripts, outExtension: { '.js': '.mjs' }, bundle: true, platform: 'node', format: 'esm', target: 'node24',
-    legalComments: 'eof', metafile: true, logLevel: 'silent',
-    define: { __SAC_BRIDGE_VERSION__: JSON.stringify(pkg.version) },
-    banner: { js: "import { createRequire as __packageCreateRequire } from 'node:module'; const require = __packageCreateRequire(import.meta.url);" },
-  });
-  await copyFile(join(root, 'scripts/.env.example'), join(scripts, '.env.example'));
-  if (launcherStat) await copyFile(join(root, 'scripts/hermes-serve.env.example'), join(scripts, 'hermes-serve.env.example'));
-  const companionIdentity = {
-    schemaVersion: 1, pluginName: manifest.name, pluginVersion: manifest.version,
-    track: launcherStat ? 'shared-service' : 'studio-compatible',
-  };
-  await writeFile(join(out.companion, 'companion-manifest.json'), JSON.stringify(companionIdentity, null, 2) + '\n');
-  const guide = await readFile(join(root, 'docs/BRIDGE-SETUP.md'), 'utf8');
-  const trackLabel = launcherStat ? '统一兼容版' : 'Studio 兼容版';
-  const identityHeader = `# Bridge Companion\n\n插件：${companionIdentity.pluginName}  \n版本：${companionIdentity.pluginVersion}  \n发布轨道：${companionIdentity.track}（${trackLabel}）\n\n---\n\n`;
-  await writeFile(join(out.companion, 'README.md'), identityHeader + guide);
-  await dependencyNotices(root, out.companion, bundled.metafile.inputs, projectLicense);
-  const companionFiles = await filesBelow(out.companion);
-  const plugin = await writeVerifiedZip(out.plugin, packageFrontendFiles, join(out.dist, 'package.zip'));
-  const companion = await writeVerifiedZip(out.companion, companionFiles, join(out.dist, 'bridge-companion.zip'));
-  const result = { name: manifest.name, version: manifest.version, track: companionIdentity.track, plugin, companion };
-  await writeFile(join(out.dist, 'package-manifest.json'), JSON.stringify(result, null, 2) + '\n');
-  return result;
+  const manifest = {name, version, track, plugin: archives[0], companion: archives[1]};
+  await writeArtifact(join(dist, 'package-manifest.json'), json(manifest));
+  return manifest;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const result = await buildPackages();
-  console.log(JSON.stringify({ version: result.version, plugin: result.plugin.file, companion: result.companion.file }));
+  console.log(JSON.stringify({version: result.version, plugin: result.plugin.file, companion: result.companion.file}));
 }

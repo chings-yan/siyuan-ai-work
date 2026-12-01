@@ -168,7 +168,7 @@ test('maintenance requires the single card Use action, and Bridge-only intent su
    f.p.openSettings(f.root,'hermes');fields(f).token.value=pairing;
    const maintenance=f.doc.querySelector<HTMLButtonElement>('[data-settings-action="prepare-bridge"],[data-settings-action="save"]')!;maintenance.click();await tick();assert.equal(writes,0);assert.equal(connections,0);
    click(f,'check-bridge');await tick();assert.equal(writes,0);assert.equal(connections,1);
-   const confirm=f.doc.querySelector<HTMLButtonElement>('[data-settings-action="confirm-bridge"]')!;assert.equal(confirm.hidden,false);assert.equal(confirm.textContent,'使用此连接');assert.match(f.doc.querySelector('[data-candidate-status]')!.textContent||'',/仅保存 Bridge.*配对/);
+   const confirm=f.doc.querySelector<HTMLButtonElement>('[data-settings-action="confirm-bridge"]')!;assert.equal(confirm.hidden,false);assert.equal(confirm.textContent,'仅保存 Bridge 配对');assert.match(f.doc.querySelector('[data-candidate-status]')!.textContent||'',/保留.*目标/);
    confirm.click();await tick();assert.equal(writes,1);assert.equal(readbacks,1);assert.equal(connections,2);assert.equal((await load('settings')).bridgeToken,pairing);assert.equal((await load('settings')).hermesConnectionId,original);assert.equal(f.p.confirmedConnectionId,original);assert.equal(f.p.selectedConnectionId,selected);assert.equal(fields(f).token.value,'');assert.equal(f.input.value,'原 Chat 草稿');
    click(f,'view-diagnostic');assert.equal(JSON.parse(f.doc.querySelector('[data-diagnostic-preview]')!.textContent!).saveOutcome,'bridge-only');assert.doesNotMatch(f.doc.body.innerHTML,/fictional-token/);
   }finally{globalThis.fetch=fetchBefore;f.p.settingsDialog?.dispose();f.close();}

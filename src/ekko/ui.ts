@@ -2,7 +2,8 @@ import { MessageRenderer, markdownMarkup, escapeMessage } from '../message-rende
 import { bindComposerResize, mentionQueryAtCursor, mentionKeyAction, clampMentionIndex, type MentionMatch } from '../ui.ts';
 import { assertRoomSendCurrent, prepareRoomSend, type RoomReply, type SelectedRoomAgent, type SelectedRoomSource } from './context.ts';
 import { BridgeError } from '../bridge.ts';
-import type { EkkoAgent, EkkoBridgeClient, EkkoConnection, EkkoMessage, EkkoRoom } from './bridge.ts';
+import type { EkkoAgent, EkkoBridgeClient, EkkoConnection, EkkoMember, EkkoMessage, EkkoRoom } from './bridge.ts';
+import { canMentionAgent, projectRoomAgents, projectRoomMembers, roomAgentRuntime } from '../../scripts/ekko-room-roster.mjs';
 import type { LoadedContext } from '../work/context.ts';
 import { sameRoomScope, roomScopeFields, roomScopeKey, validRoomScope, type RoomScope, type RoomLink, type RoomLinkStore } from '../work/room-store.ts';
 import type { PendingRoomSendStore } from './pending.ts';
@@ -42,7 +43,7 @@ type HistoryProgress = { historyAnchor?: string | null; olderHasMore: boolean; g
 type RoomPage = Awaited<ReturnType<EkkoBridgeClient['room']>>;
 type LoadedRoom = { result: RoomPage; sources: RoomSourceOption[]; pending: Awaited<ReturnType<EkkoRoomUIOptions['pendingStore']['get']>> };
 type RoomMentionPicker = { active: ActiveRoom; version: number; textarea: HTMLTextAreaElement; value: string; start: number; end: number; query: MentionMatch | null; index: number; candidates: SelectedRoomAgent[] };
-type ActiveRoom = HistoryProgress & { historyLoading?: boolean; workId: string | null; documentRootId: string; link: RoomLink; room: EkkoRoom; agents: EkkoAgent[]; sources: RoomSourceOption[]; hasMore: boolean };
+type ActiveRoom = HistoryProgress & { historyLoading?: boolean; workId: string | null; documentRootId: string; link: RoomLink; room: EkkoRoom; agents: EkkoAgent[]; members?: EkkoMember[]; sources: RoomSourceOption[]; hasMore: boolean };
 export type RoomDraft = { reply?: RoomReply; text: string; selectedSources: SelectedRoomSource[]; selectedAgents: SelectedRoomAgent[]; unknownId?: string; composerHeight?: number };
 const identity = (connection: EkkoConnection) => ({ connectionId: connection.id, deviceId: connection.deviceId, accountUserId: connection.accountUserId });
 const sameIdentity = (link: RoomLink, connection: EkkoConnection) =>
@@ -71,12 +72,19 @@ const connectionStateText = (state: string) => ({
 const errorText = (error: unknown) => {
   const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
   if (code === 'access_denied') return '当前账号没有该房间权限';
+  if (code === 'mention_invalid') return '所选机器人已离线、改名或离开房间，请刷新名单后重新选择';
   if (code === 'identity_changed') return connectionStateText('identity_changed');
   if (code === 'room_not_found') return '房间不存在或当前账号不可见';
   if (code === 'socket_auth_or_connect_failed') return '房间实时连接认证失败';
   return error instanceof Error ? error.message : '房间暂不可用，请检查 EKKO 连接';
 };
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const presenceLabel = (status: EkkoAgent['connectionStatus']) =>
+  status === 'online' ? '在线' : status === 'offline' ? '离线' : '状态未提供';
+function agentDisplayName(agent: SelectedRoomAgent | EkkoAgent, agents: EkkoAgent[]): string {
+  const duplicate = agents.some(other => other.agentId !== agent.agentId && other.name.trim().toLowerCase() === agent.name.trim().toLowerCase());
+  return duplicate ? `${agent.name} · ${agent.agentId}` : agent.name;
+}
 const definiteRejection = (error: unknown) => error instanceof BridgeError && error.status >= 400 && error.status < 500 &&
   error.status !== 408 && error.status !== 409 && error.status !== 429;
 
@@ -509,6 +517,7 @@ export class EkkoRoomUI {
     if (!sameLink(checked, link)) throw Object.assign(new Error('原房间关联已变化'), { code: 'room_link_changed' });
     const result = await this.options.client().room(link.roomId, { limit: 100 }, link);
     if (!current()) return;
+    if (result.room.id !== link.roomId) throw new Error('返回的房间与关联不一致');
     const sources = await this.options.availableSources(link.workId);
     if (!current()) return;
     const pending = await this.options.pendingStore.get(link);
@@ -524,7 +533,9 @@ export class EkkoRoomUI {
     const progress: HistoryProgress = previous ? { ...previous, gap: previous.gap ? { ...previous.gap, cursors: new Set(previous.gap.cursors) } : undefined } : {
       historyAnchor: mergeMessages([], result.messages).at(-1)?.id ?? (result.hasMore ? undefined : null), olderHasMore: result.hasMore,
     };
-    const active: ActiveRoom = { workId, documentRootId, link, room: result.room, agents: result.agents, sources:this.retainSelectedSources(sources,this.draft(key)), hasMore: result.hasMore, ...progress };
+    const active: ActiveRoom = { workId, documentRootId, link, room: result.room,
+      agents: projectRoomAgents(link.roomId,result.agents), members: projectRoomMembers(link.roomId,result.members),
+      sources:this.retainSelectedSources(sources,this.draft(key)), hasMore: result.hasMore, ...progress };
     this.active = active;
     this.options.onChanged?.();
     if (!this.stillCurrent(version, active)) return;
@@ -553,6 +564,9 @@ export class EkkoRoomUI {
               const key = keyOf(active.workId, active.link);
               this.histories.set(key, mergeMessages(this.histories.get(key) ?? [], [item]));
               this.renderMessages();
+            } else if (event.event === 'room.roster' && event.data.roomId === active.link.roomId) {
+              if (this.updateRoster(active,event.data.agents,event.data.members))
+                this.setStatus('已选机器人已离线、改名或离开房间，请重新选择');
             } else if (event.event === 'room.stream') {
               if (event.data.roomId !== active.link.roomId) return;
               const id = event.data.id;
@@ -601,8 +615,10 @@ export class EkkoRoomUI {
       const key = keyOf(active.workId, active.link);
       // null records a verified empty start: all later pages are new history.
       const anchor = active.historyAnchor;
+      const priorAgents = active.agents, priorMembers = active.members;
       const result = firstPage ?? await this.options.client().room(active.link.roomId, { limit: 100 }, active.link);
       if (!this.stillCurrent(version, active)) return;
+      if (result.room.id !== active.link.roomId) throw new Error('返回的房间与关联不一致');
       let page = result; let incoming = [...result.messages]; let pages = 1;
       const cursors = new Set<string>();
       let pageError: unknown;
@@ -630,16 +646,11 @@ export class EkkoRoomUI {
       }
       result.messages = incoming;
       this.histories.set(key, mergeMessages(this.histories.get(key) ?? [], result.messages));
-      this.saveVisibleDraft();
-      const draft = this.draft(key);
-      const selected = draft.selectedAgents;
-      active.agents = result.agents;
-      draft.selectedAgents = selected.filter(old => this.verifiedAgents(active).some(agent => same(agent, old)));
-      const changed = selected.length !== draft.selectedAgents.length;
-      active.agents = result.agents;
+      // A socket roster received during a slower history read is newer.
+      const changed = this.updateRoster(active, active.agents === priorAgents ? result.agents : undefined,
+        active.members === priorMembers ? result.members : undefined);
+      this.renderMentionPicker();
       this.rememberHistory(active);
-      this.panel.querySelector('[data-ekko-agents]')?.replaceWith(this.createAgentBlock());
-      this.sourcePreview(); this.renderMentionPicker();
       this.renderMessages();
       this.setStatus(!complete ? `${confirmed ? confirmed + '；' : ''}历史未补齐${pageError ? `：${errorText(pageError)}` : ''}，请继续读取更早消息或在 EKKO 核对` : changed ? 'Agent 名称或成员已变化，请核对并重新选择' : confirmed ?? '房间历史已补齐');
     } catch (error) { if (this.stillCurrent(version, active) && !this.rejectIdentity(error)) this.setStatus(`${confirmed ? `${confirmed}；` : ''}历史未补齐，补读失败：${errorText(error)}`); }
@@ -690,28 +701,44 @@ export class EkkoRoomUI {
     return [...this.panel.querySelectorAll<HTMLInputElement>('[data-ekko-source]:checked')]
       .map(input => active.sources[Number(input.value)]?.source).filter((item): item is SelectedRoomSource => Boolean(item)).map(item => ({ ...item }));
   }
-  private verifiedAgents(active: ActiveRoom): SelectedRoomAgent[] {
-    // The room response is already scoped and verified by the room client.
-    // Its optional per-member roomId may be omitted; explicit foreign rooms
-    // and conflicting names for an ID still cannot represent this member.
-    const inRoom = (agent: EkkoAgent) => agent.roomId === undefined || agent.roomId === active.link.roomId;
-    const names = new Map<string, Set<string>>();
-    for (const agent of active.agents) {
-      if (inRoom(agent)) {
-        const values = names.get(agent.agentId) ?? new Set<string>(); values.add(agent.name); names.set(agent.agentId, values);
-      }
+  private updateRoster(active: ActiveRoom, rawAgents?: unknown, rawMembers?: unknown): boolean {
+    const agents = Array.isArray(rawAgents) ? projectRoomAgents(active.link.roomId, rawAgents) : active.agents;
+    const members = projectRoomMembers(active.link.roomId, rawMembers) ?? active.members;
+    if (same(agents, active.agents) && same(members, active.members)) {
+      // Even identical socket snapshots supersede reads that began before their arrival.
+      active.agents = agents; active.members = members; return false;
     }
-    const used = new Set<string>();
-    return active.agents.filter(agent => inRoom(agent) && /^[A-Za-z0-9_-]{1,160}$/.test(agent.agentId) &&
-      typeof agent.name === 'string' && agent.name.trim() && !/[\r\n@]/.test(agent.name) && names.get(agent.agentId)?.size === 1 &&
-      !used.has(agent.agentId) && Boolean(used.add(agent.agentId)))
-      .map(agent => ({ roomId: active.link.roomId, agentId: agent.agentId, name: agent.name }));
+    this.saveVisibleDraft();
+    const draft = this.draft();
+    const previousCount = draft.selectedAgents.length;
+    active.agents = agents; active.members = members;
+    if (!draft.unknownId) {
+      const available = this.mentionableAgents(active);
+      draft.selectedAgents = draft.selectedAgents.filter(old => available.some(agent => same(agent, old)));
+    }
+    const current = this.panel.querySelector<HTMLDetailsElement>('[data-ekko-roster]');
+    if (current) {
+      const updated = this.createRoster();
+      updated.open = current.open;
+      current.replaceWith(updated);
+    }
+    this.sourcePreview(); this.renderMentionPicker(); this.renderMessages();
+    return draft.selectedAgents.length < previousCount;
   }
-  private selectedAgents(): SelectedRoomAgent[] {
+  private mentionableAgents(active: ActiveRoom): SelectedRoomAgent[] {
+    return active.agents.filter(canMentionAgent).map(agent => ({ roomId: active.link.roomId, agentId: agent.agentId, name: agent.name }));
+  }
+  private selectedAgents(preservePendingRecipients = false): SelectedRoomAgent[] {
     const active = this.active;
     if (!active) return [];
     const checked = [...this.panel.querySelectorAll<HTMLInputElement>('[data-ekko-agent]:checked')];
-    return this.verifiedAgents(active).filter(agent => checked.some(input => input.value === agent.agentId && input.dataset.ekkoAgentName === agent.name));
+    const available = this.mentionableAgents(active);
+    const selected = available.filter(agent => checked.some(input => input.value === agent.agentId && input.dataset.ekkoAgentName === agent.name));
+    if (preservePendingRecipients && this.draft().unknownId) {
+      // Reconciliation belongs to the original submitted IDs, even after a recipient leaves.
+      selected.push(...this.draft().selectedAgents.filter(old => !available.some(agent => same(agent,old))));
+    }
+    return selected;
   }
   private canChooseAgent(active: ActiveRoom, version: number): boolean {
     return this.refreshing?.version !== this.version && this.stillCurrent(version, active) && this.online && !!this.connection && sameIdentity(active.link, this.connection) &&
@@ -747,7 +774,7 @@ export class EkkoRoomUI {
     const list = this.panel.querySelector<HTMLElement>('[data-ekko-mention-list]');
     if (!picker || !list) return;
     if (!this.pickerCurrent(picker)) { this.closeMentionPicker(); return; }
-    const agents = this.verifiedAgents(picker.active);
+    const agents = this.mentionableAgents(picker.active);
     const needle = picker.query?.query.toLocaleLowerCase() ?? '';
     picker.candidates = agents.filter(agent => agent.name.toLocaleLowerCase().includes(needle));
     picker.index = clampMentionIndex(picker.index, picker.candidates.length);
@@ -762,13 +789,15 @@ export class EkkoRoomUI {
     this.panel.querySelector('[data-ekko-action="mention-agents"]')?.setAttribute('aria-expanded', 'true');
     picker.textarea.removeAttribute('aria-activedescendant');
     if (!picker.candidates.length) {
-      const empty = text(list.ownerDocument, 'div', agents.length ? '没有匹配的机器人' : '当前房间暂无已核实的机器人', 'sac-ekko-mention-empty');
+      const empty = text(list.ownerDocument, 'div', agents.length ? '没有匹配的机器人' : '当前房间暂无可提及的机器人', 'sac-ekko-mention-empty');
       empty.setAttribute('role', 'status'); list.append(empty); return;
     }
     picker.candidates.forEach((agent, index) => {
-      const option = button(list.ownerDocument, agent.name, 'mention-option'); option.removeAttribute('data-ekko-action');
+      const row = picker.active.agents.find(row => row.agentId === agent.agentId)!;
+      const label = [agentDisplayName(row, picker.active.agents), roomAgentRuntime(row.agent)].filter(Boolean).join(' · ');
+      const option = button(list.ownerDocument, label, 'mention-option'); option.removeAttribute('data-ekko-action');
       option.dataset.ekkoMentionOption = ''; option.id = `${list.id}-option-${index}`; option.setAttribute('role', 'option');
-      option.setAttribute('aria-selected', String(index === picker.index)); option.tabIndex = -1; option.title = agent.name;
+      option.setAttribute('aria-selected', String(index === picker.index)); option.tabIndex = -1; option.title = label;
       option.addEventListener('focus', () => {
         if (!list.contains(option)) return;
         if (!this.pickerCurrent(picker)) { this.closeMentionPicker(); return; }
@@ -784,7 +813,7 @@ export class EkkoRoomUI {
     list.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest' });
   }
   private chooseAgent(picker: RoomMentionPicker, agent: SelectedRoomAgent): void {
-    if (!this.pickerCurrent(picker) || !this.verifiedAgents(picker.active).some(current => same(current, agent))) { this.closeMentionPicker(); return; }
+    if (!this.pickerCurrent(picker) || !this.mentionableAgents(picker.active).some(current => same(current, agent))) { this.closeMentionPicker(); return; }
     const checkbox = [...this.panel.querySelectorAll<HTMLInputElement>('[data-ekko-agent]')].find(input => input.value === agent.agentId && input.dataset.ekkoAgentName === agent.name);
     if (!checkbox) { this.closeMentionPicker(); return; }
     checkbox.checked = true;
@@ -817,11 +846,12 @@ export class EkkoRoomUI {
     const active = this.active;
     if (!chips || !active) return;
     chips.replaceChildren(); const version = this.version;
-    this.selectedAgents().forEach(agent => {
-      const chip = text(chips.ownerDocument, 'span', '', 'sac-ekko-agent-chip'); chip.title = agent.name;
-      chip.append(text(chips.ownerDocument, 'span', `@${agent.name}`));
+    this.selectedAgents(true).forEach(agent => {
+      const label = agentDisplayName(agent, active.agents);
+      const chip = text(chips.ownerDocument, 'span', '', 'sac-ekko-agent-chip'); chip.title = label;
+      chip.append(text(chips.ownerDocument, 'span', `@${label}`));
       const remove = button(chips.ownerDocument, '×', 'remove-agent'); remove.removeAttribute('data-ekko-action');
-      remove.dataset.ekkoRemoveAgent = agent.agentId; remove.setAttribute('aria-label', `移除机器人 ${agent.name}`);
+      remove.dataset.ekkoRemoveAgent = agent.agentId; remove.setAttribute('aria-label', `移除机器人 ${label}`);
       remove.disabled = !this.canChooseAgent(active, version);
       remove.addEventListener('click', () => {
         if (!chips.contains(remove) || !this.canChooseAgent(active, version)) return;
@@ -852,7 +882,7 @@ export class EkkoRoomUI {
       return;
     }
     draft.selectedSources = this.selectedSources();
-    draft.selectedAgents = this.selectedAgents();
+    draft.selectedAgents = this.selectedAgents(true);
   }
 
   private sourcePreview(): void {
@@ -860,7 +890,7 @@ export class EkkoRoomUI {
     const preview = this.panel.querySelector<HTMLElement>('[data-ekko-preview]');
     if (!preview || !this.active) return;
     const selected = this.selectedSources();
-    const summary=this.panel.querySelector('[data-ekko-source-details] > summary');if(summary)summary.textContent=`本轮资料 ${selected.length} 项 · @Agent ${this.selectedAgents().length} 位（展开）`;
+    const summary=this.panel.querySelector('[data-ekko-source-details] > summary');if(summary)summary.textContent=`本轮资料 ${selected.length} 项（展开）`;
     preview.textContent = selected.length ? `本轮发送给房间所有可见成员和 Agent 的资料：${selected.map(source =>
       this.active!.sources.find(option => same(option.source, source))?.label ?? source.documentId).join('、')}` : this.draft().reply ? '本轮发送消息文字与已选房间引用；不附带文档、Chat 固定资料或任务资料' : '本轮仅发送消息文字；不附带文档、Chat 固定资料或任务资料';
     preview.title=preview.textContent;
@@ -871,15 +901,15 @@ export class EkkoRoomUI {
     if (!active) return;
     const item = (this.histories.get(this.currentKey()) ?? []).find(item => item.id === id);
     if (!item || item.roomId !== active.link.roomId || item.isStreaming || this.streamActivity.has(id) ||
-        roomMessageView(item, this.verifiedAgents(active))?.presentation !== 'reply' || !item.content.trim()) return;
+        roomMessageView(item, active.agents)?.presentation !== 'reply' || !item.content.trim()) return;
     return { roomId: item.roomId, messageId: item.id, senderName: item.senderName ?? '', content: item.content };
   }
   private answerFor(id: string): RoomAnswerSource | undefined {
     const active = this.active;
     if (!active || !validMessageId(id)) return;
     const item = (this.histories.get(this.currentKey()) ?? []).find(message => message.id === id);
-    if (!item || item.role !== 'assistant' || typeof item.senderId !== 'string' || item.senderId.startsWith('auth:') ||
-      !this.verifiedAgents(active).some(agent => agent.agentId === item.senderId) ||
+    if (!item || item.role !== 'assistant' || item.senderType === 'member' || typeof item.senderId !== 'string' || item.senderId.startsWith('auth:') ||
+      !active.agents.some(agent => agent.agentId === item.senderId) ||
       (Object.hasOwn(item, 'isStreaming') ? item.isStreaming !== false : item.preservesStreamingFlagPresence !== true) || !this.replyFor(id)) return;
     return { link: { ...active.link }, documentId: active.documentRootId, messageId: id, senderId: item.senderId, content: item.content };
   }
@@ -1283,7 +1313,7 @@ export class EkkoRoomUI {
     const active = this.active!;
     const doc = this.panel.ownerDocument;
     const detail = doc.createElement('div'); detail.className = 'sac-ekko-room';
-    detail.append(text(doc, 'h3', active.room.name));
+    detail.append(text(doc, 'h3', active.room.name), this.createRoster());
     const history = doc.createElement('div'); history.dataset.ekkoMessages = ''; history.className = 'sac-ekko-messages';
     detail.append(history);
     const stream = text(doc, 'div', '', 'sac-ekko-stream'); stream.dataset.ekkoStream = ''; stream.setAttribute('role', 'status'); detail.append(stream);
@@ -1298,10 +1328,8 @@ export class EkkoRoomUI {
       label.append(input, text(doc, 'span', option.label)); sourceBlock.append(label);
     });
     const sources=doc.createElement('details');sources.dataset.ekkoSourceDetails='';sources.id=`ekko-sources-${crypto.randomUUID()}`;
-    sources.append(text(doc,'summary','本轮资料与 @Agent（按需展开）'),sourceBlock);detail.append(sources);
+    sources.append(text(doc,'summary','本轮资料（展开）'),sourceBlock);detail.append(sources);
     const preview = text(doc, 'p', '', 'sac-ekko-preview'); preview.dataset.ekkoPreview = ''; detail.append(preview);
-    const agentBlock = this.createAgentBlock();
-    sources.append(agentBlock);
     const form = doc.createElement('form'); form.dataset.ekkoSendForm = '';form.className='sac-composer sac-ekko-composer';
     const grip = text(doc,'div','','sac-composer-resize');grip.dataset.composerResize='';grip.tabIndex=0;
     grip.setAttribute('role','separator');grip.setAttribute('aria-orientation','horizontal');
@@ -1339,17 +1367,35 @@ export class EkkoRoomUI {
     this.renderMessages(); this.renderStreamActivity(); this.sourcePreview(); this.renderReply(); this.renderComposerState();
   }
 
-  private createAgentBlock(): HTMLElement {
+  private createRoster(): HTMLDetailsElement {
     const active = this.active!; const doc = this.panel.ownerDocument; const draft = this.draft();
-    const agentBlock = doc.createElement('fieldset'); agentBlock.append(text(doc, 'legend', '@Agent（仅列出当前房间已核实的 Agent）'));
-    this.verifiedAgents(active).forEach(agent => {
-      const label = doc.createElement('label');
-      const input = doc.createElement('input'); input.type = 'checkbox'; input.value = agent.agentId; input.dataset.ekkoAgent = ''; input.dataset.ekkoAgentName = agent.name;
-      input.checked = draft.selectedAgents.some(selected => selected.agentId === agent.agentId && selected.name === agent.name);
-      label.append(input, text(doc, 'span', agent.name)); agentBlock.append(label);
-    });
-
-    agentBlock.dataset.ekkoAgents = ''; return agentBlock;
+    const roster = doc.createElement('details'); roster.dataset.ekkoRoster = '';
+    const counts = [`机器人 ${active.agents.length}`];
+    if (active.members) counts.push(`成员 ${active.members.length}`);
+    roster.append(text(doc,'summary','房间名单 · ' + counts.join(' · ')));
+    const bots = doc.createElement('fieldset'); bots.dataset.ekkoAgents = '';
+    bots.append(text(doc,'legend','机器人'));
+    for (const agent of active.agents) {
+      const canMention = canMentionAgent(agent);
+      const row = doc.createElement(canMention ? 'label' : 'div');
+      row.dataset.ekkoRobot = agent.agentId;
+      if (canMention) {
+        const input = doc.createElement('input'); input.type = 'checkbox'; input.value = agent.agentId;
+        input.dataset.ekkoAgent = ''; input.dataset.ekkoAgentName = agent.name;
+        input.checked = draft.selectedAgents.some(selected => selected.agentId === agent.agentId && selected.name === agent.name);
+        row.append(input);
+      }
+      const labels = [agentDisplayName(agent, active.agents),roomAgentRuntime(agent.agent),presenceLabel(agent.connectionStatus)];
+      row.append(text(doc,'span',labels.filter(Boolean).join(' · '))); bots.append(row);
+    }
+    if (!active.agents.length) bots.append(text(doc,'span','暂无房间机器人'));
+    const people = doc.createElement('fieldset'); people.append(text(doc,'legend','成员'));
+    for (const member of active.members ?? []) {
+      const row = text(doc,'div',member.name + ' · ' + presenceLabel(member.connectionStatus));
+      row.dataset.ekkoMember = member.userId; people.append(row);
+    }
+    if (!active.members?.length) people.append(text(doc,'span',active.members ? '暂无成员' : '当前连接未提供成员名单'));
+    roster.append(bots,people); return roster;
   }
   private replyButtons = new WeakMap<HTMLButtonElement, RoomReply>();
   private answerButtons = new WeakMap<HTMLButtonElement, RoomAnswerSource>();
@@ -1362,7 +1408,9 @@ export class EkkoRoomUI {
     if(this.messageArea!==container){this.messageRenderer?.dispose();this.messageArea=container;this.messageRenderer=new MessageRenderer(container,(item,doc)=>{
       const own = isOwnRoomMessage(item, this.active!.link.accountUserId);
       const time = messageTime(item.timestamp);
-      const meta='<div class="sac-ekko-message-meta"><span>'+escapeMessage(own ? '你' : item.senderName || '房间成员')+'</span>'+(time ? '<time datetime="'+escapeMessage(time.full)+'" title="'+escapeMessage(time.full)+'">'+escapeMessage(time.short)+'</time>' : '')+'</div>';
+      const kind = item.senderType === 'member' ? '成员' : item.senderType === 'agent' && !own
+        ? ['机器人',roomAgentRuntime(item.senderAgentType)].filter(Boolean).join(' · ') : '';
+      const meta='<div class="sac-ekko-message-meta"><span>'+escapeMessage([own ? '你' : item.senderName || '房间成员',kind].filter(Boolean).join(' · '))+'</span>'+(time ? '<time datetime="'+escapeMessage(time.full)+'" title="'+escapeMessage(time.full)+'">'+escapeMessage(time.short)+'</time>' : '')+'</div>';
       const projected = projectRoomContent(item.content);
       const quote = projected.quote ? '<details class="sac-ekko-quote" data-ekko-history-quote><summary title="展开或收起完整原文"><strong>'+escapeMessage(projected.quote.label)+'</strong><span class="sac-ekko-quote-excerpt">'+escapeMessage(quoteSummary(projected.quote.content, projected.quote.label))+'</span><span class="sac-ekko-quote-hint">原文</span></summary><pre><code>'+escapeMessage(projected.quote.content).replace(/\r/g,'&#13;')+'</code></pre></details>' : '';
       const body=item.presentation==='waiting'?'<div role="status">正在回复…</div>':item.presentation==='tools'||item.presentation==='stats'||item.presentation==='result'?
@@ -1373,7 +1421,7 @@ export class EkkoRoomUI {
       const actions = item.presentation === 'reply' ? '<div class="sac-ekko-message-actions"><button type="button" class="sac-copy-reply" data-copy-reply>复制</button>'+(reply ? '<button type="button" data-ekko-action="reply">引用回复</button>' : '')+(answer ? '<button type="button" data-ekko-action="adopt-answer">采纳</button><button type="button" data-ekko-action="draft-answer">待办草稿</button>' : '')+'</div>' : '';
       return '<article class="sac-ekko-message">'+meta+body+(item.acknowledged ? '<div class="sac-ekko-receipt-status" role="status">已发送，等待历史同步</div>' : '')+actions+'</article>';
     });}
-    const agents=this.verifiedAgents(active);
+    const agents=active.agents;
     const key = this.currentKey();
     const history = this.histories.get(key) ?? [];
     const receipts = this.sentReceipts.get(key);

@@ -149,3 +149,5 @@ export class AnswerAdoptionController {
   }return result;
  }
 }
+
+export { validate as parseAdoptionOperation };

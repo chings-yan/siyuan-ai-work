@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BridgeError, HermesBridgeClient } from '../src/bridge.ts';
 
-const client = () => new HermesBridgeClient({ bridgeUrl: 'http://127.0.0.1:8782', documentRootId: '20260826094850-kronins' });
+const client = () => new HermesBridgeClient({ bridgeUrl: 'http://127.0.0.1:8782', documentRootId: '20990101000000-fixture' });
 
 function response(body: string, controller?: ReadableStreamDefaultController<Uint8Array>) {
   return new Response(new ReadableStream<Uint8Array>({ start(c) { if (controller) Object.assign(controller, c); else { c.enqueue(new TextEncoder().encode(body)); c.close(); } } }), { status: 200, headers: { 'content-type': 'text/event-stream' } });

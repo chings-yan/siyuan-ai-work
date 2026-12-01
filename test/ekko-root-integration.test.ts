@@ -10,7 +10,9 @@ function harness(t: import('node:test').TestContext) {
   let dock: any;
   const container = dom.window.document.getElementById('dock')!;
   class PluginStub {
+    models = {};
     addTab() {}
+    addCommand() {}
     eventBus = { on: () => undefined, off: () => undefined };
     async loadData() { return undefined; }
     async saveData() {}
@@ -36,13 +38,13 @@ function harness(t: import('node:test').TestContext) {
 
 test('packaged dock mounts EKKO surface on the styled shell and preserves the Serve choice', async t => {
   const f = harness(t);
-  const shell = f.container.querySelector<HTMLElement>('.sac')!;
+  const shell = f.container.querySelector<HTMLElement>('.hwb-chat')!;
   assert.equal(f.plugin.selectedConnectionId,'serve-local');assert.ok(shell.querySelector('[data-action="toggle-settings"]'));
   const composer = shell.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;
   composer.value = 'Hermes 草稿';
   await f.room.enter();
   assert.equal(shell.dataset.surface, 'ekko');
-  assert.equal(shell.querySelector('[data-composer]')!.matches('.sac[data-surface="ekko"] [data-chat-only]'), true);
+  assert.equal(shell.querySelector('[data-composer]')!.matches('.hwb-chat[data-surface="ekko"] [data-chat-only]'), true);
   assert.equal(shell.querySelector<HTMLElement>('[data-ekko-panel]')!.hidden, false);
   f.room.leave();
   assert.equal(shell.dataset.surface, 'chat');
@@ -57,7 +59,7 @@ test('packaged dock keeps existing Hermes write proposals on the Chat surface', 
   const proposal = f.container.querySelector<HTMLElement>('[data-proposal]')!;
   assert.equal(proposal.hidden, false);
   await f.room.enter();
-  assert.equal(proposal.matches('.sac[data-surface="ekko"] [data-chat-only]'), true);
+  assert.equal(proposal.matches('.hwb-chat[data-surface="ekko"] [data-chat-only]'), true);
   f.room.leave();
   assert.equal(proposal.hidden, false);
 });

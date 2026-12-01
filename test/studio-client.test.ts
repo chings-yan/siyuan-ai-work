@@ -24,7 +24,7 @@ test('document titles reject newlines and excessive length', () => {
 
 test('bridge client exposes explicit Studio list and bind operations', async () => {
   const seen: Array<[string, RequestInit]> = [];
-  const client=new HermesBridgeClient({bridgeUrl:'http://127.0.0.1:8782',capabilityToken:'c'.repeat(64),documentRootId:'20260826094850-kronins'});
+  const client=new HermesBridgeClient({bridgeUrl:'http://127.0.0.1:8782',capabilityToken:'c'.repeat(64),documentRootId:'20990101000000-fixture'});
   // @ts-expect-error test transport injection
   client.request=async (path, init={}) => { seen.push([path,init]); return path === '/studio/sessions' ? {data:[]} : {binding:{id:'s1'}}; };
   assert.deepEqual(await client.listStudioSessions(), {data:[]});

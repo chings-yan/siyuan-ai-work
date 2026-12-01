@@ -5,6 +5,7 @@ import { resolveBridgeConfig } from './bridge-config.mjs';
 import { pairEkkoAccount, probeEkkoAccount } from './ekko-auth.mjs';
 import { createEkkoConnectionStore, ekkoConnectionFile } from './ekko-private-file.mjs';
 import { listEkkoRooms, loadEkkoRoom, watchEkkoRoom, sendEkkoRoomMessage, findEkkoMessage } from './ekko-room-client.mjs';
+import { roomAgentRuntime } from './ekko-room-roster.mjs';
 
 const ID = /^[A-Za-z0-9_-]{1,160}$/;
 const BODY_LIMIT = 500_000;
@@ -23,9 +24,13 @@ function pick(value, fields) {
   return result;
 }
 const roomView = value => pick(value,['id','name','description','createdAt','updatedAt']);
-const agentView = value => pick(value,['id','roomId','agentId','agent','name','avatar']);
 function messageView(value) {
   const result=pick(value,['id','roomId','senderId','senderName','content','timestamp','role','isStreaming']);
+  if(value?.senderType==='agent' || value?.senderType==='member')result.senderType=value.senderType;
+  if(value?.senderType==='agent') {
+    if(typeof value.senderAgentRecordId==='string' && ID.test(value.senderAgentRecordId))result.senderAgentRecordId=value.senderAgentRecordId;
+    if(roomAgentRuntime(value.senderAgentType))result.senderAgentType=value.senderAgentType;
+  }
   // Preserve invalid flag presence without exposing a rejected object or confusing it with omission.
   if(value && Object.hasOwn(value,'isStreaming') && !Object.hasOwn(result,'isStreaming'))result.isStreaming=null;
   // This local projection guarantee is never copied from upstream message fields.
@@ -155,12 +160,15 @@ export function createEkkoRouteHandler({authStore=createEkkoConnectionStore(),fe
         const result=await loadEkkoRoom(connection,roomId,{before,limit,fetchImpl:guardedFetch});
         await assertCurrent();
         if(result.status!=='ok')resultError(result);
-        else json(200,{room:roomView(result.room),messages:result.messages.map(messageView),agents:result.agents.map(agentView),hasMore:result.hasMore});
+        else json(200,{room:roomView(result.room),messages:result.messages.map(messageView),agents:result.agents,members:result.members,hasMore:result.hasMore});
       } else if(statusId || route[2]==='messages') {
         const id=statusId || input.clientMessageId;
         let first=false;
         if(!statusId)try{first=await claim(pendingDirectory,connection.connectionId,id,roomId);}catch(error){if(error.code==='message_id_conflict')throw error;throw fail('pending_store_unavailable',503);}
-        const result=first ? await sendEkkoRoomMessage(connection,{roomId,clientMessageId:id,content:input.content,mentions:input.mentions ?? []},{fetchImpl,socketFactory}) : await findEkkoMessage(connection,roomId,id,{fetchImpl});
+        // Pairing assigns a new connectionId whenever the device or account changes.
+        // The accepted request still uses its frozen token and independently verified upstream identity.
+        const assertStillPaired=async()=>{if((await authStore.read())?.connectionId!==connection.connectionId)throw fail('identity_changed',403);};
+        const result=first ? await sendEkkoRoomMessage(connection,{roomId,clientMessageId:id,content:input.content,mentions:input.mentions ?? []},{fetchImpl,socketFactory,assertStillPaired}) : await findEkkoMessage(connection,roomId,id,{fetchImpl});
         if(result.status==='denied')resultError(result);
         else json(200,result.status==='ok'?{state:'sent',messageId:id}:{state:'unknown'});
       } else if(route[2]==='events') {
@@ -187,6 +195,7 @@ export function createEkkoRouteHandler({authStore=createEkkoConnectionStore(),fe
         },onEvent:event=>{
           if(controller.signal.aborted)return;
           if(event.type==='message')emit('room.message',messageView(event.message));
+          else if(event.type==='roster')emit('room.roster',event.data);
           else if(event.type==='connection_status'){
             if(event.reason==='identity_changed')invalidate();
             else {emit('room.disconnected',{state:event.status==='denied'?'denied':'unknown'});if(event.status==='denied'){close();res.end();}}

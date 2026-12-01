@@ -1,0 +1,297 @@
+import type { Plugin, openTab } from 'siyuan';
+import {isValidDocumentRootId} from '../core.ts';
+import type { StoragePort } from '../work/store.ts';
+import type { ReaderLibraryPort, ReaderWorkspace } from './contracts.ts';
+import { supportsReaderVersion } from './host.ts';
+import { ReaderUiStore } from './ui-state.ts';
+import { ReaderWorkspaceView, type ReaderEditor, type ReaderProtyleOptions } from './workspace.ts';
+import { READER_CSS } from './styles.ts';
+import { ReaderCreationRequests } from './creation-request.ts';
+import {ReaderSourcePicker} from './source-picker.ts';
+import { registerReaderTab } from './tab-registration.ts';
+import {ReaderWorkReading} from './work-reading.ts';
+import {ReaderPdfImports} from './pdf-import.ts';
+import {pdfAssetUrl} from './pdf-attachment.ts';
+import {ReaderWorkHome} from './work-home.ts';
+import {ReaderWorkView} from './work-view.ts';
+import {markPluginRoot,pluginIdentity,scopePluginStyles} from '../plugin-identity.ts';
+import type {ReaderReturnAction,ReaderWorkActions,ReaderWorkContextPort} from './work-context.ts';
+export type {ReaderReturnAction} from './work-context.ts';
+import {ReaderAiService,type ReaderAiOptions} from './ai-service.ts';
+import {ReaderAiStore} from './ai-store.ts';
+import {WorkMapService} from './work-map-service.ts';
+import {ReviewService} from './review-service.ts';
+import {ReaderGenerationSettings, READER_GENERATION_SETTINGS_CSS} from './generation-settings.ts';
+import {ReaderModelApiSettingsSession} from './model-api-settings-session.ts';
+import type {WorkMapArchive} from './work-map-types.ts';
+import {ReaderAiContext,type ReaderAiContextPort} from './ai-context.ts';
+const finishPreviousUnload = Symbol.for('hermes-workbench.reader-unload.v1');
+export interface ReaderCustom {[finishPreviousUnload]?:()=>void;type:string;element:HTMLElement;data:{workspaceId:string|null;workId?:string};editors:ReaderEditor[];tab?:{updateTitle(title:string):void}}
+interface WorkSourceEntry {sourceId:string;returnAction?:ReaderReturnAction;validateSource?:()=>Promise<void>;material?:'document'|'pdf'}
+interface TabMount {ready?:Promise<void>}
+export interface ReaderFeatureOptions extends ReaderWorkActions {
+  ai?:Omit<ReaderAiOptions,'store'|'context'>&{context?:ReaderAiContextPort};
+  plugin:Pick<Plugin,'name'|'app'|'models'|'addTab'|'addCommand'|'addTopBar'> & Partial<Pick<Plugin,'getOpenedTab'>>;
+  sdk:{openTab:(options:Parameters<typeof openTab>[0])=>Promise<unknown>;createProtyle:(element:HTMLElement,options:ReaderProtyleOptions)=>ReaderEditor};
+  workContext?:ReaderWorkContextPort;openConnectionSettings?:(source:HTMLElement,onReturn?:()=>void)=>void;
+  pdfSources?:(sourceIds:string[])=>Promise<ReadonlySet<string>>;
+  listGenerationWorks?:(workId?:string)=>Promise<{id:string;title:string;unavailable?:boolean}[]>;manageWorks?:()=>void|Promise<void>;
+  currentDocumentId:()=>string|null;
+  library:ReaderLibraryPort;storage:StoragePort;document?:Document;
+}
+const reason=(error:unknown)=>error instanceof Error?error.message:String(error);
+function hasWorkMapArchive(library:ReaderLibraryPort):library is ReaderLibraryPort&WorkMapArchive {
+  const a=library as Partial<WorkMapArchive>;
+  return typeof a.listWorkMaps==='function'&&typeof a.loadWorkMap==='function'&&typeof a.saveWorkMap==='function';
+}
+/** One synchronous registration, immutable Custom.data identity, and one view per host Custom. */
+export class ReaderFeature {
+  private readonly store:ReaderUiStore;private readonly doc:Document;private readonly style:HTMLStyleElement;
+  private readonly views=new Map<ReaderCustom,ReaderWorkspaceView|ReaderWorkView>();private readonly pending=new Map<ReaderCustom,TabMount>();
+  private readonly pickerRenders=new Map<ReaderCustom,object>();private creating=false;private readonly sourcePickers=new Map<ReaderCustom,ReaderSourcePicker>();
+  private readonly pickers=new Set<ReaderCustom>();private readonly opening=new Map<string,Promise<unknown>>();
+  private readonly workEntries=new Map<string,{sourceId?:string}>();
+  private disposed=false;private topbarAdded=false;
+  private unloading?: Promise<void>;
+  private storageDrain?: Promise<void>;
+  private readonly requests:ReaderCreationRequests;
+  private readonly tabId:string;
+  private readonly workMaps?:WorkMapService;private readonly ai?:ReaderAiService;private readonly workReading?:ReaderWorkReading;private readonly homes=new Map<ReaderCustom,ReaderWorkHome>();
+  private readonly reviews?:ReviewService;
+  private readonly pdfImports?:ReaderPdfImports;
+  private generationSettings?:ReaderGenerationSettings;
+  constructor(private readonly options:ReaderFeatureOptions){
+    this.requests=new ReaderCreationRequests(options.storage);
+    if(options.workContext)this.workReading=new ReaderWorkReading({storage:options.storage,context:options.workContext,library:options.library});
+    if(this.workReading && options.workContext && options.library.bindPdfAttachment){
+      const reading=this.workReading;
+      this.pdfImports=new ReaderPdfImports({storage:options.storage,context:options.workContext,library:options.library,
+        prepare:(workId,sourceId,current)=>reading.open(workId,sourceId,current)});
+    }
+    if(options.ai&&options.workContext&&this.workReading){
+      const ai=options.ai,reading=this.workReading,context=ai.context??new ReaderAiContext(options.workContext);
+      this.ai=new ReaderAiService({...ai,store:new ReaderAiStore(options.storage),context});
+      const articleAccess={
+        config:ai.config,context,storage:options.storage,
+        checkWork:async(workId:string)=>{if(!(await ai.work.listWorks()).includes(workId))throw Error('Work 正式关联已变化，请重新打开工作区');},
+        workspace:async(workId:string,sourceId:string,workspaceId:string)=>{
+          const binding=(await reading.read(workId)).bindings[sourceId];
+          if(!binding||binding.workspaceId!==workspaceId)throw Error('该阅读记录与 Work 资料不符');
+          const workspace=await options.library.loadWorkspace(workspaceId,binding.operationId);
+          if(workspace.sourceDocumentId!==sourceId||workspace.workspaceId!==workspaceId)throw Error('原生阅读记录与所选资料不符');
+          return workspace;
+        }
+      };
+      const reviewSource=options.workContext.assertReviewSource?.bind(options.workContext);
+      const reviewContext=!ai.context&&reviewSource?new ReaderAiContext({assertSource:reviewSource}):context;
+      this.reviews=new ReviewService({...articleAccess,context:reviewContext,captureNotes:workspace=>{
+        if(!options.library.reviewNotes)throw Error('当前宿主缺少共享笔记读取能力，可选择仅原文复习。');
+        return options.library.reviewNotes(workspace,this.doc);
+      }});
+      if(hasWorkMapArchive(options.library))this.workMaps=new WorkMapService({...articleAccess,archive:options.library});
+    }
+    this.doc=options.document??document;this.store=new ReaderUiStore(options.storage);this.style=this.doc.createElement('style');this.style.dataset.readerStyle=options.plugin.name;this.style.textContent=scopePluginStyles(READER_CSS+'\n'+READER_GENERATION_SETTINGS_CSS,options.plugin.name);this.doc.head.append(this.style);
+    const owner=this;
+    this.tabId=registerReaderTab(options.plugin,{init:function(this:ReaderCustom){owner.init(this);},destroy:function(this:ReaderCustom){owner.destroy(this);},beforeDestroy:function(this:ReaderCustom){owner.views.get(this)?.dispose();},resize:function(this:ReaderCustom){owner.views.get(this)?.resize();},update:function(this:ReaderCustom){owner.views.get(this)?.resize();}});
+    const identity=pluginIdentity(options.plugin.name);
+    options.plugin.addCommand({langKey:identity.readerCommand,langText:options.workContext?identity.readerTitle+' · 选择阅读工作区':'打开 '+identity.readerTitle+' 阅读工作区',callback:()=>{void owner.open().catch(error=>owner.notice(error));}});
+  }
+  openGenerationSettings(source:HTMLElement,workId?:string,initialPurpose?:'map'|'review'):void {
+    const listWorks=this.options.listGenerationWorks;
+    if(this.disposed||this.unloading||!listWorks)return;
+    if(this.generationSettings){this.generationSettings.focus();return;}
+    const modelApi=this.options.ai?new ReaderModelApiSettingsSession(this.options.ai.config):undefined;
+    this.generationSettings=new ReaderGenerationSettings({
+      modelApi,
+      source,workId,initialPurpose,listWorks:()=>listWorks(workId),pluginName:this.options.plugin.name,
+      workMaps:this.workMaps,reviews:this.reviews?.generationSettings(),openConnectionSettings:this.options.openConnectionSettings,
+      onClose:()=>{modelApi?.close();this.generationSettings=undefined;},
+      onModelApiSaved:()=>this.refreshGenerationChoices(),
+      onChange:(id,purpose,reason)=>{if(reason==='save')this.refreshGenerationChoices(id,purpose);},
+    });
+  }
+  private refreshGenerationChoices(workId?:string,purpose?:'map'|'review'):void {
+    for(const [tab,view] of this.views){
+      if(!(view instanceof ReaderWorkView)||workId&&tab.data.workId!==workId)continue;
+      if(purpose!=='review')view.generationPreferenceChanged('map');
+      // A card set can still be using the Work's inherited map preference.
+      view.generationPreferenceChanged('review');
+    }
+  }
+  onLayoutReady():void{if(this.disposed||this.unloading||this.topbarAdded)return;this.topbarAdded=true;const identity=pluginIdentity(this.options.plugin.name);const entry={id:identity.readerToolbarId,icon:'iconBook',title:this.options.workContext?identity.readerTitle+' · 选择阅读工作区':identity.readerTitle,position:'right' as const,callback:()=>{void this.open().catch(error=>this.notice(error));}};this.options.plugin.addTopBar(entry);}
+  open():Promise<void>{if(this.disposed||this.unloading)return Promise.resolve();for(const custom of this.pickers){const ticket=this.pending.get(custom);if(ticket)void this.renderPicker(custom,ticket);}return this.openTab(null,this.options.workContext?'Reader · 选择阅读工作区':'Reader · 阅读首页');}
+  openWorkspace(workspaceId:string):Promise<void>{if(!/^\d{14}-[a-z0-9]{7}$/.test(workspaceId))return Promise.reject(new Error('Reader Workspace ID 无效'));return this.openTab(workspaceId,'Reader');}
+  openWork(workId:string):Promise<void>{return this.enterWork(workId);}
+  async importWorkPdf(workId:string,file:File,isCurrent:()=>boolean):Promise<string>{
+    if(!this.pdfImports)throw Error('当前宿主无法添加 PDF。');
+    return this.pdfImports.add(workId,file,()=>!this.disposed&&!this.unloading&&isCurrent());
+  }
+  private readonly openNativePdf=async(assetPath:string,page?:number):Promise<void>=>{
+    pdfAssetUrl(assetPath);
+    if(this.disposed||this.unloading)throw Error('阅读页已关闭。');
+    if(page!==undefined&&(!Number.isSafeInteger(page)||page<1))throw Error('PDF 页码无效。');
+    await this.options.sdk.openTab({app:this.options.plugin.app,pdf:{path:assetPath,page}});
+  };
+  openWorkSource(workId:string,sourceId:string,returnAction?:ReaderReturnAction,validateSource?:()=>Promise<void>,material?:'document'|'pdf'):Promise<void>{
+    if(!isValidDocumentRootId(sourceId))return Promise.reject(Error('阅读资料标识无效，请重新选择资料'));
+    return this.enterWork(workId,{sourceId,returnAction,validateSource,material});
+  }
+  private async enterWork(workId:string,source?:WorkSourceEntry):Promise<void>{
+    if(!isValidDocumentRootId(workId))throw Error('Work 标识无效');
+    if(!this.options.workContext)throw Error('Work 阅读入口尚不可用');
+    if(this.disposed||this.unloading)return;
+    const entry={sourceId:source?.sourceId};this.workEntries.set(workId,entry);
+    const current=()=>!this.disposed&&!this.unloading&&this.workEntries.get(workId)===entry;
+    try{
+      const tab=await this.focusTab(null,'Reader',workId);
+      if(!current())return;
+      const custom=tab?[...this.pending.keys()].find(c=>c.tab===tab&&c.data.workId===workId):undefined;
+      if(!custom){if(source)throw Error('未找到工作区阅读页签，请重新打开');return;}
+      const mount=this.pending.get(custom)!;await mount.ready;
+      if(!current()||!this.current(custom,mount))return;
+      const view=this.views.get(custom);
+      if(!(view instanceof ReaderWorkView))throw Error('工作区阅读页暂不可用，请重新打开');
+      if(source){
+        const origin=source.returnAction;
+        const returnAction=origin&&{label:origin.label,open:async(visible:()=>boolean)=>{
+          const stillHere=()=>visible()&&(!this.workEntries.has(workId)||this.workEntries.get(workId)===entry);
+          if(stillHere())await origin.open(stillHere);
+        }};
+        await view.openSource(source.sourceId,returnAction,{
+          validateSource:source.validateSource,
+          material:source.material,
+          isRequested:()=>!this.disposed&&!this.unloading&&this.workEntries.get(workId)?.sourceId===source.sourceId,
+        });
+      }else view.resume(true);
+    }finally{if(this.workEntries.get(workId)===entry)this.workEntries.delete(workId);}
+  }
+  async hasReadingProgress(workId:string):Promise<boolean>{
+    const state=await this.workReading?.read(workId);
+    return !!state?.activeSourceId;
+  }
+  private async openTab(workspaceId:string|null,title:string):Promise<void>{await this.focusTab(workspaceId,title);}
+  private focusTab(workspaceId:string|null,title:string,workId?:string):Promise<unknown>{
+    if(this.disposed||this.unloading)return Promise.resolve();
+    const key=workId?'work:'+workId:workspaceId??'picker',pending=this.opening.get(key);if(pending)return pending;
+    // 3.8.10 openFile dedupes Custom by type AND deep-equal data. Keep mutable UI state elsewhere.
+    const opening=Promise.resolve().then(()=>{
+      if(this.disposed||this.unloading)return;
+      return this.options.sdk.openTab({app:this.options.plugin.app,custom:{id:this.tabId,icon:'iconBook',title,data:workId?{workspaceId:null,workId}:{workspaceId}},openNewTab:false});
+    }).finally(()=>{this.opening.delete(key);});this.opening.set(key,opening);return opening;
+  }
+  private init(custom:ReaderCustom):void{if(this.disposed||this.unloading)return;custom[finishPreviousUnload]?.();custom.editors??=[];this.destroy(custom);const ticket:TabMount={};this.pending.set(custom,ticket);markPluginRoot(custom.element,this.options.plugin.name);custom.element.classList.add('hermes-reader');custom.element.textContent='正在检查 Reader 宿主能力…';
+    const opening=this.opening.get('work:'+custom.data?.workId);
+    ticket.ready=this.options.library.version().then(version=>{if(!this.current(custom,ticket))return;if(!supportsReaderVersion(version))throw Error(`Reader 需要思源 3.8.10 或更新版本；当前 ${version}。Work、Dock 和 Bridge 可继续使用。`);if(typeof this.options.sdk.createProtyle!=='function')throw Error('宿主缺少原生 Protyle 能力，Reader 暂不可用。');
+      if(custom.data?.workId!==undefined){
+        const workId=custom.data.workId;if(!/^\d{14}-[a-z0-9]{7}$/.test(workId)||custom.data.workspaceId!==null||!this.options.workContext||!this.workReading)throw Error('Work 阅读页签身份无效或入口不可用');
+        const view=new ReaderWorkView({pluginName:this.options.plugin.name,openNativePdf:this.openNativePdf,pdfSources:this.options.pdfSources,openGenerationSettings:this.options.listGenerationWorks?(kind,source)=>{
+          if(this.current(custom,ticket))this.openGenerationSettings(source,workId,kind);
+        }:undefined,openWorkChat:this.options.openWorkChat,openWorkDetail:this.options.openWorkDetail,openWorkTasks:this.options.openWorkTasks,workMaps:this.workMaps,reviews:this.reviews,ai:this.ai,openConnectionSettings:this.options.openConnectionSettings,custom,workId,context:this.options.workContext,reading:this.workReading,library:this.options.library,store:this.store,createProtyle:this.options.sdk.createProtyle,openPicker:()=>{void this.open().catch(e=>this.notice(e));},createWorkspace:(id,title)=>this.createForSource(id,title),pendingCreation:id=>this.requests.pending(id),resumeCreation:(id,op)=>this.createForSource(id,'',op),openWorkspace:id=>this.openWorkspace(id),openWork:id=>this.openWork(id),onError:e=>this.notice(e),onTitle:title=>{if(this.current(custom,ticket))custom.tab?.updateTitle(title);}});this.views.set(custom,view);
+        // A native open may initialize multiple restored splits. Only its returned tab receives the explicit entry.
+        if(opening)void opening.then(tab=>{if(tab!==custom.tab)view.resume();},()=>view.resume());
+        else view.resume();
+        return;
+      }
+      const workspaceId=custom.data?.workspaceId;if(workspaceId===null){this.pickers.add(custom);void this.renderPicker(custom,ticket);return;}
+      if(typeof workspaceId!=='string'||!/^\d{14}-[a-z0-9]{7}$/.test(workspaceId))throw Error('Reader 恢复数据缺少有效 Workspace ID，已停止自动创建。');
+      const view=new ReaderWorkspaceView({pluginName:this.options.plugin.name,openNativePdf:this.openNativePdf,custom,workspaceId,library:this.options.library,store:this.store,createProtyle:this.options.sdk.createProtyle,openPicker:()=>{void this.open().catch(error=>this.notice(error));},createWorkspace:(sourceId,title)=>this.createForSource(sourceId,title),pendingCreation:id=>this.requests.pending(id),resumeCreation:(id,op)=>this.createForSource(id,'',op),openWorkspace:id=>this.openWorkspace(id),onTitle:title=>{if(this.current(custom,ticket))custom.tab?.updateTitle(title);},onError:error=>this.notice(error)});this.views.set(custom,view);
+    });
+    void ticket.ready.catch(error=>{if(this.current(custom,ticket))this.error(custom.element,error);});
+  }
+  private current(custom:ReaderCustom,ticket:object):boolean{return !this.disposed&&!this.unloading&&this.pending.get(custom)===ticket;}
+  private error(element:HTMLElement,error:unknown):void{element.replaceChildren();const message=this.doc.createElement('div');message.className='reader-error';message.setAttribute('role','alert');message.textContent=reason(error);element.append(message);}
+  private async renderPicker(custom:ReaderCustom,ticket:object):Promise<void>{
+    this.sourcePickers.get(custom)?.dispose();this.sourcePickers.delete(custom);this.homes.get(custom)?.dispose();this.homes.delete(custom);
+    if(this.options.workContext&&this.workReading){const home=new ReaderWorkHome({element:custom.element,context:this.options.workContext,reading:this.workReading,library:this.options.library,openWork:id=>this.openWork(id),openLegacy:id=>this.openWorkspace(id),manageWorks:()=>this.options.manageWorks?.()});this.homes.set(custom,home);return;}
+    const renderTicket={};this.pickerRenders.set(custom,renderTicket);const isCurrent=()=>this.current(custom,ticket)&&this.pickerRenders.get(custom)===renderTicket;
+    const root=custom.element;root.style.position='relative';root.innerHTML=`<div class="reader-picker reader-home">
+      <header class="reader-home-hero"><span class="reader-eyebrow">HERMES READER</span><h1>你的阅读工作台</h1><p>选一篇资料，边读边记；回来时从上次继续。</p></header>
+      <section class="reader-home-start" data-reader-home-start aria-label="开始阅读">
+        <div class="reader-home-section-head"><div><h2>开始阅读</h2><p>选择思源文档，打开原文与共享笔记。</p></div><button class="reader-button reader-primary" data-reader-browse-sources>选择资料 <span aria-hidden="true">＋</span></button></div>
+        <div class="reader-current-card"><div class="reader-heading-group"><span class="reader-eyebrow">当前思源文档</span><strong data-reader-current>正在识别当前文档…</strong></div><button class="reader-button" data-reader-read-current disabled>阅读这篇资料 →</button></div>
+      </section>
+      <section class="reader-home-resume" data-reader-home-resume aria-label="继续阅读">
+        <div class="reader-home-section-head"><div><h2>继续阅读</h2><p>打开已有工作区，恢复它的原文、笔记与阅读位置。</p></div><button class="reader-button reader-quiet" data-reader-reload-list>刷新列表</button></div>
+        <div class="reader-picker-list reader-workspace-grid" data-reader-recent>正在读取工作区…</div>
+      </section>
+      <aside class="reader-home-guide"><p><strong>资料决定读什么，工作区记录读到哪里。</strong> 同一篇资料的多个工作区共享一份阅读笔记。</p><p>Work 任务仍从 Hermes 助手入口打开，与阅读工作区分别管理。</p></aside>
+      <details class="reader-advanced"><summary>高级：按文档 ID 新建工作区</summary><form class="reader-create-form" data-reader-create-form><label>原文文档 ID<input data-reader-source-id required placeholder="输入思源文档 ID"></label><label>工作区名称<input data-reader-workspace-name required maxlength="120" placeholder="例如：第一遍精读"></label><button type="submit" data-reader-create>创建并打开</button></form></details>
+      <p data-reader-create-status role="status"></p><p class="reader-home-capabilities">在工作区的「资料」中可直接添加 PDF，也可以在阅读文章时绑定 PDF。</p>
+    </div>`;
+    root.querySelectorAll('button').forEach(button=>button.classList.add('reader-button'));
+    const browse=(initialSourceId?:string)=>{if(this.sourcePickers.has(custom))return;const picker=new ReaderSourcePicker({element:root,library:this.options.library,initialSourceId,create:(id,title)=>this.createForSource(id,title),pending:id=>this.requests.pending(id),resume:(id,op)=>this.createForSource(id,'',op),open:id=>this.openWorkspace(id),onClose:()=>this.sourcePickers.delete(custom)});this.sourcePickers.set(custom,picker);};
+    root.querySelector<HTMLButtonElement>('[data-reader-browse-sources]')!.onclick=()=>browse();
+
+    const sourceInput=root.querySelector<HTMLInputElement>('[data-reader-source-id]')!,titleInput=root.querySelector<HTMLInputElement>('[data-reader-workspace-name]')!,status=root.querySelector<HTMLElement>('[data-reader-create-status]')!;
+    let sourceDirty=false,titleDirty=false;sourceInput.oninput=()=>{sourceDirty=true;};titleInput.oninput=()=>{titleDirty=true;};
+    const refresh=root.querySelector<HTMLButtonElement>('[data-reader-reload-list]')!,create=root.querySelector<HTMLButtonElement>('[data-reader-create]')!;if(this.creating){create.disabled=true;refresh.disabled=true;sourceInput.disabled=true;titleInput.disabled=true;status.textContent='上一创建请求仍在核验，请等待原生结果。';}
+    refresh.onclick=()=>{if(isCurrent())void this.renderPicker(custom,ticket);};
+    root.querySelector<HTMLFormElement>('[data-reader-create-form]')!.onsubmit=event=>{event.preventDefault();if(this.creating)return;const sourceId=sourceInput.value.trim(),title=titleInput.value.trim();if(!sourceId||!title){status.textContent='请填写原文文档 ID 和工作区名称。';return;}
+      const button=root.querySelector<HTMLButtonElement>('[data-reader-create]')!;if(button.disabled)return;this.creating=true;button.disabled=true;refresh.disabled=true;sourceInput.disabled=true;titleInput.disabled=true;status.textContent='正在原生创建并核验共享文档与工作区…';
+      let confirmed:ReaderWorkspace|null=null;
+      void this.requests.begin(sourceId,title).then(async request=>{
+        const workspace=await this.options.library.createWorkspace(request.sourceId,request.title,request.operationId);confirmed=workspace;
+        // A failed local acknowledgement cannot turn a confirmed native creation into a retryable failure.
+        try{await this.requests.complete(request,workspace.workspaceId);}catch(error){this.notice('Workspace 已创建；请求完成记录未能核验，请从最近工作区打开，勿重复新建：'+reason(error));}
+        if(!isCurrent())return;status.textContent='Workspace 已核验，正在打开…';await this.openWorkspace(workspace.workspaceId);if(isCurrent())void this.renderPicker(custom,ticket);
+      }).catch(error=>{if(isCurrent()){status.textContent=(confirmed?'Workspace 已创建，打开未完成；请从最近工作区重新打开。':'创建或恢复未完成；重试将沿用原创建请求。')+reason(error);status.setAttribute('role','alert');}}).finally(()=>{this.creating=false;if(isCurrent()){button.disabled=false;refresh.disabled=false;sourceInput.disabled=false;titleInput.disabled=false;}else{for(const picker of this.pickers){const pending=this.pending.get(picker);if(pending)void this.renderPicker(picker,pending);}}});
+    };
+    const currentId=this.options.currentDocumentId();
+    const [sourceResult,recentResult]=await Promise.allSettled([currentId?this.options.library.source(currentId):Promise.resolve(null),this.options.library.recent()]);if(!isCurrent())return;
+    const current=root.querySelector<HTMLElement>('[data-reader-current]')!;
+    if(sourceResult.status==='fulfilled'&&sourceResult.value){const source=sourceResult.value;current.textContent=source.title;if(!sourceDirty)sourceInput.value=source.sourceDocumentId;if(!titleDirty)titleInput.value=source.title+' · 阅读';const readCurrent=root.querySelector<HTMLButtonElement>('[data-reader-read-current]')!;readCurrent.disabled=false;readCurrent.onclick=()=>browse(source.sourceDocumentId);}
+    else current.textContent=sourceResult.status==='rejected'?'当前文档无法作为阅读原文：'+reason(sourceResult.reason):'打开一篇思源文档，或使用上方“选择资料”。';
+    const recent=root.querySelector<HTMLElement>('[data-reader-recent]')!;if(recentResult.status==='fulfilled')this.workspaceList(recent,recentResult.value,'还没有阅读记录。选择一篇资料，开始你的第一次阅读。');else {recent.textContent='最近工作区读取失败：'+reason(recentResult.reason);recent.setAttribute('role','alert');}
+  }
+  private async createForSource(sourceId:string,title:string,operationId?:string):Promise<ReaderWorkspace>{
+    if(this.creating)throw Error('另一创建请求仍在核验，请等待原操作');this.creating=true;
+    try{const request=operationId?await this.requests.resume(sourceId,operationId):await this.requests.begin(sourceId,title);const workspace=await this.options.library.createWorkspace(request.sourceId,request.title,request.operationId);
+      try{await this.requests.complete(request,workspace.workspaceId);}catch(error){this.notice('Workspace 已创建；请求完成记录未能核验，请从最近工作区打开：'+reason(error));}return workspace;
+    }finally{this.creating=false;}
+  }
+  private workspaceList(element:HTMLElement,workspaces:ReaderWorkspace[],empty:string){element.replaceChildren();if(!workspaces.length){element.textContent=empty;return;}for(const workspace of workspaces){const button=this.doc.createElement('button');button.className='reader-button reader-workspace-card';const name=this.doc.createElement('strong'),source=this.doc.createElement('span'),action=this.doc.createElement('span');name.textContent=workspace.title;source.className='reader-card-caption';source.textContent='资料 · '+workspace.sourceTitle;action.className='reader-card-action';action.textContent='继续阅读 →';button.append(name,source,action);button.dataset.readerOpenWorkspace=workspace.workspaceId;button.onclick=()=>{void this.openWorkspace(workspace.workspaceId).catch(error=>this.notice(error));};element.append(button);}}
+  private destroy(custom:ReaderCustom):void{this.homes.get(custom)?.dispose();this.homes.delete(custom);this.sourcePickers.get(custom)?.dispose();this.sourcePickers.delete(custom);this.pending.delete(custom);this.pickerRenders.delete(custom);this.pickers.delete(custom);this.views.get(custom)?.dispose();this.views.delete(custom);}
+  private notice(error:unknown):void{const message=this.doc.createElement('div');markPluginRoot(message,this.options.plugin.name);message.className='hermes-reader reader-notice';message.setAttribute('role','alert');message.textContent='Reader：'+reason(error);message.onclick=()=>message.remove();this.doc.body.append(message);setTimeout(()=>message.remove(),15000).unref?.();}
+  /** SiYuan waits for onunload before it expires the old instance's storage access. */
+  unload(): Promise<void> {
+    if (this.unloading) return this.unloading;
+    if (this.disposed) return this.storageDrain ?? Promise.resolve();
+    const views = [...this.views.values()];
+    for(const custom of this.pending.keys()){
+      for(const child of custom.element.children)child.setAttribute('inert','');
+      // The loader may reach its teardown deadline before our pending native flush finishes.
+      // A replacement can detach our editors before mounting its own on this same native Custom.
+      custom[finishPreviousUnload]=()=>{this.destroy(custom);delete custom[finishPreviousUnload];};
+    }
+    let timer: ReturnType<typeof setTimeout>;
+    const drain = async () => {
+      const prepared = await Promise.allSettled(views.map(view=>view.prepareNavigation()));
+      this.dispose();
+      await this.storageDrain;
+      for (const result of prepared) if (result.status === 'rejected') throw result.reason;
+    };
+    // The host gives teardown five seconds. Release editors even when a native write never settles.
+    const deadline = new Promise<never>((_,reject)=>{
+      timer=setTimeout(()=>{
+        this.dispose();
+        reject(Error('Reader 关闭时等待原生编辑或阅读位置保存超时。'));
+      },4000);
+    });
+    this.unloading=Promise.race([Promise.resolve().then(drain),deadline]).finally(()=>clearTimeout(timer));
+    return this.unloading;
+  }
+  dispose():void {
+    if(this.disposed)return;
+    this.disposed=true;
+    this.generationSettings?.dispose(false);
+    for(const custom of this.pending.keys()){
+      this.destroy(custom);
+      delete custom[finishPreviousUnload];
+      custom.element.textContent=pluginIdentity(this.options.plugin.name).readerTitle+' 已停用，重新启用插件后可继续阅读。';
+    }
+    this.ai?.dispose();this.workMaps?.dispose();this.reviews?.dispose();
+    this.style.remove();
+    this.storageDrain=Promise.all([this.store.flush(),this.workReading?.flush()]).then(()=>{});
+    void this.storageDrain.catch(error=>this.notice(error));
+  }
+}

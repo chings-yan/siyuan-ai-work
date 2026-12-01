@@ -37,13 +37,12 @@ function shownOutsideFold(element:Element):boolean{
 }
 test('maintenance and diagnostics start folded while candidate and confirmation stay visible after inspection',()=>{
  const f=ui({lastInspection:()=>result()});try{
-  for(const kind of ['maintenance','diagnostics','usage']){
+  for(const kind of ['maintenance','diagnostics']){
    const help=f.doc.querySelector<HTMLDetailsElement>(`details[data-settings-help="${kind}"]`);
    assert.ok(help,`${kind} has a native labeled fold`);assert.equal(help.open,false);assert.ok(help.querySelector('summary')!.textContent!.trim());
   }
   for(const selector of ['[data-settings-action="detect-bridge"]','[data-setting="hermesConnection"]','[data-bridge-status]','[data-settings-action="confirm-bridge"]'])assert.equal(shownOutsideFold(f.doc.querySelector(selector)!),true,selector);
-  for(const selector of ['[data-hermes-results]','[data-hermes-results-label]','[data-hermes-authorization]'])assert.equal(shownOutsideFold(f.doc.querySelector(selector)!),false,selector);
-  for(const action of ['help-serve','help-studio','help-legacy-api','view-diagnostic'])assert.equal(shownOutsideFold(f.doc.querySelector(`[data-settings-action="${action}"]`)!),false,action);
+  for(const selector of ['[data-hermes-results]','[data-hermes-results-label]','[data-last-check]','[data-settings-action="view-diagnostic"]'])assert.equal(shownOutsideFold(f.doc.querySelector(selector)!),false,selector);
   assert.equal(shownOutsideFold(f.doc.querySelector('[data-companion-info]')!),false);
  }finally{f.close();}
 });
@@ -51,7 +50,7 @@ test('opening auxiliary help preserves candidates and evidence, and keyboard exi
  const f=ui();try{
   const token=f.doc.querySelector<HTMLInputElement>('[data-setting="bridgeToken"]')!;token.value='fictional-unsaved-token';
   const select=f.doc.querySelector<HTMLSelectElement>('[data-setting="hermesConnection"]')!,candidate=select.value,label=f.doc.querySelector('[data-hermes-results-label]')!.textContent;
-  const helpers=[...f.doc.querySelectorAll<HTMLDetailsElement>('[data-settings-help]')];assert.equal(helpers.length,3);
+  const helpers=[...f.doc.querySelectorAll<HTMLDetailsElement>('[data-settings-help]')];assert.equal(helpers.length,2);
   for(const help of helpers){help.querySelector<HTMLElement>('summary')!.click();assert.equal(help.open,true);help.querySelector<HTMLElement>('summary')!.click();assert.equal(help.open,false);}
   await tick();assert.equal(f.requests(),0);assert.equal(f.writes(),0);assert.equal(token.value,'fictional-unsaved-token');assert.equal(select.value,candidate);assert.equal(f.doc.querySelector('[data-hermes-results-label]')!.textContent,label);
   const later=f.doc.querySelector<HTMLButtonElement>('[data-settings-action="later"]')!,close=f.doc.querySelector<HTMLButtonElement>('[data-settings-action="close"]')!;
@@ -102,8 +101,16 @@ for(const state of ['connected','auth_failed','expired'])test(`EKKO ${state} exp
  const now=Date.now(),expiresAt=Math.floor(now/1000)+(state==='expired'?-1:3*86400);
  const f=ui({checkEkko:async()=>({id:'fictional-account',deviceId:'fictional-device',accountUserId:7,accountName:'虚构账户',state:state==='connected'?'connected':'auth_failed',authorization:{source:'app-login-record',expiresAt}})});try{f.click('ekko');await tick();const status=f.doc.querySelector('[data-ekko-status]')!.textContent!,record=f.doc.querySelector('[data-ekko-authorization]')!.textContent!;assert.match(record,/签发记录/);assert.match(record,/核对时间/);if(state==='expired'){assert.match(status,/已过期，本次未验证服务认证/);assert.doesNotMatch(status,/已核对连接/);}else if(state==='auth_failed'){assert.match(status,/拒绝|暂不可用/);assert.doesNotMatch(status,/已核对连接/);}else assert.match(record,/七天|7 天/);assert.match(record,/不代表实时认证/);}finally{f.close();}
 });
-test('missing EKKO expiry and Hermes use explicit unknown expiry; static help cannot write or request',async()=>{
- const f=ui({checkEkko:async()=>null});try{assert.match(f.doc.querySelector('[data-hermes-authorization]')!.textContent||'',/有效期由原服务管理；当前未提供/);const before=f.requests();for(const key of ['companion','pairing','serve','studio','legacy-api','ekko']){f.click(`help-${key}`);assert.ok(f.doc.querySelector('[data-connection-help]')!.textContent!.length>20);assert.equal(f.doc.querySelector('[data-connection-help] a'),null);}assert.equal(f.requests(),before);assert.equal(f.writes(),0);f.click('ekko');await tick();assert.match(f.doc.querySelector('[data-ekko-authorization]')!.textContent||'',/未提供有效期/);}finally{f.close();}
+test('connect-first settings open on real controls without a maintenance or expiry prompt',async()=>{
+ const f=ui({checkEkko:async()=>null});try{
+  assert.equal(f.doc.querySelector('[data-settings-action^="help-"],[data-connection-help]'),null);
+  assert.equal(shownOutsideFold(f.doc.querySelector('[data-setting="bridgeToken"]')!),true);
+  assert.equal(shownOutsideFold(f.doc.querySelector('[data-settings-action="change-bridge"]')!),false);
+  assert.equal(f.requests(),0);assert.equal(f.writes(),0);
+  f.click('ekko');await tick();
+  assert.equal(shownOutsideFold(f.doc.querySelector('[data-settings-action="pair-ekko"]')!),true);
+  assert.equal(shownOutsideFold(f.doc.querySelector('[data-ekko-authorization]')!),false);
+ }finally{f.close();}
 });
 test('actual plugin supplies manifest version and remembers read-only inspection as previous on reopen',async()=>{
  const f=await fixture({confirmed:false}),fetchBefore=globalThis.fetch;try{let requests=0,writes=0;globalThis.fetch=async u=>{requests++;return Response.json(String(u).endsWith('/health')?{ok:true,service:'siyuan-ai-collab-bridge'}:{data:[studio],meta:result().evidence.companion});};f.p.workHost.listNotebooks=async()=>[];const save=f.p.saveData.bind(f.p);f.p.saveData=async(k:string,v:any)=>{writes++;return save(k,v);};f.p.openSettings(f.root,'hermes');f.doc.querySelector<HTMLButtonElement>('[data-settings-action="detect-bridge"]')!.click();await tick();f.p.settingsDialog.close();f.p.openSettings(f.root,'hermes');assert.match(f.doc.querySelector('[data-hermes-results-label]')!.textContent||'',/上次检测/);let copied='';Object.defineProperty(f.dom.window.navigator,'clipboard',{value:{writeText:async(value:string)=>{copied=value;}}});f.doc.querySelector<HTMLButtonElement>('[data-settings-action="view-diagnostic"]')!.click();const text=f.doc.querySelector('[data-diagnostic-preview]')!.textContent!,p=JSON.parse(text);assert.equal(p.pluginVersion,JSON.parse(readFileSync(new URL('../plugin.json',import.meta.url),'utf8')).version);assert.equal(p.freshness,'previous');assert.ok(p.checkedAt);f.doc.querySelector<HTMLButtonElement>('[data-settings-action="copy-diagnostic"]')!.click();await tick();assert.equal(copied,text);assert.doesNotMatch(text,/fictional-token|private-profile|private-title|private-path/);assert.equal(requests,2);assert.equal(writes,0);}finally{globalThis.fetch=fetchBefore;f.close();}
@@ -193,6 +200,53 @@ test('a newer blocked check cannot erase the older pending write when it later b
 
 const serve={id:'fictional-serve',kind:'serve',state:'ready',profile:'private-serve-profile',installId:'fictional-install',displayName:'private-serve-title'};
 const card=(f:ReturnType<typeof ui>)=>f.doc.querySelector<HTMLElement>('[data-connection-card]')!;
+const primaryActions=(f:ReturnType<typeof ui>)=>[...card(f).querySelectorAll<HTMLButtonElement>('button.sac-settings-primary')].filter(shownOutsideFold).map(button=>button.textContent);
+test('connect-first Studio retry works before choosing a target, and only confirmation saves it',async()=>{
+ let recovered=false,savedId='',checks=0,saves=0;
+ const denied={...studio,state:'auth_failed'};
+ const f=ui({pairingPresent:()=>true,currentConnection:()=>savedId,inspectBridge:async()=>{
+  checks++;return recovered?result():result({connections:[{...serve,state:'auth_missing'},denied],selectedConnectionId:undefined,hermesReady:false});
+ },connectBridge:async(input:any)=>{saves++;savedId=input.connectionId;return result({saveOutcome:'saved'});}});
+ try{
+  f.click('detect-bridge');await tick();
+  const step=card(f).querySelector<HTMLElement>('[data-connection-next]')!;
+  assert.ok(step);assert.equal(shownOutsideFold(step),true);assert.match(step.textContent||'',/Studio.*应用连接/);
+  assert.doesNotMatch(step.textContent||'',/过期|到期|配对凭证|查看.*说明/);
+  assert.deepEqual(primaryActions(f),['重新检查']);assert.equal(shownOutsideFold(f.doc.querySelector('[data-setting="bridgeToken"]')!),false);
+  for(const selector of ['[data-setting="hermesConnection"]','[data-settings-action="confirm-bridge"]'])assert.equal(shownOutsideFold(card(f).querySelector(selector)!),false,selector);
+  recovered=true;f.click('detect-bridge');await tick();
+  assert.deepEqual(primaryActions(f),['使用此连接']);assert.equal(shownOutsideFold(step),false);assert.equal(saves,0);
+  f.click('confirm-bridge');await tick();
+  assert.equal(saves,1);assert.equal(checks,2);assert.equal(savedId,studio.id);
+  assert.match(card(f).querySelector('[data-bridge-status]')!.textContent||'',/已连接.*会话读取正常/);
+  assert.deepEqual(primaryActions(f),['检查连接']);
+ }finally{f.close();}
+});
+test('connect-first pairing retry shows the masked field, then a service choice without a maintenance detour',async()=>{
+ let checks=0;
+ const f=ui({pairingPresent:()=>true,inspectBridge:async(input:any)=>{
+  checks++;return input.token?result():result({bridgeAuthenticated:false,connections:undefined,evidence:{...result().evidence,code:'pairing_rejected'}});
+ }});
+ try{
+  f.click('detect-bridge');await tick();
+  const field=f.doc.querySelector<HTMLInputElement>('[data-setting="bridgeToken"]')!;
+  assert.ok(shownOutsideFold(field));assert.equal(field.type,'password');assert.deepEqual(primaryActions(f),['重新检查']);
+  field.value='synthetic-replacement';field.dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));
+  f.click('detect-bridge');await tick();assert.equal(checks,2);assert.equal(f.writes(),0);
+  assert.deepEqual(primaryActions(f),['使用此连接']);assert.equal(shownOutsideFold(field),false);
+ }finally{f.close();}
+});
+test('connect-first setup names the packaged commands for the current platform',()=>{
+ const f=ui();try{
+  for(const [agent,prepare,start] of [['Windows NT 10.0','prepare-bridge.cmd','start-bridge.cmd'],['Linux','node scripts/pair.mjs','node scripts/bridge-supervisor.mjs']]){
+   f.view.close();Object.defineProperty(f.dom.window.navigator,'userAgent',{value:agent,configurable:true});
+   f.view.open(f.doc.querySelector('#source')!,'hermes');
+   const step=card(f).querySelector<HTMLElement>('[data-pairing-instruction]')!;
+   assert.ok(shownOutsideFold(step));assert.ok(step.textContent?.includes(prepare));assert.ok(step.textContent?.includes(start));
+  }
+  assert.equal(f.requests(),0);assert.equal(f.writes(),0);
+ }finally{f.close();}
+});
 test('saved Studio reading remains the main result while unused Serve lacks authorization',async()=>{
  const previous=result({connections:[{...serve,state:'auth_missing'},studio]});
  const f=ui({pairingPresent:()=>true,currentConnection:()=>studio.id,confirmedKind:()=> 'studio',lastInspection:()=>previous,inspectBridge:async()=>previous});try{
@@ -202,11 +256,11 @@ test('saved Studio reading remains the main result while unused Serve lacks auth
   assert.equal(shownOutsideFold(f.doc.querySelector('[data-setting="bridgeToken"]')!),false);
   assert.equal(shownOutsideFold(f.doc.querySelector('[data-settings-action="confirm-bridge"]')!),false);
   assert.match(f.doc.querySelector('[data-hermes-results]')!.textContent||'',/缺少服务授权/);
-  f.click('detect-bridge');await tick();assert.match(card(f).textContent||'',/已连接.*会话读取正常/);assert.match(card(f).textContent||'',new RegExp(checkedAt));assert.equal(f.writes(),0);
+  f.click('detect-bridge');await tick();assert.match(card(f).textContent||'',/已连接.*会话读取正常/);assert.match(f.doc.querySelector('[data-last-check]')!.textContent||'',new RegExp(checkedAt));assert.equal(f.writes(),0);
  }finally{f.close();}
 });
 test('cached saved reading without a timestamp never claims a current online connection',()=>{
- const f=ui({pairingPresent:()=>true,currentConnection:()=>studio.id,connections:()=>[studio]});try{assert.ok(card(f));assert.match(card(f).textContent||'',/上次.*会话读取正常/);assert.match(card(f).textContent||'',/时间未知|尚未检查/);assert.doesNotMatch(card(f).textContent||'',/已连接/);}finally{f.close();}
+ const f=ui({pairingPresent:()=>true,currentConnection:()=>studio.id,connections:()=>[studio]});try{assert.ok(card(f));assert.match(card(f).textContent||'',/上次.*会话读取正常/);assert.match(f.doc.querySelector('[data-last-check]')!.textContent||'',/时间未知|尚未检查/);assert.doesNotMatch(card(f).textContent||'',/已连接/);}finally{f.close();}
 });
 test('paired but unchecked setup hides credentials; first use shows preparation without an unknown write',()=>{
  for(const paired of [false,true]){const f=ui({pairingPresent:()=>paired});try{
@@ -220,8 +274,8 @@ test('pairing rejection expands only pairing preparation while service denial ke
   const f=ui({pairingPresent:()=>true,currentConnection:()=>studio.id,confirmedKind:()=> 'studio',inspectBridge:async()=>failure});try{
    f.click('detect-bridge');await tick();assert.ok(card(f));const status=card(f).textContent||'';
    assert.equal(shownOutsideFold(f.doc.querySelector('[data-setting="bridgeToken"]')!),code==='pairing_rejected');
-   if(code==='ok'){assert.match(status,/原服务拒绝了授权/);assert.ok(card(f).querySelector('[data-settings-action="help-studio"]'));assert.doesNotMatch(status,/重新配对/);}
-   if(code==='health_unreachable')assert.match(status,/本机连接组件未响应/);
+   if(code==='ok'){assert.match(status,/拒绝了授权/);assert.match(status,/Studio.*应用连接/);assert.doesNotMatch(status,/重新配对|维护说明/);}
+   if(code==='health_unreachable'){assert.match(status,/本机连接组件未响应/);assert.match(status,/start-bridge\.cmd|bridge-supervisor\.mjs/);}
    if(code==='pairing_rejected')assert.match(status,/配对凭据被拒绝/);
   }finally{f.close();}
  }
@@ -272,7 +326,7 @@ test('actual plugin distinguishes stored pairing from startup preference without
  for(const paired of [true,false]){const f=await fixture({confirmed:false});try{
   if(!paired)f.p.bridgeToken='';f.p.workHost.listNotebooks=async()=>[];let writes=0;f.p.saveData=async()=>{writes++;};
   f.p.openSettings(f.root,'hermes');await tick();const card=f.doc.querySelector('[data-connection-card]')!;assert.ok(card);
-  assert.match(card.querySelector('[data-current-service]')!.textContent||'',/尚未保存/);assert.doesNotMatch(card.querySelector('[data-bridge-status]')!.textContent||'',/已连接/);
+  assert.equal(shownOutsideFold(card.querySelector('[data-current-service]')!),false);assert.match(card.querySelector('[data-bridge-status]')!.textContent||'',/尚未连接/);assert.doesNotMatch(card.querySelector('[data-bridge-status]')!.textContent||'',/已连接/);
   const input=f.doc.querySelector<HTMLInputElement>('[data-setting="bridgeToken"]')!;assert.equal(shownOutsideFold(input),!paired);assert.equal(input.value,'');assert.doesNotMatch(f.doc.body.innerHTML,/fictional-token/);assert.equal(f.input.value,'原 Chat 草稿');assert.equal(writes,0);
  }finally{f.p.settingsDialog?.dispose();f.close();}}
 });
@@ -315,7 +369,9 @@ test('authenticated inspection with no selectable service offers truthful Bridge
   const inspected=result({connections:views,selectedConnectionId:undefined,hermesReady:false});
   const f=ui({pairingPresent:()=>true,currentConnection:()=> 'fictional-original-target',inspectBridge:async()=>inspected,connectBridge:async(input:any)=>{written.push(input);return {...inspected,saveOutcome:'bridge-only'};}});try{
    f.click('detect-bridge');await tick();const confirm=f.doc.querySelector<HTMLButtonElement>('[data-settings-action="confirm-bridge"]')!;
-   assert.equal(shownOutsideFold(confirm),true);assert.equal(confirm.textContent,'使用此连接');assert.match(f.doc.querySelector('[data-candidate-status]')!.textContent||'',/仅保存 Bridge.*配对.*保留.*目标/);assert.equal(written.length,0);
+   assert.equal(shownOutsideFold(confirm),false);f.doc.querySelector<HTMLDetailsElement>('[data-settings-help="maintenance"]')!.open=true;f.click('prepare-bridge');
+   assert.equal(shownOutsideFold(f.doc.querySelector('[data-setting="hermesConnection"]')!),false);
+   assert.equal(shownOutsideFold(confirm),true);assert.equal(confirm.textContent,'仅保存 Bridge 配对');assert.match(f.doc.querySelector('[data-candidate-status]')!.textContent||'',/保留.*目标/);assert.equal(written.length,0);
    confirm.click();await tick();assert.equal(written.length,1);assert.equal(written[0].bridgeOnly,true);assert.doesNotMatch(f.doc.querySelector('[data-bridge-status]')!.textContent||'',/已连接/);
   }finally{f.close();}
  }

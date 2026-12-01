@@ -1,0 +1,289 @@
+import test, { type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createServer, type Server } from 'node:http';
+import { createRequire } from 'node:module';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+// @ts-expect-error -- Bridge runtime ESM module.
+import { createBridgeServer } from '../scripts/bridge.mjs';
+
+const { WebSocketServer } = createRequire(import.meta.url)('ws');
+const cap = 'c'.repeat(64), initialToken = 'synthetic-serve-session-token';
+const installId = 'a'.repeat(32), authority = 'install:' + installId;
+const id1 = '2f29ca0f-b89c-4199-8bc3-c66d3981b647', id2 = 'de9e0324-a740-47ee-a7d1-7735561fab50';
+const member = { member_id:'writer', profile:'default', handle:'writer', display_name:'Writer', target:{kind:'local', profile:'default'} };
+const peer = { member_id:'peer-writer', profile:'default', handle:'writer-other', display_name:'Writer · Other', target:{kind:'peer',profile:'default',installation_id:'peer-id',peer_id:'peer:alias',capability_digest:'unused'} };
+const makeRoom = (room_id: string) => ({ room_id, name:'Same name', members:[member, peer], authority_gateway_id:authority,
+  authority_epoch:1, latest_seq:1, revision:2, created_at:123, updated_at:125, idempotent:false });
+const makeEvent = (room_id: string, seq: number, text: string) => ({ room_id, seq, event_id:'msg-'+seq, kind:'message.member',
+  authority_epoch:1, actor:{kind:'member',id:'writer',display_name:'Original author'}, payload:{text}, created_at:125, idempotent:false });
+type Frame = {id:number;method:string;params:Record<string,any>};
+type Override = (method:string, params:Record<string,any>, socket:any) => {result?:unknown;error?:unknown;hold?:boolean}|undefined;
+async function listen(server: Server): Promise<string> {
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const addr = server.address(); assert.ok(addr && typeof addr !== 'string');
+  return 'http://127.0.0.1:' + addr.port;
+}
+async function fixture(t: TestContext, options: {token?:boolean, timeout?:number} = {}) {
+  const directory = await mkdtemp(join(tmpdir(), 'hermes-bot-rooms-'));
+  const tokenFile = join(directory, 'serve-token');
+  let token = initialToken;
+  if (options.token !== false) await writeFile(tokenFile, token, {mode:0o600});
+  const rooms = ['alpha','beta'].map(makeRoom);
+  const events: any[][] = rooms.map(room => [makeEvent(room.room_id, 1, room.room_id + ' only')]);
+  const capabilities = { protocol_version:2, driver:true, authority_gateway_id:authority, methods:['groups.capabilities','groups.list','groups.state','groups.log','groups.send'],
+    features:['room_identity','monotonic_log'], max_log_limit:500 };
+  let rule: Override|undefined, dropReceipt = false, badReceipt = false, install = installId, allowSend = true;
+  const calls: Frame[] = [], access: string[] = [];
+  const upstream = createServer((req,res) => { access.push(req.url||'');
+    if (req.url === '/api/status' && !req.headers.authorization && !req.headers['x-hermes-session-token']) res.end(JSON.stringify({install_id:install}));
+    else if (req.url==='/api/host/identity') {
+      const valid=req.headers['x-hermes-session-token']===token;
+      res.writeHead(valid?200:401);res.end(valid?'{"ok":true}':'{}');
+    } else {res.writeHead(404);res.end();}
+  });
+  const ws = new WebSocketServer({noServer:true});
+  upstream.on('upgrade', (req,socket,head) => {
+    const url = new URL(req.url!, 'http://synthetic');
+    if (url.pathname !== '/api/ws' || url.searchParams.get('token') !== token) { socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n'); return; }
+    ws.handleUpgrade(req,socket,head,(s:any) => {
+      s.send(JSON.stringify({jsonrpc:'2.0',method:'event',params:{type:'gateway.ready',payload:{session_authority:true}}}));
+      s.on('message',(raw:Buffer) => {
+        const {id,method,params} = JSON.parse(raw.toString()); calls.push({id,method,params});
+        assert.equal(params.profile, 'desk-profile');
+        const replacement = rule?.(method,params,s);
+        const reply = (value: {result?:unknown;error?:unknown}) => s.send(JSON.stringify({jsonrpc:'2.0',id,...value}));
+        if (replacement) {if (!replacement.hold) reply(replacement);return;}
+        const index = rooms.findIndex(room => room.room_id === params.room_id);
+        if (method === 'groups.capabilities') reply({result:capabilities});
+        else if (method === 'groups.list') reply({result:{rooms:[rooms[params.offset]],next_offset:params.offset===0?1:null}});
+        else if (index < 0) reply({error:{code:4114,data:{reason:'room_not_found'}}});
+        else if (method === 'groups.state') reply({result:{room:rooms[index],...(allowSend?{driver_status:{working:false,pending_actions:[]}}:{})}});
+        else if (method === 'groups.log') {
+          const latest = events[index].length;
+          const page = events[index].slice(params.since_seq,params.since_seq+Math.min(6,params.limit));
+          const cursor = page.at(-1)?.seq ?? params.since_seq;
+          reply({result:{events:page,cursor,latest_seq:latest,has_more:cursor<latest,authority:{gateway_id:authority,epoch:1}}});
+        } else if (method === 'groups.send') {
+          const hash = 'user:'+createHash('sha256').update(params.event_id).digest('hex');
+          let event=events[index].find(row=>row.event_id===hash);
+          if (!event) {
+            event={...makeEvent(params.room_id,events[index].length+1,''),event_id:hash,kind:'message.user',actor:{kind:'user',id:'desktop'},payload:params.payload};
+            events[index].push(event);rooms[index].latest_seq=events[index].length;
+          }
+          if (dropReceipt) { s.terminate();return; }
+          reply({result:{accepted:true,client_event_id:params.event_id,event:badReceipt?{...event,room_id:'beta'}:event,driver_started:true}});
+        } else reply({error:{code:-32601,message:'synthetic secret in diagnostic'}});
+      });
+    });
+  });
+  const gatewayBase = await listen(upstream);
+  const bindingsFile=join(directory,'legacy.json'), bindingsV2File=join(directory,'bindings-v2.json');
+  await writeFile(bindingsFile,'{"unchanged":"legacy"}'); await writeFile(bindingsV2File,'{"unchanged":"work"}');
+  const connections={defaultConnectionId:'serve-local',connections:[{id:'serve-local',kind:'serve',profile:'desk-profile',baseUrl:gatewayBase,tokenFile},
+    {id:'studio-default',kind:'studio',profile:'default'}]};
+  const bridges: Server[]=[];
+  const start = async (capability:string) => {
+    const {server}=createBridgeServer({capability,connections,bindingsFile,bindingsV2File,probeTimeoutMs:options.timeout||2500,studioToken:'other-service-only'});
+    bridges.push(server);
+    const url=await listen(server);
+    return async (path:string, body?:unknown, headers: Record<string,string>={}) => {
+      const res=await fetch(url+path,{method:body===undefined?'GET':'POST',headers:{'content-type':'application/json','x-siyuan-collab-token':capability,...headers},
+        ...(body===undefined?{}:{body:JSON.stringify(body)})});
+      return {status:res.status, body: await res.json() as any};
+    };
+  };
+  const call=await start(cap);
+  t.after(async()=>{for(const socket of ws.clients)socket.terminate(); ws.close(); for(const server of [...bridges,upstream]) {
+    server.closeAllConnections(); await new Promise<void>(done=>server.close(()=>done())); } await rm(directory,{recursive:true,force:true});});
+  const list=()=>call('/hermes-bots/rooms');
+  const open=(ref:unknown)=>call('/hermes-bots/rooms/open',{ref});
+  const send=(ref:unknown,messageId:string,text:string)=>call('/hermes-bots/rooms/send',{ref,messageId,text});
+  return {call,list,open,send,start,calls,rooms,events,capabilities,access,directory,tokenFile,bindingsFile,bindingsV2File,connections,
+    override:(value?:Override)=>{rule=value}, drop:(value:boolean)=>{dropReceipt=value}, bad:(value:boolean)=>{badReceipt=value}, driver:(value:boolean)=>{allowSend=value},
+    changeInstall:(value:string)=>{install=value}, rotate:async()=>{token='second-synthetic-secret';await writeFile(tokenFile,token);}};
+}
+
+test('lists all canonical pages and enters the chosen identity with its peer and chronological log',async t=>{
+  const h=await fixture(t); const result=await h.list();
+  assert.equal(result.status,200); assert.deepEqual(result.body.source,{connectionId:'serve-local',profile:'desk-profile',installId});
+  assert.deepEqual(result.body.rooms.map((r:any)=>[r.ref.roomId,r.name,r.memberCount,r.updatedAt]),[['alpha','Same name',2,125000],['beta','Same name',2,125000]]);
+  const ref=result.body.rooms[1].ref;
+  assert.equal(ref.authorityGatewayId,authority); assert.equal(ref.authorityEpoch,1);assert.match(ref.accessId,/^[a-f0-9]{64}$/);
+  const opened=await h.open(ref);assert.equal(opened.status,200);
+  assert.deepEqual(opened.body.room.ref,ref);assert.equal(opened.body.room.members[1].id,'peer-writer');
+  assert.deepEqual(opened.body.room.members[1].target,{kind:'peer',profile:'default',installationId:'peer-id'});
+  assert.deepEqual(opened.body.events,[{id:'msg-1',seq:1,kind:'message.member',author:'Original author',text:'beta only',createdAt:125000}]);
+  assert.equal(opened.body.canSend,true);assert.equal(opened.body.pending,null);assert.equal(opened.body.historyTruncated,false);
+  assert.ok(h.calls.every(call=>['groups.capabilities','groups.list','groups.state','groups.log'].includes(call.method)));
+  assert.deepEqual(await readFile(h.bindingsV2File,'utf8'),'{"unchanged":"work"}');
+  assert.deepEqual(await readFile(h.bindingsFile,'utf8'),'{"unchanged":"legacy"}');
+});
+
+test('Bridge pairing and exact room evidence are required before reading or writing',async t=>{
+  const h=await fixture(t);
+  assert.equal((await h.call('/hermes-bots/rooms',undefined,{'x-siyuan-collab-token':'wrong'})).status,401);
+  assert.equal((await h.call('/hermes-bots/rooms',undefined,{origin:'https://untrusted.invalid'})).status,403);
+  assert.equal(h.calls.length,0);
+  const listing=await h.list();assert.equal(listing.status,200);
+  const ref=listing.body.rooms[0].ref;
+  for (const delta of [{roomId:'beta'},{profile:'default'},{authorityEpoch:2},{installId:'other'},{accessId:'0'.repeat(64)}]) {
+    assert.equal((await h.open({...ref,...delta})).body.error.code,'hermes_bots_stale');
+  }
+  assert.equal((await h.call('/hermes-bots/rooms/open',{ref,method:'groups.disband'})).body.error.code,'hermes_bots_invalid');
+  assert.equal((await h.call('/hermes-bots/rooms/send',{ref,text:'x',messageId:'unscoped'})).body.error.code,'hermes_bots_invalid');
+  h.rooms[0].authority_epoch=2;
+  assert.equal((await h.send(ref,id1,'old epoch')).body.error.code,'hermes_bots_stale');
+  assert.ok(!h.calls.some(row=>row.method==='groups.send'));
+});
+
+test('permission, missing configuration, incompatible and stalled gateways produce bounded source errors',async t=>{
+  const missing=await fixture(t,{token:false}); assert.equal((await missing.list()).body.error.code,'hermes_bots_unconfigured');
+  assert.equal(missing.access.length,0);
+  const h=await fixture(t,{timeout:200});
+  h.override(()=>({error:{code:4001,data:{reason:'permission_denied'},message:'do-not-publish'}}));
+  const denied=await h.list();assert.equal(denied.status,403);assert.equal(denied.body.error.code,'hermes_bots_auth');assert.ok(!JSON.stringify(denied).includes('do-not-publish'));
+  h.override(()=>({error:{code:-32601,message:'private diagnostic'}}));assert.equal((await h.list()).body.error.code,'hermes_bots_unsupported');
+  h.override(()=>({hold:true})); assert.equal((await h.list()).body.error.code,'hermes_bots_timeout');
+});
+
+test('no partial or cross-room log is returned, and a bounded tail preserves the latest sequence',async t=>{
+  const h=await fixture(t);const listing=await h.list();assert.equal(listing.status,200);
+  const ref=listing.body.rooms[0].ref;
+  for(const [problem,want] of [['room','hermes_bots_stale'],['epoch','hermes_bots_stale'],['gap','hermes_bots_protocol']]) {
+    const event={...makeEvent(problem==='room'?'beta':'alpha',problem==='gap'?2:1,'wrong text')};
+    h.override(method=>method==='groups.log'?{result:{events:[event],cursor:event.seq,latest_seq:event.seq,has_more:false,authority:{gateway_id:authority,epoch:problem==='epoch'?2:1}}}:undefined);
+    const result=await h.open(ref);assert.equal(result.body.error.code,want);assert.ok(!JSON.stringify(result).includes('wrong text'));
+  }
+  h.override();h.events[0]=Array.from({length:210},(_,i)=>makeEvent('alpha',i+1,String(i+1)));h.rooms[0].latest_seq=210;
+  const tail=(await h.open(ref)).body;assert.equal(tail.historyTruncated,true);assert.equal(tail.events.at(-1).seq,210);
+  assert.ok(tail.events.length>5 && tail.events.length<=200);assert.ok(tail.events.every((e:any,i:number)=>e.seq===tail.events[0].seq+i));
+});
+
+test('unsupported send remains read-only without creating a local journal or invoking a mutation',async t=>{
+  const h=await fixture(t); const listing=await h.list();assert.equal(listing.status,200);const ref=listing.body.rooms[0].ref;
+  h.driver(false);const opened=(await h.open(ref)).body;assert.equal(opened.canSend,false);assert.equal(opened.readOnlyReason,'driver_unavailable');
+  assert.equal((await h.send(ref,id1,'test')).body.error.code,'hermes_bots_read_only');
+  assert.ok(!h.calls.some(row=>row.method==='groups.send'));assert.ok(!(await readdir(h.directory)).includes('hermes-bot-room-pending'));
+});
+
+test('ambiguous publication survives Bridge restart and a read confirms only the exact canonical event without resending',async t=>{
+  const h=await fixture(t);const listing=await h.list();assert.equal(listing.status,200);const ref=listing.body.rooms[0].ref;
+  h.drop(true);assert.equal((await h.send(ref,id1,'精确文本')).body.error.code,'hermes_bots_send_unknown');
+  const other=await h.start('d'.repeat(64));
+  assert.equal((await other('/hermes-bots/rooms/send',{ref,messageId:id1,text:'精确文本'})).body.error.code,'hermes_bots_stale');
+  assert.equal((await h.open(listing.body.rooms[1].ref)).body.pending,null);
+  const restarted=await h.start(cap);const recovered=(await restarted('/hermes-bots/rooms/open',{ref})).body;
+  assert.equal(recovered.pending,null);assert.equal(recovered.events.at(-1).text,'精确文本');
+  assert.equal(recovered.events.at(-1).clientMessageId,id1);
+  assert.equal(h.calls.filter(row=>row.method==='groups.send').length,1);
+  await h.rotate();assert.equal((await h.open(ref)).body.error.code,'hermes_bots_stale');
+});
+
+test('one immutable pending intent admits only explicit exact retries, even after a wrong-room acknowledgement',async t=>{
+  const h=await fixture(t);const listing=await h.list();assert.equal(listing.status,200);const ref=listing.body.rooms[0].ref;
+  h.override((method,_params,socket)=>{if(method==='groups.send'){socket.terminate();return {hold:true};}});
+  assert.equal((await h.send(ref,id1,'Original text')).body.error.code,'hermes_bots_send_unknown');
+  const restored=(await h.open(ref)).body;assert.deepEqual(restored.pending,{messageId:id1,text:'Original text'});
+  assert.equal((await h.send(ref,id2,'Changed')).body.error.code,'hermes_bots_pending');
+  assert.equal((await h.send(ref,id1,'Changed')).body.error.code,'hermes_bots_pending');
+  h.override();h.bad(true);
+  assert.equal((await h.send(ref,id1,'Original text')).body.error.code,'hermes_bots_send_unknown');
+  h.bad(false);
+  assert.deepEqual((await h.send(ref,id1,'Original text')).body,{state:'accepted',messageId:id1});
+  assert.equal(h.events[0].filter(e=>e.kind==='message.user').length,1);assert.equal(h.events[1].length,1);
+  assert.deepEqual(h.calls.filter(row=>row.method==='groups.send').map(row=>row.params),Array(3).fill({profile:'desk-profile',room_id:'alpha',event_id:id1,payload:{text:'Original text',thread_id:id1}}));
+});
+
+test('definite refusal releases just its attempt, leaving an earlier ambiguous send recoverable',async t=>{
+  const h=await fixture(t);const listing=await h.list();assert.equal(listing.status,200);const ref=listing.body.rooms[0].ref;
+  const refused:Override=method=>method==='groups.send'?{error:{code:4111,data:{admitted:false},message:'do-not-publish'}}:undefined;
+  h.override(refused);assert.equal((await h.send(ref,id1,'Original')).body.error.code,'hermes_bots_send_refused');
+  assert.equal((await h.open(ref)).body.pending,null);
+  h.override((method,_params,socket)=>{if(method==='groups.send'){socket.terminate();return {hold:true};}});
+  assert.equal((await h.send(ref,id2,'Later')).body.error.code,'hermes_bots_send_unknown');
+  h.override(refused);assert.equal((await h.send(ref,id2,'Later')).body.error.code,'hermes_bots_send_unknown');
+  assert.deepEqual((await h.open(ref)).body.pending,{messageId:id2,text:'Later'});
+});
+
+test('an older authority or a matching-looking user event from another actor cannot confirm a client intent',async t=>{
+  const h=await fixture(t);const result=await h.list();assert.equal(result.status,200);const ref=result.body.rooms[0].ref;
+  const expectedId='user:'+createHash('sha256').update(id1).digest('hex');
+  const event={...makeEvent('alpha',1,'Hello'),event_id:expectedId,kind:'message.user',actor:{kind:'user',id:'cron:job'},payload:{text:'Hello',thread_id:id1}};
+  h.events[0]=[event];assert.equal((await h.open(ref)).body.events[0].clientMessageId,undefined);
+  event.actor.id='desktop';h.rooms[0].authority_epoch=2;
+  h.override(method=>method==='groups.log'?{result:{events:[event],cursor:1,latest_seq:1,has_more:false,authority:{gateway_id:authority,epoch:2}}}:undefined);
+  const changed=(await h.list()).body.rooms[0].ref;
+  assert.equal((await h.open(changed)).body.events[0].clientMessageId,undefined);
+});
+
+test('an exact receipt still wins after a journal-cleanup failure, and concurrent claims preserve the first intent',async t=>{
+  const h=await fixture(t);const result=await h.list();assert.equal(result.status,200);const ref=result.body.rooms[0].ref;
+  let reply!:()=>void, arrived!:()=>void;
+  const seen=new Promise<void>(resolve=>{arrived=resolve;});
+  h.override((method,params,socket)=>{if(method==='groups.send') {
+    arrived();reply=()=>socket.send(JSON.stringify({jsonrpc:'2.0',id:h.calls.find(row=>row.method==='groups.send')!.id,
+      result:{accepted:true,client_event_id:params.event_id,event:{...makeEvent('alpha',2,''),event_id:'user:'+createHash('sha256').update(params.event_id).digest('hex'),
+        kind:'message.user',actor:{kind:'user',id:'desktop'},payload:params.payload}}}));return {hold:true};
+  }});
+  const first=h.send(ref,id1,'Exactly this');await seen;
+  const another=await h.start(cap);
+  assert.equal((await another('/hermes-bots/rooms/send',{ref,messageId:id2,text:'Different'})).body.error.code,'hermes_bots_pending');
+  const {rename}=await import('node:fs/promises');
+  const journal=join(h.directory,'hermes-bot-room-pending','sends.sqlite');
+  await rename(journal,journal+'.backup');await writeFile(journal,'unreadable',{mode:0o600});
+  reply();
+  assert.equal((await first).body.state,'accepted');
+  assert.equal(h.calls.filter(row=>row.method==='groups.send').length,1);
+});
+
+test('an invalid Serve deployment token is identified using the same loopback protected identity surface',async t=>{
+  const h=await fixture(t);await writeFile(h.tokenFile,'wrong-serve-only-token');
+  const result=await h.list();
+  assert.equal(result.body.error.code,'hermes_bots_auth');assert.equal(result.status,403);
+  assert.deepEqual(h.access,['/api/status','/api/host/identity']);
+  assert.ok(!JSON.stringify(result).includes('wrong-serve-only-token'));assert.equal(h.calls.length,0);
+});
+
+test('unavailable private pending storage keeps verified room history readable and disables posting',async t=>{
+  const h=await fixture(t);const listed=await h.list();assert.equal(listed.status,200);const ref=listed.body.rooms[0].ref;
+  const {mkdir}=await import('node:fs/promises');const dir=join(h.directory,'hermes-bot-room-pending');
+  await mkdir(dir,{mode:0o700});await writeFile(join(dir,'sends.sqlite'),'corrupt',{mode:0o600});
+  const room=await h.open(ref);assert.equal(room.status,200);assert.equal(room.body.events[0].text,'alpha only');
+  assert.equal(room.body.canSend,false);assert.equal(room.body.readOnlyReason,'pending_unavailable');
+  assert.equal((await h.send(ref,id1,'Keep this local')).body.error.code,'hermes_bots_storage');
+  assert.equal(h.calls.filter(call=>call.method==='groups.send').length,0);
+});
+
+test('large Unicode logs keep complete newest events within the Bridge JSON byte budget and still reconcile an older visible-window receipt',async t=>{
+  const h=await fixture(t);const listed=await h.list();assert.equal(listed.status,200);const ref=listed.body.rooms[0].ref;
+  h.drop(true);assert.equal((await h.send(ref,id1,'Already published')).body.error.code,'hermes_bots_send_unknown');
+  const text='观'.repeat(20000);
+  for(let seq=3;seq<=62;seq++) h.events[0].push(makeEvent('alpha',seq,text));
+  h.rooms[0].latest_seq=62;
+  const view=(await h.open(ref)).body;
+  assert.equal(view.historyTruncated,true);assert.ok(Buffer.byteLength(JSON.stringify(view.events))<=1024*1024);
+  assert.equal(view.events.at(-1).seq,62);assert.ok(view.events.every((row:any)=>row.text===text));
+  assert.equal(view.pending,null);assert.equal(h.calls.filter(call=>call.method==='groups.send').length,1);
+});
+
+test('current room driver evidence is required before a send even if the connection advertises a driver',async t=>{
+  const h=await fixture(t);const listed=await h.list();assert.equal(listed.status,200);const ref=listed.body.rooms[0].ref;
+  for(const status of [{},{working:false,running:false}]) {
+    h.override(method=>method==='groups.state'?{result:{room:h.rooms[0],driver_status:status}}:undefined);
+    assert.equal((await h.open(ref)).body.canSend,false);
+    assert.equal((await h.send(ref,id1,'No driver')).body.error.code,'hermes_bots_read_only');
+  }
+  assert.ok(!h.calls.some(row=>row.method==='groups.send'));
+});
+
+test('multiline display names retain their identity and remain usable as Work UI labels',async t=>{
+  const h=await fixture(t);
+  h.rooms[1].name='Team\nLab';h.rooms[1].members=h.rooms[1].members.map(x=>({...x,display_name:x.display_name+'\nTeam'}));
+  h.events[1][0].actor.display_name='Agent\nA';
+  const listed=await h.list();assert.equal(listed.status,200);assert.equal(listed.body.rooms[1].name,'Team Lab');
+  const view=(await h.open(listed.body.rooms[1].ref)).body;
+  assert.equal(view.room.members[0].name,'Writer Team');assert.equal(view.events[0].author,'Agent A');assert.equal(view.room.ref.roomId,'beta');
+});

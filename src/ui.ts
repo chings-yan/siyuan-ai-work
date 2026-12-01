@@ -1,5 +1,6 @@
 import type { ConnectionView } from './bridge.ts';
 import {connectionLabel} from './work/connection-settings.ts';
+import { bindDismissibleMenu } from './work/dismissible-menu.ts';
 import { markdownMarkup } from './message-renderer.ts';
 import type { Reference } from './references.ts';
 import type { EditPlan } from './core.ts';
@@ -128,12 +129,68 @@ export function renderMentionPickerMarkup<T extends {id:string;documentTitle:str
 
 const hermesMark = (className:string) => `<svg class="${className}" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h3v6h7V4h3v16h-3v-7H7v7H4V4Z"></path><path d="m19 2 .7 1.6L21.5 4l-1.8.7L19 6.5l-.7-1.8L16.5 4l1.8-.4L19 2Z"></path></svg>`;
 
-export function createChatShell():string { return `<section class="sac" role="application" aria-label="思源 AI 对话">
+export function bindDockTools(root: HTMLElement): () => void {
+  const anchor = root.querySelector<HTMLElement>('[data-dock-tools-anchor]')!;
+  const button = anchor.querySelector<HTMLButtonElement>('[data-action="dock-tools"]')!;
+  const menu = anchor.querySelector<HTMLElement>('[data-dock-tools-menu]')!;
+  const close = () => {
+    menu.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
+    // The controller drops late task results when its panel is hidden.
+    menu.querySelector<HTMLElement>('[data-recent-task-menu]')!.hidden = true;
+    menu.querySelector('[data-work-action="recent-tasks"]')!.setAttribute('aria-expanded', 'false');
+  };
+  const toggle = () => {
+    if (!menu.hidden) { close(); return; }
+    menu.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+    menu.querySelector<HTMLButtonElement>('button')?.focus();
+  };
+  const choose = (event: Event) => {
+    const choice = (event.target as Element).closest<HTMLButtonElement>('button');
+    if (!choice || choice.matches('[data-work-action="recent-tasks"],[data-work-action="close-tasks"]')) return;
+    close();
+    button.focus();
+  };
+  const dismiss = bindDismissibleMenu(anchor, menu, button, close);
+  button.addEventListener('click', toggle);
+  menu.addEventListener('click', choose);
+  return () => {
+    dismiss();
+    button.removeEventListener('click', toggle);
+    menu.removeEventListener('click', choose);
+    close();
+  };
+}
+
+export function createChatShell():string { return `<section class="hwb-chat" role="application" aria-label="思源 AI 对话">
   <header class="sac-header">
-    <div class="sac-header-primary"><div class="sac-work-menu-anchor" data-work-quick-anchor><button type="button" class="sac-work-switch" data-action="work-picker" aria-label="选择 Work" aria-haspopup="true" aria-expanded="false"><span data-work-title>选择 Work</span> ▾</button><div class="sac-work-quick-menu" data-work-quick-menu hidden></div></div><button type="button" data-work-action="home" aria-label="主页">⌂</button><button type="button" data-work-action="manage" aria-label="管理 Work">管理</button><div class="sac-task-menu-anchor" data-recent-task-anchor><button type="button" data-work-action="recent-tasks" aria-label="最近任务" aria-expanded="false">任务</button><div class="sac-task-menu" data-recent-task-menu hidden></div></div><button type="button" class="sac-icon-button" data-action="toggle-settings" aria-label="更多设置">•••</button></div>
-    <nav class="sac-dock-tabs" aria-label="侧栏视图"><button type="button" data-dock-tab="chat" aria-current="page" aria-label="对话">对话</button><button type="button" data-dock-tab="associations" aria-label="文档关联">文档关联</button><button type="button" data-dock-tab="knowledge" aria-label="知识检索">检索</button></nav>
+    <div class="sac-header-primary">
+      <div class="sac-work-menu-anchor" data-work-quick-anchor>
+        <button type="button" class="sac-work-switch" data-action="work-picker" aria-label="选择工作区" aria-haspopup="dialog" aria-expanded="false"><span data-work-title>选择工作区</span><span aria-hidden="true">▾</span></button>
+        <div class="sac-work-quick-menu" data-work-quick-menu role="dialog" aria-label="全部工作区" hidden></div>
+      </div>
+      <div data-dock-tools-anchor>
+        <button type="button" data-action="dock-tools" aria-label="侧栏工具" aria-expanded="false">工具</button>
+        <div class="sac-dock-tools-menu" data-dock-tools-menu role="group" aria-label="侧栏工具" hidden>
+          <button type="button" data-dock-tab="associations" aria-label="文档关联">文档关联</button>
+          <button type="button" data-dock-tab="knowledge" aria-label="知识检索">知识检索</button>
+          <div class="sac-task-menu-anchor" data-recent-task-anchor>
+            <button type="button" data-work-action="recent-tasks" aria-label="全局最近待办" aria-expanded="false">全局最近待办</button>
+            <div class="sac-task-menu" data-recent-task-menu hidden></div>
+          </div>
+        </div>
+      </div>
+      <button type="button" class="sac-icon-button" data-action="toggle-settings" aria-label="更多设置" title="全局设置">•••</button>
+    </div>
+    <nav class="sac-dock-tabs" aria-label="工作区导航">
+      <button type="button" data-action="work-chat" data-dock-tab="chat" aria-current="page" aria-label="工作对话">工作对话</button>
+      <button type="button" data-action="work-read" aria-label="阅读资料">阅读资料</button>
+      <button type="button" data-action="work-tasks" aria-label="工作区待办">工作区待办</button>
+    </nav>
     <div class="sac-header-secondary"><label class="sac-current-chat"><span class="sac-session-kind" data-current-session-kind data-kind="hermes">AI 对话</span><select data-thread-selector aria-label="当前会话"></select></label><span class="sac-connection" data-connection title="Bridge 未配对"><span data-connection-label>未配对</span><button type="button" data-action="reconnect-hermes" aria-label="重新连接 Hermes" title="只读重连 Hermes" hidden>↻</button></span><div class="sac-chat-menu-anchor" data-chat-menu-anchor><button type="button" class="sac-icon-button" data-action="chat-actions-menu" aria-label="新增或关联会话" aria-expanded="false">＋</button><div class="sac-chat-menu" data-chat-menu hidden><button type="button" data-action="chat-menu-new" aria-label="新建并打开 Hermes 对话">新建 Hermes 对话</button><button type="button" data-action="associate-studio" aria-label="关联已有 Hermes 对话">关联 Hermes 对话</button><button type="button" data-action="associate-ekko" aria-label="关联 EKKO 房间">关联 EKKO 房间</button></div></div></div>
   </header>
+  <button type="button" class="sac-task-reader-link" data-action="read-task-document" aria-label="用 Reader 阅读这篇文档" hidden>用 Reader 阅读这篇文档</button>
   <div class="sac-status-alert" data-status-alert role="status" aria-live="polite" hidden><span data-status></span><span data-pending-chats hidden></span><button type="button" data-action="review-send" aria-label="只读核对原 Hermes 会话" hidden>读取原会话核对</button><button type="button" data-action="confirm-send-reviewed" aria-label="确认已核对此轮结果" hidden>我已核对此轮</button><button type="button" data-action="retry-connection" aria-label="重新连接 Hermes" hidden>重连</button><button type="button" data-action="open-associated-chat" aria-label="打开刚关联的对话" hidden>打开对话</button><button type="button" data-action="dismiss-status" aria-label="关闭状态提示">×</button></div>
   <section class="sac-document-panel" data-document-associations aria-label="当前文档关联" hidden></section>
   <section data-knowledge-panel aria-label="知识检索" hidden></section>

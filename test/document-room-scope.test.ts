@@ -39,7 +39,7 @@ test('selector keys and rows isolate two ordinary documents using the same room'
 });
 test('production room UI associates without switching and restores document drafts, sources, Agents, height and pending',async()=>{
  const s=storage(),rooms=new RoomLinkStore(s,async()=>[]),pending=new PendingRoomSendStore(s),drafts=new Map();let doc=A;const sent:any[]=[];
- const dom=new JSDOM(createChatShell());const root=dom.window.document.querySelector<HTMLElement>('.sac')!;
+ const dom=new JSDOM(createChatShell());const root=dom.window.document.querySelector<HTMLElement>('.hwb-chat')!;
  const connection={id:work.connectionId,deviceId:work.deviceId,accountUserId:7,accountName:'虚构账号',state:'connected'};
  const client={connection:async()=>({connection}),pair:async()=>({connection}),rooms:async()=>({rooms:[{id:'room-a',name:'虚构房间'}],hasMore:false,total:1}),room:async()=>({room:{id:'room-a',name:'虚构房间'},messages:[],agents:[{roomId:'room-a',agentId:'agent-a',name:'虚构助手'}],hasMore:false}),events:async(_id:string,_cb:any,signal?:AbortSignal)=>new Promise<void>(resolve=>signal?.addEventListener('abort',()=>resolve(),{once:true})),send:async(...args:any[])=>{sent.push(args);return {state:'unknown' as const};},sendStatus:async()=>({state:'unknown' as const})};
  const options={drafts,client:()=>client,store:rooms,pendingStore:pending,getWorkId:()=>null,getDocumentRootId:()=>doc,availableSources:async()=>[{label:'当前文档',source:{kind:'document' as const,documentId:doc}}],loadSource:async(source:any)=>({kind:'document' as const,documentId:source.documentId,title:'虚构',text:'资料'})};

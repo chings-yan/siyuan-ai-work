@@ -1,5 +1,8 @@
 import { createServer } from 'node:http';
 import { createEkkoRouteHandler } from './ekko-routes.mjs';
+import { createHermesBotRoomRoutes } from './hermes-bot-rooms.mjs';
+import { createReaderRunRoutes } from './reader-map-a2a.mjs';
+import { createReaderApiSettings, handleReaderApiSettings } from './reader-api-settings.mjs';
 import { bridgeMetadata } from './bridge-metadata.mjs';
 import { readFileSync, existsSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -125,6 +128,11 @@ async function pingServe(connection, token, signal) {
 
 export function createBridgeServer({ fetchImpl = fetch, capability = loadCapability(), hermesBase = (process.env.HERMES_API_URL || 'http://127.0.0.1:8642').replace(/\/$/, ''), studioBase = (process.env.HERMES_STUDIO_URL || 'http://127.0.0.1:8748').replace(/\/$/, ''), studioToken, tokenProvider, probeTimeoutMs = 5_000, snapshotTimeoutMs = 10_000, modelSettingsTimeoutMs = 10_000, studioRun = runStudioSocket, bindingsFile = resolveBridgeConfig().bindingsFile, bindingsV2File = process.env.SIYUAN_BRIDGE_BINDINGS_V2_FILE || join(dirname(bindingsFile), 'siyuan-ai-collab-bindings-v2.json'), origins = DEFAULT_ORIGINS, ekko = {}, connections = connectionRegistry(), gatewayFactory = ({ connection, token }) => ({ ...createGatewayClient({ baseUrl: connection.baseUrl, token, profile: connection.profile, fetchImpl }), ping: ({ signal } = {}) => pingServe(connection, token, signal) }) } = {}) {
   const ekkoRoutes = createEkkoRouteHandler({ fetchImpl, ...ekko });
+  const botRoomRoutes = createHermesBotRoomRoutes({ connections, capability, gatewayFactory, fetchImpl,
+    timeoutMs: probeTimeoutMs, directory: join(dirname(bindingsFile), 'hermes-bot-room-pending') });
+  // Keep the original journal so an operation can be claimed just once across maps and reviews.
+  const apiSettings = createReaderApiSettings(join(dirname(bindingsFile), 'reader-api'), () => [capability, process.env.HERMES_READER_A2A_TOKEN].filter(Boolean));
+  const readerRunRoutes = createReaderRunRoutes({ directory: join(dirname(bindingsFile), 'reader-map-runs'), capability, fetchImpl, timeoutMs: probeTimeoutMs, apiSettings });
   const activeChats = new Set();
   const sessionRuntime = new Map();
   const runs = createSessionRunCoordinator({ bindingsV2File, bindingsFile });
@@ -224,6 +232,8 @@ export function createBridgeServer({ fetchImpl = fetch, capability = loadCapabil
       const a = authorize(req, capability, origins); if (!a.ok) { json(res, a.status, { error: { code: a.code, message: a.code === 'origin_denied' ? 'Origin is not allowed' : 'Bridge capability required' } }, origin, origins); return; }
       if (await ekkoRoutes(req, res, { origin, origins, authorized: true })) return;
       const u = new URL(req.url, 'http://bridge'); const p = u.pathname; const documentRootId = String(req.headers['x-siyuan-document-root'] || '');
+      if (await handleReaderApiSettings(req, u, apiSettings, (status, body) => json(res, status, body, origin, origins))) return;
+      if (await botRoomRoutes(req, res, u, (status, body) => json(res, status, body, origin, origins))) return;
       if (p === '/connections' && req.method === 'GET') {
         const data = await Promise.all(connections.connections.map(async connection => {
           const status = connection.kind === 'serve' ? await probeConnection(connection)
@@ -236,6 +246,7 @@ export function createBridgeServer({ fetchImpl = fetch, capability = loadCapabil
       }
       if (!documentRootId) { json(res, 403, { error: { code: 'document_scope_required', message: 'Document scope required' } }, origin, origins); return; }
       if (!/^\d{14}-[a-z0-9]{7}$/.test(documentRootId)) { json(res, 403, { error: { code: 'invalid_document_root', message: 'Invalid document root' } }, origin, origins); return; }
+      if (await readerRunRoutes(req, u, documentRootId, (status, body) => json(res, status, body, origin, origins))) return;
       const forward = async (path, init = {}) => {
         const headers = { 'Content-Type': 'application/json', ...(init.headers || {}) };
                 const apiKey = process.env.API_SERVER_KEY || '';

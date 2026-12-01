@@ -5,9 +5,10 @@ import {createChatShell} from '../src/ui.ts';
 import {WorkService} from '../src/work/service.ts';
 import {WorkStore} from '../src/work/store.ts';
 
-test('shared shell offers home and readonly review without inline legacy settings',()=>{
+test('shared shell offers workspace navigation and readonly review without inline legacy settings',()=>{
  const doc=new JSDOM(createChatShell()).window.document;
- assert.ok(doc.querySelector('[data-work-action="home"]'));
+ assert.ok(doc.querySelector('[data-action="work-picker"]'));
+ assert.ok(doc.querySelector('[data-action="work-read"]'));
  assert.ok(doc.querySelector('[data-action="review-send"]'));
  assert.equal(doc.querySelector('[data-action="save-settings"]'),null);
 });

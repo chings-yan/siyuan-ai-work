@@ -6,14 +6,24 @@ import {SettingsDialog} from '../src/work/settings-dialog.ts';
 import {inspectLocalBridge} from '../src/work/connection-settings.ts';
 const tick=()=>new Promise(r=>setTimeout(r,0));
 const actions={enter:async()=>{},resume:async()=>{},openDocument:async()=>{},task:async()=>{},create:async()=>{},linkDocument:async()=>{}};
-test('Home first use provides both document paths and optional AI without exposing captured identifiers',async()=>{
- const dom=new JSDOM('<body><main></main></body>'),root=dom.window.document.querySelector('main')!;let mode='',settings=0;
- const page=new WorkPage(root,{catalog:{load:async()=>({works:[],continueWorks:[],recentTasks:{kind:'unavailable',reason:'任务笔记管理 MCP 工具未注册'}})},context:{documentId:'20261002120000-aaaaaaa',title:'冻结的文档',focusBlockId:null},actions:{...actions,startDocument:async()=>{},create:async(_c:any,m:any)=>{mode=m;},settings:()=>{settings++;}} as any});
- await page.refresh();assert.equal(root.querySelector('[data-work-search]'),null);assert.ok(root.querySelector('[data-first-use]'));
- assert.match(root.textContent||'',/冻结的文档/);assert.equal(root.querySelector('[data-page-action="start-document"]')?.textContent,'在这篇文档开始');assert.doesNotMatch(root.textContent||'',/从第一个 Work 开始/);
- root.querySelector<HTMLButtonElement>('[data-page-action="create-existing"]')!.click();await tick();assert.equal(mode,'current');
- root.querySelector<HTMLButtonElement>('[data-page-action="settings"]')!.click();await tick();assert.equal(settings,1);
- assert.doesNotMatch(root.textContent||'',/20261002120000-aaaaaaa/);assert.match(root.textContent||'',/可稍后/);page.dispose();dom.window.close();
+test('first use offers blank and existing-document Work creation before AI setup and keeps the captured ID private',async()=>{
+ const dom=new JSDOM('<body><main></main></body>'),root=dom.window.document.querySelector('main')!;
+ const modes:string[]=[];let settings=0;
+ const page=new WorkPage(root,{
+  catalog:{load:async()=>({works:[],continueWorks:[],recentTasks:{kind:'unavailable',reason:'任务笔记管理 MCP 工具未注册'}})},
+  context:{documentId:'20261002120000-aaaaaaa',title:'冻结的文档',focusBlockId:null},
+  actions:{...actions,startDocument:async()=>{},create:async(_context,mode)=>{modes.push(mode||'');},settings:()=>{settings++;}},
+ });
+ try{
+  await page.refresh();assert.equal(root.querySelector('[data-work-search]'),null);assert.ok(root.querySelector('[data-first-use]'));
+  assert.match(root.textContent||'',/冻结的文档/);
+  assert.match(root.querySelector('[data-page-action="start-document"]')?.textContent||'',/当前文档.*协作/);
+  root.querySelector<HTMLButtonElement>('[data-page-action="create"]')!.click();await tick();
+  root.querySelector<HTMLButtonElement>('[data-page-action="create-existing"]')!.click();await tick();
+  assert.deepEqual(modes,['blank','current']);assert.equal(settings,0);
+  root.querySelector<HTMLButtonElement>('[data-page-action="settings"]')!.click();await tick();assert.equal(settings,1);
+  assert.doesNotMatch(root.textContent||'',/20261002120000-aaaaaaa/);
+ }finally{page.dispose();dom.window.close();}
 });
 test('Bridge authentication is independent of selected Hermes authentication',async()=>{
  const urls:string[]=[];const fake:typeof fetch=async(u,init)=>{urls.push(String(u));assert.equal(init?.redirect,'error');assert.equal(init?.credentials,'omit');
@@ -74,12 +84,13 @@ test('read-only EKKO check recomputes pairing availability after resolving an un
  dialog.open(doc.querySelector('button')!,'ekko');await tick();doc.querySelector<HTMLButtonElement>('[data-settings-action="change-ekko"]')!.click();assert.equal(doc.querySelector<HTMLButtonElement>('[data-settings-action="pair-ekko"]')!.disabled,false);assert.equal(doc.querySelector<HTMLElement>('[data-settings-action="ack-pairing"]')!.hidden,true);dialog.close();dom.window.close();
 });
 
-test('task management hides navigation for unlinked tasks and displays readable target document titles',async()=>{
+test('workspace tasks omit document actions when unlinked and open the verified native document when available',async()=>{
  const dom=new JSDOM('<body><main></main></body>'),root=dom.window.document.querySelector('main')!;const W='20261002120000-aaaaaaa',D='20261002120001-bbbbbbb';let opened:string[]=[];
  const tasks=[{id:'without-document',title:'无文档待办',documentId:null,completed:false,projectId:null,createdAt:''},{id:'linked-document',title:'有文档待办',documentId:D,completed:false,projectId:null,createdAt:''}];
  const snapshot:any={works:[{id:W,record:{value:{id:W,title:'示例Work',goal:'',status:'active'}},resume:{value:null},documents:{value:[]},tasks:{value:tasks.map(value=>({workId:W,taskId:value.id,connectionId:'siyuan-native-local',lookup:{kind:'found',value}}))},chats:{value:[]},rooms:{value:[]}}],continueWorks:[],recentTasks:{kind:'found',value:[tasks[0]]}};
  const page=new WorkPage(root,{catalog:{load:async()=>snapshot},context:null,taskDocumentTitle:async id=>{assert.equal(id,D);return '实际目标文档';},actions:{...actions,task:async id=>{opened.push(id);}}});await page.refresh();assert.match(root.querySelector('[data-page-task-results]')!.textContent||'',/没有关联文档/);assert.equal(root.querySelector('[data-page-task-results] [data-page-action="task"]'),null);
- page.show({kind:'detail',workId:W,section:'tasks'});const rows=[...root.querySelectorAll('article')],noDocument=rows.find(row=>row.textContent?.includes('无文档待办'))!,linked=rows.find(row=>row.textContent?.includes('有文档待办'))!;
+ root.querySelector<HTMLButtonElement>(`[data-work-card="${W}"] [data-page-action="detail"]`)!.click();
+ const noDocument=root.querySelector('[data-linked-task-id="without-document"]')!,linked=root.querySelector('[data-linked-task-id="linked-document"]')!;
  assert.match(noDocument.textContent||'',/没有关联文档/);assert.equal(noDocument.querySelector('[data-page-action="task"]'),null);assert.match(linked.textContent||'',/实际目标文档/);assert.deepEqual(opened,[]);linked.querySelector<HTMLButtonElement>('[data-page-action="task"]')!.click();await tick();assert.deepEqual(opened,['linked-document']);page.dispose();dom.window.close();
 });
 
