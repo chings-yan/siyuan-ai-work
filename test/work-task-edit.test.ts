@@ -207,3 +207,21 @@ test('原生页签替换实例忽略旧观察和排队读取，旧destroy不销�
   registration.destroy.call({element:second.root});second.root.hidden=true;await tick();second.root.hidden=false;first.dom.window.dispatchEvent(new first.dom.window.Event('reminderUpdated'));await tick();assert.deepEqual(second.reads,['one']);
  }finally{tab.dispose();first.close();second.close();Object.assign(globalThis,previous);}
 });
+
+test('disabled native task integration skips external subscriptions and refreshes reading progress on returning to the tab',async t=>{
+ const f=fixture(),previous={window:globalThis.window,document:globalThis.document};
+ Object.assign(globalThis,{window:f.dom.window,document:f.dom.window.document});
+ const add=t.mock.method(f.dom.window,'addEventListener'),reading=t.mock.method(f.page,'refreshReadingProgress');
+ let registration!: {init(this:{element:HTMLElement}):void};
+ const plugin:any={name:'fixture',app:{},addTab:(value:typeof registration)=>{registration=value;}};
+ const tab=new WorkNativeTab(plugin,async()=>({} as any),()=>f.page,undefined,{taskIntegration:false});
+ try{
+  registration.init.call({element:f.root});await tick();
+  assert.equal(add.mock.calls.some(call=>call.arguments[0]==='reminderUpdated'),false);
+  const progressBefore=reading.mock.callCount();
+  f.dom.window.dispatchEvent(new f.dom.window.Event('reminderUpdated'));f.dom.window.dispatchEvent(new f.dom.window.Event('focus'));
+  tab.refreshTasks();await tick();assert.deepEqual(f.reads,[]);
+  f.root.hidden=true;await tick();f.root.hidden=false;await tick();
+  assert.equal(reading.mock.callCount(),progressBefore+1);assert.deepEqual(f.reads,[]);
+ }finally{tab.dispose();f.close();Object.assign(globalThis,previous);}
+});

@@ -1,10 +1,13 @@
+import type {ReadingModelCatalog} from './generation-catalog.ts';
 import {isValidDocumentRootId} from '../core.ts';
+import {isReviewVersion,reviewUsesNotes,type ReviewVersion} from '../../scripts/reader-map-passages.mjs';
+import type {GenerationAgentPreference} from './generation-model-service.ts';
 import type {ReaderAiMap,ReaderWorkspace} from './contracts.ts';
 import {isReviewDeck,type ReviewCard} from './review-cards.ts';
 import {generationAgentMatches,generationReceiptId,hash,label,operation,record,validateChoice,type GenerationReceipt,type WorkMapChoice} from './work-map-types.ts';
 
 export type ReviewRating='known'|'again';
-export type ReviewVersion=1|2|3;
+export {reviewUsesNotes,type ReviewVersion};
 export interface ReviewRun {
   state:'pending'|'ready'|'rejected';
   reviewVersion?:ReviewVersion;
@@ -29,11 +32,12 @@ export interface ReviewCaptureOptions {
   replaceOperationId?:string;
 }
 export interface ReviewSelection {service:ReviewPort;includesNotes:boolean;saved?:ReviewRun|null}
-export interface ReviewAgentPreference {agent:WorkMapChoice|null;inherited:boolean}
+export type ReviewAgentPreference=GenerationAgentPreference;
 export interface ReviewPort {
   forReading?(workId:string,workspace:ReaderWorkspace,isCurrent?:()=>boolean):Promise<ReviewSelection>;
   read(workId:string,sourceId:string):Promise<ReviewRun|null>;
   agents(workId:string):Promise<WorkMapChoice[]>;
+  modelCatalog?(workId:string):Promise<ReadingModelCatalog>;
   preferredAgent?(workId:string):Promise<WorkMapChoice|null>;
   agentPreference?(workId:string):Promise<ReviewAgentPreference>;
   setPreferredAgent?(workId:string,agent:WorkMapChoice,isCurrent?:()=>boolean):Promise<void>;
@@ -63,19 +67,8 @@ export const isRating=(v:unknown):v is ReviewRating=>v==='known'||v==='again';
 const exact=(v:Record<string,unknown>,keys:string[])=>Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const invalid=()=>Error('本篇复习记录损坏或版本不受支持，原记录已保留');
 
-/** The review default belongs to the Work. It stores no article data or Bridge credentials. */
-export function parseReviewAgentPreference(value:unknown,workId:string){
-  if(!isValidDocumentRootId(workId)||!record(value)||!exact(value,['schemaVersion','workId','pairing','agent'])||
-     value.schemaVersion!==1||value.workId!==workId||!reviewPairing(value.pairing)||!record(value.agent)||
-     !exact(value.agent,['agentId','profile','connectionId','installId','name','identity']))
-    throw Error('此工作区的题卡默认 Agent 记录损坏或版本不兼容，原记录已保留');
-  return {schemaVersion:1 as const,workId,pairing:value.pairing,agent:validateChoice(value.agent)};
-}
-
 export {generationAgentMatches as reviewAgentMatches};
-export function sameReviewChoice(a:WorkMapChoice,b:WorkMapChoice):boolean {
-  return generationAgentMatches(a,b)&&a.identity===b.identity&&a.name===b.name;
-}
+export {sameGenerationChoice as sameReviewChoice} from './generation-model-service.ts';
 
 function readProof(v:unknown,choice:WorkMapChoice):ReaderAiMap['generatedBy'] {
   if(!record(v)||!exact(v,['agent','originChatId','runId','generatedAt'])||!record(v.agent)||
@@ -100,7 +93,7 @@ function decodeRun(d:unknown,workId:string,sourceId:string,notes?:ReviewNotesBin
   const base=['workId','sourceId','workspaceId','sourceTitle','sourceDigest','operationId','pairing','agent','state','cards','ratings'];
   // The original writer had no version field. Keep that shape when continuing or restoring an old deck.
   const explicit=Object.hasOwn(d,'reviewVersion'),version=explicit?d.reviewVersion:1;
-  if(version!==1&&version!==2&&version!==3||(version===3)!==Boolean(notes))throw invalid();
+  if(!isReviewVersion(version)||reviewUsesNotes(version)!==Boolean(notes))throw invalid();
   if(explicit)base.push('reviewVersion');
   const versionField:Pick<StoredReview,'reviewVersion'|'notesDocumentId'|'notesDigest'>={};
   if(explicit)versionField.reviewVersion=version;

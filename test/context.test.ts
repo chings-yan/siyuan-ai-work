@@ -1,7 +1,7 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
-import { extractEditorContext, enrichEditorContext, selectActiveEditor } from '../src/editor-context.ts';
+import { extractEditorContext, enrichEditorContext, selectActiveEditor, foregroundNativeTabPanel, foregroundNativeEditorPanel } from '../src/editor-context.ts';
 
 beforeEach(() => {
   const dom = new JSDOM('<!doctype html><html><body></body></html>');
@@ -154,4 +154,15 @@ test('falls back to the only recognizable editor', () => {
   const protyle = document.createElement('div'); protyle.className = 'protyle'; document.body.append(protyle);
   const editor = { protyle: { element: protyle, block: { rootID: 'only' } } };
   assert.equal(selectActiveEditor({ document, editors: [{}, editor] }), editor);
+});
+
+test('focus ownership follows one visible native panel and never an inactive or nested lookalike',()=>{
+  document.body.innerHTML='<div data-type="wnd" class="layout__wnd--active"><div class="layout-tab-bar"><span class="item--focus" data-id="r"></span></div><div class="layout-tab-container"><div data-id="d" class="protyle"></div><div id="actual" data-id="r"><div class="protyle" data-id="r"></div></div></div></div>';
+  const original=document.getElementById('actual')!;
+  assert.equal(foregroundNativeTabPanel(document),original);
+  assert.equal(foregroundNativeEditorPanel(document),undefined);
+  const duplicate=original.cloneNode(false) as HTMLElement;original.after(duplicate);
+  assert.equal(foregroundNativeTabPanel(document),undefined);
+  duplicate.hidden=true;assert.equal(foregroundNativeTabPanel(document),original);
+  original.hidden=true;assert.equal(foregroundNativeTabPanel(document),undefined);
 });

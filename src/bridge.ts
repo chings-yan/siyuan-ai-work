@@ -1,3 +1,5 @@
+import type {PdfMapScope,PdfPageSpan} from '../scripts/reader-map-passages.mjs';
+import {isModelChatTarget,type ModelChatTarget} from './model-chat/contracts.ts';
 import { isValidDocumentRootId } from './core.ts';
 import type { ChatThread } from './chat.ts';
 import {boundedModelSettings,MODEL_SETTINGS_MESSAGES,type SessionModelChange,type ModelSettingsTimers} from './session-model-settings.ts';
@@ -11,6 +13,17 @@ export type HermesMessage = { id?:string|number; session_id?:string; role:string
 export type BridgeConfig = { bridgeUrl:string; capabilityToken?:string; documentRootId?:string; signal?:AbortSignal; modelSettingsTimers?:ModelSettingsTimers };
 export interface ReaderApiSettings {revision:number;baseUrl:string;model:string;keyPresent:boolean;configured:boolean}
 export interface ReaderApiSettingsInput {expectedRevision:number;baseUrl:string;model:string;apiKey?:string}
+export type ReaderApiProtocol = 'openai-chat' | 'openai-responses' | 'anthropic-messages';
+export interface ReaderApiProvider {
+  id:string; name:string; baseUrl:string; protocol?:ReaderApiProtocol; keyPresent:boolean; models:{model:string;identity:string}[];
+}
+export interface ReaderApiProviders {revision:number;providers:ReaderApiProvider[]}
+export type ReaderApiProviderChange =
+  | {action:'save';expectedRevision:number;id?:string;name:string;baseUrl:string;protocol?:ReaderApiProtocol;models:string[];apiKey?:string}
+  | {action:'remove';expectedRevision:number;id:string};
+export interface ReaderModelsQuery {expectedRevision:number;baseUrl:string;protocol?:ReaderApiProtocol;id?:string;apiKey?:string}
+export interface ReaderDiscoveredModels {models:string[];truncated:boolean}
+const readerModelsRoute = '/reader/api-providers/models';
 export const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:8782';
 export function resolveBridgeUrl(settings: { bridgeUrl?: unknown; baseUrl?: unknown }|null|undefined): string {
   return typeof settings?.bridgeUrl === 'string' && settings.bridgeUrl.trim() ? settings.bridgeUrl : DEFAULT_BRIDGE_URL;
@@ -95,9 +108,22 @@ export async function readThreadMessages(thread:ChatRouteTarget&Pick<ChatThread,
   return client.messagesForChat(route.chatId);
 }
 
-const newRoute = (path:string) => /^\/(connections|chats|legacy-bindings|reader|hermes-bots)([/?]|$)/.test(path);
+const newRoute = (path:string) => /^\/(connections|chats|legacy-bindings|reader|hermes-bots|model-chat)([/?]|$)/.test(path);
 const safeNewError:Record<string,string> = {
   ...MODEL_SETTINGS_MESSAGES,
+  model_chat_invalid:'对话参数无法核验，请核对模型与消息。',
+  model_chat_local:'模型服务仅接受已配对的本机请求。',model_chat_settings:'模型连接记录暂时无法核验。',
+  model_chat_target:'这段对话绑定的服务商、账号或模型已变更。请按新连接新建对话。',
+  model_chat_auth:'服务商拒绝了认证，请核对所选服务的登录、密钥与模型权限。',
+  model_chat_rejected:'服务商拒绝了请求，请核对模型、输入与当前额度。',
+  model_chat_timeout:'等待模型答复超时，请核对本轮状态。',model_chat_unavailable:'模型服务或本机 Bridge 暂不可用。',
+  model_chat_incomplete:'未能核对完整的文字答复。请在服务商设置中确认模型 ID，并选用支持文本对话的模型。',model_chat_unsupported:'请先更新本机配套 Bridge。',
+  chat_codex_unavailable:'本机 Bridge 找不到可用的 Codex CLI。',chat_codex_unsupported:'请核对本机 Codex CLI 版本与配置，本版适配 0.173.0 的文本采样接口。',
+  chat_codex_login:'请在 Bridge 所在机器上用 ChatGPT 账号登录官方 Codex CLI。',chat_codex_target:'Codex 账户或模型已变化，请重新选择。',
+  chat_codex_input:'本轮输入超出 Codex 支持范围。',chat_codex_interrupted:'本次 Codex 调用已中断。',
+  chat_codex_timeout:'等待 Codex 超时。',chat_codex_failed:'本次 Codex 调用未完成，请核对本机登录与额度。',
+  chat_codex_incomplete:'Codex 未返回可保存的完整文字答复。',
+
   reader_api_invalid:'请核对模型 API 基础地址、模型标识和密钥格式',
   reader_api_key_required:'请为此地址输入 API 密钥；仅本机 HTTP 服务可明确选择无密钥',
   reader_api_conflict:'模型 API 设置已变化，请刷新后重新核对',
@@ -106,6 +132,20 @@ const safeNewError:Record<string,string> = {
   reader_api_unsupported:'请更新配套 Bridge 后再配置模型 API',
   reader_api_protocol:'Bridge 返回的模型 API 设置摘要无法核验',
   reader_api_network:'模型 API 设置请求未获确认，请检查本机 Bridge 后刷新',
+  reader_api_models_auth:'服务商拒绝了读取模型列表的凭证，请核对 API 密钥和权限。',
+  reader_api_models_unsupported:'此服务未提供可核验的模型列表，可手动填写模型标识。',
+  reader_api_models_unavailable:'暂时无法读取服务商的模型列表，可重试或手动填写模型标识。',
+  reader_api_models_timeout:'读取服务商的模型列表超时，可重试或手动填写模型标识。',
+  reader_api_config:'Bridge 无法读取本机的阅读模型 API 配置，请核对 Provider 设置',
+  reader_api_target_unavailable:'所选 API 服务或模型已经更改或移除，请在阅读模型设置中核对',
+  reader_api_auth:'模型 API 拒绝了凭证或当前模型的访问权限',
+  reader_api_rejected:'模型 API 拒绝了这次请求，请核对模型设置和额度',
+  reader_api_unverified:'模型 API 的生成结果未通过核验，请核对原请求',
+  reader_hermes_auth:'Hermes 拒绝了阅读生成的授权，请核对本机授权和模型访问权限',
+  reader_hermes_rejected:'Hermes 拒绝了此阅读生成请求，请核对所选模型',
+  reader_hermes_unverified:'Hermes 的生成结果无法核验，请核对原请求',
+  reader_hermes_unsupported:'此 Hermes 版本没有提供所选阅读模型的生成接口',
+  reader_hermes_unavailable:'Hermes 的生成请求尚未确认，请在原请求中核对结果',
   hermes_bots_unconfigured:'请在配套 Bridge 中连接支持 Bot 群聊的 Hermes Serve',
   hermes_bots_offline:'Hermes 群聊服务当前未连接，请确认本机 Serve 已启动',
   hermes_bots_auth:'Hermes 未授予这个连接访问群聊的权限，请核对 Serve 连接',
@@ -199,7 +239,7 @@ async function readerResponseJson(response:Response,botRoom=false):Promise<unkno
 }
 
 interface ReaderRunIdentity {
-  operationId:string;sourceId:string;sourceDigest:string;agentId:string;agentIdentity:string;connectionId?:'reader-model-api';
+  operationId:string;sourceId:string;sourceDigest:string;agentId:string;agentIdentity:string;connectionId?:'reader-model-api'|'reader-hermes';
 }
 
 function readerApiSummary(value:unknown,submittedKey?:string):ReaderApiSettings{
@@ -221,12 +261,96 @@ function readerApiSummary(value:unknown,submittedKey?:string):ReaderApiSettings{
   }else if(revision||baseUrl||model||keyPresent)throw invalid();
   return {revision,baseUrl,model,keyPresent,configured};
 }
-export interface ReaderMapRunKey extends ReaderRunIdentity {
-  qualityVersion?:2;focusDigest?:string;
+const invalidProviderSummary=()=>new BridgeError(safeNewError.reader_api_protocol,502,'reader_api_protocol');
+function providerFields(obj:unknown,keys:readonly string[],optional:readonly string[]=[]):obj is Record<string,unknown>{
+  return !!obj&&typeof obj==='object'&&!Array.isArray(obj)&&keys.every(key=>Object.hasOwn(obj,key))&&
+    Object.keys(obj).every(key=>keys.includes(key)||optional.includes(key));
 }
-export interface ReaderMapRunInput extends ReaderMapRunKey {sourceTitle:string;text:string;focus?:string}
-type ArticleReviewIdentity = ReaderRunIdentity & {reviewVersion:1|2;notesDigest?:never};
-type NotesReviewIdentity = ReaderRunIdentity & {reviewVersion:3;notesDigest:string};
+function safeProviderText(item:unknown,limit:number,protectedKeys:readonly (string|undefined)[]):item is string {
+  return typeof item==='string'&&!!item&&item.trim()===item&&item.length<=limit&&
+    !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(item)&&!protectedKeys.some(key=>key&&item.includes(key));
+}
+function validProviderId(value:unknown):value is string {
+  return value==='legacy'||typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+}
+function validApiProtocol(value:unknown):value is ReaderApiProtocol {
+  return value==='openai-chat'||value==='openai-responses'||value==='anthropic-messages';
+}
+export function canonicalProviderBase(raw:unknown,edit?:{protocol:ReaderApiProtocol;existing?:Pick<ReaderApiProvider,'baseUrl'|'protocol'>}):string|undefined {
+  if(typeof raw!=='string'||!raw||raw.length>2048||/[\s\\?#%]/u.test(raw))return;
+  const parts=/^(https?):\/\/([^/@]+)(\/[A-Za-z0-9._~!$&'()*+,;=:@/-]*)?$/i.exec(raw);
+  if(!parts)return;
+  let url:URL;try{url=new URL(raw);}catch{return;}
+  const path=parts[3]??'';
+  if(url.username||url.password||url.port==='0'||path.includes('//')||path.split('/').some(segment=>segment==='.'||segment==='..')||
+    /\/chat\/completions\/?$/.test(path))return;
+  if(url.protocol==='http:'){
+    const host=parts[2].replace(/:\d+$/,'').toLowerCase();
+    if(host!==url.hostname||!(host==='localhost'||host==='[::1]'||/^127(?:\.\d+){3}$/.test(host)))return;
+  }
+  const canonical=url.origin+path.replace(/\/$/,'');
+  if(edit&&/\/(?:responses|messages|models)\/?$/i.test(path)&&
+     (canonical!==edit.existing?.baseUrl||edit.protocol!==(edit.existing?.protocol??'openai-chat')))return;
+  return canonical.length<=2048?canonical:undefined;
+}
+function readerProviderSummary(value:unknown,protectedKeys:readonly (string|undefined)[]):ReaderApiProviders {
+  if(!providerFields(value,['data'])||!providerFields(value.data,['revision','providers']))throw invalidProviderSummary();
+  const {revision,providers}=value.data;
+  if(typeof revision!=='number'||!Number.isSafeInteger(revision)||revision<0||!Array.isArray(providers)||
+     revision===Number.MAX_SAFE_INTEGER||providers.length>16||(!revision&&providers.length>0))throw invalidProviderSummary();
+  const ids=new Set<string>(),names=new Set<string>(),identities=new Set<string>();
+  const rows:ReaderApiProvider[]=[];
+  for(const provider of providers){
+    if(!providerFields(provider,['id','name','baseUrl','models','keyPresent'],['protocol']))throw invalidProviderSummary();
+    const {id,name,baseUrl,models,keyPresent,protocol}=provider;
+    if(!validProviderId(id)||protectedKeys.some(key=>key&&id.includes(key))||ids.has(id)||
+       !safeProviderText(name,128,protectedKeys)||/\p{Cf}/u.test(name)||!safeProviderText(baseUrl,2048,protectedKeys)||
+       canonicalProviderBase(baseUrl)!==baseUrl||typeof keyPresent!=='boolean'||!Array.isArray(models)||models.length<1||models.length>32||
+       Object.hasOwn(provider,'protocol')&&(!validApiProtocol(protocol)||protectedKeys.some(key=>key&&protocol.includes(key))))throw invalidProviderSummary();
+    const displayName=name.normalize('NFKC').toLowerCase();
+    if(names.has(displayName))throw invalidProviderSummary();
+    ids.add(id);names.add(displayName);
+    const modelNames=new Set<string>();
+    const targets=models.map(target=>{
+      if(!providerFields(target,['model','identity'])||!safeProviderText(target.model,128,protectedKeys)||
+         !safeProviderText(target.identity,64,protectedKeys)||!/^[a-f0-9]{64}$/.test(target.identity)||
+         modelNames.has(target.model)||identities.has(target.identity))throw invalidProviderSummary();
+      modelNames.add(target.model);identities.add(target.identity);
+      return {model:target.model,identity:target.identity};
+    });
+    readerApiSummary({data:{revision,configured:true,baseUrl,keyPresent,model:targets[0].model}});
+    rows.push({id,name,baseUrl,keyPresent,models:targets,...(validApiProtocol(protocol)&&protocol!=='openai-chat'?{protocol}:{})});
+  }
+  return {revision,providers:rows};
+}
+function checkModelsQuery(input:ReaderModelsQuery,pairing?:string) {
+  const invalid=()=>new BridgeError(safeNewError.reader_api_invalid,400,'reader_api_invalid');
+  if(!providerFields(input,['expectedRevision','baseUrl'],['protocol','id','apiKey']))throw invalid();
+  const {expectedRevision,baseUrl,id,protocol,apiKey}=input;
+  // The private store verifies an existing id before grandfathering its exact base and protocol.
+  const canonical=canonicalProviderBase(baseUrl,id?undefined:{protocol:protocol??'openai-chat'});
+  if(!Number.isSafeInteger(expectedRevision)||expectedRevision<0||expectedRevision>=Number.MAX_SAFE_INTEGER||!canonical||
+     Object.hasOwn(input,'id')&&!validProviderId(id)||Object.hasOwn(input,'protocol')&&!validApiProtocol(protocol)||
+     Object.hasOwn(input,'apiKey')&&(typeof apiKey!=='string'||apiKey.length>4096||/[^\x21-\x7e]/.test(apiKey))||
+     pairing&&apiKey?.includes(pairing))throw invalid();
+  const host=new URL(canonical).host;
+  if([apiKey,pairing].some(key=>key&&(baseUrl.includes(key)||canonical.includes(key)||host.includes(key.toLowerCase()))))throw invalid();
+  if(!canonical.startsWith('http://')&&!apiKey&&(!id||apiKey===''))throw new BridgeError(safeNewError.reader_api_key_required,400,'reader_api_key_required');
+}
+function discoveredModels(value:unknown,protectedKeys:readonly (string|undefined)[]):ReaderDiscoveredModels {
+  if(!providerFields(value,['data'])||!providerFields(value.data,['models','truncated']))throw invalidProviderSummary();
+  const {models,truncated}=value.data;
+  if(!Array.isArray(models)||models.length>128||typeof truncated!=='boolean'||
+      !models.every(model=>safeProviderText(model,128,protectedKeys)&&!/\p{Cf}/u.test(model))||new Set(models).size!==models.length)throw invalidProviderSummary();
+  return {models,truncated};
+}
+
+export interface ReaderMapRunKey extends ReaderRunIdentity {
+  qualityVersion?:2;focusDigest?:string;sourceKind?:'chapter'|'selection'|'pdf-pages';scopeDigest?:string;pdfPagesDigest?:string;
+}
+export interface ReaderMapRunInput extends ReaderMapRunKey {sourceTitle:string;text:string;focus?:string;pdfScope?:PdfMapScope;pdfPages?:PdfPageSpan[]}
+type ArticleReviewIdentity = ReaderRunIdentity & {reviewVersion:1|2|4;notesDigest?:never};
+type NotesReviewIdentity = ReaderRunIdentity & {reviewVersion:3|5;notesDigest:string};
 export type ReaderReviewRunKey = ArticleReviewIdentity | NotesReviewIdentity;
 export type ReaderReviewRunInput = {sourceTitle:string;text:string} & (
   (ArticleReviewIdentity & {notesText?:never}) | (NotesReviewIdentity & {notesText:string})
@@ -238,7 +362,8 @@ export class HermesBridgeClient {
     const headers:Record<string,string>={'Content-Type':'application/json',...headerRecord(initial)};
     if(path==='/health') return checkedHeaders(headers);
     if(newRoute(path) && !this.config.capabilityToken) throw new BridgeError('缺少 Bridge 能力凭证',401,'auth_failed');
-    const documentScoped=path!=='/connections'&&path!=='/reader/api-settings'&&!path.startsWith('/hermes-bots/');
+    const documentScoped=!path.startsWith('/model-chat/catalog')&&path!=='/connections'&&path!=='/reader/api-settings'&&
+      path!=='/reader/api-providers'&&path!==readerModelsRoute&&!path.startsWith('/hermes-bots/');
     if(documentScoped && !isValidDocumentRootId(this.config.documentRootId)) throw new BridgeError('请先打开一个思源文档',400,'invalid_document_root');
     if(this.config.capabilityToken) headers['X-Siyuan-Collab-Token']=this.config.capabilityToken;
     if(documentScoped) headers['X-Siyuan-Document-Root']=this.config.documentRootId!;
@@ -248,7 +373,7 @@ export class HermesBridgeClient {
     const headers=this.requestHeaders(path,init.headers);
     const base=checkedBridgeUrl(this.config.bridgeUrl); const response=await fetch(`${base}${path}`,{...init,signal:init.signal??this.config.signal,headers,redirect:'error',credentials:'omit'});
     const botRoom=path.startsWith('/hermes-bots/');
-    const data:any=path.startsWith('/reader/')||botRoom?await readerResponseJson(response,botRoom):await response.json().catch(()=>({}));
+    const data:any=path.startsWith('/reader/')||path.startsWith('/model-chat/')||botRoom?await readerResponseJson(response,botRoom):await response.json().catch(()=>({}));
     if(!response.ok){
       const remoteCode=data?.error?.code;
       if(botRoom&&response.status===401&&remoteCode==='unauthorized')
@@ -262,6 +387,36 @@ export class HermesBridgeClient {
     }
     return data as T;
   }
+  private async modelChatRequest(path:string,signal?:AbortSignal,body?:object):Promise<any>{
+    try {
+      const deadline=AbortSignal.timeout(body?240000:30000);
+      const active=[deadline,signal,this.config.signal].filter((s):s is AbortSignal=>!!s);
+      return await this.request(path,{signal:AbortSignal.any(active),...(body?{method:'POST',body:JSON.stringify(body)}:{})});
+    }catch(error){
+      if(signal?.aborted||this.config.signal?.aborted)throw new DOMException('已停止','AbortError');
+      if(error instanceof BridgeError){
+        if(error.status===404&&!Object.hasOwn(safeNewError,error.code??'')||error.code==='document_scope_required')
+          throw new BridgeError('当前本机 Bridge 尚无模型对话接口，请更新配套 Bridge。',404,'model_chat_unsupported');
+        if(error.code==='auth_failed'||error.code==='unauthorized'||error.code==='origin_denied')throw new BridgeError('本机 Bridge 配对未通过，请核对已保存的连接。',error.status,'auth_failed');
+        if(Object.hasOwn(safeNewError,error.code??''))throw new BridgeError(safeNewError[error.code!],error.status,error.code);
+        if(error.status===401||error.status===403)throw new BridgeError('请在连接设置中核对本机 Bridge 配对。',error.status,'auth_failed');
+      }
+      throw new BridgeError('未收到本机 Bridge 的完整答复，请核对连接。',503,'model_chat_unavailable');
+    }
+  }
+  async modelChatCatalog(kind:'api'|'codex',signal?:AbortSignal):Promise<{choices:ModelChatTarget[];notice?:string}>{
+    const response=await this.modelChatRequest('/model-chat/catalog'+(kind==='codex'?'?kind=codex':''),signal);
+    const choices:unknown=response?.data?.choices,notice:unknown=response?.data?.notice;
+    if(!Array.isArray(choices)||choices.length>512||!choices.every(t=>isModelChatTarget(t)&&(kind==='codex'?t.kind==='codex':t.kind!=='codex'))||
+      new Set(choices.map(t=>t.identity)).size!==choices.length||notice!==undefined&&(typeof notice!=='string'||notice.length>512))
+      throw new BridgeError('模型目录无法核验，请重新读取。',502,'model_chat_incomplete');
+    return {choices,...(typeof notice==='string'?{notice}:{})};
+  }
+  async modelChatTurn(input:{target:ModelChatTarget;system:string;messages:{role:'user'|'assistant';content:string}[]},signal?:AbortSignal):Promise<string>{
+    const data=(await this.modelChatRequest('/model-chat/turn',signal,input))?.data;
+    if(typeof data?.text!=='string'||!data.text.trim()||data.text.length>65536)throw new BridgeError('未收到完整的模型答复。',502,'model_chat_incomplete');
+    return data.text;
+  }
   private async groupRequest(path:string,body?:object):Promise<unknown>{
     const scope=this.config.signal, controller=new AbortController();
     const abort=()=>controller.abort();
@@ -274,29 +429,57 @@ export class HermesBridgeClient {
   botRooms(){return this.groupRequest('/hermes-bots/rooms');}
   openBotRoom(ref:BotRoomRef){return this.groupRequest('/hermes-bots/rooms/open',{ref});}
   sendBotRoom(ref:BotRoomRef,message:BotRoomMessage){return this.groupRequest('/hermes-bots/rooms/send',{ref,messageId:message.messageId,text:message.text});}
-  private async readerApiSettingsRequest(input?:ReaderApiSettingsInput):Promise<{data:ReaderApiSettings}>{
+  private async readerApiRequest(path:'/reader/api-settings'|'/reader/api-providers'|typeof readerModelsRoute,
+    input?:ReaderApiSettingsInput|ReaderApiProviderChange|ReaderModelsQuery,caller?:AbortSignal):Promise<unknown>{
     let response:unknown;
+    const timeout=AbortSignal.timeout(45000);
     try{
-      const timeout=AbortSignal.timeout(45000);
-      const signal=this.config.signal?AbortSignal.any([this.config.signal,timeout]):timeout;
-      response=await this.request('/reader/api-settings',{signal,...(input?{method:'POST',body:JSON.stringify(input)}:{})});
+      const signals=[timeout,this.config.signal,caller].filter((signal):signal is AbortSignal=>!!signal);
+      const signal=AbortSignal.any(signals);
+      response=await this.request(path,{signal,...(input?{method:'POST',body:JSON.stringify(input)}:{})});
     }catch(error){
+      if(path===readerModelsRoute){
+        if(caller?.aborted||this.config.signal?.aborted){
+          if(!caller?.aborted&&this.config.signal?.reason?.name==='TimeoutError')throw new BridgeError(safeNewError.reader_api_models_timeout,504,'reader_api_models_timeout');
+          throw new DOMException('已取消读取模型列表','AbortError');
+        }
+        if(timeout.aborted)throw new BridgeError(safeNewError.reader_api_models_timeout,504,'reader_api_models_timeout');
+      }
       const status=error instanceof BridgeError?error.status:503;
       let code='reader_api_network';
       if(error instanceof BridgeError){
         if(status===401||error.code==='origin_denied')code='auth_failed';
-        else if(status===404||error.code==='document_scope_required')code='reader_api_unsupported';
+        else if(status===404||error.code==='document_scope_required'||path===readerModelsRoute&&status===405)code='reader_api_unsupported';
         else if(error.code?.startsWith('reader_api_')&&Object.hasOwn(safeNewError,error.code))code=error.code;
       }
       throw new BridgeError(safeNewError[code],status,code);
     }
-    return {data:readerApiSummary(response,input?.apiKey)};
+    return response;
   }
-  readerApiSettings(){return this.readerApiSettingsRequest();}
-  saveReaderApiSettings(input:ReaderApiSettingsInput){return this.readerApiSettingsRequest(input);}
+  async readerApiSettings(){return {data:readerApiSummary(await this.readerApiRequest('/reader/api-settings'))};}
+  async saveReaderApiSettings(input:ReaderApiSettingsInput){
+    return {data:readerApiSummary(await this.readerApiRequest('/reader/api-settings',input),input.apiKey)};
+  }
+  async readerApiProviders(){
+    return {data:readerProviderSummary(await this.readerApiRequest('/reader/api-providers'),[this.config.capabilityToken])};
+  }
+  async saveReaderApiProviders(input:ReaderApiProviderChange){
+    const response=await this.readerApiRequest('/reader/api-providers',input);
+    const data=readerProviderSummary(response,[this.config.capabilityToken,input.action==='save'?input.apiKey:undefined]);
+    if(input.action==='save'&&input.protocol!==undefined){
+      const provider=data.providers.find(row=>input.id?row.id===input.id:row.name===input.name.trim()&&row.baseUrl===canonicalProviderBase(input.baseUrl));
+      if(!provider||(provider.protocol??'openai-chat')!==input.protocol)throw invalidProviderSummary();
+    }
+    return {data};
+  }
+  async discoverReaderModels(input:ReaderModelsQuery,signal?:AbortSignal):Promise<{data:ReaderDiscoveredModels}>{
+    checkModelsQuery(input,this.config.capabilityToken);
+    const response=await this.readerApiRequest(readerModelsRoute,input,signal);
+    return {data:discoveredModels(response,[this.config.capabilityToken,input.apiKey])};
+  }
   mapAgents():Promise<unknown>{
     // Older companions ignore Accept; older readers keep their Hermes-only catalog.
-    return this.request('/reader/map-agents',{headers:{Accept:'application/vnd.hermes-workbench.reader-model-api+json, application/json'}});
+    return this.request('/reader/map-agents',{headers:{Accept:'application/vnd.hermes-workbench.reader-generation+json, application/vnd.hermes-workbench.reader-model-providers+json, application/vnd.hermes-workbench.reader-model-api+json, application/json'}});
   }
   startMapRun(body:ReaderMapRunInput):Promise<unknown>{return this.request('/reader/map-runs',{method:'POST',body:JSON.stringify(body)});}
   inspectMapRun(body:ReaderMapRunKey):Promise<unknown>{return this.request('/reader/map-runs/inspect',{method:'POST',body:JSON.stringify(body)});}

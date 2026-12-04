@@ -19,26 +19,39 @@ function git(root: string, args: string[], input?: string) {
 async function fixture() {
   await mkdir(cache, { recursive: true });
   const root = await mkdtemp(join(cache, 'release-fixture-'));
-  const pkg = {name: 'siyuan-ai-collab', version: '0.4.0', license: 'AGPL-3.0-only', dependencies: {'simple-mind-map': '0.14.0-fix.3', 'socket.io-client': '^4.8.3'}};
-  const plugin = {name: pkg.name, version: pkg.version, icon: 'icon.png', author: 'chings-yan', url: 'https://github.com/chings-yan/siyuan-ai-work'};
+  const pkg = {name: 'siyuan-ai-collab', version: '0.4.8', license: 'AGPL-3.0-only', dependencies: {'simple-mind-map': '0.14.0-fix.3', 'socket.io-client': '^4.8.3'}};
+  const plugin = {name: pkg.name, version: pkg.version, icon: 'icon.png', author: 'chings-yan', url: 'https://github.com/chings-yan/siyuan-ai-work',
+    minAppVersion: '3.8.4', backends: ['windows'], frontends: ['desktop']};
   const lock = JSON.parse(await readFile(join(project, 'package-lock.json'), 'utf8'));
   for (const part of [lock, lock.packages['']]) { part.name = pkg.name; part.version = pkg.version; }
   const sources: Record<string, Uint8Array | string> = {
     '.gitignore': 'dist/\nnode_modules/\n.cache/\n.env\nprivate/\n',
-    'README.md': '# Public fixture\n', 'LICENSE': await readFile(join(project, 'LICENSE')),
+    'README.md': '# Public fixture\n', 'RELEASE.md': '# Public fixture\n', 'LICENSE': await readFile(join(project, 'LICENSE')),
     'package.json': JSON.stringify(pkg), 'package-lock.json': JSON.stringify(lock), 'plugin.json': JSON.stringify(plugin),
     'icon.png': await readFile(join(project, 'icon.png')),
     'licenses/simple-mind-map-MIT.txt': await readFile(join(project, 'licenses/simple-mind-map-MIT.txt')),
     'tsconfig.json': '{}',
     'src/example.ts': 'export const publicSource = true;\n',
-    'src/index.ts': "export {default as MindMap} from 'simple-mind-map/index.js'; export * from './example';",
-    'scripts/bridge.mjs': "export {io} from 'socket.io-client'; export const version = __SAC_BRIDGE_VERSION__;",
+    'src/index.ts': "export {default as MindMap} from 'simple-mind-map/index.js'; export * from './example'; export * from './model-chat/contracts'; export * from './reader/pdf-question';",
+    'src/model-chat/contracts.ts': "export type ModelChatScope = 'work' | 'reader';",
+    'src/reader/pdf-question.ts': "export {pdfRange} from './pdf-range'; export {pdfText} from './pdf-text';",
+    'src/reader/pdf-range.ts': "export const pdfRange = [1, 2];",
+    'src/reader/pdf-text.ts': "export const pdfText = 'synthetic PDF text';",
+    'test/reader-pdf-questions.test.ts': "import {pdfRange, pdfText} from '../src/reader/pdf-question';\n",
+    'scripts/prepare-pdf-test-runtime.mjs': "export const testRuntime = 'synthetic pinned PDF parser';",
+    'test/pdf-test-runtime.test.ts': "import {testRuntime} from '../scripts/prepare-pdf-test-runtime.mjs';\n",
+    'scripts/bridge.mjs': "export {io} from 'socket.io-client'; export * from './chat-model-routes.mjs'; export {discover} from './provider-model-discovery.mjs'; export const version = __SAC_BRIDGE_VERSION__;",
+    'scripts/chat-model-routes.mjs': "export {modelChat} from './chat-codex.mjs'; export {complete} from './model-api-wire.mjs';",
+    'scripts/chat-codex.mjs': "export const modelChat = 'synthetic-packaging-fixture';",
+    'scripts/model-api-wire.mjs': "export const complete = 'synthetic-wire-fixture';",
+    'scripts/provider-model-discovery.mjs': "export const discover = 'synthetic-discovery-fixture';",
     'scripts/pair.mjs': 'export const pair = true;', 'scripts/bridge-supervisor.mjs': 'export const supervisor = true;',
     'scripts/hermes-serve-launcher.mjs': 'export const launcher = true;', 'scripts/.env.example': '# Public defaults\n',
     'scripts/hermes-serve.env.example': '# Optional server defaults\n',
     'scripts/prepare-bridge.cmd': '@echo off\r\n', 'scripts/start-bridge.cmd': '@echo off\r\n',
-    'docs/BRIDGE-SETUP.md': '# Public companion\n', 'docs/WORKBENCH-GUIDE.md': '# Public Workbench\n',
-    '.github/workflows/publish-0.4.0.yml': 'name: fixture\n',
+    'docs/BRIDGE-SETUP.md': '# Public companion\n', 'docs/WORKBENCH-GUIDE.md': '# Public Workbench PDF guide\n',
+    ...Object.fromEntries(['publish-0.3.25', 'publish-0.3.26', 'publish-0.3.27', 'refresh-release-copy-0.3.27',
+      'publish-0.3.28', 'publish-0.3.29', 'publish-0.4.0', 'publish-0.4.8'].map(name => ['.github/workflows/' + name + '.yml', 'name: fixture\n'])),
     'scripts/package.mjs': await readFile(join(project, 'scripts/package.mjs')),
     'scripts/release-artifacts.mjs': await readFile(command),
   };
@@ -70,7 +83,7 @@ async function rejects(root: string, expected: RegExp) {
   const result = run(root);
   assert.notEqual(result.status, 0, 'Unsafe inputs must stop source release generation');
   assert.match(result.stderr, expected);
-  await assert.rejects(readFile(join(root, 'dist/siyuan-ai-collab-0.4.0-source.zip')), { code: 'ENOENT' });
+  await assert.rejects(readFile(join(root, 'dist/siyuan-ai-collab-0.4.8-source.zip')), { code: 'ENOENT' });
   await assert.rejects(readFile(join(root, 'dist/source-manifest.json')), { code: 'ENOENT' });
   await assert.rejects(readFile(join(root, 'dist/SHA256SUMS')), { code: 'ENOENT' });
 }
@@ -80,7 +93,7 @@ test('release artifacts contain only exact tracked source and six verifiable rel
   try {
     const result = run(root);
     assert.equal(result.status, 0, result.stderr || String(result.error));
-    const zip = await JSZip.loadAsync(await readFile(join(root, 'dist/siyuan-ai-collab-0.4.0-source.zip')), { checkCRC32: true });
+    const zip = await JSZip.loadAsync(await readFile(join(root, 'dist/siyuan-ai-collab-0.4.8-source.zip')), { checkCRC32: true });
     assert.deepEqual(Object.keys(zip.files).sort(), Object.keys(sources).sort());
     for (const [path, bytes] of Object.entries(sources)) assert.deepEqual(await zip.file(path)!.async('nodebuffer'), Buffer.from(bytes));
     const manifest = JSON.parse(await readFile(join(root, 'dist/source-manifest.json'), 'utf8'));
@@ -92,7 +105,7 @@ test('release artifacts contain only exact tracked source and six verifiable rel
       assert.equal(zip.file(entry.path)!.unixPermissions, Number.parseInt(mode, 8));
       assert.equal(zip.file(entry.path)!.date.toISOString(), '1980-01-01T00:00:00.000Z');
     }
-    assert.equal(manifest.version, '0.4.0');
+    assert.equal(manifest.version, '0.4.8');
     assert.equal(manifest.license, 'AGPL-3.0-only');
     assert.deepEqual(manifest.files.map((entry: any) => entry.path).sort(), Object.keys(sources).sort());
     for (const entry of manifest.files) { assert.equal(entry.sha256, hash(sources[entry.path])); assert.equal(entry.bytes, Buffer.byteLength(sources[entry.path])); }
@@ -100,7 +113,18 @@ test('release artifacts contain only exact tracked source and six verifiable rel
     assert.equal(sums.length, 5);
     const names = [];
     for (const line of sums) { const match = /^([a-f0-9]{64})  ([a-zA-Z0-9.-]+)$/.exec(line); assert.ok(match); names.push(match[2]); assert.equal(match[1], hash(await readFile(join(root, 'dist', match[2])))); }
-    assert.deepEqual(names.sort(), ['bridge-companion.zip', 'package-manifest.json', 'package.zip', 'siyuan-ai-collab-0.4.0-source.zip', 'source-manifest.json'].sort());
+    assert.deepEqual(names.sort(), ['bridge-companion.zip', 'package-manifest.json', 'package.zip', 'siyuan-ai-collab-0.4.8-source.zip', 'source-manifest.json'].sort());
+    const pluginArchive = await JSZip.loadAsync(await readFile(join(root, 'dist/package.zip')));
+    const companionArchive = await JSZip.loadAsync(await readFile(join(root, 'dist/bridge-companion.zip')));
+    assert.deepEqual(await pluginArchive.file('README.md')!.async('nodebuffer'), await zip.file('README.md')!.async('nodebuffer'));
+    assert.deepEqual(await companionArchive.file('README.md')!.async('nodebuffer'), await zip.file('README.md')!.async('nodebuffer'));
+    assert.deepEqual(await zip.file('README.md')!.async('nodebuffer'), await zip.file('RELEASE.md')!.async('nodebuffer'));
+    const setupFile = companionArchive.file('BRIDGE-SETUP.md');
+    assert.ok(setupFile, 'The companion must retain a separate complete installation guide');
+    const setup = await setupFile.async('nodebuffer');
+    const sourceSetup = await zip.file('docs/BRIDGE-SETUP.md')!.async('nodebuffer');
+    assert.deepEqual(setup.subarray(setup.length - sourceSetup.length), sourceSetup);
+    assert.match(setup.toString('utf8'), /^# Bridge Companion\n\n插件：siyuan-ai-collab  \n版本：0\.4\.8  \n发布轨道：shared-service/);
   } finally { await cleanup(root); }
 });
 test('two clean Git checkouts in different time zones produce six byte-identical release assets', async () => {
@@ -117,7 +141,7 @@ test('two clean Git checkouts in different time zones produce six byte-identical
       const result = run(checkout, timezone);
       assert.equal(result.status, 0, result.stderr);
       const inventory = JSON.parse(result.stdout).assets;
-      assert.deepEqual(inventory, ['package.zip', 'bridge-companion.zip', 'siyuan-ai-collab-0.4.0-source.zip', 'package-manifest.json', 'source-manifest.json', 'SHA256SUMS']);
+      assert.deepEqual(inventory, ['package.zip', 'bridge-companion.zip', 'siyuan-ai-collab-0.4.8-source.zip', 'package-manifest.json', 'source-manifest.json', 'SHA256SUMS']);
       if (checkouts.length === 2) {
         for (const name of inventory) assert.deepEqual(await readFile(join(checkout, 'dist', name)), await readFile(join(checkouts[0], 'dist', name)), name);
       }
@@ -158,11 +182,52 @@ test('release artifacts reject a tracked link mode before reading its target', a
   finally { await cleanup(root); }
 });
 
+test('release artifacts require the current publish workflow in tracked source', async () => {
+  const {root} = await fixture();
+  try {
+    git(root, ['rm', '--', '.github/workflows/publish-0.4.8.yml']);
+    git(root, ['commit', '-m', 'Omit current synthetic publish workflow']);
+    await rejects(root, /required public source is not tracked: \.github\/workflows\/publish-0\.4\.8\.yml/i);
+  } finally { await cleanup(root); }
+});
+
+test('release artifacts reject release copy that differs from the packaged README', async () => {
+  const {root} = await fixture();
+  try {
+    await writeFile(join(root, 'RELEASE.md'), '# A different public release guide\n');
+    git(root, ['add', '--', 'RELEASE.md']);
+    git(root, ['commit', '-m', 'Mismatched synthetic release copy']);
+    await rejects(root, /README\.md and RELEASE\.md must be byte-identical/i);
+  } finally { await cleanup(root); }
+});
+
+test('release artifacts reject a plugin outside the supported Windows desktop platform', async () => {
+  const {root} = await fixture();
+  try {
+    const plugin = JSON.parse(await readFile(join(root, 'plugin.json'), 'utf8'));
+    for (const change of [{backends: ['windows', 'linux']}, {frontends: ['desktop', 'mobile']}, {minAppVersion: '3.0.0'}]) {
+      await writeFile(join(root, 'plugin.json'), JSON.stringify({...plugin, ...change}));
+      git(root, ['add', '--', 'plugin.json']);
+      git(root, ['commit', '-m', 'Unsupported synthetic platform metadata']);
+      const built = spawnSync(process.execPath, [join(root, 'scripts/package.mjs')], {cwd: root, encoding: 'utf8', timeout: 20000});
+      if (built.status === 0) await rejects(root, /official plugin|official release/i);
+      else assert.match(built.stderr, /official plugin|official release/i);
+    }
+  } finally { await cleanup(root); }
+});
+
 for (const [path, contents] of [
   ['src/reader/debug.exe', 'binary'],
   ['src/reader/internal/private.ts', 'export default true;'],
   ['scripts/.cache/build.mjs', 'export default true;'],
   ['src/reader/extra.ts', 'MZ\0binary'],
+  ['src/model-chat/private-state.ts', 'export const state = true;'],
+  ['src/reader/local-pdf-cache.ts', 'export const cache = true;'],
+  ['scripts/inherit-workbench.mjs', 'export const inheritance = true;'],
+  ['scripts/package-private.mjs', 'export const privatePackage = true;'],
+  ['scripts/unknown-helper.mjs', 'export const unknown = true;'],
+  ['docs/unknown-guide.md', '# Unreviewed public source path\n'],
+  ['.github/workflows/publish-0.4.9.yml', 'name: unreviewed\n'],
 ] as const) {
   test(`release rejects tracked non-public source at ${path}`, async () => {
     const {root} = await fixture();

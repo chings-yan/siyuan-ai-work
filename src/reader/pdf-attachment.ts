@@ -5,6 +5,10 @@ import type {ReaderSourceIdentity} from './types.ts';
 export type ReaderPdfAttachment = {
   sourceDocumentId:string; attachmentDocumentId:string; assetPath:string; fileName:string; primary?:boolean;
 };
+export type ReaderPdfPageReference = {attachment:ReaderPdfAttachment;page:number};
+export type ReaderPdfLocation = Pick<ReaderPdfAttachment,'attachmentDocumentId'|'assetPath'> & {page?:number};
+export const PDF_CITATION_ATTR='custom-hermes-reader-pdf-citation';
+export const isPdfPageNumber=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>0;
 export type PdfFingerprint = {sha256:string; bytes:number; fileName:string};
 export interface PdfBinding extends PdfFingerprint {
   sourceDocumentId:string; attachmentDocumentId:string; payloadBlockId:string; linkBlockId:string;
@@ -44,6 +48,11 @@ export function pdfAssetUrl(assetPath:string):string {
   const segments=assetPath.split('/');
   if(segments.some(s=>!s.trim()||s.trimEnd()==='.'||s.trimEnd()==='..'))throw Error('PDF 资源路径包含无效目录。');
   return '/'+segments.map(part=>encodeURIComponent(part).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase())).join('/');
+}
+
+export function pdfPageHref(attachment:ReaderPdfAttachment,page:number):string {
+  if(!isPdfPageNumber(page))throw Error('请输入有效的 PDF 正整数页码。');
+  return pdfAssetUrl(attachment.assetPath).slice(1)+'#page='+page;
 }
 
 const fingerprints=new WeakMap<File,Promise<PdfFingerprint>>();

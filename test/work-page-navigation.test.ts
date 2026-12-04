@@ -26,12 +26,12 @@ function work(id: string, title: string): CatalogWork {
     tasks: { value: [] }, chats: { value: [] }, rooms: { value: [] },
   };
 }
-function fixture(works: CatalogWork[], actions: Partial<WorkPageActions> = {}, hasReadingProgress?: (id: string) => Promise<boolean>, taskDocumentTitle?: (id: string) => Promise<string>, taskReader?: ConstructorParameters<typeof WorkPage>[1]['taskReader'], readSupplementalTaskLinks?: ConstructorParameters<typeof WorkPage>[1]['readSupplementalTaskLinks']) {
+function fixture(works: CatalogWork[], actions: Partial<WorkPageActions> = {}, hasReadingProgress?: (id: string) => Promise<boolean>, taskDocumentTitle?: (id: string) => Promise<string>, taskReader?: ConstructorParameters<typeof WorkPage>[1]['taskReader'], readSupplementalTaskLinks?: ConstructorParameters<typeof WorkPage>[1]['readSupplementalTaskLinks'], taskIntegration?: boolean) {
   const dom = new JSDOM('<body><section><main></main></section></body>', { pretendToBeVisual: true });
   const root = dom.window.document.querySelector('main')!;
   const snapshot: CatalogSnapshot = { works, continueWorks: [], recentTasks: { kind: 'found', value: [task('recent', '全局最近待办')] } };
   const context = { documentId: DOC, title: '普通文档', focusBlockId: null };
-  const page = new WorkPage(root, { context, catalog: { load: async () => snapshot }, hasReadingProgress, taskDocumentTitle, taskReader, readSupplementalTaskLinks, actions: {
+  const page = new WorkPage(root, { context, taskIntegration, catalog: { load: async () => snapshot }, hasReadingProgress, taskDocumentTitle, taskReader, readSupplementalTaskLinks, actions: {
     enter: async () => {}, resume: async () => {}, openDocument: async () => {}, create: async () => {},
     task: async () => {}, linkDocument: async () => {}, openReader: async () => {}, ...actions,
   } });
@@ -913,4 +913,49 @@ for (const from of ['tasks', 'documents'] as const) test(`workspace relations ·
     f.button(`[data-page-action="${action}"][data-task-id="moving"][data-document-id="${B}"]`).click();
     assert.equal(f.root.querySelector('[aria-current="true"]')?.getAttribute(from === 'tasks' ? 'data-material-id' : 'data-linked-task-id'), from === 'tasks' ? B : 'moving');
   } finally { release(); f.close(); }
+});
+
+test('with task integration paused, existing task routes open the same Work materials and preserved actions still work', async () => {
+  const a = work(A, '部门田野记录'), b = work(B, '另一本手稿');
+  a.documents.value!.push({id:DOC,title:{value:'旧手稿'},kind:'child'});
+  a.tasks.value!.push(nativeLink(A,'已有待办',DOC));
+  a.supplementalTaskLinks = {value:[{taskId:'已有待办', documentId:A, connectionId:'siyuan-native-local'}]};
+  const reads:string[] = [], opened:string[] = [];
+  const reader = {
+    search:async()=>{reads.push('search'); return {kind:'found' as const,value:[]};},
+    getTask:async()=>{reads.push('lookup'); return {kind:'missing' as const};},
+    listRecent:async()=>{reads.push('recent'); return {kind:'found' as const,value:[]};},
+  };
+  const f=fixture([a,b],{
+    openMaterial:async(w,id,current)=>{if(current())opened.push(w,id);},
+    createTask:async()=>assert.fail('created task'),linkTask:async()=>assert.fail('linked task'),
+    newChat:async(w)=>{opened.push(w);},
+  }, undefined, async id=>{reads.push('title');return id;},reader,async()=>{reads.push('supplemental');return [];},false);
+  try {
+    await f.page.refresh();
+    await f.page.refreshTasks();
+    const taskElements = '.sac-home-aside,[data-page-task-results],[data-task-progress],[data-section=tasks],[data-page-task-search],'+
+      '[data-material-relations],[data-relations-warning],[data-linked-tasks],[data-page-action*=task]';
+    assert.deepEqual(reads,[]);
+    assert.equal(f.root.querySelector(taskElements),null);
+    f.enter(B).click();
+    assert.equal(f.root.querySelector('[data-section][aria-current=page]')?.getAttribute('data-section'),'documents');
+    for (const route of [{kind:'detail',workId:A,section:'overview'}, {kind:'detail',workId:A,section:'tasks',taskId:'已有待办'}] as const) {
+      f.page.show(route);
+      await f.page.refresh();
+      assert.equal(f.root.querySelector('[data-workspace-screen]')?.getAttribute('data-workspace-screen'), A);
+      assert.equal(f.root.querySelector('[data-section][aria-current=page]')?.getAttribute('data-section'),'documents');
+      assert.equal(f.root.querySelector(taskElements),null);
+      assert.ok(f.root.querySelector('[data-material-category=note]'));
+      assert.ok(f.root.querySelector('[data-material-category=map]'));
+    }
+    f.button('[data-material-id="'+DOC+'"] [data-page-action=read-material]').click();
+    await tick();
+    f.button('[data-section=sessions]').click();
+    f.button('[data-page-action=new-chat]').click();
+    await tick();
+    assert.deepEqual(opened,[A,DOC,A]);
+    assert.deepEqual(reads,[]);
+    assert.equal(a.tasks.value![0].taskId,'已有待办');
+  } finally { f.close(); }
 });

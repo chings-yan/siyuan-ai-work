@@ -13,7 +13,8 @@ function workspace(n: number, status: WorkStatus): CatalogWork {
   };
 }
 
-function home(t: TestContext, works: CatalogWork[], actions: Partial<WorkPageActions> = {}) {
+function home(t: TestContext, works: CatalogWork[], actions: Partial<WorkPageActions> = {},
+  documentResumes?:ConstructorParameters<typeof WorkPage>[1]['documentResumes']) {
   const dom = new JSDOM('<main></main>', {pretendToBeVisual: true});
   const root = dom.window.document.querySelector('main')!;
   const task = {id: 'global', title: '全局待办', completed: false, documentId: null, projectId: null, createdAt: ''};
@@ -21,7 +22,7 @@ function home(t: TestContext, works: CatalogWork[], actions: Partial<WorkPageAct
   const page = new WorkPage(root, {
     catalog: {load: async workId => workId
       ? {...snapshot, works: snapshot.works.filter(row => row.id === workId), continueWorks: []} : snapshot},
-    context: {documentId: '20261130120000-ccccccc', title: '当前文档', focusBlockId: null},
+    context: {documentId: '20261130120000-ccccccc', title: '当前文档', focusBlockId: null},documentResumes,
     taskReader: {search: async () => ({kind: 'found', value: [task]})},
     actions: {
       enter: async () => {}, resume: async () => {}, openDocument: async () => {}, task: async () => {},
@@ -39,6 +40,21 @@ function home(t: TestContext, works: CatalogWork[], actions: Partial<WorkPageAct
   t.after(() => { page.dispose(); dom.window.close(); });
   return {dom, root, page, snapshot, filter, action, cards, button};
 }
+
+test('returning from a native document picks up its new collaboration position without replacing the focused home filter',async t=>{
+ const row=workspace(1,'active'),a='20261201000000-source1',b='20261201000000-source2';
+ row.documents={value:[a,b].map(id=>({id,kind:'child',title:{value:id===a?'上篇讨论':'刚编辑的文档'},sourceState:'verified'}))};
+ const saved={workId:row.id,documentId:a,focusBlockId:null,chatId:null,taskId:null,updatedAt:'2026-12-01T10:00:00Z'};
+ row.resume={value:saved};let recent={...saved,documentId:b};const opened:string[]=[];
+ const f=home(t,[row],{resumeDocument:async(_work,id,current)=>{assert.ok(current());opened.push(id);}},async()=>[recent]);
+ await f.page.refresh();const entry=()=>f.root.querySelector<HTMLButtonElement>('[data-page-action="resume-document"]:not([hidden])');
+ assert.match(entry()?.textContent??'',/上篇讨论/);const status=f.filter('active');status.click();status.focus();
+ f.page.refreshReadingProgress();await settle();
+ assert.match(entry()?.textContent??'',/刚编辑的文档/);assert.equal(f.dom.window.document.activeElement,status);
+ entry()!.click();await settle();assert.deepEqual(opened,[b]);
+ recent={...saved,documentId:'20261201000000-removed'};f.page.refreshReadingProgress();await settle();
+ assert.equal(entry(),null);assert.ok(f.action('detail'));
+});
 
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 function quick(f: ReturnType<typeof home>, id: string) {

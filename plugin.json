@@ -2,7 +2,7 @@
   "name": "siyuan-ai-collab",
   "author": "chings-yan",
   "url": "https://github.com/chings-yan/siyuan-ai-work",
-  "version": "0.4.0",
+  "version": "0.4.8",
   "minAppVersion": "3.8.4",
   "backends": [
     "windows"
@@ -15,8 +15,8 @@
     "zh-CN": "Hermes Workbench"
   },
   "description": {
-    "default": "Read documents, take notes, and use Hermes conversations and tasks in one SiYuan workspace.",
-    "zh-CN": "让 Hermes 融入思源，把文档、对话和任务串成一个工作空间。"
+    "default": "Read documents, take notes, and connect conversations and materials in one SiYuan workspace.",
+    "zh-CN": "让 Hermes 融入思源，把文档、对话和资料串成一个工作空间。"
   },
   "readme": {
     "default": "README.md",

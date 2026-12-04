@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {readQualityTree} from '../src/reader/map-quality.ts';
 import {DatabaseSync} from 'node:sqlite';
 import {ReaderWorkReading} from '../src/reader/work-reading.ts';
 import type {ReaderWorkContextPort} from '../src/reader/work-context.ts';
@@ -94,6 +96,25 @@ test('an API map retains its original model and operation and cannot be reclaime
  const forged=structuredClone(p);forged.generatedBy.agent.connectionId='hermes-a2a-local';
  await assert.rejects(h.library().saveWorkMap(workA,w,forged));
  assert.deepEqual((await h.library().loadWorkMap(workA,saved.mapDocumentId)).generatedBy,p.generatedBy);
+});
+
+test('native map payloads bind an immutable chapter or source selection through save, load and recovery',async()=>{
+ const scopes=[{kind:'chapter',headingId:'20261119000000-head001',headingTitle:'观测'},
+   {kind:'selection',blockId:'20261119000000-block01',offset:3,length:8}] as const;
+ for(const scope of scopes){
+  const h=setup(),w=await h.open(workA,source),p={...preview(workA,w),scope};
+  const saved=await h.lib.saveWorkMap(workA,w,p);
+  assert.deepEqual(saved.scope,scope);assert.deepEqual((await h.library().loadAiMap(w,saved.mapDocumentId)).scope,scope);
+  await assert.rejects(h.library().saveWorkMap(workA,w,{...p,scope:{kind:'full-document'}}));
+  await assert.rejects(h.library().saveWorkMap(workA,w,{...p,scope:{kind:'selection',blockId:source,offset:-1,length:8}}));
+ }
+});
+
+test('a changed scope while waiting for the native writer cannot reserve or create a map',async()=>{
+ const h=setup(),w=await h.open(workA,source),p=preview(workA,w);
+ const before=h.state.createCalls;
+ await assert.rejects(h.lib.saveWorkMap(workA,w,p,async()=>{throw Error('原文章节已变化');}),/章节/);
+ assert.equal(h.state.createCalls,before);assert.equal(await h.lib.workMapSaveStarted(workA,p.operationId),false);
 });
 
 test('saving requires the persisted Work/source binding and its exact native workspace creation operation',async()=>{
@@ -286,4 +307,27 @@ test('Work material rows share verified article outputs across references and op
   visibleSources.clear();
   await assert.rejects(materials.resolve(workA,map,()=>true));
   assert.deepEqual([...f.disk],before);
+});
+
+
+test('a native PDF map preserves immutable page evidence through save, lost receipts and both reopen routes',async()=>{
+ const h=setup(),w=await h.open(workA,source);
+ const scope={kind:'pdf-pages' as const,attachmentDocumentId:'20261119000000-attach1',assetPath:'assets/book.pdf',fileDigest:'a'.repeat(64),totalPages:100,fromPage:57,toPage:57};
+ const quote='Only the January group was observed.',text='[PDF 第 57 页]\n'+quote;
+ const sourceSnapshotDigest=createHash('sha256').update(text).digest('hex'),start=text.indexOf(quote);
+ const generated=readQualityTree(JSON.stringify({version:2,title:'A limited observation',root:{text:quote,role:'claim',passage:'P1',quote,children:[]}}),source,sourceSnapshotDigest,text,'',{scope,pdfPages:[{page:57,start,end:text.length}]});
+ const p={...preview(workA,w),scope,sourceSnapshotDigest,...generated};
+ h.state.loseCreate=true;await assert.rejects(h.lib.saveWorkMap(workA,w,p));
+ const saved=await h.library().saveWorkMap(workA,w,p),creates=h.state.createCalls;
+ assert.deepEqual((await h.library().loadWorkMap(workA,saved.mapDocumentId)).scope,scope);
+ assert.deepEqual((await h.library().loadAiMap(w,saved.mapDocumentId)).tree,saved.tree);
+ await assert.rejects(h.library().loadWorkMap(workB,saved.mapDocumentId));
+ await assert.rejects(h.library().saveWorkMap(workA,w,{...p,scope:{...scope,fromPage:56}}));
+ const doc=h.docs.get(saved.mapDocumentId)!,block=h.blocks.get(doc.attrs[payload])!,original=block.markdown;
+ for(const forged of [original.replaceAll(source,sourceB),original.replaceAll(workA,workB),original.replaceAll('assets/book.pdf','assets/other.pdf')]){
+  block.markdown=forged;await assert.rejects(h.library().loadWorkMap(workA,saved.mapDocumentId));
+  await assert.rejects(h.library().loadAiMap(w,saved.mapDocumentId));assert.equal(block.markdown,forged);
+ }
+ block.markdown=original;assert.deepEqual(await h.library().loadWorkMap(workA,saved.mapDocumentId),saved);
+ assert.equal(h.state.createCalls,creates);assert.equal(h.state.updateCalls,0);
 });

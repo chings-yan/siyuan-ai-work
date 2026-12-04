@@ -5,6 +5,7 @@ import type {ReaderWorkReading,ReaderWorkReadingState} from './work-reading.ts';
 const reason=(error:unknown)=>error instanceof Error?error.message:String(error);
 type ReadingCheck='checking'|'failed'|ReaderWorkReadingState;
 interface CardOptions {
+ taskIntegration?:boolean;
  reading:ReaderWorkReading;current:()=>boolean;open:()=>Promise<void>;onError:(error:unknown)=>void;
  onCheck?:(state:ReadingCheck)=>void;
 }
@@ -12,7 +13,8 @@ export function workCard(doc:Document,row:ReaderWorkSummary,options:CardOptions)
  const button=doc.createElement('button');button.type='button';button.className='reader-button reader-workspace-card';button.dataset.readerOpenWork=row.id;
  const name=doc.createElement('strong'),goal=doc.createElement('span'),counts=doc.createElement('span'),issue=doc.createElement('span'),action=doc.createElement('span');
  name.textContent=row.title;goal.textContent=row.goal||'尚未填写目标';goal.className='reader-card-caption';
- counts.textContent=row.error?'暂不可读取：'+row.error:`${row.internalCount} 份内部资料 · ${row.referenceCount} 份引用资料 · ${row.taskCount} 项任务`;
+ counts.textContent=row.error?'暂不可读取：'+row.error:`${row.internalCount} 份内部资料 · ${row.referenceCount} 份引用资料` +
+  (options.taskIntegration!==false&&row.taskCount!==null?' · '+row.taskCount+' 项任务':'');
  counts.className=issue.className='reader-card-caption';issue.hidden=true;action.className='reader-card-action';
  button.append(name,goal,counts,issue,action);
  const check=async()=>{
@@ -64,7 +66,7 @@ export class ReaderWorkHome {
     void this.showLegacy(legacy,records.values(),current,error);
    };
    const cards=rows.map(row=>workCard(doc,row,{
-    current,reading,open:()=>this.options.openWork(row.id),onError:error,
+    current,reading,taskIntegration:context.taskIntegration,open:()=>this.options.openWork(row.id),onError:error,
     onCheck:state=>{
      failed.delete(row.id);
      if(state==='failed')failed.add(row.id);

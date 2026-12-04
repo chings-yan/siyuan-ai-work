@@ -34,7 +34,8 @@ function draft(state: 'pending' | 'preview' = 'preview'): WorkMapDraft {
   return {workId, workspaceId: workspace.workspaceId, sourceDocumentId: workspace.sourceDocumentId, sourceTitle: workspace.sourceTitle,
     agent, operationId: first.operationId, state, ...(state === 'preview' ? {preview} : {})};
 }
-function fixture(changes: Partial<WorkMapPort> = {}, shared?: {dom: JSDOM; service: WorkMapPort; source: ReaderWorkspace}, isCurrentSource?:()=>boolean) {
+function fixture(changes: Partial<WorkMapPort> = {}, shared?: {dom: JSDOM; service: WorkMapPort; source: ReaderWorkspace}, isCurrentSource?:()=>boolean,
+  scopes: Pick<ConstructorParameters<typeof ReaderMapsPanel>[0],'sourceExcerpt'|'sourceChapter'|'pdfSource'> = {}, standalone = false) {
   const dom = shared?.dom ?? new JSDOM(), element = dom.window.document.createElement('main');
   dom.window.document.body.append(element);
   element.innerHTML = readerMapsMarkup();
@@ -45,11 +46,11 @@ function fixture(changes: Partial<WorkMapPort> = {}, shared?: {dom: JSDOM; servi
   let current: WorkMapDraft | null = null;
   const rows: SavedWorkMap[] = [], capture: string[] = [], submissions: WorkMapChoice[] = [], actions: string[] = [];
   const service: WorkMapPort = shared?.service ?? {
-    agents: async () => [agent], current: async () => current,
+    agents: async () => [agent], preferredAgent: async () => agent, current: async () => current,
     generate: async (work, source, choice, options) => {
       assert.equal(work, workId); assert.deepEqual(source, workspace);
       await options?.beforeCapture?.(); assert.ok(options?.isCurrent?.());
-      submissions.push(choice); return current = draft();
+      submissions.push(choice); return current = {...draft(), agent:choice};
     },
     inspect: async () => {actions.push('inspect');return current = draft();},
     save: async (work, operation) => {
@@ -63,8 +64,8 @@ function fixture(changes: Partial<WorkMapPort> = {}, shared?: {dom: JSDOM; servi
   };
   const located: string[] = [];
   const generationSettings: Array<[string, HTMLElement]> = [];
-  const panel = new ReaderMapsPanel({element, state: () => state, workspace:source, workId, workMaps: service, isCurrentSource,
-    openGenerationSettings: (kind, source) => {generationSettings.push([kind,source]);},
+  const panel = new ReaderMapsPanel({element, state: () => state, workspace:source, workId, workMaps: service, isCurrentSource,...scopes,
+    openGenerationSettings: standalone ? undefined : (kind, source) => {generationSettings.push([kind,source]);},
     beforeCapture: async () => {capture.push('source');}, persist: patch => Object.assign(state, patch),
     locate: ref => {located.push(ref.documentId);}, library: {} as ReaderLibraryPort});
   const q = <T extends HTMLElement = HTMLElement>(selector: string) => {
@@ -97,12 +98,38 @@ function qualityMap(unheaded = false): SavedWorkMap {
   return {...first,...readQualityTree(output,workspace.sourceDocumentId,digest,sourceText,focusText)};
 }
 const mapView = (panel: ReaderMapsPanel) => (panel as unknown as {map:{click(node:{getData:()=>string}):void}}).map;
-function inputFocus(h:ReturnType<typeof fixture>, value:string) {
-  const input = h.q<HTMLInputElement>('[data-reader-work-map-focus]');
-  input.value = value;
-  input.dispatchEvent(new h.dom.window.Event('input', {bubbles:true}));
-  return input;
-}
+
+test('scope selector requires a current source chapter or excerpt and binds the choice to the request',async()=>{
+ const excerpt={documentId:workspace.sourceDocumentId,blockId:'20261120000000-block01',text:'左侧正文'};
+ let selected:typeof excerpt|null=null;
+ const heading={id:'20261120000000-head001',text:'限制条件'};
+ const requests:WorkMapCaptureOptions[]=[];
+ const h=fixture({generate:async(_work,_workspace,_agent,options)=>{
+   requests.push(options!);return draft('pending');
+ }},undefined,undefined,{sourceExcerpt:()=>selected,sourceChapter:()=>heading});
+ try{
+  await settled();
+  h.select('work-map-scope-select','selection');assert.ok(h.button('map-generate').disabled);
+  selected={...excerpt,documentId:workspace.notesDocumentId};h.panel.sourceScopeChanged();
+  assert.ok(h.button('map-generate').disabled);
+  selected=excerpt;h.panel.sourceScopeChanged();assert.equal(h.button('map-generate').disabled,false);
+  assert.match(h.q('[data-reader-work-map-scope]').textContent!,/左侧正文/);
+  h.select('work-map-scope-select','chapter');
+  assert.match(h.q('[data-reader-work-map-destination]').textContent!,/限制条件/);
+  h.button('map-generate').click();await settled();
+  assert.deepEqual(requests.map(r=>r.scope),[{kind:'chapter',headingId:heading.id,headingTitle:heading.text}]);
+ }finally{h.close();}
+});
+
+test('a saved map from another document shows its original scope and immutable status',async()=>{
+ const map={...second,scope:{kind:'chapter' as const,headingId:'20261120000000-head001',headingTitle:'重复测量'}};
+ const h=fixture({list:async()=>[map],load:async()=>map});
+ try{
+  await settled();
+  assert.match(h.q('[data-reader-work-map-source]').textContent!,/其他资料.*另一篇原文.*重复测量/);
+  assert.match(h.q('[data-reader-map-status]').textContent!,/已保存.*只读/);
+ }finally{h.close();}
+});
 
 test('map generation settings recover an offline catalog and refresh only the next generation choice', async () => {
   const other = {...agent, name:'另一位助手', agentId:'next', identity:'c'.repeat(64)};
@@ -113,15 +140,13 @@ test('map generation settings recover an offline catalog and refresh only the ne
     generate: async (_work, _source, choice) => {picked.push(choice);return {...draft(),agent:choice};}});
   try {
     await settled();
-    const focus = inputFocus(h, focusText), settings = h.button('work-map-generation-settings');
-    assert.equal(settings.textContent,'导图 AI 设置');
+    const settings = h.button('work-map-generation-settings');
+    assert.equal(settings.textContent,'选择阅读模型');
     settings.click(); await settled();
     assert.deepEqual(h.generationSettings, [['map',settings]]);
     assert.deepEqual(picked, []);
     online = true; h.panel.generationPreferenceChanged(); await settled();
-    assert.equal(h.q<HTMLInputElement>('[data-reader-work-map-focus]'),focus);
-    assert.equal(focus.value,focusText);
-    assert.equal(h.q<HTMLSelectElement>('[data-reader-work-map-agent]').value,other.identity);
+    assert.match(h.q('[data-reader-work-map-destination]').textContent!,/另一位助手/);
     assert.deepEqual(picked, []);
     h.button('map-generate').click(); h.button('map-generate').click(); await settled();
     assert.deepEqual(picked,[other]);
@@ -160,12 +185,12 @@ test('a map default saved during generation takes effect after the original requ
     }});
   try {
     await settled();
-    h.button('map-generate').click();
+    h.button('map-generate').click(); await settled();
     preferred=other;h.panel.generationPreferenceChanged();
     assert.deepEqual(sent,[agent]);
     receipt.resolve(draft('pending'));await settled();
     assert.equal(belongsToRequest,true);
-    assert.equal(h.q<HTMLSelectElement>('[data-reader-work-map-agent]').value,other.identity);
+    assert.match(h.q('[data-reader-work-map-destination]').textContent!,/研究助手/);
     assert.match(h.q('[data-reader-work-map-draft-status]').textContent!,/研究助手.*待核对/);
     assert.equal(h.button('work-map-inspect').disabled,false);
     assert.deepEqual(sent,[agent]);
@@ -180,19 +205,19 @@ test('an older map catalog cannot overwrite the default already loaded after sav
   try{
     await settled(); preferred=other; h.panel.generationPreferenceChanged(); await settled();
     stale.resolve([agent]); await settled();
-    assert.equal(h.q<HTMLSelectElement>('[data-reader-work-map-agent]').value,other.identity);
+    assert.match(h.q('[data-reader-work-map-destination]').textContent!,/新助手/);
     assert.equal(h.button('map-generate').disabled,false);
     assert.deepEqual(h.submissions,[]);
   }finally{h.close();}
 });
 
-test('Work map generation requires a catalog selection, captures the current original, and waits for explicit save', async () => {
+test('Work maps use the verified reading model, capture the current original, and wait for explicit save', async () => {
   const h = fixture();
   try {
     await settled();
-    assert.ok(h.button('map-generate').disabled);
+    assert.equal(h.element.querySelector('[data-reader-work-map-agent]'),null);
+    assert.equal(h.element.querySelector('[data-reader-work-map-default]'),null);
     assert.match(h.q('[data-reader-work-map-scope]').textContent!, /当前原文.*全文/);
-    h.select('work-map-agent', agent.identity);
     assert.equal(h.button('map-generate').disabled, false);
     h.button('map-generate').click(); h.button('map-generate').click();
     await settled();
@@ -240,7 +265,7 @@ test('reopening an uncertain generation only inspects the existing attempt', asy
     current: async () => current, inspect: async () => {inspections++; return current = draft();}
   });
   try {
-    await settled(); h.select('work-map-agent', agent.identity); h.button('map-generate').click(); await settled();
+    await settled(); h.button('map-generate').click(); await settled();
     assert.equal(attempts, 1); assert.equal(h.button('map-generate').disabled, true);
     h.panel.refresh(); await settled();
     assert.equal(h.button('work-map-inspect').hidden, false); assert.equal(inspections, 0);
@@ -267,50 +292,53 @@ test('late map or catalog reads never replace a later material selection or outl
   } finally {h.close();}
 });
 
-test('only an explicit Work map default is restored, and a one-map choice does not write it', async () => {
-  const other = {...agent, agentId:'review', profile:'review-profile', identity:'c'.repeat(64), name:'复核助手'};
-  let preference = agent;
-  const writes: string[] = [];
-  const port = {
-    agents: async () => [agent,other], preferredAgent: async () => preference,
-    setPreferredAgent: async (work: string, choice: WorkMapChoice) => {assert.equal(work,workId);writes.push(choice.agentId);preference = choice;}
-  };
-  const h = fixture(port);
-  try {
-    await settled();
-    const picker = h.q<HTMLSelectElement>('[data-reader-work-map-agent]');
-    assert.equal(picker.value, agent.identity);
-    h.select('work-map-agent', other.identity); assert.deepEqual(writes, []);
-    h.button('work-map-default').click(); h.button('work-map-default').click(); await settled();
-    assert.deepEqual(writes, ['review']);
-    h.select('work-map-agent', agent.identity); assert.deepEqual(writes, ['review']);
-  } finally {h.close();}
-  const reopened = fixture(port);
-  try {
-    await settled();
-    assert.equal(reopened.q<HTMLSelectElement>('[data-reader-work-map-agent]').value, other.identity);
-  } finally {reopened.close();}
+test('without a verified Work model even the only map target requires the shared picker', async () => {
+  const other = {...agent, agentId:'other', name:'另一位助手', identity:'c'.repeat(64)};
+  for (const preference of [
+    {agent:null,inherited:false},
+    {agent:null,inherited:false,unavailable:other},
+    {agent:null,inherited:false,conflict:{map:agent,review:other}},
+    {agent:{...agent,profile:'earlier-profile'},inherited:true},
+  ]) {
+    const h = fixture({agentPreference:async()=>preference});
+    try {
+      await settled();
+      assert.equal(h.button('map-generate').disabled,true);
+      assert.equal(h.element.querySelector('[data-reader-work-map-agent]'),null);
+      assert.equal(h.element.querySelector('[data-reader-work-map-default]'),null);
+      const pick=h.button('work-map-generation-settings');
+      assert.equal(pick.textContent,'选择阅读模型');
+      pick.click(); h.button('map-generate').click(); await settled();
+      assert.deepEqual(h.generationSettings,[['map',pick]]); assert.deepEqual(h.submissions,[]);
+      if ('conflict' in preference) assert.match(h.q('[data-reader-work-map-agent-status]').textContent!,/不同|不一致|冲突/);
+      if ('unavailable' in preference) assert.match(h.q('[data-reader-work-map-agent-status]').textContent!,/另一位助手/);
+    } finally {h.close();}
+  }
 });
 
-test('a missing or changed default never selects a substitute, and a slow preference preserves a later manual selection', async () => {
-  const unavailable = {...agent, profile: 'different-profile'};
-  const port = {agents: async () => [agent], setPreferredAgent: async () => {}};
-  const h = fixture({...port, preferredAgent: async () => unavailable});
+test('a map click rechecks a destination changed in another window before capturing any material', async () => {
+  const other={...agent,name:'新服务',agentId:'new',identity:'c'.repeat(64)};
+  let selected=agent;
+  const h=fixture({agents:async()=>[agent,other],agentPreference:async()=>({agent:selected,inherited:false})});
   try {
     await settled();
-    assert.equal(h.q<HTMLSelectElement>('[data-reader-work-map-agent]').value,'');
-    assert.match(h.q('[data-reader-work-map-default-status]').textContent!, /重新选择/);
-    h.select('work-map-agent',agent.identity);
-    assert.equal(h.button('map-generate').disabled, false);
+    assert.match(h.q('[data-reader-work-map-destination]').textContent!,/研究助手/);
+    selected=other; h.button('map-generate').click(); await settled();
+    assert.deepEqual(h.capture,[]); assert.deepEqual(h.submissions,[]);
+    assert.match(h.q('[data-reader-work-map-destination]').textContent!,/新服务/);
+    h.button('map-generate').click(); await settled();
+    assert.deepEqual(h.submissions,[other]);
   } finally {h.close();}
-  const slow = deferred<WorkMapChoice|null>();
-  const other = {...agent, agentId:'second', identity:'d'.repeat(64)};
-  const next = fixture({...port, agents: async () => [agent,other], preferredAgent: () => slow.promise});
+});
+
+test('a standalone map port without a settings owner still accepts a one-time catalog choice', async () => {
+  const h=fixture({preferredAgent:undefined},undefined,undefined,{},true);
   try {
-    await settled(); next.select('work-map-agent',other.identity);
-    slow.resolve(agent); await settled();
-    assert.equal(next.q<HTMLSelectElement>('[data-reader-work-map-agent]').value,other.identity);
-  } finally {next.close();}
+    await settled(); assert.ok(h.button('map-generate').disabled);
+    h.select('work-map-agent',agent.identity); h.button('map-generate').click(); await settled();
+    assert.deepEqual(h.submissions,[agent]);
+    assert.equal(h.element.querySelector('[data-reader-work-map-default]'),null);
+  } finally {h.close();}
 });
 
 test('a saved map survives an earlier archive read finishing after explicit save', async () => {
@@ -390,7 +418,7 @@ test('a generation finishing after a material swap restores the original preview
     await finished.promise; return current = draft();
   }});
   try {
-    await settled();a.select('work-map-agent',agent.identity);a.button('map-generate').click();await settled();
+    await settled();a.button('map-generate').click();await settled();
     a.panel.dispose();a.element.remove();
     assert.equal(oldViewCurrent?.(),false);
     const source = {...workspace, sourceDocumentId:second.sourceDocumentId, sourceTitle:second.sourceTitle, workspaceId:second.workspaceId};
@@ -407,27 +435,30 @@ test('a generation finishing after a material swap restores the original preview
   } finally {a.close();}
 });
 
-test('optional focus is bounded, belongs to the current original and invalidates capture when edited', async () => {
+test('map generation uses the selected chapter without a reading-focus field and detects a changed chapter during capture', async () => {
   const send = deferred<WorkMapDraft>();
+  let chapter = {id:'20261120000000-head001',text:'开始观察'};
   let capture:WorkMapCaptureOptions|undefined, submittedSource:string|undefined;
   const h = fixture({generate:async (_, source, _agent, options) => {
     submittedSource = source.sourceDocumentId;
     capture = options;
     return send.promise;
-  }});
+  }},undefined,undefined,{sourceChapter:()=>chapter});
   try {
     await settled();
-    h.select('work-map-agent',agent.identity);
-    const input = inputFocus(h,'字'.repeat(401));
-    assert.equal(input.maxLength,400);
-    assert.ok(h.button('map-generate').disabled);
-    inputFocus(h,' ' + focusText + ' ');
-    h.button('map-generate').click();
-    assert.equal(capture?.focus,focusText);
+    const tools = h.q('[data-reader-work-map-tools]');
+    assert.equal(tools.querySelector('[data-reader-work-map-focus]'),null);
+    assert.doesNotMatch(tools.textContent!,/填写.{0,12}重点|阅读重点（可选）/);
+    h.select('work-map-scope-select','chapter');
+    h.button('map-generate').click(); await settled();
+    assert.ok(capture);
+    assert.equal(Object.hasOwn(capture,'focus'),false);
+    assert.deepEqual(capture.scope,{kind:'chapter',headingId:chapter.id,headingTitle:chapter.text});
     assert.equal(submittedSource,workspace.sourceDocumentId);
-    assert.ok(capture?.isCurrent?.());
-    inputFocus(h,'另一种读法');
-    assert.equal(capture?.isCurrent?.(),false);
+    assert.ok(capture.isCurrent?.());
+    chapter = {id:'20261120000000-head002',text:'另一章'};
+    h.panel.sourceScopeChanged();
+    assert.equal(capture.isCurrent?.(),false);
     send.resolve(draft());
     await settled();
     assert.equal(h.q('[data-reader-map-canvas]').dataset.previewOperationId,undefined);
@@ -446,7 +477,9 @@ test('both preview and offline saved map show local role counts and evidence at 
     assert.ok(!disclosure.hidden && !disclosure.open);
     disclosure.querySelector('summary')!.click();
     assert.ok(disclosure.open);
-    assert.match(disclosure.textContent!,new RegExp(focusText));
+    const recordedFocus = h.q('[data-reader-work-map-recorded-focus]').textContent!;
+    assert.match(recordedFocus,/生成时|历史|旧版/);
+    assert.ok(recordedFocus.includes(focusText));
     assert.match(h.q('[data-reader-work-map-roles]').textContent!,/原文主张\s*1.*条件与局限\s*1.*AI 推论\s*2/);
     assert.match(h.q('[data-reader-work-map-coverage]').textContent!,/1\s*\/\s*3/);
     assert.match(h.q('[data-reader-work-map-uncited]').textContent!,/背景.*结论/);
@@ -518,17 +551,17 @@ test('unheaded and legacy maps omit a section fraction and unsupported role coun
   } finally {h.close();}
 });
 
-test('a confirmed rejected draft can be replaced only on a click with an available agent and edited focus', async () => {
+test('a confirmed rejected draft starts a new automatic map only on a click and leaves its historical focus behind', async () => {
   const rejected:WorkMapDraft = {...draft('pending'), state:'rejected', qualityVersion:2, focus:focusText, issue:'P05 的引文与原文不符'};
   const replacement = {...agent,agentId:'review',identity:'c'.repeat(64),name:'复核助手'};
-  let current = rejected;
-  const sends:Array<{agent:string; focus?:string; replaced?:string}> = [];
-  const h = fixture({current:async () => current, agents:async () => [replacement], generate:async (_,source,choice,options) => {
+  let current = rejected, selected:WorkMapChoice|null=null;
+  const sends:Array<{agent:string; options?:WorkMapCaptureOptions}> = [];
+  const h = fixture({current:async () => current, agents:async () => [replacement], preferredAgent:async()=>selected, generate:async (_,source,choice,options) => {
     assert.equal(source.sourceDocumentId,workspace.sourceDocumentId);
     await options?.beforeCapture?.();
     assert.ok(options?.isCurrent?.());
-    sends.push({agent:choice.agentId,focus:options?.focus,replaced:options?.replaceRejectedOperationId});
-    return current = {...draft('pending'), operationId:'08607f69-50a9-4a25-9036-32f873fec179', agent:choice,focus:options?.focus};
+    sends.push({agent:choice.agentId,options});
+    return current = {...draft('pending'), operationId:'08607f69-50a9-4a25-9036-32f873fec179', agent:choice};
   }});
   try {
     await settled();
@@ -537,18 +570,18 @@ test('a confirmed rejected draft can be replaced only on a click with an availab
     assert.equal(h.button('work-map-save').hidden,true);
     const retry = h.button('work-map-regenerate');
     assert.ok(!retry.hidden && retry.disabled);
-    assert.ok(!h.q<HTMLSelectElement>('[data-reader-work-map-agent]').disabled);
-    const input = h.q<HTMLInputElement>('[data-reader-work-map-focus]');
-    assert.equal(input.value,focusText);
-    inputFocus(h,'复核样本量');
+    assert.equal(h.button('work-map-generation-settings').textContent,'选择阅读模型');
+    assert.doesNotMatch(h.q('[data-reader-work-map-draft-status]').textContent!,/阅读重点/);
     h.panel.refresh(); await settled();
-    assert.equal(input.value,'复核样本量');
-    assert.deepEqual(sends,[]);
-    h.select('work-map-agent',replacement.identity);
+    assert.equal(h.element.querySelector('[data-reader-work-map-focus]'),null);
+    assert.equal(sends.length,0);
+    selected=replacement; h.panel.generationPreferenceChanged(); await settled();
     retry.click(); retry.click();
     await settled();
     assert.deepEqual(h.capture,['source']);
-    assert.deepEqual(sends,[{agent:'review',focus:'复核样本量',replaced:first.operationId}]);
+    assert.deepEqual(sends.map(send=>send.agent),['review']);
+    assert.equal(sends[0].options?.replaceRejectedOperationId,first.operationId);
+    assert.equal(Object.hasOwn(sends[0].options!,'focus'),false);
     assert.ok(retry.hidden);
     assert.equal(h.button('work-map-inspect').hidden,false);
     assert.deepEqual(h.actions,[]);
@@ -561,7 +594,7 @@ test('a rejected draft belonging to another material can be discarded without ge
   const h = fixture({current:async () => rejected});
   try {
     await settled();
-    assert.equal(h.q<HTMLInputElement>('[data-reader-work-map-focus]').value,'');
+    assert.ok(!h.q('[data-reader-work-map-tools]').textContent!.includes(focusText));
     assert.ok(h.button('work-map-regenerate').hidden);
     h.button('work-map-regenerate').click();
     assert.deepEqual(h.submissions,[]);
@@ -577,7 +610,6 @@ test('a rejected result cannot start a retry while its source is switching', asy
   const h = fixture({current:async () => rejected},undefined,()=>sourceActive);
   try {
     await settled();
-    h.select('work-map-agent',agent.identity);
     sourceActive = false;
     h.button('work-map-regenerate').click();
     await settled();
@@ -621,16 +653,102 @@ test('the original workspace reopens a verified Work map with the same evidence 
   } finally {panel.dispose();dom.window.close();}
 });
 
-test('map destination discloses the selected service, model and data and keeps API receipt checks local',async()=>{
-  const api:WorkMapChoice={...agent,connectionId:'reader-model-api',agentId:'reader-api',name:'API · maps.example',profile:'model-one',identity:'e'.repeat(64)};
-  const hermes={...agent,agentId:api.agentId};const h=fixture({agents:async()=>[api,hermes]});
+test('map destination follows the Work model while an API receipt retains the original model',async()=>{
+  const identity='e'.repeat(64);
+  const api:WorkMapChoice={...agent,connectionId:'reader-model-api',agentId:'reader-api-'+identity.slice(0,32),name:'团队 API · maps.example',profile:'model-one',identity};
+  const hermes={...agent,agentId:api.agentId};
+  let selected=api;
+  const h=fixture({agents:async()=>[api,hermes],agentPreference:async()=>({agent:selected,inherited:false})});
   const waiting=fixture({agents:async()=>[hermes],preferredAgent:async()=>hermes,current:async()=>({...draft('pending'),agent:api})});
-  try{await settled();const sel=h.q<HTMLSelectElement>('[data-reader-work-map-agent]');
-    assert.equal(sel.value,'');assert.equal(sel.querySelector<HTMLOptionElement>('[data-reader-generation-source="api"]')?.value,api.identity);
-    h.select('work-map-agent',api.identity);const dest=h.q('[data-reader-work-map-destination]');
-    assert.match(dest.textContent!,/maps\.example/);assert.match(dest.textContent!,/model-one/);assert.match(dest.textContent!,/原文.*阅读重点/);
-    h.select('work-map-agent',hermes.identity);assert.match(dest.textContent!,/Hermes.*研究助手/);assert.doesNotMatch(dest.textContent!,/maps\.example/);assert.deepEqual(h.submissions,[]);
+  try {
+    await settled();
+    const dest=h.q('[data-reader-work-map-destination]');
+    assert.match(dest.textContent!,/maps\.example/);assert.match(dest.textContent!,/model-one/);
+    assert.match(dest.textContent!,/原文全文发送/);assert.doesNotMatch(dest.textContent!,/阅读重点|笔记/);
+    selected=hermes; h.panel.generationPreferenceChanged(); await settled();
+    assert.match(dest.textContent!,/Hermes.*研究助手/);assert.doesNotMatch(dest.textContent!,/maps\.example/);assert.deepEqual(h.submissions,[]);
     assert.match(waiting.q('[data-reader-work-map-draft-status]').textContent!,/Bridge.*回执/);assert.doesNotMatch(waiting.q('[data-reader-work-map-draft-status]').textContent!,/Hermes/);
     assert.match(waiting.q('[data-reader-work-map-destination]').textContent!,/maps\.example/);
   }finally{h.close();waiting.close();}
+});
+
+test('inspecting a saved operation never adopts a result from a different model with the same operation ID', async () => {
+  const original=draft('pending'),other={...agent,identity:'f'.repeat(64),name:'其他服务'};
+  const h=fixture({current:async()=>original,inspect:async()=>({...draft(),agent:other})});
+  try {
+    await settled();h.button('work-map-inspect').click();await settled();
+    assert.equal(h.q('[data-reader-map-canvas]').dataset.previewOperationId,undefined);
+    assert.equal(h.button('work-map-inspect').hidden,false);
+    assert.match(h.q('[data-reader-work-map-draft-status]').textContent!,/研究助手/);
+  } finally {h.close();}
+});
+
+test('losing the Bridge before a map send clears the stale destination without capturing the article',async()=>{
+  let online=true;
+  const h=fixture({agentPreference:async()=>{
+    if(!online)throw Error('Bridge 连接中断');
+    return {agent,inherited:false};
+  }});
+  try {
+    await settled();online=false;h.button('map-generate').click();await settled();
+    assert.equal(h.capture.length,0);assert.equal(h.submissions.length,0);
+    assert.equal(h.button('map-generate').disabled,true);
+    assert.equal(h.button('work-map-generation-settings').textContent,'选择阅读模型');
+    assert.match(h.q('[data-reader-work-map-agent-status]').textContent!,/Bridge/);
+    assert.equal(h.q('[data-reader-work-map-destination]').hidden,true);
+  } finally {h.close();}
+});
+
+test('choosing a scope that still lacks an excerpt keeps the verified model visible',async()=>{
+  const h=fixture();
+  try {
+    await settled();h.select('work-map-scope-select','selection');
+    assert.ok(h.button('map-generate').disabled);
+    assert.match(h.q('[data-reader-work-map-scope]').textContent!,/选择文字/);
+    assert.match(h.q('[data-reader-work-map-destination]').textContent!,/Hermes.*研究助手/);
+  } finally {h.close();}
+});
+
+test('a pending native map points to its local receipt and an offline saved map shows its service',async()=>{
+ const identity='3'.repeat(64);
+ const native:WorkMapChoice={...agent,identity,connectionId:'reader-hermes',agentId:'hermes-studio-'+identity.slice(0,32),name:'Hermes Studio · example/model'};
+ const pending:WorkMapDraft={...draft(),state:'pending',preview:undefined,agent:native};
+ const h=fixture({current:async()=>pending});
+ try{
+  await settled();
+  assert.match(h.button('work-map-inspect').textContent!,/本机 Bridge 回执/);
+  assert.match(h.q('[data-reader-work-map-draft-status]').textContent!,/服务端可能已处理/);
+ }finally{h.close();}
+ const map=saved(first.mapDocumentId);
+ map.agentIdentity=identity;
+ map.generatedBy.agent={agentId:native.agentId,connectionId:native.connectionId,profile:native.profile,installId:null};
+ const opened=fixture({list:async()=>[map],load:async()=>map});
+ try{
+  await settled();
+  const summary=opened.q('[data-reader-work-map-source]').textContent!;
+  assert.match(summary,/Hermes Studio/);
+  assert.ok(!summary.includes(native.agentId));
+  assert.ok(opened.q('[data-reader-work-map-provenance]').textContent!.includes(native.agentId));
+ }finally{opened.close();}
+});
+
+const pdfScope={kind:'pdf-pages' as const,attachmentDocumentId:'20261203000000-pdf0001',assetPath:'assets/synthetic.pdf',fileDigest:'c'.repeat(64),totalPages:451,fromPage:449,toPage:451};
+test('PDF map mode opens the real generation tools and submits the prepared physical range',async()=>{
+  let captured:WorkMapCaptureOptions|undefined;
+  const h=fixture({generate:async(_work,_source,_agent,options)=>{captured=options;throw Error('synthetic boundary reached');}},undefined,undefined,{pdfSource:()=>({scope:pdfScope,label:'PDF 第449—451页'})});
+  try{h.panel.setDocumentActive(false);await settled();await settled();
+    assert.equal(h.q<HTMLElement>('[data-reader-outline-tools]').hidden,true);
+    assert.equal(h.button('map-generate').disabled,false);
+    h.button('map-generate').click();await settled();await settled();
+    assert.deepEqual(captured?.scope,pdfScope);
+    assert.match(h.q('[data-reader-work-map-notice]').textContent!,/synthetic boundary reached/);
+  }finally{h.close();}
+});
+test('PDF generation is disabled until a verified range is ready, then invalidates again on edit',async()=>{
+  let scope:typeof pdfScope|null=null;
+  const h=fixture({},undefined,undefined,{pdfSource:()=>({scope,label:'PDF 页码范围'})});
+  try{h.panel.setDocumentActive(false);await settled();await settled();assert.equal(h.button('map-generate').disabled,true);
+    scope=pdfScope;h.panel.sourceScopeChanged();assert.equal(h.button('map-generate').disabled,false);
+    scope=null;h.panel.sourceScopeChanged();assert.equal(h.button('map-generate').disabled,true);
+  }finally{h.close();}
 });

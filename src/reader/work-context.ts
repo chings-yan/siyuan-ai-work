@@ -19,6 +19,7 @@ export interface ReaderWorkActions {
  openWorkTasks?(workId:string,isCurrent:()=>boolean):Promise<void>;
 }
 export interface ReaderWorkContextPort {
+ readonly taskIntegration?:boolean;
  list():Promise<ReaderWorkSummary[]>;
  load(workId:string,options?:{tasks?:boolean}):Promise<ReaderWorkScope>;
  assertSource(workId:string,sourceId:string):Promise<ReaderWorkMaterial>;
@@ -26,6 +27,7 @@ export interface ReaderWorkContextPort {
  reference(workId:string,sourceId:string,isCurrent:()=>boolean):Promise<void>;
 }
 interface Options {
+ taskIntegration?:boolean;
  store:Pick<WorkStore,'listWorks'|'listTasks'>;
  service:Pick<WorkService,'readWork'|'listExternalDocuments'|'linkExternalDocument'>;
  host:Pick<WorkHost,'getAttrs'|'getDocumentPath'|'getDocumentTitle'>&{listDescendantDocuments(id:string):Promise<string[]>};
@@ -38,12 +40,13 @@ const checkId=(id:string)=>{if(!isValidDocumentRootId(id))throw Error('工作区
 
 /** Work owns the scope. Merely browsing a document never changes membership. */
 export class ReaderWorkContext implements ReaderWorkContextPort {
- constructor(private readonly options:Options){}
+ readonly taskIntegration:boolean;
+ constructor(private readonly options:Options){this.taskIntegration=options.taskIntegration!==false;}
  async list():Promise<ReaderWorkSummary[]>{
   const ids=await this.options.store.listWorks();
   if(ids.some(id=>!isValidDocumentRootId(id))||new Set(ids).size!==ids.length)throw Error('Work 列表身份不完整');
   return Promise.all(ids.map(async id=>{
-   try{const s=await this.load(id);return {id,title:s.work.title,goal:s.work.goal,internalCount:s.materials.filter(d=>d.kind!=='reference').length,referenceCount:s.materials.filter(d=>d.kind==='reference').length,taskCount:s.tasks.length};}
+   try{const s=await this.load(id);return {id,title:s.work.title,goal:s.work.goal,internalCount:s.materials.filter(d=>d.kind!=='reference').length,referenceCount:s.materials.filter(d=>d.kind==='reference').length,taskCount:this.taskIntegration?s.tasks.length:null};}
    catch(error){return {id,title:'暂不可读取的工作区',goal:'',internalCount:null,referenceCount:null,taskCount:null,error:reason(error)};}
   }));
  }
@@ -85,6 +88,7 @@ export class ReaderWorkContext implements ReaderWorkContextPort {
  }
  async load(workId:string,options:{tasks?:boolean}={}):Promise<ReaderWorkScope>{
   const scope=await this.materials(workId),{store,taskReader,taskLinks}=this.options;
+  if(!this.taskIntegration)return scope;
   let links:Awaited<ReturnType<WorkStore['listTasks']>>=[];
   try{links=await store.listTasks(workId);}catch(e){scope.issues.push('任务关系暂不可读：'+reason(e));return scope;}
   if(!options.tasks){scope.tasks=links.map(l=>({id:l.taskId,title:'任务名称尚未加载',completed:false,available:false}));return scope;}

@@ -6,6 +6,7 @@ type CurrentDocument = { id: string; title: string };
 type Intent = 'read' | 'tasks';
 type OpenWorkAction = (id: string, isCurrent: () => boolean) => Promise<void>;
 type PickerOptions = {
+  taskIntegration?: boolean;
   load(): Promise<QuickWork[]>;
   hasReadingProgress?(id: string): Promise<boolean>;
   currentDocument(): CurrentDocument | null;
@@ -50,7 +51,7 @@ export class WorkQuickPicker {
   }
 
   openFor(intent: Intent): Promise<void> {
-    return this.open(intent);
+    return this.open(intent === 'tasks' && this.options.taskIntegration === false ? null : intent);
   }
 
   dispose(): void {
@@ -177,6 +178,7 @@ export class WorkQuickPicker {
     const button = (event.target as Element).closest<HTMLButtonElement>('[data-quick-action]');
     if (!button || !this.current(this.version) || !this.menu.contains(button)) return;
     const action = button.dataset.quickAction;
+    if (action === 'tasks' && this.options.taskIntegration === false) return;
     if (action === 'close') { this.close(true); return; }
     if (this.busy || !this.sameWork()) return;
     if (action === 'retry') { void this.open(this.intent); return; }

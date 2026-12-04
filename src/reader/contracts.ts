@@ -1,4 +1,4 @@
-import type {ReaderPdfAttachment} from './pdf-attachment.ts';
+import type {ReaderPdfAttachment, ReaderPdfPageReference, StoredPdf} from './pdf-attachment.ts';
 export interface ReaderWorkspace {
   schemaVersion: 1;
   workspaceId: string;
@@ -22,16 +22,19 @@ export interface ReaderNoteSelection {
   linked:boolean;
   unavailable?:string;
 }
-export interface ReaderChapterAnswer { workId:string; chatId:string; sessionId:string; messageId:string; content:string }
+export interface ReaderChapterAnswer { workId:string; chatId:string; sessionId:string; messageId:string; content:string; origin?:'model' }
+export interface ReaderReviewResponse { workId:string; operationId:string; cardIndex:number; content:string }
 export interface ReaderHeading { id: string; parentId: string | null; level: number; text: string }
 export interface ReaderNotesHeading { id: string; text: string; sourceHeadingId: string | null }
 export type MapReadingRole='topic'|'claim'|'caveat'|'inference';
 export type MapReviewHint='causality'|'numbers'|'thin-evidence';
 export interface MapEvidencePassage {id:string;section:string;sectionIndex:number;context:string;quoteOffset:number}
+export type ReaderPdfMapScope = {kind:'pdf-pages';attachmentDocumentId:string;assetPath:string;fileDigest:string;totalPages:number;fromPage:number;toPage:number};
+export type ReaderPdfMapSourceRef = {kind:'pdf-page';documentId:string;digest:string;attachmentDocumentId:string;assetPath:string;fileDigest:string;totalPages:number;page:number;quote:string;passage:MapEvidencePassage;blockId?:never};
 export interface ReaderTreeNode {
   readingRole?:MapReadingRole;reviewHints?:MapReviewHint[];
   id: string; text: string;
-  sourceRefs: {kind: 'document' | 'block'; documentId: string; blockId?: string; digest: string; quote?: string; passage?:MapEvidencePassage}[];
+  sourceRefs: ({kind: 'document' | 'block'; documentId: string; blockId?: string; digest: string; quote?: string; passage?:MapEvidencePassage} | ReaderPdfMapSourceRef)[];
   children: ReaderTreeNode[];
 }
 export interface ReaderOutlineMap {
@@ -39,8 +42,12 @@ export interface ReaderOutlineMap {
   workspaceId: null; title: string; scope: {kind: 'full-document'};
   sourceSnapshotDigest: string; tree: ReaderTreeNode; generatedBy: null;
 }
-export interface ReaderAiMap extends Omit<ReaderOutlineMap,'kind'|'workspaceId'|'generatedBy'> {
+export type ReaderMapScope = {kind:'full-document'} |
+  {kind:'chapter';headingId:string;headingTitle:string} |
+  {kind:'selection';blockId:string;offset:number;length:number} | ReaderPdfMapScope;
+export interface ReaderAiMap extends Omit<ReaderOutlineMap,'kind'|'workspaceId'|'generatedBy'|'scope'> {
   kind:'ai';workspaceId:string;
+  scope:ReaderMapScope;
   generatedBy:{agent:{connectionId:string;profile:string;installId:string|null;agentId:string};originChatId:string;runId:string;generatedAt:string};
 }
 export type ReaderMap=ReaderOutlineMap|ReaderAiMap;
@@ -63,12 +70,17 @@ export interface ReaderLibraryPort {
   loadWorkspace(workspaceId: string, expectedOperationId?:string): Promise<ReaderWorkspace>;
   sourceOutline(sourceId: string): Promise<ReaderHeading[]>;
   readPdfAttachment?(sourceId:string):Promise<ReaderPdfAttachment|null>;
+  readPdfForAi?(sourceId:string):Promise<StoredPdf>;
   bindPdfAttachment?(workspace:ReaderWorkspace,file:File,isCurrent?:()=>boolean,verifyScope?:()=>Promise<void>):Promise<ReaderPdfAttachment>;
+  savePdfPageReference?(workspace:ReaderWorkspace,headingId:string|null,reference:ReaderPdfPageReference,isCurrent:()=>boolean,verifyScope?:()=>Promise<void>):Promise<void>;
+  readPdfPageReference?(workspace:ReaderWorkspace,blockId:string,href:string):Promise<ReaderPdfPageReference>;
   notesOutline(workspace: ReaderWorkspace): Promise<ReaderNotesHeading[]>;
   noteSelection?(workspace:ReaderWorkspace):Promise<ReaderNoteSelection>;
   setNoteSelection?(workspace:ReaderWorkspace,targetId:string|null,isCurrent?:()=>boolean):Promise<ReaderWorkspace>;
-  saveAnswerToChapter?(workspace:ReaderWorkspace, headingId:string, answer:ReaderChapterAnswer, isCurrent:()=>boolean):Promise<void>;
+  saveAnswerToChapter?(workspace:ReaderWorkspace, headingId:string, answer:ReaderChapterAnswer, isCurrent:()=>boolean, verifyOrigin?:()=>Promise<void>):Promise<void>;
+  saveReviewResponse?(workspace:ReaderWorkspace, headingId:string, response:ReaderReviewResponse, isCurrent:()=>boolean, verifyOrigin?:()=>Promise<void>):Promise<void>;
   reviewNotes?(workspace: ReaderWorkspace, document: Document): Promise<string>;
+  locateReviewQuote?(workspace:ReaderWorkspace,side:'source'|'notes',quote:string,document:Document):Promise<string>;
   insertTemplate(workspace: ReaderWorkspace, headingId: string, isCurrent?:()=>boolean): Promise<void>;
   loadOutlineMap(workspace: ReaderWorkspace): Promise<ReaderOutlineMap>;
   inspectOutlineMap(workspace:ReaderWorkspace):Promise<ReaderOutlineStatus>;

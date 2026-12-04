@@ -5,6 +5,7 @@ import type {ReaderKernelPort} from './kernel.ts';
 import {READER_ATTRS as A, type ReaderNativeDocument} from './types.ts';
 import {parseWorkReadingState} from './work-reading.ts';
 import {WORK_MAP_MAX_NATIVE_BYTES} from './map-quality.ts';
+import {fullMapScope} from './map-scope.ts';
 import {hash, label, operation, record, validateWorkMapPreview, type SavedWorkMap, type WorkMapPreview, type WorkMapSummary} from './work-map-types.ts';
 
 const WORKSPACE_OPERATION='custom-hermes-reader-workspace-create-op';
@@ -49,7 +50,7 @@ async function contentDigest(map:SavedWorkMap,blockId:string,workspaceOperationI
 }
 function savedMap(p:WorkMapPreview,mapDocumentId:string):SavedWorkMap{
   const {agent,originChatId,runId,generatedAt}=p.generatedBy;
-  return {schemaVersion:1,kind:'ai',mapDocumentId,scope:{kind:'full-document'},workId:p.workId,
+  return {schemaVersion:1,kind:'ai',mapDocumentId,scope:p.scope??fullMapScope,workId:p.workId,
     workspaceId:p.workspaceId,sourceDocumentId:p.sourceDocumentId,sourceTitle:p.sourceTitle,title:p.title,
     ...(p.quality?{quality:p.quality}:{}),sourceSnapshotDigest:p.sourceSnapshotDigest,operationId:p.operationId,agentIdentity:p.agentIdentity,tree:p.tree,
     generatedBy:{agent:{agentId:agent.agentId,connectionId:agent.connectionId,profile:agent.profile,installId:agent.installId},originChatId,runId,generatedAt}};
@@ -221,7 +222,7 @@ export class NativeWorkMapArchive {
     return true;
   }
 
-  async save(workId:string,w:ReaderWorkspace,p:WorkMapPreview):Promise<SavedWorkMap>{
+  async save(workId:string,w:ReaderWorkspace,p:WorkMapPreview,verifyScope?:()=>Promise<void>):Promise<SavedWorkMap>{
     if(p.workId!==workId||p.sourceDocumentId!==w.sourceDocumentId||p.workspaceId!==w.workspaceId)throw Error('AI 导图预览与此 Work 阅读绑定不符');
     const parent=await this.boundOrigin(p),workspaceOperationId=parent.attrs[A.operation];
     const confirmed=await this.options.loadWorkspace(w.workspaceId,workspaceOperationId);
@@ -247,6 +248,7 @@ export class NativeWorkMapArchive {
       if(old.state==='ready')return this.readSaved(workId,mapId,old);
     }else{
       await this.vacant(mapId,blockId);
+      await verifyScope?.();
       await this.options.saveIntent(key,entry);
     }
     const origin=await this.boundOrigin(p);

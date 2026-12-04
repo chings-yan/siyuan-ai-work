@@ -2,19 +2,27 @@ import {isReaderViewVisible,readerWorkActionButtons,ReaderWorkspaceView,waitForR
 import {ReaderWorkMaterials} from './work-materials.ts';
 import {workCard} from './work-home.ts';
 import type {ReaderReturnAction,ReaderWorkActions,ReaderWorkContextPort,ReaderWorkScope} from './work-context.ts';
-import type {ReaderWorkReading,ReaderWorkReadingState} from './work-reading.ts';
+import type {RecentWorkReading,ReaderWorkReading,ReaderWorkReadingState} from './work-reading.ts';
 import type {ReaderWorkspaceUi} from './ui-state.ts';
-interface Options extends Omit<ReaderWorkspaceOptions,'workspaceId'|'workContext'>,ReaderWorkActions {workId:string;context:ReaderWorkContextPort;reading:ReaderWorkReading;openWork:(id:string)=>Promise<void>;pdfSources?:(ids:string[])=>Promise<ReadonlySet<string>>}
+import type {FocusPort} from '../work/focus-timer.ts';
+import type {ReaderChatMode} from './ai-panel.ts';
+interface Options extends Omit<ReaderWorkspaceOptions,'workspaceId'|'workContext'>,ReaderWorkActions {workId:string;context:ReaderWorkContextPort;reading:ReaderWorkReading;openWork:(id:string)=>Promise<void>;pdfSources?:(ids:string[])=>Promise<ReadonlySet<string>>;focusTimer?:FocusPort}
 const reason=(e:unknown)=>e instanceof Error?e.message:String(e);
-interface ExplicitSource {isRequested:()=>boolean;validateSource?:()=>Promise<void>;material?:'document'|'pdf'}
+interface ExplicitSource {isRequested:()=>boolean;validateSource?:()=>Promise<void>;material?:'document'|'pdf';expectedReading?:RecentWorkReading}
 interface Selection {sourceId:string;explicit?:ExplicitSource;done:Promise<void>}
 export class ReaderWorkView {
  private disposed=false;private view?:ReaderWorkspaceView;private scope?:ReaderWorkScope;private state?:ReaderWorkReadingState;
  private selection?:Selection;private started=false;private entry?:object;private restoration?:object;
  private returnAction?:ReaderReturnAction;
+ private chatMode:ReaderChatMode='hermes';
  private staged?:ReaderWorkspaceView;private materials?:ReaderWorkMaterials;private switcher?:HTMLElement;
  constructor(private readonly options:Options){options.custom.element.dataset.readerWorkId=options.workId;options.custom.element.style.position='relative';options.custom.element.textContent='正在读取工作区及其资料…';}
+ get workId():string|null{return !this.disposed&&this.scope?.work.id===this.options.workId?this.options.workId:null;}
  generationPreferenceChanged(kind:'map'|'review'){this.view?.generationPreferenceChanged(kind);this.staged?.generationPreferenceChanged(kind);}
+ private workActions():ReaderWorkActions {
+  const {openWorkChat,openWorkDetail,openWorkTasks,context}=this.options;
+  return {openWorkChat,openWorkDetail,openWorkTasks:context.taskIntegration===false?undefined:openWorkTasks};
+ }
  private get busy(){return !!this.selection;}
  resume(explicit=false):void{
   if(this.disposed)return;
@@ -45,7 +53,7 @@ export class ReaderWorkView {
   }
   try{
    await this.select(sourceId,request);
-   if(!this.disposed&&this.entry===entry&&request.isRequested())await this.showMaterial(sourceId,request.material);
+   if(!this.disposed&&this.entry===entry&&request.isRequested())await this.showMaterial(sourceId,request.material,request.expectedReading?.pdf);
   }
   catch(error){
    if(this.disposed||this.entry!==entry||!request.isRequested())return;
@@ -81,7 +89,7 @@ export class ReaderWorkView {
   select.textContent='选择阅读资料';select.dataset.readerSelectSource='';select.setAttribute('aria-haspopup','dialog');
   select.onclick=()=>this.chooseMaterials();
   const back=doc.createElement('button');back.type='button';back.className='reader-button';back.textContent='选择阅读工作区';back.onclick=this.options.openPicker;
-  actions.append(select,...readerWorkActionButtons(root,this.options,{
+  actions.append(select,...readerWorkActionButtons(root,{workId:this.options.workId,...this.workActions()},{
    returnAction:this.returnAction,isCurrent:()=>!this.disposed&&!this.busy&&!this.materials&&!this.switcher,
    onError:e=>{status.textContent=reason(e);status.setAttribute('role','alert');},
   }),back);
@@ -109,51 +117,56 @@ export class ReaderWorkView {
     verified=latest;
    }
   };
-  request.done=this.switchSource(sourceId,current,validate,()=>request.explicit?.material)
+  request.done=this.switchSource(sourceId,current,validate,()=>request.explicit)
    .catch(error=>{if(current())throw error;})
-   .finally(()=>{if(this.selection===request)this.selection=undefined;});
+   .finally(()=>{if(this.selection===request){this.selection=undefined;this.view?.resize();}});
   return request.done;
  }
- private async switchSource(sourceId:string,current:()=>boolean,validate:()=>Promise<void>,requestedMode:()=>ExplicitSource['material']){
-  if(this.view&&this.state?.activeSourceId===sourceId){
+ private async switchSource(sourceId:string,current:()=>boolean,validate:()=>Promise<void>,requested:()=>ExplicitSource|undefined){
+  const expected=requested()?.expectedReading;
+  if(this.view&&this.state?.activeSourceId===sourceId&&(!expected||this.state.bindings[sourceId]?.workspaceId===expected.workspaceId)){
    await this.options.context.assertSource(this.options.workId,sourceId);if(current())await validate();return;
   }
   const root=this.options.custom.element,stage=root.ownerDocument.createElement('div');let candidate:ReaderWorkspaceView|undefined,published=false;
   let editors:typeof this.options.custom.editors=[];
   const owner=this,editorOwner={element:stage,get editors(){return editors;},set editors(value:typeof editors){editors=value;if(published)owner.options.custom.editors=value;}};
   try{
-   const workspace=await this.options.reading.open(this.options.workId,sourceId,current);
+   const workspace=await this.options.reading.open(this.options.workId,sourceId,current,requested()?.expectedReading);
    if(!current())return;
    const scope=await this.options.context.load(this.options.workId),state=await this.options.reading.read(this.options.workId);if(!current())return;
+   if(scope.work.id!==this.options.workId||!scope.materials.some(m=>m.documentId===sourceId))throw Error('当前资料与工作区的正式关联已变化，请重新选择。');
    stage.style.cssText='position:absolute;inset:0;visibility:hidden;pointer-events:none;width:100%;height:100%';root.append(stage);
-   candidate=new ReaderWorkspaceView({...this.options,custom:editorOwner,workspaceId:workspace.workspaceId,initialMaterial:requestedMode(),
-    workContext:{workId:this.options.workId,title:scope.work.title,taskTitle:this.taskTitle(scope,this.state??state),rightTab:state.rightTab,mapMode:state.mapMode,materials:scope.materials,
+   candidate=new ReaderWorkspaceView({...this.options,custom:editorOwner,workspaceId:workspace.workspaceId,initialMaterial:requested()?.material,
+    workContext:{workId:this.options.workId,sourceId,title:scope.work.title,rightTab:state.rightTab,mapMode:state.mapMode,materials:scope.materials,
+     chatMode:this.chatMode,onChatMode:mode=>{if(published)this.chatMode=mode;},
      flushWorkState:()=>this.options.reading.flush(this.options.workId),
-     verifyPdfScope:async()=>{
+     verifyMaterial:async()=>{
       const {context,reading,workId}=this.options;
       const source=await (context.assertReviewSource??context.assertSource).call(context,workId,sourceId);
       const binding=(await reading.read(workId)).bindings[sourceId];
       if(this.disposed||this.view!==candidate||source.documentId!==sourceId||binding?.workspaceId!==workspace.workspaceId)throw Error('资料与当前工作区的关系已变化，请返回工作区核对后重试。');
      },
-     openWorkChat:this.options.openWorkChat,openWorkDetail:this.options.openWorkDetail,openWorkTasks:this.options.openWorkTasks,
+     ...this.workActions(),
+     ...(this.options.context.taskIntegration!==false?{taskTitle:this.taskTitle(scope,this.state??state),chooseTask:()=>this.chooseMaterials()}:{}),
      isCurrentSource:()=>published&&!this.disposed&&!this.busy&&!this.materials&&!this.switcher&&this.view===candidate&&this.state?.activeSourceId===sourceId,
-     chooseSource:()=>this.chooseMaterials(),chooseWork:()=>void this.chooseWork(),chooseTask:()=>this.chooseMaterials(),selectSource:id=>this.select(id),onUiChange:patch=>{if(published)this.toolState(patch);}},
+     chooseSource:()=>this.chooseMaterials(),chooseWork:()=>void this.chooseWork(),selectSource:id=>this.select(id),onUiChange:patch=>{if(published)this.toolState(patch);}},
     onTitle:()=>{if(published)this.options.onTitle?.(scope.work.title+' · 阅读');}});
    stage.style.position='absolute';this.staged=candidate;
    await candidate.ready;if(!current())return;
    await this.view?.prepareNavigation();if(!current())return;
-   const firstTaskId=this.state?.activeSourceId===null?this.state.activeTaskId:undefined;
+   const firstTaskId=this.options.context.taskIntegration!==false&&this.state?.activeSourceId===null?this.state.activeTaskId:undefined;
    const selected=await this.options.reading.activate(this.options.workId,sourceId,workspace.workspaceId,current,firstTaskId,validate);if(!current())return;
    this.view?.dispose();this.view=candidate;this.staged=undefined;this.scope=scope;this.state=selected;
    // Keep the ready native editors connected: detaching and reinserting resets browser scroll.
    for(const child of Array.from(root.childNodes))if(child!==stage)child.remove();stage.style.position='relative';stage.style.visibility='';stage.style.pointerEvents='';
    published=true;this.options.custom.editors=editorOwner.editors;candidate.setReturnAction(this.returnAction);candidate.updateWorkTools(selected.rightTab,selected.mapMode);candidate.resize();this.options.onTitle?.(scope.work.title+' · 阅读');
+   if(this.options.focusTimer&&this.workId)candidate.mountFocusTimer(this.options.focusTimer);
   }finally{if(!published){candidate?.dispose();stage.remove();}if(this.staged===candidate)this.staged=undefined;}
  }
 
- private async showMaterial(sourceId:string,material?:'document'|'pdf'){
+ private async showMaterial(sourceId:string,material?:'document'|'pdf',expectedPdf?:RecentWorkReading['pdf']){
   if(!this.view||this.state?.activeSourceId!==sourceId)return;
-  if(material==='pdf')await this.view.showPdf();
+  if(material==='pdf')await this.view.showPdf(expectedPdf);
   if(material==='document')await this.view.showDocument();
  }
  private taskTitle(scope=this.scope,state=this.state){return scope?.tasks.find(t=>t.id===state?.activeTaskId&&t.available)?.title??(state?.activeTaskId?'已选任务':'全部任务');}
@@ -184,7 +197,7 @@ export class ReaderWorkView {
     const label=this.options.custom.element.querySelector('[data-reader-work-task-button]');
     if(label)label.textContent='筛选资料：'+this.taskTitle();
    },
-   onClose:()=>{if(this.materials===dialog)this.materials=undefined;}});
+   onClose:()=>{if(this.materials===dialog){this.materials=undefined;this.view?.resize();}}});
   this.materials=dialog;
  }
  private async chooseWork(){
@@ -213,7 +226,7 @@ export class ReaderWorkView {
   try{
    const rows=await this.options.context.list();if(!current())return;
    const cards=rows.map(row=>{
-    const button=workCard(doc,row,{current,reading:this.options.reading,onError:error,
+    const button=workCard(doc,row,{current,taskIntegration:this.options.context.taskIntegration,reading:this.options.reading,onError:error,
      open:async()=>{
       const choice=++intent;
       await this.view?.prepareNavigation();

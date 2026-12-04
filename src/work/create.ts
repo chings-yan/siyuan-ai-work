@@ -41,7 +41,8 @@ export class WorkCreator {
   private volatile = new Map<string, { pending: PendingOperation; intent: Intent }>();
   private deferredExisting = new Map<string,string>();
   constructor(private readonly host: CreationHost, private readonly store: WorkStore, private readonly service: WorkService,
-    private readonly tasks: Pick<NativeTaskReader, 'listRecent' | 'getTask'> & Partial<Pick<NativeTaskReader,'search'>>) {}
+    private readonly tasks: Pick<NativeTaskReader, 'listRecent' | 'getTask'> & Partial<Pick<NativeTaskReader,'search'>>, private readonly options: {taskIntegration?: boolean} = {}) {}
+  get taskIntegration(): boolean { return this.options.taskIntegration !== false; }
   async prepare(context: CreateContext | null, preferredNotebookId = '') {
     const frozen = context ? { ...context } : null;
     const notebooks = await this.host.listNotebooks();
@@ -59,12 +60,22 @@ export class WorkCreator {
     return { context: frozen, notebooks, notebookId, contextNotebookId, locationError };
   }
   async searchDocuments(query: string, notebooks: string[]): Promise<ExistingDocument[]> { return this.host.searchDocuments(query,notebooks); }
-  async recentTasks() { return this.tasks.listRecent(5); }
-  async searchTasks(query: string) { return this.tasks.search ? this.tasks.search(query) : {kind:'unavailable' as const,reason:'当前任务接口未提供搜索能力'}; }
-  async pending(): Promise<PendingOperation[]> {
+  async recentTasks() { return this.taskIntegration ? this.tasks.listRecent(5) : {kind:'found' as const,value:[]}; }
+  async searchTasks(query: string) { return this.taskIntegration && this.tasks.search ? this.tasks.search(query) : {kind:'unavailable' as const,reason:'当前任务接口未提供搜索能力'}; }
+  private async creationRecords(): Promise<PendingOperation[]> {
     const persisted = (await this.store.listPending()).filter(p => p.kind === 'work' && p.id.startsWith(prefix));
     // Disk is authoritative after another window updates a pending operation.
     return [...new Map([[...this.volatile.values()].map(v => v.pending), persisted].flat().map(p => [p.id, p])).values()];
+  }
+  async pending(): Promise<PendingOperation[]> {
+    const entries = await this.creationRecords();
+    if (this.taskIntegration) return entries;
+    // Completed document creation with a deferred external link belongs to the old integration.
+    // Keep uncertain document operations visible and retain their existing duplicate-creation fences.
+    return entries.filter(entry => {
+      try { const intent=this.decode(entry); return !intent.workReady || !intent.input.taskId; }
+      catch { return true; }
+    });
   }
   async goalPending(workId: string): Promise<PendingOperation | null> {
     if(!isValidDocumentRootId(workId))throw new Error('需要有效的 Work 根文档');
@@ -169,6 +180,7 @@ export class WorkCreator {
   }
   async submit(input: CreateInput): Promise<CreateResult> {
     // Capture before the first await: callers/editor changes cannot retarget a submitted operation.
+    if (!this.taskIntegration && (input.taskId || input.taskSelection)) throw new Error('任务接入已暂停');
     const captured = { ...input, taskSelection:input.taskSelection === undefined ? undefined : {...input.taskSelection}, template:input.template === undefined ? undefined : {...input.template} };
     return this.exclusive(async () => {
       if (captured.template !== undefined) {
@@ -216,10 +228,15 @@ export class WorkCreator {
   }
   async resume(id: string, skipTask = false): Promise<CreateResult> {
     return this.exclusive(async () => {
-      const p = (await this.pending()).find(p => p.id === id);
+      const p = (await this.creationRecords()).find(p => p.id === id);
       if (!p) throw new Error('未找到待核对的创建操作');
       this.deferredExisting.delete(id);
       const intent = this.decode(p);
+      if (!this.taskIntegration && intent.workReady && intent.input.taskId && intent.documentId) {
+        const work = await this.service.readWork(intent.documentId);
+        if (!work) throw new Error('已建立的 Work 标记暂时无法核对');
+        return {kind:'complete',operationId:id,work,message:'Work 已建立'};
+      }
       // Persist before continuing any partial operation, including association-only retries.
       try { await this.save(id,intent); } catch(error) { return {kind:intent.workReady?'partial':'pending',operationId:id,work:null,message:`恢复记录保存失败，未继续：${message(error)}`}; }
       return this.finish(id,intent,'',skipTask);
@@ -328,7 +345,7 @@ export class WorkCreator {
       }
       if (intent.workReady) {
         work = await this.service.readWork(intent.documentId);
-        if (!work) throw new Error('已创建 Work 的标记无法核对，已停止任务关联');
+        if (!work) throw new Error('已创建 Work 的标记无法核对');
       } else {
         if(intent.input.mode==='current'&&intent.input.goal.trim()){
           const existing=await this.service.readWork(intent.documentId);
@@ -337,6 +354,10 @@ export class WorkCreator {
         work = await this.service.createFromDocument({documentId:intent.documentId,goal:intent.input.goal,approved:true});
         intent.workReady = true;
         await this.save(id,intent);
+      }
+      if (!this.taskIntegration && intent.input.taskId) {
+        // The Work is usable. Keep the original link intent for a version with task integration.
+        return {kind:'complete',operationId:id,work,message:'Work 已建立'};
       }
       let retainedTask = false;
       if (intent.input.taskId) {
@@ -370,12 +391,12 @@ export class WorkCreator {
       }
       await this.store.clearPending(id);
       this.volatile.delete(id);
-      return {kind:'complete',operationId:id,work,message:retainedTask?'Work 已建立，原任务关联已保留':intent.input.taskId?'Work 已建立，任务已关联':'Work 已建立，未关联任务'};
+      return {kind:'complete',operationId:id,work,message:!this.taskIntegration?'Work 已建立':retainedTask?'Work 已建立，原任务关联已保留':intent.input.taskId?'Work 已建立，任务已关联':'Work 已建立，未关联任务'};
     } catch(error) {
       if(markerReadFailed)return {kind:'partial',operationId:id,work:null,message:`Work 标记无法核对，任务未关联：${message(error)}。待核对记录已保留；请核对文档后再处理任务`};
       if (intent.repairAttempted && !work) return {kind:intent.workReady?'partial':'pending',operationId:id,work:null,message:`上次修复结果仍待核对：${message(error)}。不会再次写入目标；请核对原文档`};
       if(error instanceof WorkGoalError&&!intent.workReady&&intent.input.mode==='current')return {kind:'pending',operationId:id,work:null,message:'这次创建选用的旧文档有多个目标角色块。原文档、已有关联和待核对记录已保留；请打开文档核对。'};
-      const taskAdvice=work && intent.input.taskId && !skipTask?'。若任务身份已变化，可在待核对区跳过本次任务，再到 Work 管理中重新手选关联':'';
+      const taskAdvice=this.taskIntegration && work && intent.input.taskId && !skipTask?'。若任务身份已变化，可在待核对区跳过本次任务，再到 Work 管理中重新手选关联':'';
       return {kind:work || intent.workReady?'partial':'pending',operationId:id,work,message:`${work || intent.workReady?'Work 已建立，后续步骤未全部完成':'创建结果待核对'}：${message(error)}${submissionError?`（提交或保存返回：${submissionError}）`:''}${taskAdvice}`};
     }
   }

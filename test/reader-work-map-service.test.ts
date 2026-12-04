@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {JSDOM} from 'jsdom';
 import {BridgeError,type ReaderMapRunInput,type ReaderMapRunKey} from '../src/bridge.ts';
+import {pairedBridgeNamespace} from '../src/work/reply-sync.ts';
+import {ReaderAiContext,type ReaderAiContextPort} from '../src/reader/ai-context.ts';
+import type {ReaderKernelPort} from '../src/reader/kernel.ts';
 import {WorkMapService} from '../src/reader/work-map-service.ts';
 import type {WorkMapChoice,WorkMapPreview,SavedWorkMap} from '../src/reader/work-map-types.ts';
 import type {ReaderWorkspace} from '../src/reader/contracts.ts';
@@ -13,19 +17,19 @@ const digest=(s:string)=>createHash('sha256').update(s).digest('hex');
 const sourceText='月亮影响潮汐。'+'原始记录的前言。'.repeat(24)+'观测只覆盖满月当晚。';
 const legacyOutput=JSON.stringify({title:'潮汐',root:{text:'结论',quote:'潮汐',children:[]}});
 const qualityOutput=JSON.stringify({version:2,title:'潮汐',root:{text:'观测只覆盖满月当晚。',role:'claim',passage:'P1',quote:'观测只覆盖满月当晚。',children:[]}});
-function fixture(){
+function fixture(nativeContext?:ReaderAiContextPort){
  const data=new Map(),calls:string[]=[],saved:SavedWorkMap[]=[];
  const submitted:ReaderMapRunInput[]=[],inspected:ReaderMapRunKey[]=[];
  const f={text:sourceText,token:'synthetic-pair',mode:'ready',nativeAckLost:false,nativeBusy:false,corrupt:false,abortSource:false,
-  qualityVersions:[2] as number[]|undefined,catalog:[choice],output:null as string|null,
+  qualityVersions:[2] as number[]|undefined,mapSourceKinds:['chapter','selection'] as string[]|undefined,catalog:[choice],output:null as string|null,
   afterCapture:()=>{},afterSend:()=>{},afterSave:()=>{},editReply:(_value:Record<string,unknown>)=>{},make};
  const storage={loadData:async(k:string)=>structuredClone(data.get(k)),saveData:async(k:string,v:unknown)=>{data.set(k,structuredClone(v));f.afterSave();}};
  function reply(b:ReaderMapRunKey,workId:string){
   const agent=f.catalog.find(a=>a.agentId===b.agentId&&a.identity===b.agentIdentity)??choice;
   const body:Record<string,unknown>={state:f.mode==='pending'?'pending':'complete',operationId:b.operationId,workId:f.corrupt?V:workId,
-   sourceId:b.sourceId,sourceDigest:b.sourceDigest,agent:{agentId:agent.agentId,profile:agent.profile,connectionId:agent.connectionId,installId:null},
+   sourceId:b.sourceId,sourceDigest:b.sourceDigest,agent:{agentId:agent.agentId,profile:agent.profile,connectionId:agent.connectionId,installId:agent.installId},
    agentIdentity:agent.identity,contextId:'map-specific-context',taskId:'actual-task',
-   ...(b.qualityVersion===2?{qualityVersion:2,focusDigest:b.focusDigest}:{})};
+   ...(b.qualityVersion===2?{qualityVersion:2,focusDigest:b.focusDigest}:{}),...(b.sourceKind?{sourceKind:b.sourceKind,scopeDigest:b.scopeDigest}:{})};
   if(body.state==='complete')Object.assign(body,{generatedAt:'2026-11-20T00:00:00Z',output:f.output??(b.qualityVersion===2?qualityOutput:legacyOutput)});
   f.editReply(body);return {data:body};
  }
@@ -33,12 +37,12 @@ function fixture(){
   return new WorkMapService({storage,config:()=>({bridgeUrl:'http://127.0.0.1:8782',capabilityToken:f.token}),
    checkWork:async(id:string)=>{if(id!==W&&id!==V)throw Error('Work');},
    workspace:async(_workId:string,sourceDocumentId:string,workspaceId:string)=>({...ws,sourceDocumentId,workspaceId}),
-   context:{capture:async(_workId,documentId)=>{f.afterCapture();return {kind:'document',documentId,title:'原文',digest:digest(f.text),text:f.text};},revalidate:async()=>{if(f.abortSource)throw Error('资料被移除');}},
+   context:nativeContext??{capture:async(_workId,documentId)=>{f.afterCapture();return {kind:'document',documentId,title:'原文',digest:digest(f.text),text:f.text};},revalidate:async()=>{if(f.abortSource)throw Error('资料被移除');}},
    archive:{listWorkMaps:async(id:string)=>saved.filter(m=>m.workId===id),loadWorkMap:async(id:string,mid:string)=>saved.find(m=>m.workId===id&&m.mapDocumentId===mid)!,
     workMapSaveStarted:async(id:string,op:string)=>saved.some(m=>m.workId===id&&m.operationId===op),
-    saveWorkMap:async(id:string,_w:ReaderWorkspace,p:WorkMapPreview)=>{if(f.nativeBusy)throw Error('native busy before reservation');const prior=saved.find(m=>m.operationId===p.operationId);if(prior)return prior;const m={...p,kind:'ai',mapDocumentId:'20261120000000-saved01',scope:{kind:'full-document'},schemaVersion:1} as SavedWorkMap;saved.push(m);if(f.nativeAckLost)throw Error('native response lost');return m;}},
+    saveWorkMap:async(id:string,_w:ReaderWorkspace,p:WorkMapPreview)=>{if(f.nativeBusy)throw Error('native busy before reservation');const prior=saved.find(m=>m.operationId===p.operationId);if(prior)return prior;const m={...p,kind:'ai',mapDocumentId:'20261120000000-saved01',scope:p.scope??{kind:'full-document'},schemaVersion:1} as SavedWorkMap;saved.push(m);if(f.nativeAckLost)throw Error('native response lost');return m;}},
    withWriter:async(_id,run)=>run(),
-   client:(_config,workId)=>({mapAgents:async()=>({data:{agents:f.catalog,defaultAgentId:null,...(f.qualityVersions?{qualityVersions:f.qualityVersions}:{})}}),
+   client:(_config,workId)=>({mapAgents:async()=>({data:{agents:f.catalog,defaultAgentId:null,mapSourceKinds:f.mapSourceKinds,...(f.qualityVersions?{qualityVersions:f.qualityVersions}:{})}}),
     startMapRun:async b=>{calls.push('send');submitted.push(structuredClone(b));f.afterSend();if(f.mode==='lost')throw Error('lost ack');return reply(b,workId);},
     inspectMapRun:async b=>{calls.push('inspect');inspected.push(structuredClone(b));return reply(b,workId);}})});
  }
@@ -278,4 +282,186 @@ test('closing generation settings during a map preference save drops the queued 
  await assert.rejects(saving,/设置已关闭|页面已切换/);
  assert.equal(data.size,0);
  assert.deepEqual(calls,[]);
+});
+
+const heading='20261120000000-head001', paragraph='20261120000000-para001';
+const statement='观测只覆盖满月当晚。', prefix='本段开头。';
+function nativeSource(){
+ const dom=new JSDOM(),path='/'+S+'.sy';
+ const state={paragraph:prefix+statement+'未选择的句子。', owner:S, primary:false, title:'潮汐观测', member:true};
+ const documentReads:string[]=[];
+ const kernel={
+  read:{readDocument:async()=>({id:S,notebookId:W,path,attrs:state.primary?{'custom-hermes-reader-pdf-primary':S}:{}})},
+  call:async(api:string,args:Record<string,unknown>)=>{
+   if(api==='/api/block/getBlockInfo')return {rootID:args.id===paragraph?state.owner:S,box:W,path};
+   if(api==='/api/block/getBlockDOM')return {id:paragraph,dom:'<div data-type="NodeParagraph" data-node-id="'+paragraph+'"><div contenteditable="true">'+state.paragraph+'</div></div>'};
+   if(api==='/api/block/getBlockKramdown'){assert.equal(args.id,S);documentReads.push(S);return {id:S,kramdown:'无关篇幅。'.repeat(16000)+state.paragraph};}
+   if(api==='/api/block/getHeadingChildrenIDs'){assert.equal(args.id,heading);return [paragraph];}
+   if(api==='/api/sqlite/flushTransaction')return null;
+   if(api==='/api/query/sql')return [
+    {id:heading,root_id:S,box:W,path,type:'h',content:state.title},
+    {id:paragraph,root_id:state.owner,box:W,path,type:'p',content:state.paragraph}
+   ].filter(row=>String(args.stmt).includes(row.id));
+   if(api==='/api/block/getBlockKramdowns'){assert.deepEqual(args.ids,[heading,paragraph]);return {[heading]:'# '+state.title,[paragraph]:state.paragraph};}
+   throw Error('unexpected native call '+api);
+  }
+ } as unknown as ReaderKernelPort;
+ const context=new ReaderAiContext({assertSource:async(_work,id)=>{
+  if(id!==S||!state.member)throw Error('资料已移除');
+  return {documentId:S,title:'原文',kind:'child',taskIds:[]};
+ }},kernel,dom.window.document);
+ return {state,context,documentReads,close:()=>dom.window.close()};
+}
+
+test('selection in a long source sends exact native excerpt, resumes at its recorded position, and saves that scope',async()=>{
+ const native=nativeSource(),{service,f,data,submitted,inspected}=fixture(native.context);
+ try{
+  const [agent]=await service.agents(W);
+  await assert.rejects(service.generate(W,ws,agent),/60000/);
+  const documentReads=native.documentReads.length;
+  const excerpt={documentId:S,blockId:paragraph,text:statement};
+  f.mode='lost';
+  await assert.rejects(service.generate(W,ws,agent,{scope:{kind:'selection',excerpt}}),/lost ack/);
+  assert.equal(submitted[0].text,statement);assert.equal(submitted[0].sourceDigest,digest(statement));
+  const scope={kind:'selection',blockId:paragraph,offset:prefix.length,length:statement.length};
+  assert.equal(submitted[0].sourceKind,'selection');assert.match(submitted[0].scopeDigest!,/^[a-f0-9]{64}$/);
+  const pending=await f.make().current(W);
+  assert.deepEqual(pending?.scope,scope);assert.ok(!JSON.stringify([...data]).includes(statement));
+  native.state.paragraph='变化。'+native.state.paragraph;
+  await assert.rejects(f.make().inspect(W));assert.equal((await service.current(W))?.state,'pending');
+  native.state.paragraph=prefix+statement+'改写了未选中的句子。';
+  const preview=await f.make().inspect(W);
+  assert.deepEqual(preview.preview?.scope,scope);assert.equal(preview.preview?.sourceSnapshotDigest,digest(statement));
+  assert.ok(inspected.every(key=>!('text' in key)));assert.equal(native.documentReads.length,documentReads);
+  native.state.owner=V;
+  const stale=await f.make().current(W);
+  assert.equal(stale?.operationId,preview.operationId);assert.equal(stale?.preview,undefined);
+  assert.match(stale?.previewUnavailable??'',/归属|移动/);
+  await assert.rejects(f.make().save(W,preview.operationId));native.state.owner=S;
+  const saved=await f.make().save(W,preview.operationId);
+  native.state.paragraph='保存后另写的正文。';
+  assert.deepEqual((await f.make().load(W,saved.mapDocumentId)).scope,scope);assert.equal(submitted.length,1);
+ }finally{native.close();}
+});
+
+test('chapter uses native heading membership and exact scoped bytes; other chapters and notes cannot supply citations',async()=>{
+ const native=nativeSource(),{service,f,submitted}=fixture(native.context);
+ try{
+  const [agent]=await service.agents(W);
+  const scope={kind:'chapter' as const,headingId:heading,headingTitle:native.state.title};
+  native.state.owner=V;
+  await assert.rejects(service.generate(W,ws,agent,{scope}));assert.equal(submitted.length,0);
+  native.state.owner=S;
+  f.afterSend=()=>{native.state.paragraph='等待时修改';};
+  const original=native.state.paragraph;
+  await assert.rejects(service.generate(W,ws,agent,{scope}));
+  assert.equal(submitted[0].text,'# 潮汐观测\n\n'+original);
+  native.state.paragraph=original;
+  const completed=await f.make().inspect(W);
+  assert.deepEqual(completed.preview?.scope,scope);
+  native.state.title='重命名章节';
+  await assert.rejects(f.make().save(W,completed.operationId));
+  assert.equal(native.documentReads.length,0);
+ }finally{native.close();}
+});
+
+test('a change after capture blocks the initial map post; PDF and foreign selections have no full-source fallback',async()=>{
+ const native=nativeSource(),{service,f,submitted}=fixture(native.context);
+ try{
+  const [agent]=await service.agents(W);
+  const excerpt={documentId:S,blockId:paragraph,text:statement};
+  const scope={kind:'selection' as const,excerpt};
+  await assert.rejects(service.generate(W,ws,agent,{scope:null as never}));
+  assert.equal(native.documentReads.length,0);
+  native.state.primary=true;
+  await assert.rejects(service.generate(W,ws,agent,{scope}),/PDF/);
+  native.state.primary=false;
+  await assert.rejects(service.generate(W,ws,agent,{scope:{kind:'selection',excerpt:{...excerpt,documentId:V}}}));
+  f.afterSave=()=>{native.state.paragraph='另一段。';};
+  await assert.rejects(service.generate(W,ws,agent,{scope}));
+  assert.equal(submitted.length,0);assert.equal(native.documentReads.length,0);assert.equal(await service.current(W),null);
+ }finally{native.close();}
+});
+
+test('scoped map generation requires a current companion capability and matching scoped receipts',async()=>{
+ const native=nativeSource(),{service,f,submitted}=fixture(native.context);
+ try{
+  const scope={kind:'selection' as const,excerpt:{documentId:S,blockId:paragraph,text:statement}};
+  const [agent]=await service.agents(W);
+  f.mapSourceKinds=undefined;
+  await assert.rejects(service.generate(W,ws,agent,{scope}),/更新.*Bridge|Bridge.*更新/);
+  assert.equal(submitted.length,0);assert.equal(await service.current(W),null);
+  f.mapSourceKinds=['chapter','selection'];
+  f.editReply=r=>{delete r.sourceKind;delete r.scopeDigest;};
+  await assert.rejects(service.generate(W,ws,agent,{scope}));assert.equal((await service.current(W))?.state,'pending');
+  f.editReply=r=>{r.sourceKind='chapter';};
+  await assert.rejects(f.make().inspect(W));f.editReply=r=>{r.scopeDigest='f'.repeat(64);};
+  await assert.rejects(f.make().inspect(W));f.editReply=()=>{};
+  assert.equal((await f.make().inspect(W)).state,'preview');assert.equal(submitted.length,1);
+ }finally{native.close();}
+});
+
+test('maps honor the shared reading choice and block stale choices without changing existing drafts',async()=>{
+ const {f,service,data,submitted}=fixture();f.catalog=[choice,api];
+ const [hermes,selectedApi]=await service.agents(W);f.mode='pending';
+ const pending=await service.generate(W,ws,hermes);
+ const draftKey='reader-work-map-draft-v1-'+W,original=structuredClone(data.get(draftKey));
+ await service.setPreferredAgent(W,selectedApi);
+ assert.deepEqual(data.get(draftKey),original);
+ assert.equal(data.has('reader-map-agent-v1-'+W),false);
+ assert.equal(data.has('reader-generation-model-v1-'+W),true);
+ f.mode='ready';const completed=await f.make().inspect(W);assert.deepEqual(completed.agent,hermes);
+ await service.discard(W,pending.operationId);
+ await assert.rejects(service.generate(W,ws,hermes));assert.equal(submitted.length,1);
+ const result=await service.generate(W,ws,selectedApi);
+ assert.equal(result.agent.identity,api.identity);assert.equal(submitted[1].connectionId,'reader-model-api');
+});
+
+test('a legacy question default is effective for maps and an unavailable target cannot fall through to another service',async()=>{
+ const {f,service,data,submitted}=fixture();f.catalog=[choice,api];
+ const pairing=await pairedBridgeNamespace('http://127.0.0.1:8782','synthetic-pair');
+ const legacy={schemaVersion:1,workId:W,pairing,agent:api};data.set('reader-review-agent-v1-'+W,legacy);
+ const [other]=await service.agents(W);
+ assert.deepEqual(await service.preferredAgent(W),api);
+ f.catalog=[other];
+ await assert.rejects(service.preferredAgent(W));
+ await assert.rejects(service.generate(W,ws,other));
+ assert.equal(submitted.length,0);assert.deepEqual([...data.values()],[legacy]);
+});
+
+test('a native Serve map keeps its paired receipt, verified installation and origin through reopening and saving',async()=>{
+ const {f,service,submitted,inspected}=fixture();
+ const identity='5'.repeat(64);
+ const target:WorkMapChoice={connectionId:'reader-hermes',agentId:'hermes-serve-'+identity.slice(0,32),
+  identity,profile:'reading',name:'Hermes Serve',installId:'verified-installation'};
+ f.catalog=[target];f.mode='pending';
+ const [offered]=await service.agents(W);
+ const pending=await service.generate(W,ws,offered);
+ assert.equal(pending.state,'pending');
+ assert.equal(submitted[0].connectionId,'reader-hermes');
+ const next=f.make();f.mode='ready';
+ f.editReply=r=>{r.contextId='foreign-context';};
+ await assert.rejects(next.inspect(W),/回执/);
+ f.editReply=r=>{(r.agent as Record<string,unknown>).installId='other-installation';};
+ await assert.rejects(next.inspect(W));
+ f.editReply=()=>{};
+ const preview=await next.inspect(W);
+ assert.equal(preview.preview?.generatedBy.agent.installId,target.installId);
+ await next.save(W,pending.operationId);
+ assert.equal(submitted.length,1);
+ assert.ok(inspected.every(key=>key.connectionId==='reader-hermes'&&key.operationId===pending.operationId));
+});
+test('only a confirmed native generation failure allows a new map operation',async()=>{
+ for(const [code,expected] of [['reader_hermes_auth','rejected'],['reader_api_auth','pending'],['reader_hermes_unavailable','pending']]){
+  const {f,service,submitted}=fixture();const identity='1'.repeat(64);
+  f.catalog=[{...choice,connectionId:'reader-hermes',identity,agentId:'hermes-studio-'+identity.slice(0,32)}];
+  const [offered]=await service.agents(W);
+  f.afterSend=()=>{throw new BridgeError('private upstream diagnostics',503,code);};
+  if(expected==='pending')await assert.rejects(service.generate(W,ws,offered));
+  else assert.equal((await service.generate(W,ws,offered)).state,'rejected');
+  const draft=await f.make().current(W);
+  assert.equal(draft?.state,expected);
+  assert.ok(!draft?.issue?.includes('private'));
+  assert.equal(submitted.length,1);
+ }
 });

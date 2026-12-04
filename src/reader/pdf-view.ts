@@ -1,5 +1,5 @@
 import type {ReaderLibraryPort, ReaderWorkspace} from './contracts.ts';
-import {isPendingPrimaryPdf, isUnavailablePrimaryPdf, pdfAssetUrl, type ReaderPdfAttachment} from './pdf-attachment.ts';
+import {isPdfPageNumber, isPendingPrimaryPdf, isUnavailablePrimaryPdf, pdfAssetUrl, PDF_CITATION_ATTR, type ReaderPdfAttachment, type ReaderPdfLocation} from './pdf-attachment.ts';
 import type {ReaderWorkspaceUi} from './ui-state.ts';
 
 export type ReaderMaterialMode = 'loading' | 'document' | 'pdf' | 'unavailable';
@@ -14,6 +14,7 @@ export const readerPdfViewport = `<div class="reader-pdf-view" data-reader-pdf-v
       <label>打开页码 <input data-reader-pdf-page type="number" min="1" step="1" inputmode="numeric" placeholder="1" aria-label="手动指定打开页码" required></label>
       <button type="submit">跳转并记住</button>
     </form>
+    <button type="button" data-reader-pdf-cite disabled>引用页码到笔记</button>
     <button type="button" data-reader-pdf-native title="在独立的思源 PDF 页签打开原始文件">在思源中打开</button>
     <a data-reader-pdf-link target="_blank" rel="noopener" hidden>在新标签页打开 PDF</a>
   </div>
@@ -26,6 +27,14 @@ export const readerPdfTools = `<section class="reader-right-panel" data-reader-p
   <button type="button" data-reader-tool-document>切换到思源原文</button>
 </section>`;
 
+export interface ReaderPdfNoteTarget {
+  workspace:ReaderWorkspace;
+  headingId:string|null;
+  label:string;
+  isCurrent:()=>boolean;
+  flush:()=>Promise<void>;
+  reload:()=>void;
+}
 interface Options {
   root:HTMLElement;
   workspace:ReaderWorkspace;
@@ -34,7 +43,9 @@ interface Options {
   persist:(patch:Partial<ReaderWorkspaceUi>)=>void;
   isCurrent:()=>boolean;
   verifyPdfScope?:()=>Promise<void>;
+  noteTarget:(purpose:'write'|'read')=>ReaderPdfNoteTarget|undefined;
   beforePdf:()=>Promise<void>;
+  beforeDocument?:()=>Promise<void>;
   modeChanged:(mode:ReaderMaterialMode, previous:ReaderMaterialMode)=>void;
   status:(message:string,error?:boolean)=>void;
   initialMaterial?:'pdf'|'document';
@@ -53,6 +64,8 @@ export class ReaderPdfView {
   private hasRead=false;
   private primaryFailure?:'pending'|'unavailable';
   private binding=false;
+  private citing=false;
+  private readonly notesHost:HTMLElement;
   private disposed=false;
   private intent=0;
   private fileIntent?:number;
@@ -79,12 +92,16 @@ export class ReaderPdfView {
     this.q<HTMLFormElement>('[data-reader-pdf-jump]').onsubmit=event=>{
       event.preventDefault();if(!this.current()||this.mode!=='pdf'||!this.attachment)return;
       const input=this.q<HTMLInputElement>('[data-reader-pdf-page]'),page=input.valueAsNumber;
-      if(!Number.isSafeInteger(page)||page<1){input.reportValidity();return;}
+      if(!isPdfPageNumber(page)){input.reportValidity();return;}
       this.options.persist({pdfPosition:{attachmentDocumentId:this.attachment.attachmentDocumentId,page}});
       this.frame?.remove();this.frame=undefined;
       this.renderPageControls();this.layoutChanged();
     };
     this.q('[data-reader-pdf-native]').onclick=()=>{void this.openNative();};
+    this.q('[data-reader-pdf-page]').oninput=()=>this.refreshCitation();
+    this.q('[data-reader-pdf-cite]').onclick=()=>{void this.citePage();};
+    this.notesHost=this.q('[data-reader-notes-editor]');
+    this.notesHost.addEventListener('click',this.onNoteLink,true);
   }
   private q<T extends HTMLElement=HTMLElement>(selector:string):T{return this.options.root.querySelector<T>(selector)!;}
   private current(intent=this.intent){return !this.disposed&&intent===this.intent&&this.options.isCurrent();}
@@ -166,14 +183,20 @@ export class ReaderPdfView {
     }
     if(this.primaryFailure){this.showUnavailable(this.readError);return;}
     if(this.attachment?.primary){this.setMode('pdf');return;}
+    if(this.mode==='pdf'&&this.options.beforeDocument){
+      try{await this.options.beforeDocument();}catch(error){if(this.current(intent))this.report(error);return;}
+      if(!this.current(intent))return;
+    }
     if(this.options.state().activeResource.kind!=='document')this.options.persist({activeResource:{kind:'document'}});
     this.setMode('document');
   }
-  async showPdf():Promise<void>{
-    if(!this.current())return;
+  async showPdf(expected?:ReaderPdfLocation,isCurrent:()=>boolean=()=>true):Promise<void>{
+    if(!this.current()||!isCurrent())return;
     const intent=++this.intent;
     try {
-      const attachment=await this.read();if(!this.current(intent))return;
+      const attachment=await this.read();if(!this.current(intent)||!isCurrent())return;
+      if(expected&&(attachment?.attachmentDocumentId!==expected.attachmentDocumentId||attachment.assetPath!==expected.assetPath))
+        throw Error('上次阅读的 PDF 已变化，请返回首页刷新。');
       if(!attachment){
         if(this.mode!=='document'){
           this.unavailable='未找到本篇的 PDF 附件。可以返回思源原文，或在资料栏核对附件。';
@@ -181,17 +204,23 @@ export class ReaderPdfView {
         }
         throw Error('本篇尚未绑定 PDF。请在左栏选择「绑定 PDF」。');
       }
-      await this.selectPdf(attachment,intent);
+      await this.selectPdf(attachment,intent,expected,isCurrent);
     }catch(error){
-      if(!this.current(intent))return;
-      if(this.primaryOnly||this.mode==='loading')this.showUnavailable(reason(error));
+      if(!this.current(intent)||!isCurrent())return;
+      if(expected||this.primaryOnly||this.mode==='loading')this.showUnavailable(reason(error));
       throw error;
     }
   }
-  private async selectPdf(attachment:ReaderPdfAttachment,intent:number){
+  private async selectPdf(attachment:ReaderPdfAttachment,intent:number,expected?:ReaderPdfLocation,isCurrent:()=>boolean=()=>true){
+    if(!isCurrent())return;
     if(this.mode==='document')await this.options.beforePdf();
-    if(!this.current(intent))return;
-    this.options.persist({activeResource:{kind:'pdf',attachmentDocumentId:attachment.attachmentDocumentId}});
+    if(!this.current(intent)||!isCurrent())return;
+    const patch:Partial<ReaderWorkspaceUi>={activeResource:{kind:'pdf',attachmentDocumentId:attachment.attachmentDocumentId}};
+    if(expected&&expected.page!==this.savedPage()){
+      patch.pdfPosition=expected.page===undefined?null:{attachmentDocumentId:attachment.attachmentDocumentId,page:expected.page};
+      this.frame?.remove();this.frame=undefined;
+    }
+    this.options.persist(patch);
     this.setMode('pdf');
   }
   private async bind(file:File,intent:number){
@@ -238,10 +267,71 @@ export class ReaderPdfView {
       this.primaryFailure==='pending'?'返回工作区的「资料」完成 PDF 导入。':
       this.attachment?(pdf?'PDF 原页 · 正在左侧阅读':'查看 PDF 原页'):'每篇可绑定一份 PDF，同篇工作区共享。';
     this.q('[data-reader-material-title]').textContent=workspace.sourceTitle;
+    this.refreshCitation();
   }
   private savedPage(){
     const position=this.options.state().pdfPosition;
-    return position&&position.attachmentDocumentId===this.attachment?.attachmentDocumentId?position.page:undefined;
+    return position&&position.attachmentDocumentId===this.attachment?.attachmentDocumentId&&isPdfPageNumber(position.page)?position.page:undefined;
+  }
+  private citationPage(){
+    const page=this.savedPage();
+    return this.mode==='pdf'&&!this.readError&&this.q<HTMLInputElement>('[data-reader-pdf-page]').valueAsNumber===page?page:undefined;
+  }
+  refreshCitation(){
+    const button=this.q<HTMLButtonElement>('[data-reader-pdf-cite]');
+    button.hidden=!this.options.library.savePdfPageReference;
+    const page=this.citationPage(),note=this.options.noteTarget('write');
+    button.disabled=this.citing||page===undefined||!note;
+    button.textContent=this.citing?'正在写入笔记…':page===undefined?'引用页码到笔记':'引用第 '+page+' 页到笔记';
+    button.title=page===undefined?'先输入页码并选择「跳转并记住」。':note?'追加到'+note.label:'请先选择可用的阅读笔记。';
+  }
+  private async citePage(){
+    const {library}=this.options,save=library.savePdfPageReference;
+    const note=this.options.noteTarget('write'),attachment=this.attachment,page=this.citationPage(),intent=this.intent;
+    if(!save||!note||!attachment||page===undefined||this.citing||!this.current(intent))return;
+    const current=()=>this.current(intent)&&note.isCurrent()&&this.citationPage()===page&&
+      this.attachment?.attachmentDocumentId===attachment.attachmentDocumentId&&this.attachment.assetPath===attachment.assetPath;
+    this.citing=true;this.refreshCitation();
+    try{
+      await note.flush();if(!current())return;
+      await save.call(library,note.workspace,note.headingId,{attachment,page},current,this.options.verifyPdfScope);
+      if(!current())return;
+      await note.flush();if(!current())return;
+      note.reload();this.options.status('第 '+page+' 页的 PDF 引用已保存在'+note.label+'。');
+    }catch(error){if(this.current(intent))this.report(error);}
+    finally{this.citing=false;if(!this.disposed)this.refreshCitation();}
+  }
+  private readonly onNoteLink=(event:MouseEvent)=>{
+    const element=event.target as Element|null;
+    const link=element?.closest?.<HTMLElement>('[data-type~="a"][data-href],a[href]');
+    const block=link?.closest<HTMLElement>('[data-node-id]');
+    if(!link||!block?.hasAttribute(PDF_CITATION_ATTR)||!this.notesHost.contains(block)||!this.options.library.readPdfPageReference)return;
+    event.preventDefault();event.stopImmediatePropagation();
+    const href=link.getAttribute('data-href')??link.getAttribute('href');
+    if(href&&block.dataset.nodeId)void this.followReference(block.dataset.nodeId,href);
+  };
+  private async followReference(blockId:string,href:string){
+    const note=this.options.noteTarget('read'),{library}=this.options;
+    if(!this.current()||!library.readPdfPageReference)return;
+    if(!note){this.report(Error('请先完成当前笔记编辑，再打开 PDF 原页。'));return;}
+    const intent=++this.intent,current=()=>this.current(intent)&&note.isCurrent();
+    try{
+      await note.flush();if(!current())return;
+      await this.options.verifyPdfScope?.();
+      const {attachment,page}=await library.readPdfPageReference(note.workspace,blockId,href);
+      if(!isPdfPageNumber(page))throw Error('PDF 引用的页码无效。');
+      if(!current())return;
+      if(this.mode==='document')await this.options.beforePdf();
+      if(!current())return;
+      this.accept(attachment);
+      this.options.persist({activeResource:{kind:'pdf',attachmentDocumentId:attachment.attachmentDocumentId},
+        pdfPosition:{attachmentDocumentId:attachment.attachmentDocumentId,page}});
+      this.frame?.remove();this.frame=undefined;
+      this.setMode('pdf');this.layoutChanged();
+      if(this.options.root.ownerDocument.defaultView?.navigator.pdfViewerEnabled===false&&this.options.openNativePdf){
+        await this.options.openNativePdf(attachment.assetPath,page);
+      }
+    }catch(error){if(current())this.report(error);}
   }
   private notice(text:string){const el=this.q('[data-reader-pdf-notice]');el.hidden=!text;el.textContent=text;}
   private pageUrl(attachment:ReaderPdfAttachment){
@@ -255,6 +345,7 @@ export class ReaderPdfView {
     const native=this.q<HTMLButtonElement>('[data-reader-pdf-native]'),link=this.q<HTMLAnchorElement>('[data-reader-pdf-link]');
     native.hidden=!this.options.openNativePdf;link.hidden=!!this.options.openNativePdf;link.href=this.pageUrl(attachment);
     const input=this.q<HTMLInputElement>('[data-reader-pdf-page]');input.value=page?String(page):'';
+    this.refreshCitation();
     const pages=this.q('[data-reader-pdf-pages]');
     if(doc.defaultView?.navigator.pdfViewerEnabled===false){
       pages.hidden=true;this.notice(this.options.openNativePdf?'当前浏览器未启用 PDF 原页预览，请在思源 PDF 页签打开。':'当前浏览器未启用 PDF 原页预览，可在新标签页打开文件。');return;
@@ -283,5 +374,5 @@ export class ReaderPdfView {
     catch(error){if(this.current(intent))this.report(error);}
     finally{if(!this.disposed)button.disabled=false;}
   }
-  dispose(){this.disposed=true;++this.intent;this.frame?.remove();this.frame=undefined;}
+  dispose(){this.disposed=true;++this.intent;this.notesHost.removeEventListener('click',this.onNoteLink,true);this.frame?.remove();this.frame=undefined;}
 }

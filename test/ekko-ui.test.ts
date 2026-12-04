@@ -3030,6 +3030,20 @@ test('ordinary room answer workflow freezes exact verified reply and expires on 
   f.emitEvent(room.id,{event:'room.message',data:{...f.history[room.id][0],content:'同一消息修订'}});await tick();assert.equal(calls[0].current(),false);assert.equal(calls[1].current(),false);
  }finally{f.ui.dispose();f.dom.window.close();}
 });
+test('rooms keep reply, copy and adoption without task actions when task integration is disabled', async()=>{
+ const f=fixture(),actions:string[]=[];f.options.taskIntegration=false;
+ f.options.onAnswerAction=async(action,source)=>{assert.equal(source.messageId,'completed-room-answer');actions.push(action);};
+ f.history[room.id]=[{...message('completed-room-answer','房间回答'),senderId:'agent-one',role:'assistant',isStreaming:false} as any];
+ try{
+  await linked(f);
+  const row=f.root.querySelector<HTMLElement>('[data-message-id="completed-room-answer"]')!;
+  assert.ok(row.querySelector('[data-copy-reply]'));assert.ok(row.querySelector('[data-ekko-action="reply"]'));
+  assert.equal(row.querySelector('[data-ekko-action="draft-answer"]'),null);
+  row.querySelector<HTMLButtonElement>('[data-ekko-action="adopt-answer"]')!.click();await tick();
+  assert.deepEqual(actions,['adopt']);assert.equal(f.sent.length,0);
+  assert.doesNotMatch(f.root.querySelector('[data-ekko-preview]')!.textContent!,/任务资料/);
+ }finally{f.ui.dispose();f.dom.window.close();}
+});
 test('ordinary room answer workflow excludes user tool stranger streaming invalid flags and unproven omitted flags', async()=>{
  const variants=[{role:'user'},{role:'tool'},{senderId:'unknown'},{senderId:'auth:7'},{isStreaming:true},{isStreaming:null},{isStreaming:{}},{preservesStreamingFlagPresence:undefined}];
  for(const variant of variants){const f=fixture();(f.options as any).onAnswerAction=async()=>{assert.fail('ineligible callback');};f.history[room.id]=[{...message('answer-one','完整文字'),senderId:'agent-one',role:'assistant',preservesStreamingFlagPresence:true,...variant} as any];try{await linked(f);assert.equal(f.root.querySelector('[data-ekko-action="adopt-answer"], [data-ekko-action="draft-answer"]'),null,JSON.stringify(variant));}finally{f.ui.dispose();f.dom.window.close();}}

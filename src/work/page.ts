@@ -2,7 +2,7 @@ import { mountHermesBotRooms, type HermesBotRoomPort } from './hermes-bot-room-p
 import { sessionChoices, sessionLabel, sessionKey, type SessionChoice } from './sessions.ts';
 import { workStatusLabels as statuses, workStatusDescriptions } from './status-ui.ts';
 import { loadSupplementalTaskLinks, type CatalogDocument, type CatalogSnapshot, type CatalogWork, type WorkCatalog } from './catalog.ts';
-import type { ChatLink } from './store.ts';
+import type { ChatLink, ResumeState } from './store.ts';
 import type { RoomLink } from './room-store.ts';
 import type { WorkRecord, WorkStatus } from './service.ts';
 import type { NativeTaskReader, TaskList, TaskView } from '../task/reader.ts';
@@ -11,8 +11,11 @@ import { taskProgress } from '../task/presentation.ts';
 import { isValidDocumentRootId } from '../core.ts';
 import { isDocumentCategory, type CatalogMaterial, type DocumentCategory, type MaterialCategory } from './materials.ts';
 import type {ReaderMap} from '../reader/contracts.ts';
+import type {RecentWorkReading} from '../reader/work-reading.ts';
 import {isPdfFileName} from '../reader/pdf-attachment.ts';
 import {showMaterialMap} from './material-map.ts';
+import {focusDetail, focusSummary, WorkFocusPanel} from './focus-panel.ts';
+import type {FocusPort} from './focus-timer.ts';
 
 export type WorkPageContext = { documentId: string; title: string; focusBlockId: string | null };
 type WorkPageSection = 'overview' | 'documents' | 'tasks' | 'sessions' | 'settings';
@@ -25,6 +28,8 @@ type RelationAction = 'task-material' | 'material-task';
 type RelationOrigin = { action: RelationAction; workId: string; taskId: string; documentId: string; role: Relation['role'] };
 type PageFocus = { action: 'detail' | 'work-settings' | 'reading-materials'; workId: string } | RelationOrigin;
 export type WorkPageActions = {
+  resumeReading?(workId:string,reading:RecentWorkReading,current:()=>boolean):Promise<void>;
+  resumeDocument?(workId:string,documentId:string,current:()=>boolean):Promise<void>;
   startDocument?(context: WorkPageContext, isCurrent: () => boolean): Promise<void>;
   openReader?(workId: string, isCurrent: () => boolean): Promise<void>;
   openMaterial?(workId: string, documentId: string, isCurrent: () => boolean): Promise<void>;
@@ -35,12 +40,13 @@ export type WorkPageActions = {
   openSharedNote?(documentId:string,current:()=>boolean):Promise<void>;
   openTaskDocument?(mode: 'collab' | 'read', workId: string, taskId: string, documentId: string, isCurrent: () => boolean, expectedCompleted?: boolean): Promise<void>;
   enter(workId: string): Promise<void>; resume(workId: string): Promise<void>;
-  openDocument(workId: string, documentId: string, current?:()=>boolean): Promise<void>; task(taskId: string): Promise<void>;
+  openDocument(workId: string, documentId: string, current?:()=>boolean): Promise<void>; task?(taskId: string): Promise<void>;
   create(context: WorkPageContext | null, mode?: 'blank' | 'current'): Promise<void>;
   editTask?(workId:string,taskId:string,current:()=>boolean):Promise<string>;
   settings?():void;createTask?(workId?:string,context?:WorkPageContext|null,current?:()=>boolean):Promise<void>;linkTask?(workId:string,current?:()=>boolean):Promise<boolean|void>; linkDocument(workId: string, context: WorkPageContext, current?:()=>boolean): Promise<boolean | void>;
   addGoal?(workId: string, currentGoal: string): Promise<void>;
   setStatus?(workId:string,status:WorkStatus,expectedStatus:WorkStatus,current:()=>boolean):Promise<boolean>;
+  modelChat?(workId:string,current:()=>boolean):void;
   newChat?(workId: string): Promise<void>; associateChat?(workId: string, current?: () => boolean): Promise<void>;
   openChat?(workId: string, link: ChatLink): Promise<void>; associateRoom?(workId: string, current: () => boolean): Promise<void>;
   openRoom?(workId: string, link: RoomLink, current: () => boolean): Promise<void>;
@@ -48,7 +54,8 @@ export type WorkPageActions = {
 const esc = (value: string) => value.replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c]!);
 const button = (action: string, label: string, attributes = '') => `<button type="button" data-page-action="${action}" ${attributes}>${label}</button>`;
 const errorMarkup = (error: string) => `<p class="sac-page-error" role="alert">${esc(error)} ${button('refresh','重试读取')}</p>`;
-const workspaceSections = { tasks: '任务', documents: '资料', sessions: '对话' } as const;
+const readingSections = { documents: '资料', sessions: '对话' } as const;
+const workspaceSections = { tasks: '任务', ...readingSections } as const;
 const homeStatusLabels = { all: '全部', ...statuses };
 const homeCardLimit = 6;
 const statusOptions = (current: WorkStatus) => Object.entries(statuses).map(([value, label]) =>
@@ -100,6 +107,8 @@ export class WorkPage {
   private taskRefreshRequest:{route:WorkPageRoute;generation:number}|null=null;
   private tasksInvalidatedDuringLoad=false;
   private readingProgress = new Map<string, boolean>();
+  private recentReadings = new Map<string, RecentWorkReading|null>();
+  private homeResumes?:Map<string,ResumeState>;
   private readingButtons = new Map<string, HTMLButtonElement>();
   private readingQueue: string[] = [];
   private readingWorkers = 0;
@@ -107,26 +116,47 @@ export class WorkPage {
   private pdfPicker?:{route:WorkPageRoute;input:HTMLInputElement};
   private pdfRetry?:{route:WorkPageRoute;file:File};
   private readonly pdfImports=new Set<string>();
+  private readonly focusPanel?: WorkFocusPanel;
   constructor(private readonly root: HTMLElement, private readonly options: {
     pluginName?:string;
+    taskIntegration?:boolean;
     botRooms?:(workId:string,current:()=>boolean,signal:AbortSignal)=>HermesBotRoomPort;
     catalog: Pick<WorkCatalog,'load'> & Partial<Pick<WorkCatalog,'hasMaterialCatalog'>>; context: WorkPageContext | null; actions: WorkPageActions;
     taskReader?: Pick<NativeTaskReader,'search'> & Partial<Pick<NativeTaskReader,'getTask'|'listRecent'>>;
     taskDocumentTitle?: (id: string) => Promise<string>;
     readSupplementalTaskLinks?: (documentIds: readonly string[]) => Promise<DocumentTaskLink[]>;
     hasReadingProgress?: (id: string) => Promise<boolean>;
+    recentReading?: (id:string,sourceTitle:(sourceId:string)=>string|undefined) => Promise<RecentWorkReading|null>;
+    documentResumes?:()=>Promise<ResumeState[]>;
+    focusTimer?: FocusPort;
   }) {
     this.context = options.context;
+    if (options.focusTimer) this.focusPanel = new WorkFocusPanel(root, options.focusTimer, () => isWorkPageVisible(root),
+      id => this.snapshot?.works.find(row => row.id === id)?.record.value?.title);
     root.addEventListener('click', this.click);
     root.addEventListener('input', this.filter);
     root.addEventListener('change', this.filter);
     this.render();
   }
+  private get tasksEnabled(): boolean { return this.options.taskIntegration !== false; }
+  private get defaultSection(): WorkPageSection { return this.tasksEnabled ? 'tasks' : 'documents'; }
+  private get sections() { return this.tasksEnabled ? workspaceSections : readingSections; }
+  displayedFocusWork():string|null {
+    if(this.disposed || this.route.kind!=='detail')return null;
+    const id=this.route.workId;
+    return this.snapshot?.works.some(row=>row.id===id && row.record.value?.id===id) ? id : null;
+  }
   setContext(context: WorkPageContext | null): void { this.context = context; this.render(); }
   /** Returns true when the new route starts its own catalog refresh. */
   show(route: WorkPageRoute, origin?: PageFocus): boolean {
     if (this.disposed) return false;
-    if (route.kind === 'detail' && (!route.section || route.section === 'overview')) route = { ...route, section: 'tasks' };
+    if (route.kind === 'detail') {
+      if (!this.tasksEnabled && (!route.section || route.section === 'overview' || route.section === 'tasks')) {
+        route = {kind:'detail', workId:route.workId, section:'documents'};
+      } else if (!route.section || route.section === 'overview') {
+        route = {...route, section:this.defaultSection};
+      }
+    }
     this.returnFocus = undefined;
     if (JSON.stringify(route) !== JSON.stringify(this.route)) {
       this.taskGeneration++;if(this.taskTimer)clearTimeout(this.taskTimer);this.taskLoading=false;this.taskQuery='';this.taskResult=null;
@@ -152,19 +182,25 @@ export class WorkPage {
   }
   async refresh(): Promise<void> {
     if (this.disposed) return;
+    const focus = this.focusPanel?.refresh();
     const generation = ++this.generation;
     const workId = this.route.kind === 'detail' ? this.route.workId : undefined;
     this.loadingWorkId = workId;
     if (this.snapshotWorkId !== undefined && this.snapshotWorkId !== workId) this.snapshot = null;
     this.readingProgress = new Map();
+    this.recentReadings = new Map();
+    this.homeResumes=undefined;
     this.loading = true; this.render();
     try {
       const snapshot = await this.options.catalog.load(workId,this.route.kind==='detail'&&this.route.section==='documents');
       if (this.disposed || generation !== this.generation) return;
-      const rows = workId === undefined ? snapshot.works : snapshot.works.filter(row => row.id === workId);
-      const linkedTasks=rows.flatMap(row=>(row.tasks.value||[]).flatMap(task=>task.lookup.kind==='found'?[task.lookup.value]:[]));
-      await this.readTaskTitles([...(workId===undefined&&snapshot.recentTasks.kind==='found'?snapshot.recentTasks.value:[]),...linkedTasks], () => !this.disposed && generation === this.generation);
-      if(this.disposed||generation!==this.generation)return;
+      if (this.tasksEnabled) {
+        const rows = workId === undefined ? snapshot.works : snapshot.works.filter(row => row.id === workId);
+        const linked = rows.flatMap(row => (row.tasks.value || []).flatMap(task => task.lookup.kind === 'found' ? [task.lookup.value] : []));
+        const recent = workId === undefined && snapshot.recentTasks.kind === 'found' ? snapshot.recentTasks.value : [];
+        await this.readTaskTitles([...recent,...linked], () => !this.disposed && generation === this.generation);
+        if (this.disposed || generation !== this.generation) return;
+      }
       this.snapshot = snapshot;
     } catch (error) {
       if (this.disposed || generation !== this.generation) return;
@@ -178,36 +214,75 @@ export class WorkPage {
       await this.taskRefresh;
       if(!this.disposed&&generation===this.generation)await this.refreshTasks();
     }
+    await focus;
   }
   refreshReadingProgress(): void {
-    if (this.disposed || !this.options.hasReadingProgress || !isWorkPageVisible(this.root)) return;
+    if (this.disposed || !isWorkPageVisible(this.root)) return;
+    void this.focusPanel?.refresh(true);
     this.readingProgress = new Map();
+    this.recentReadings = new Map();
     this.scheduleReadingLabels();
+    if(this.route.kind==='home'&&this.snapshot&&!this.loading)void this.refreshDocumentEntries();
+  }
+  private async refreshDocumentEntries():Promise<void>{
+    const read=this.options.documentResumes,route=this.route,generation=this.recentReadings;
+    if(!read||!this.root.querySelector('[data-page-action="resume-document"]'))return;
+    const saved=await read().catch(()=>[]);
+    if(this.disposed||route!==this.route||generation!==this.recentReadings||!this.snapshot||!isWorkPageVisible(this.root))return;
+    const rows=new Map(this.snapshot.works.map(row=>[row.id,row]));
+    this.homeResumes=new Map(saved.filter(entry=>entry&&rows.has(entry.workId)).map(entry=>[entry.workId,entry]));
+    for(const button of this.root.querySelectorAll<HTMLButtonElement>('[data-page-action="resume-document"]')){
+      const row=rows.get(button.dataset.workId!),doc=row&&this.homeResumeDocument(row);
+      button.hidden=!doc;
+      if(doc)button.dataset.documentId=doc.id;else delete button.dataset.documentId;
+      button.textContent=doc?'继续文档协作《'+doc.title.value+'》':'';
+    }
   }
   private scheduleReadingLabels(): void {
-    const read = this.options.hasReadingProgress;
-    if (!read) return;
     this.readingButtons.clear();
     this.readingQueue = [];
     if (this.loading || !isWorkPageVisible(this.root)) return;
-    for (const button of this.root.querySelectorAll<HTMLButtonElement>('[data-page-action="open-reader"]')) {
+    for (const button of this.root.querySelectorAll<HTMLButtonElement>('[data-page-action="open-reader"], [data-page-action="resume-reading"]')) {
       const id = button.dataset.workId!;
       this.readingButtons.set(id, button);
-      if (!this.readingProgress.has(id)) this.readingQueue.push(id);
+      if(button.dataset.pageAction==='resume-reading'){
+        if(this.recentReadings.has(id))this.setReadingEntry(button,this.recentReadings.get(id)??null);
+        else this.readingQueue.push(id);
+      }else if (this.options.hasReadingProgress&&!this.readingProgress.has(id)) this.readingQueue.push(id);
     }
     this.readingQueue.reverse();
     const workers = Math.min(maxReadingChecks - this.readingWorkers, this.readingQueue.length);
-    for (let i = 0; i < workers; i++) void this.readLabels(read);
+    for (let i = 0; i < workers; i++) void this.readLabels();
   }
-  private async readLabels(read: (id: string) => Promise<boolean>): Promise<void> {
+  private setReadingEntry(button:HTMLButtonElement,reading:RecentWorkReading|null):void {
+    button.hidden=!reading;
+    if(!reading){delete button.dataset.documentId;button.textContent='';return;}
+    button.dataset.documentId=reading.sourceId;
+    button.textContent='继续阅读《'+reading.title+'》'+(reading.pdf?.page?' · 第 '+reading.pdf.page+' 页':'');
+  }
+  private async readLabels(): Promise<void> {
     this.readingWorkers++;
     try {
       while (!this.disposed && this.readingQueue.length && isWorkPageVisible(this.root)) {
         const id = this.readingQueue.pop()!;
+        if(this.readingButtons.get(id)?.dataset.pageAction==='resume-reading'){
+          const readings=this.recentReadings,row=this.snapshot?.works.find(work=>work.id===id);
+          if(!row||!this.options.recentReading)continue;
+          readings.set(id,null);
+          const titleOf=(source:string)=>this.homeMaterial(row,source,true)?.title.value;
+          let reading:RecentWorkReading|null=null;
+          try{reading=await this.options.recentReading(id,titleOf);}catch{/* Keep the ordinary Work entry available. */}
+          if(this.disposed||readings!==this.recentReadings)continue;
+          if(reading&&(reading.workId!==id||!titleOf(reading.sourceId)))reading=null;
+          readings.set(id,reading);
+          const button=this.readingButtons.get(id);
+          if(button?.dataset.pageAction==='resume-reading')this.setReadingEntry(button,reading);
+          continue;
+        }
         const progress = this.readingProgress;
         progress.set(id, false);
         let hasProgress = false;
-        try { hasProgress = await read(id); } catch { /* The card remains usable when its reading index is unavailable. */ }
+        try { hasProgress = await this.options.hasReadingProgress!(id); } catch { /* The card remains usable when its reading index is unavailable. */ }
         if (this.disposed || progress !== this.readingProgress) continue;
         progress.set(id, hasProgress);
         const hint = this.readingButtons.get(id)?.querySelector('small');
@@ -217,7 +292,7 @@ export class WorkPage {
   }
   /** Task invalidation never rebuilds filters, status edits, dialogs or the page shell. */
   refreshTasks(): Promise<void> {
-    if(this.disposed||!isWorkPageVisible(this.root))return Promise.resolve();
+    if(!this.tasksEnabled||this.disposed||!isWorkPageVisible(this.root))return Promise.resolve();
     this.revealRequestedRow();
     if(!this.options.taskReader)return Promise.resolve();
     if(this.route.kind==='home'&&this.taskQuery.trim())this.taskSearchVersion++;
@@ -321,11 +396,12 @@ export class WorkPage {
     }catch(error){close();this.updateNotice(error instanceof Error?error.message:'无法打开 Hermes 群聊');}
   }
   dispose(): void {
+    this.focusPanel?.dispose();
     this.closeMaterialMap?.();
     this.disposed = true; this.closeBotRooms(); this.generation++;
     this.pdfPicker?.input.remove();this.pdfPicker=undefined;this.pdfRetry=undefined;
-    delete this.root.dataset.workTasksId;
-    this.readingQueue = []; this.readingButtons.clear(); this.readingProgress.clear();
+    delete this.root.dataset.workTasksId;delete this.root.dataset.modelChatWork;
+    this.readingQueue = []; this.readingButtons.clear(); this.readingProgress.clear();this.recentReadings.clear();this.homeResumes=undefined;
     this.taskGeneration++;if(this.taskTimer)clearTimeout(this.taskTimer);
     this.root.removeEventListener('click',this.click);this.root.removeEventListener('input',this.filter);this.root.removeEventListener('change',this.filter);
   }
@@ -344,7 +420,7 @@ export class WorkPage {
       return;
     }
     if(target.matches('[data-page-task-search]')){
-      if(event.type!=='input')return;
+      if(!this.tasksEnabled||event.type!=='input')return;
       this.taskQuery=target.value;const generation=++this.taskGeneration;if(this.taskTimer)clearTimeout(this.taskTimer);
       this.taskResult=null;this.taskLoading=Boolean(target.value.trim());this.renderTaskResults();
       if(this.taskLoading)this.taskTimer=setTimeout(()=>void this.searchTasks(target.value.trim(),generation),150);return;
@@ -359,7 +435,7 @@ export class WorkPage {
     this.workFilterGeneration++;
     // Keep the focused filter and caret intact while updating only its results.
     const cards = this.root.querySelector('[data-work-results]');
-    if (cards) { cards.innerHTML = this.cards(); this.scheduleReadingLabels(); }
+    if (cards) { cards.innerHTML = this.cards(); this.focusPanel?.paint(); this.scheduleReadingLabels(); }
   };
   private async searchTasks(query:string,generation:number):Promise<void> {
     if(this.disposed||this.route.kind!=='home'||!this.options.taskReader||generation!==this.taskGeneration||query!==this.taskQuery.trim())return;
@@ -660,12 +736,13 @@ export class WorkPage {
     const target = (event.target as Element).closest<HTMLButtonElement>('button[data-page-action]');
     if (!target || this.disposed || target.matches(':disabled')) return;
     const action = target.dataset.pageAction, id = target.dataset.workId || '';
+    if (!this.tasksEnabled && action?.split('-').includes('task')) return;
     if (action === 'back' || action === 'return-workspace') {
       if (action === 'return-workspace') {
         if (this.route.kind !== 'detail' || this.route.section !== 'settings' || this.route.workId !== id) return;
         const prior = this.history[this.history.length - 1]?.route;
         if (prior?.kind !== 'detail' || prior.workId !== id || prior.section === 'settings') {
-          this.route = {kind:'detail',workId:id,section:'tasks'};
+          this.route = {kind:'detail',workId:id,section:this.defaultSection};
           this.returnFocus = {route:this.route,action:'work-settings',workId:id};
           this.requestedRowFocus = false; this.notice = ''; this.renderRoute(); return;
         }
@@ -692,6 +769,8 @@ export class WorkPage {
       }
       const results = this.root.querySelector('[data-home-work-results]');
       if (results) results.innerHTML = this.homeWorkResults(this.homeWorks());
+      this.focusPanel?.paint();
+      this.scheduleReadingLabels();
       return;
     }
     if (action === 'list' || action === 'link-list') { this.show({kind:'list',mode:action === 'link-list' ? 'link' : 'enter'});return; }
@@ -717,7 +796,7 @@ export class WorkPage {
     }
     if (action === 'section' && this.route.kind === 'detail') {
       const section = target.dataset.section as WorkPageSection;
-      if (!Object.hasOwn(workspaceSections, section)) return;
+      if (!Object.hasOwn(this.sections, section)) return;
       this.route = {kind: 'detail', workId: this.route.workId, section}; this.requestedRowFocus = false; this.returnFocus = undefined; this.notice = ''; this.renderRoute();
       this.root.querySelector<HTMLButtonElement>('.sac-page-tabs [aria-current="page"]')?.focus();
       return;
@@ -767,6 +846,19 @@ export class WorkPage {
         await this.materialAction(action,target);
       }
       else if (action === 'enter') await actions.enter(id);
+      else if(action==='resume-reading'||action==='resume-document'){
+        const route=this.route,sourceId=target.dataset.documentId;
+        const row=this.snapshot?.works.find(work=>work.id===id),reading=this.recentReadings.get(id);
+        if(route.kind!=='home'||!row||!sourceId||target.closest<HTMLElement>('[data-work-card]')?.dataset.workCard!==id)return;
+        const current=()=>!this.disposed&&!this.loading&&this.route===route&&this.root.contains(target)&&target.dataset.documentId===sourceId&&isWorkPageVisible(target)
+          &&(action==='resume-document'?this.homeResumeDocument(row)?.id===sourceId:
+            !!reading&&reading.sourceId===sourceId&&this.recentReadings.get(id)===reading&&!!this.homeMaterial(row,sourceId,true));
+        if(!current())return;
+        try{
+          if(action==='resume-document')await actions.resumeDocument?.(id,sourceId,current);
+          else if(reading)await actions.resumeReading?.(id,reading,current);
+        }catch(error){if(current())throw error;}
+      }
       else if (action === 'open-reader' || action === 'read-material') {
         const route = this.route;
         const documentId = target.dataset.documentId || '';
@@ -814,7 +906,7 @@ export class WorkPage {
         const route=this.route;
         const task=route.kind==='detail'?this.snapshot?.works.find(row=>row.id===route.workId)?.tasks.value?.find(row=>row.taskId===target.dataset.taskId):undefined;
         if(task?.lookup.kind==='found'&&!task.lookup.value.documentId)throw Error('这项任务没有关联文档，无法打开');
-        await actions.task(target.dataset.taskId!);
+        await actions.task?.(target.dataset.taskId!);
       }
       else if (action === 'create'||action==='create-existing') await actions.create(this.context,action==='create-existing'?'current':'blank');
       else if(action==='create-task'){const route=this.route;await actions.createTask?.(route.kind==='detail'?route.workId:undefined,this.context,()=>!this.disposed&&this.route===route);}
@@ -828,6 +920,7 @@ export class WorkPage {
         catch(error){ if(current())throw error; return; }
         this.notice='当前文档已关联，原位置和本轮发送资料保持不变';await this.refresh();
       }
+      else if(action==='model-chat'){const route=this.route;const current=()=>!this.disposed&&this.route===route&&this.displayedFocusWork()===id;if(current())actions.modelChat?.(id,current);}
       else if (action === 'new-chat') await actions.newChat?.(id);
       else if (action === 'associate-chat') {const route=this.route;await actions.associateChat?.(id,()=>!this.disposed&&this.route===route);}
       else if (action === 'associate-room') {const current=this.roomEntryCurrent(id);if(current())await actions.associateRoom?.(id,current);}
@@ -909,7 +1002,7 @@ export class WorkPage {
         const section=active?.matches('.sac-page-tabs [data-section]')?active.getAttribute('data-section'):null;
         this.render();
         if(kind==='hermes'||kind==='ekko')this.root.querySelector<HTMLElement>(`.sac-session-group[data-session-kind="${kind}"]`)?.focus();
-        else if(section&&Object.hasOwn(workspaceSections,section))this.root.querySelector<HTMLElement>(`.sac-page-tabs [data-section="${section}"]`)?.focus();
+        else if(section&&Object.hasOwn(this.sections,section))this.root.querySelector<HTMLElement>(`.sac-page-tabs [data-section="${section}"]`)?.focus();
       }
     }
   }
@@ -932,19 +1025,42 @@ export class WorkPage {
         || !Object.hasOwn(statuses,work.status) || (this.route.kind === 'list' && this.route.mode === 'link')) return '';
     return `<select data-quick-work-status data-work-id="${esc(row.id)}" data-current-status="${work.status}" aria-label="更改「${esc(work.title)}」的工作状态"${this.pending || this.loading ? ' disabled' : ''}>${statusOptions(work.status)}</select>`;
   }
+  private homeMaterial(row:CatalogWork,id:string,reading=false):CatalogDocument|undefined {
+    if(row.record.value?.id!==row.id||!isValidDocumentRootId(row.id)||!isValidDocumentRootId(id))return;
+    return row.documents.value?.find(doc=>doc.id===id&&doc.sourceState==='verified'&&doc.title.value?.trim()&&(!reading||doc.readerEligible));
+  }
+  private homeResumeDocument(row:CatalogWork):CatalogDocument|undefined {
+    const saved=this.homeResumes?this.homeResumes.get(row.id):row.resume.value;
+    return row.record.value?.status==='active'&&saved?.workId===row.id&&Number.isFinite(Date.parse(saved.updatedAt))
+      ?this.homeMaterial(row,saved.documentId):undefined;
+  }
+  private homeEntries(row:CatalogWork):string {
+    if(this.route.kind!=='home'||row.record.value?.id!==row.id||!isValidDocumentRootId(row.id))return '';
+    const attrs='data-work-id="'+esc(row.id)+'"';
+    const reading=this.options.recentReading&&this.options.actions.resumeReading&&row.documents.value?.some(doc=>doc.sourceState==='verified'&&doc.readerEligible)
+      ?button('resume-reading','',attrs+' hidden'):'';
+    const doc=this.homeResumeDocument(row);
+    const collab=this.options.actions.resumeDocument&&row.record.value.status==='active'&&row.documents.value?.some(item=>item.sourceState==='verified'&&item.title.value?.trim())
+      ?button('resume-document',doc?'继续文档协作《'+esc(doc.title.value!)+'》':'',attrs+(doc?' data-document-id="'+esc(doc.id)+'"':' hidden')):'';
+    return reading||collab?'<div class="sac-home-entries">'+reading+collab+'</div>':'';
+  }
   private card(row: CatalogWork): string {
     const work = row.record.value, title = esc(work?.title || row.id), id = esc(row.id);
     const goal = work?.goal ? `<span class="sac-card-goal">${esc(work.goal)}</span>` : '';
     const control = this.quickStatus(row);
     const status = control ? '' : statusTag(work);
-    const tasks = this.progressLabel(row);
-    const text = `<span class="sac-card-title">${title}</span>${goal}<span class="sac-card-meta">${status}<span data-task-progress="${id}">${tasks}</span></span>`;
+    const tasks = this.tasksEnabled ? `<span data-task-progress="${id}">${this.progressLabel(row)}</span>` : '';
     const linking = this.route.kind === 'list' && this.route.mode === 'link';
+    const focusId = this.focusPanel && !linking && work?.id === row.id && isValidDocumentRootId(row.id)
+      ? this.focusPanel.cardDescriptionPrefix + '-' + row.id : '';
+    const focus = focusId ? `<span id="${focusId}">累计专注 <span data-focus-work-total="${id}">读取中…</span></span>` : '';
+    const meta = status || tasks || focus ? `<span class="sac-card-meta">${status}${tasks}${focus}</span>` : '';
+    const text = `<span class="sac-card-title">${title}</span>${goal}${meta}`;
     const enterLabel=this.route.kind==='home'?'<span class="sac-card-enter" aria-hidden="true">›</span>':'<span class="sac-card-enter">进入工作区 <span aria-hidden="true">→</span></span>';
     const action = linking
       ? `<div class="sac-card-summary">${text}</div>${this.context?.documentId === row.id ? '<small>当前文档不能作为自己的引用。</small>' : work && this.context ? button('link','关联当前文档作为资料',`data-work-id="${id}"`) : ''}`
-      : button('detail', text+enterLabel, `class="sac-card-entry" data-work-id="${id}" aria-label="进入工作区 ${title}"`);
-    return `<article data-work-card="${id}" aria-label="${title}"${control ? ' class="sac-editable-work"' : ''}>${action}${control}${row.record.error ? errorMarkup(row.record.error) : ''}</article>`;
+      : button('detail', text+enterLabel, `class="sac-card-entry" data-work-id="${id}" aria-label="进入工作区 ${title}"${focusId ? ` aria-describedby="${focusId}"` : ''}`);
+    return `<article data-work-card="${id}" aria-label="${title}"${control ? ' class="sac-editable-work"' : ''}>${action}${control}${this.homeEntries(row)}${row.record.error ? errorMarkup(row.record.error) : ''}</article>`;
   }
   private cards(): string {
     const rows=(this.snapshot?.works||[]).filter(row=>{
@@ -964,18 +1080,19 @@ export class WorkPage {
     const finish = work.status === 'completed' ? '' : button('set-status', '完成 Work', `${id} data-next-status="completed"`);
     const choices = statusOptions(work.status);
     const controls = this.options.actions.setStatus ? `<div class="sac-page-actions">${start}${finish}</div>
-      <details><summary>更改状态／结束工作</summary><p>达到预期结果后，手动标记“已完成”；不再推进时标记“已关闭”。任务完成或 AI 回复结束不会自动结束 Work，文档、资料与会话会继续保留。</p>
+      <details><summary>更改状态／结束工作</summary><p>达到预期结果后，手动标记“已完成”；不再推进时标记“已关闭”。${this.tasksEnabled ? '任务完成或 AI 回复结束不会自动结束 Work，' : ''}文档、资料与会话会继续保留。</p>
       <div class="sac-page-actions"><label>改为 <select data-work-next-status aria-label="新的工作状态">${choices}</select></label>${button('set-status', '确认更改', id)}</div></details>` : '';
     return `<section class="sac-work-lifecycle" data-work-lifecycle aria-label="工作状态"><h3>工作状态</h3><div><strong>${statuses[work.status]}</strong><span>${workStatusDescriptions[work.status]}</span></div>${controls}</section>`;
   }
   private sessionGroup(work:WorkRecord,kind:SessionChoice['kind'],choices:SessionChoice[],error?:string):string {
     const id=work.id;
     const hermes=kind==='hermes',label=hermes?'AI 对话':'Ekko 房间';
+    const model=hermes&&this.options.actions.modelChat?`<section class="sac-session-group" aria-label="模型对话"><div class="sac-section-heading"><h3>模型对话</h3>${button('model-chat','打开模型对话',`data-work-id="${esc(id)}"`)}</div><p>选择自己的模型服务商或本机账户，聊天记录保存在此工作区。</p></section>`:'';
     const actions=hermes?`${this.options.actions.newChat?button('new-chat','新建 Hermes 对话',`data-work-id="${esc(id)}"`):''}${this.options.actions.associateChat?button('associate-chat','关联已有对话',`data-work-id="${esc(id)}"`):''}`:this.options.actions.associateRoom?button('associate-room','关联 EKKO 房间',`data-work-id="${esc(id)}"`):'';
     const rows=choices.filter(choice=>choice.kind===kind).map(choice=>`<article class="sac-session-row"><div><strong>${esc(sessionLabel(choice))}</strong><details class="sac-session-metadata"><summary>查看关联信息</summary><small>${esc(choice.kind==='hermes'?`ID：${choice.link.chatId} · 连接：${choice.link.connectionId} · 绑定文档：${choice.link.documentRootId}`:`房间 ${choice.link.roomId} · 账号 ${choice.link.accountUserId} · 设备 ${choice.link.deviceId}`)}</small></details></div>${button('session',hermes?'打开对话':'进入房间',`data-work-id="${esc(id)}" data-session-key="${esc(sessionKey(choice))}"`)}</article>`).join('');
     const heading = hermes ? '工作对话' : label;
     const description = hermes ? `「${esc(work.title)}」的任务可沿用这个工作区的工作对话。有多段且尚未选定时，打开文档后可在侧栏顶部选择会话。` : '成员与 Agent 共同讨论，消息发送到房间。';
-    return `<section class="sac-session-group" data-session-kind="${kind}" aria-label="${label}" tabindex="-1"><div class="sac-section-heading"><h3>${heading}${hermes?' <span>Hermes</span>':''}</h3><div class="sac-page-actions">${actions}</div></div><p>${description}</p>${error?errorMarkup(error):rows||`<p class="sac-page-empty">尚未关联${hermes?heading:' Ekko 房间'}。</p>`}</section>`;
+    return `${model}<section class="sac-session-group" data-session-kind="${kind}" aria-label="${label}" tabindex="-1"><div class="sac-section-heading"><h3>${heading}${hermes?' <span>Hermes</span>':''}</h3><div class="sac-page-actions">${actions}</div></div><p>${description}</p>${error?errorMarkup(error):rows||`<p class="sac-page-empty">尚未关联${hermes?heading:' Ekko 房间'}。</p>`}</section>`;
   }
   private progressLabel(row: CatalogWork): string {
     if (!row.tasks.value) return '任务统计暂不可读取';
@@ -1022,7 +1139,7 @@ export class WorkPage {
     const listing=row.materials?.value;
     const items:CatalogMaterial[]=listing?.items??row.documents.value.filter(doc=>doc.sourceState!=='excluded'&&doc.sourceState!=='unverified')
       .map(doc=>({...doc,workId:row.id,category:'document',classifiable:false}));
-    const relations=this.materialRelations(row);
+    const relations=this.tasksEnabled ? this.materialRelations(row) : undefined;
     const selected=this.route.kind==='detail'&&this.route.section==='documents'?this.route.documentId:undefined;
     const isSelected=(doc:CatalogMaterial)=>(doc.id===selected&&!doc.derived?.linked)||Boolean(doc.derived?.pdf?.primary&&doc.derived.sourceDocumentId===selected);
     const missing=selected&&!items.some(isSelected)?'<p role="status">这份资料已移出当前工作区或暂不可读取。</p>':'';
@@ -1051,7 +1168,7 @@ export class WorkPage {
       const editor=doc.classifiable&&this.options.actions.classifyMaterial
         ?`<details class="sac-material-class"><summary>更改分类</summary><label>在此工作区归为<select data-material-class>${(['document','note','appendix'] as const).map(value=>`<option value="${value}"${doc.category===value?' selected':''}>${categoryLabels[value]}</option>`).join('')}</select></label>${button('classify-material','保存分类',attrs)}</details>`:'';
       const taskSource=derived?.pdf?.primary?row.documents.value?.find(item=>item.id===derived.sourceDocumentId):!derived?doc:undefined;
-      const tasks=taskSource?`<div data-material-relations="${esc(taskSource.id)}">${this.materialTasksMarkup(row,taskSource,relations)}</div>`:'';
+      const tasks=taskSource && relations?`<div data-material-relations="${esc(taskSource.id)}">${this.materialTasksMarkup(row,taskSource,relations)}</div>`:'';
       return `<article class="sac-material-row" data-material-id="${esc(doc.id)}"${source} tabindex="-1"${isSelected(doc)?' aria-current="true"':''}><div><strong>${esc(doc.title.value||doc.id)}</strong><small>${caption}</small>${tasks}</div><div class="sac-page-actions">${read}${open}${editor}</div></article>`;
     };
     const categories=(Object.keys(categoryLabels) as MaterialCategory[]).map(category=>({category,docs:items.filter(doc=>doc.category===category)}))
@@ -1066,7 +1183,8 @@ export class WorkPage {
       const hint=category==='appendix'?'<small>可将思源文档归为附录。</small>':'';
       return `<div class="sac-material-category" data-material-category="${category}" role="group" aria-label="${categoryLabels[category]}" tabindex="-1"><h3>${categoryLabels[category]}</h3>${hint}${sections||`<small>暂无${categoryLabels[category]}</small>`}</div>`;
     }).join('');
-    return `<div data-work-materials role="region" tabindex="-1" aria-label="工作区资料"><nav data-material-index class="sac-page-actions" aria-label="按资料分类定位">${index}</nav>${missing}${issues}<p data-relations-warning role="status"${relations.incomplete?'':' hidden'}>部分任务与资料的关联暂不可核实，以下显示已核实的关联。</p>${groups}</div>`;
+    const warning = relations ? `<p data-relations-warning role="status"${relations.incomplete?'':' hidden'}>部分任务与资料的关联暂不可核实，以下显示已核实的关联。</p>` : '';
+    return `<div data-work-materials role="region" tabindex="-1" aria-label="工作区资料"><nav data-material-index class="sac-page-actions" aria-label="按资料分类定位">${index}</nav>${missing}${issues}${warning}${groups}</div>`;
   }
   private materialTasksMarkup(row: CatalogWork, doc: CatalogDocument, relations: MaterialRelations): string {
     const related = relations.byMaterial.get(doc.id);
@@ -1095,7 +1213,7 @@ export class WorkPage {
       }
     }
   }
-  private details(id: string, section: WorkPageSection = 'tasks'): string {
+  private details(id: string, section: WorkPageSection = this.defaultSection): string {
     const row = this.snapshot?.works.find(item => item.id === id);
     if (!row) return this.loading || this.snapshot?.error ? '' : '<p>工作区尚未载入，请刷新核对。</p>';
     const work = row.record.value, workId = `data-work-id="${esc(id)}"`;
@@ -1106,10 +1224,11 @@ export class WorkPage {
         <p>${esc(work.title)}</p><section aria-label="工作目标"><h3>工作目标</h3><p>${esc(work.goal || '尚未填写目标')}</p>
         ${this.options.actions.addGoal ? button('add-goal',work.goal ? '查看／核对目标' : '添加目标（可选）',workId) : ''}</section>${this.lifecycle(work)}</section>`;
     }
-    const tabs = Object.entries(workspaceSections).map(([key,label]) =>
+    const tabs = Object.entries(this.sections).map(([key,label]) =>
       button('section',label,`data-section="${key}" ${section === key ? 'aria-current="page"' : ''}`)).join('');
     const header = `<div class="sac-workspace-title"><div><h2>${esc(work.title)}</h2>${work.goal ? `<p>${esc(work.goal)}</p>` : ''}</div>
       <div class="sac-page-actions">${this.quickStatus(row) || statusTag(work)}${button('work-settings','工作区设置',workId)}</div></div>
+      ${this.focusPanel && isValidDocumentRootId(id) ? focusDetail(id) : ''}
       <nav class="sac-page-actions sac-page-tabs" aria-label="工作内容分类">${tabs}</nav>`;
     let content: string;
     if (section === 'documents') {
@@ -1164,13 +1283,16 @@ export class WorkPage {
     const context = this.context && isValidDocumentRootId(this.context.documentId) ? this.context : null;
     const document = context ? `<section class="sac-home-document" aria-label="当前文档"><div><span class="sac-home-eyebrow">当前文档</span><h3>${esc(context.title || '未命名文档')}</h3></div><div class="sac-page-actions">
       ${this.options.actions.startDocument ? button('start-document','打开当前文档协作') : ''}${works.length ? button('link-list','关联到工作区') : ''}</div></section>` : '';
-    const search = this.options.taskReader ? `<label>搜索任务<input data-page-task-search placeholder="搜索任务标题或备注" maxlength="100" value="${esc(this.taskQuery)}"></label>` : '';
     return `<div class="sac-home-layout"><main class="sac-home-main" aria-label="工作列表">
       <div class="sac-section-heading"><h2>我的工作区</h2><div class="sac-page-actions">${button('create','新建工作区')}${button('list','全部工作区')}</div></div>
-      ${this.homeFilters(works)}<div data-home-work-results>${this.homeWorkResults(works)}</div>${document}</main>
-      <aside class="sac-home-aside"><section class="sac-task-panel" aria-label="待办任务"><div class="sac-section-heading"><h3>全部未完成待办</h3>
+      ${this.focusPanel ? focusSummary : ''}${this.homeFilters(works)}<div data-home-work-results>${this.homeWorkResults(works)}</div>${document}</main>
+      ${this.tasksEnabled ? this.homeTasks() : ''}</div>`;
+  }
+  private homeTasks(): string {
+    const search = this.options.taskReader ? `<label>搜索任务<input data-page-task-search placeholder="搜索任务标题或备注" maxlength="100" value="${esc(this.taskQuery)}"></label>` : '';
+    return `<aside class="sac-home-aside"><section class="sac-task-panel" aria-label="待办任务"><div class="sac-section-heading"><h3>全部未完成待办</h3>
       ${this.options.actions.createTask ? button('create-task','新建任务') : ''}</div><p class="sac-task-source">来自任务笔记管理</p>${search}
-      <div data-page-task-results tabindex="-1" role="region" aria-label="未完成任务结果">${this.taskMarkup()}</div></section></aside></div>`;
+      <div data-page-task-results tabindex="-1" role="region" aria-label="未完成任务结果">${this.taskMarkup()}</div></section></aside>`;
   }
   private hasRequestedRow(route: WorkPageRoute): boolean {
     return route.kind === 'detail' && ((route.section === 'tasks' && !!route.taskId) || (route.section === 'documents' && !!route.documentId));
@@ -1184,6 +1306,34 @@ export class WorkPage {
     const selected = list.querySelector<HTMLElement>('article[aria-current="true"]');
     (selected || list).focus({preventScroll});
   }
+  private renderAroundFocusedTimer(screen: string): boolean {
+    if (!this.focusPanel || this.route.kind !== 'detail') return false;
+    const active = this.root.ownerDocument.activeElement;
+    const timer = active?.closest<HTMLElement>('section.sac-work-focus[data-focus-work]');
+    if (!timer || timer.dataset.focusWork !== this.route.workId || !this.root.contains(timer)) return false;
+    const mainSelector = '.sac-work-page > .sac-page-inner > main[data-workspace-screen]';
+    const main = this.root.querySelector<HTMLElement>(':scope > ' + mainSelector);
+    if (!main || timer.parentElement !== main || main.dataset.workspaceScreen !== this.route.workId) return false;
+    const template = this.root.ownerDocument.createElement('template');
+    template.innerHTML = screen;
+    const nextMain = template.content.querySelector<HTMLElement>(mainSelector);
+    const nextTimer = nextMain?.querySelector<HTMLElement>(':scope > section.sac-work-focus[data-focus-work]');
+    if (!nextMain || nextTimer?.dataset.focusWork !== this.route.workId) return false;
+
+    // Chromium discards the selection inside a number input when its node is detached.
+    // Refresh the contents around the live timer, including the page header/loading state.
+    const replaceSiblings = (current: Element, next: Element) => {
+      const incoming = Array.from(next.parentElement!.childNodes);
+      const position = incoming.indexOf(next);
+      for (const child of Array.from(current.parentElement!.childNodes)) if (child !== current) child.remove();
+      current.before(...incoming.slice(0, position));
+      current.after(...incoming.slice(position + 1));
+    };
+    main.setAttribute('aria-label', nextMain.getAttribute('aria-label')!);
+    replaceSiblings(timer, nextTimer);
+    replaceSiblings(main, nextMain);
+    return true;
+  }
   private render(): void {
     if(this.disposed)return;
     if(this.botPanel&&!this.botPanel.current())this.closeBotRooms();
@@ -1192,6 +1342,8 @@ export class WorkPage {
     const rowFocused = Boolean(selected && this.root.ownerDocument.activeElement === selected);
     const focusedFilter = this.root.querySelector<HTMLElement>('[data-home-status]:focus')?.dataset.homeStatus;
     const data=this.snapshot;
+    const modelWork=this.displayedFocusWork();
+    if(modelWork){if(this.root.dataset.modelChatWork!==modelWork)this.root.dataset.modelChatWork=modelWork;}else if(this.root.dataset.modelChatWork)delete this.root.dataset.modelChatWork;
     const taskWork = this.route.kind === 'detail' && this.route.section === 'tasks' ? this.route.workId : undefined;
     if (taskWork && data?.works.some(row => row.id === taskWork && row.record.value?.id === taskWork)) {
       if (this.root.dataset.workTasksId !== taskWork) this.root.dataset.workTasksId = taskWork;
@@ -1211,9 +1363,12 @@ export class WorkPage {
       <header class="sac-page-row sac-page-header"><nav class="sac-breadcrumb" aria-label="工作台导航"><strong>Hermes Workbench</strong>${home}${section ? `<span>›</span><span>${section}</span>` : ''}</nav>
       <div class="sac-page-actions">${back}${button('refresh','刷新')}${this.options.actions.settings ? button('settings','全局设置') : ''}</div></header>
       ${this.loading ? '<p role="status">正在读取工作区…</p>' : ''}${data?.error ? errorMarkup(data.error) : ''}${this.notice ? `<p role="status" aria-live="polite" class="sac-page-notice" data-page-notice>${esc(this.notice)}</p>` : ''}${body}</div></div>`;
-    const previous=this.root.firstElementChild;
-    if((this.botPanel||this.pdfPicker)&&previous?.classList.contains('sac-work-page'))previous.outerHTML=screen;
-    else this.root.innerHTML=screen;
+    if (!this.renderAroundFocusedTimer(screen)) {
+      const previous=this.root.firstElementChild;
+      if((this.botPanel||this.pdfPicker)&&previous?.classList.contains('sac-work-page'))previous.outerHTML=screen;
+      else this.root.innerHTML=screen;
+    }
+    this.focusPanel?.paint();
     this.syncPdfControls();
     this.scheduleReadingLabels();
     this.revealRequestedRow(rowFocused);
@@ -1343,6 +1498,21 @@ export const WORK_PAGE_CSS = `
 .sac-home-eyebrow{font-size:12px;color:var(--b3-theme-on-surface)}
 .sac-home-layout{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(245px,.86fr);gap:30px;align-items:start;margin-top:22px}
 .sac-home-main,.sac-home-aside{min-width:0}
+.sac-home-main:only-child{grid-column:1/-1}
+.sac-focus-summary,.sac-work-focus,.sac-focus-face,.sac-focus-controls{display:flex;align-items:center;flex-wrap:wrap}
+.sac-work-page .sac-focus-summary{gap:4px 10px;margin:4px 0 14px;color:var(--b3-theme-on-surface);font-size:13px}
+.sac-focus-summary strong,.sac-focus-face strong{color:var(--b3-theme-on-background);font-variant-numeric:tabular-nums}
+.sac-work-page .sac-work-focus{gap:8px 16px;margin:12px 0;padding:10px 12px;border:1px solid var(--b3-border-color);border-radius:6px;background:var(--b3-theme-surface)}
+.sac-focus-face{gap:6px 10px}
+.sac-work-page .sac-focus-face h3{font-size:14px;margin:0}
+.sac-focus-face [data-focus-clock]{font-size:21px;line-height:1.2;letter-spacing:.02em}
+.sac-focus-controls{gap:6px}
+.sac-work-focus [data-focus-phase],.sac-focus-cumulative,.sac-work-page [data-focus-feedback]{font-size:12px;color:var(--b3-theme-on-surface)}
+.sac-focus-cumulative{margin-inline-start:auto;font-variant-numeric:tabular-nums}
+.sac-work-page [data-focus-action],.sac-work-page [data-focus-retry]{padding:3px 8px;font-size:13px}
+.sac-work-page [data-focus-action]:first-child{color:var(--b3-theme-primary);border-color:var(--b3-theme-primary)}
+.sac-work-page [data-focus-action][aria-disabled=true]{opacity:.65;cursor:progress}
+.sac-work-page [data-focus-feedback]:empty,.sac-work-page [data-focus-controls]:empty{display:none}
 .sac-home-main>.sac-section-heading h2{font-size:25px;letter-spacing:-.025em}
 .sac-home-layout .sac-section-heading button{min-height:32px}
 .sac-home-layout .sac-section-heading [data-page-action=create],.sac-home-layout .sac-section-heading [data-page-action=list]{border:0;background:transparent}
@@ -1359,6 +1529,9 @@ export const WORK_PAGE_CSS = `
 .sac-home-cards .sac-card-goal{grid-area:goal}
 .sac-home-cards .sac-card-meta{grid-area:meta}
 .sac-home-cards .sac-card-enter{grid-area:arrow;font-size:19px;color:var(--b3-theme-on-surface)}
+.sac-home-entries{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px 12px;padding:0 8px 10px}
+.sac-home-entries:not(:has(button:not([hidden]))){display:none}
+.sac-home-entries button{background:transparent;border-color:transparent;padding:3px 4px;font-size:13px;text-align:left;color:var(--b3-theme-primary)}
 .sac-section-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;flex-wrap:wrap}
 .sac-section-heading h3{margin:0}
 .sac-section-heading>button{padding:4px}

@@ -16,6 +16,19 @@ async function fixture(){
  const controller=new WorkController(options);const root=dom.window.document.querySelector<HTMLElement>('#root')!;controller.attach(root);await controller.enterWork(A);
  return {controller,store,host,service,options,root,dom,opened,status,changed,setBusy:(v:boolean)=>busy=v,setEditor:(v:string)=>editor=v,setChat:(v:string)=>chat=v,setConnection:(v:string)=>connection=v,close(){controller.detach();dom.window.close();}};
 }
+test('the timer only suggests a Work for the document actually owned by the current context',async()=>{
+ const f=await fixture();
+ try{
+  assert.equal(f.controller.focusWorkForDocument(A),A);
+  assert.equal(f.controller.focusWorkForDocument(CHILD),null);
+  f.setBusy(true);f.setEditor(B);await f.controller.refreshDocument(B);
+  assert.equal(f.controller.currentWorkId,A);
+  assert.equal(f.controller.focusWorkForDocument(B),null);
+  assert.equal(f.controller.focusWorkForDocument(A),null);
+  f.setBusy(false);await f.controller.enterWork(B);
+  assert.equal(f.controller.focusWorkForDocument(B),B);
+ }finally{f.close();}
+});
 test('Home document entry restores the prior document on known native failure and keeps original Work/context',async()=>{
  const f=await fixture();try{f.options.openDocument=async()=>{throw Error('原生打开失败');};f.controller.restoreContext({mode:'none',documentIds:[CHILD]});await assert.rejects(f.controller.openDocumentFromPage(B,null,()=>true),/原生打开失败/);assert.equal(f.controller.currentDocumentId,A);assert.equal(f.controller.currentWorkId,A);assert.equal(f.controller.isTransitioning,false);assert.deepEqual(f.controller.contextChoice,{mode:'none',documentIds:[CHILD]});}finally{f.close();}
 });
@@ -94,6 +107,48 @@ test('等待回复打开失败后恢复原文档，迟到的导航不覆盖更�
 test('Resume captures original saved location before selection flush and explicit Enter opens root',async()=>{
  const f=await fixture();try{await f.store.saveResume({workId:A,documentId:CHILD,focusBlockId:null,chatId:null,taskId:null,updatedAt:'2026-09-29T00:00:00Z'});await f.controller.resumeWork(A);assert.equal(f.opened.at(-1),CHILD);await f.controller.enterWork(A);assert.equal(f.opened.at(-1),A);await f.controller.openWorkDocument(A,CHILD);assert.equal(f.opened.at(-1),CHILD);}finally{f.close();}
 });
+test('a named Home collaboration entry cannot fall back to a different document or open a revoked source',async()=>{
+ const f=await fixture(),focus='20261201000000-block01';
+ try{
+  const save=(documentId:string)=>f.store.saveResume({workId:B,documentId,focusBlockId:focus,chatId:null,taskId:null,updatedAt:'2026-12-01T09:00:00Z'});
+  let allowed=true;
+  const entry={documentId:CHILD,isCurrent:()=>true,beforeSelect:async()=>{if(!allowed)throw Error('资料关联已移除');}};
+  await save(CHILD);const before=f.opened.slice();
+  const path=f.host.getDocumentPath;
+  f.host.getDocumentPath=async(id:string)=>id===CHILD?null:path(id);
+  await assert.rejects(f.controller.resumeWork(B,entry));assert.deepEqual(f.opened,before);
+  f.host.getDocumentPath=path;await save(B);
+  await assert.rejects(f.controller.resumeWork(B,entry));assert.deepEqual(f.opened,before);
+  await save(CHILD);allowed=false;
+  await assert.rejects(f.controller.resumeWork(B,entry),/关联已移除/);assert.deepEqual(f.opened,before);
+  assert.equal(f.controller.currentWorkId,A);
+  allowed=true;const locations:(string|null)[][]=[];
+  f.options.openDocument=async(id:string,block:string|null)=>{locations.push([id,block]);f.setEditor(id);};
+  await f.controller.resumeWork(B,entry);
+  assert.deepEqual(locations,[[CHILD,focus]]);assert.equal(f.controller.currentWorkId,B);
+ }finally{f.close();}
+});
+test('a named collaboration shortcut cannot open a different Work under a busy chat that only permits browsing',async()=>{
+ const f=await fixture();
+ try{
+  await f.store.saveResume({workId:B,documentId:CHILD,focusBlockId:null,chatId:null,taskId:null,updatedAt:'2026-12-01T09:00:00Z'});
+  f.options.canBrowseDocuments=()=>true;f.setBusy(true);const previous=f.opened.slice();
+  await assert.rejects(f.controller.resumeWork(B,{documentId:CHILD,isCurrent:()=>true,beforeSelect:async()=>{}}),/生成|待处理/);
+  assert.deepEqual(f.opened,previous);assert.equal(f.controller.currentWorkId,A);
+ }finally{f.close();}
+});
+test('a chat selected while Home is checking the saved document keeps its scene',async()=>{
+ const f=await fixture(),gate=deferred<string|null>();
+ try{
+  await f.store.saveResume({workId:B,documentId:CHILD,focusBlockId:null,chatId:null,taskId:null,updatedAt:'2026-12-01T09:00:00Z'});
+  let reading=false;f.host.getDocumentPath=async(id:string)=>{if(id!==CHILD)return '/'+id+'.sy';reading=true;return gate.promise;};
+  const opened=f.opened.slice(),pending=f.controller.resumeWork(B,{documentId:CHILD,isCurrent:()=>true,beforeSelect:async()=>{}});
+  const rejected=assert.rejects(pending,/对话|页面/);
+  while(!reading)await new Promise<void>(r=>setImmediate(r));
+  f.setChat('the newly chosen conversation');gate.resolve('/'+A+'/'+CHILD+'.sy');
+  await rejected;assert.deepEqual(f.opened,opened);assert.equal(f.controller.currentWorkId,A);
+ }finally{gate.resolve(null);f.close();}
+});
 test('pin freezes source selection and rejects a changed Chat or connection before write',async()=>{
  const f=await fixture();try{let writes=0;const gate=deferred<any[]>();f.store.getPins=()=>gate.promise;f.store.setPins=async()=>{writes++;};(f.controller as any).selectedDocuments=new Set([A]);const button=f.dom.window.document.createElement('button');button.dataset.workAction='pin';f.root.append(button);const pending=(f.controller as any).onClick(f.root,{target:button});f.setChat('chat-b');f.setConnection('connection-b');(f.controller as any).selectedDocuments=new Set([B]);gate.resolve([]);await pending;assert.equal(writes,0);assert.match(f.status.join(' '),/变化|切换/);}finally{f.close();}
 });
@@ -169,5 +224,31 @@ test('late native task opening failure never restores over a newer Work navigati
   for(let i=0;i<20&&!opening;i++)await new Promise(r=>setTimeout(r,0));assert.equal(opening,true);
   await f.controller.enterWork(B);gate.resolve();await rejected;
   assert.equal(f.controller.currentDocumentId,B);assert.equal(f.controller.currentWorkId,B);
+ }finally{f.close();}
+});
+
+test('paused task integration restores Work and documents without reading tasks or overwriting the latest saved task on retry',async()=>{
+ const f=await fixture();
+ try{
+  let reads=0;
+  f.options.taskIntegration=false;
+  f.options.taskReader.getTask=async()=>{reads++;return {kind:'missing'};};
+  f.options.taskReader.listRecent=async()=>{reads++;return {kind:'found',value:[]};};
+  await f.store.saveResume({workId:B,documentId:B,focusBlockId:null,chatId:'earlier',taskId:'legacy-task',updatedAt:'2026-12-01T11:00:00Z'});
+  await f.store.linkTask({workId:B,taskId:'legacy-task',connectionId:'siyuan-native-local'});
+  await f.controller.resumeWork(B);
+  assert.equal(f.controller.currentWorkId,B);assert.equal(f.controller.currentTask,null);assert.equal(reads,0);
+  // Another window resumes a different task after this document is opened.
+  await f.store.saveResume({...(await f.store.getResume(B))!,taskId:'other-window'});
+  f.setChat('new-chat');f.controller.noteChat();await f.controller.flushResume();
+  assert.equal((await f.store.getResume(B))?.taskId,'other-window');assert.equal((await f.store.getResume(B))?.chatId,'new-chat');
+  await f.controller.flushResume();assert.equal((await f.store.getResume(B))?.taskId,'other-window');
+  await f.controller.beginCreate();f.root.querySelector<HTMLButtonElement>('[data-work-action="home"]')?.click();
+  await new Promise(r=>setTimeout(r,0));
+  assert.doesNotMatch(f.root.textContent!,/任务|待办/);
+  assert.equal(f.root.querySelector('[data-work-task],[data-task-current]'),null);
+  await assert.rejects(f.controller.enterTask('legacy-task'),/暂/);
+  await assert.rejects(f.controller.assertTaskDocument(B,'legacy-task',B),/暂/);
+  assert.equal(reads,0);assert.deepEqual(await f.store.listTasks(B),[{workId:B,taskId:'legacy-task',connectionId:'siyuan-native-local'}]);
  }finally{f.close();}
 });

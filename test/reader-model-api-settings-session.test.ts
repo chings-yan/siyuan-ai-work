@@ -1,23 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ReaderModelApiSettingsSession} from '../src/reader/model-api-settings-session.ts';
+import {BridgeError,type ReaderApiProviders,type ReaderModelsQuery,type ReaderDiscoveredModels} from '../src/bridge.ts';
 
 const local = {bridgeUrl:'http://127.0.0.1:8782',capabilityToken:'fictional-pairing-a'};
-const initial = {baseUrl:'',model:'',configured:false,keyPresent:false,revision:0};
-const input = {baseUrl:'http://localhost:9000/v1',model:'demo',expectedRevision:0,apiKey:'fictional-model-key'};
+const initial:ReaderApiProviders = {providers:[],revision:0};
+const input = {action:'save' as const,name:'本地服务',baseUrl:'http://localhost:9000/v1',models:['demo'],expectedRevision:0,apiKey:'fictional-model-key'};
 
 function fixture() {
   let config={...local};
   const writes:string[]=[];
+  const discoveries:ReaderModelsQuery[]=[];
   let onRead=async()=>initial;
+  let onDiscover=async():Promise<ReaderDiscoveredModels>=>({models:['listed'],truncated:false});
   const session=new ReaderModelApiSettingsSession(()=>config, connection=>({
-    readerApiSettings:async()=>({data:await onRead()}),
-    saveReaderApiSettings:async body=>{
+    readerApiProviders:async()=>({data:await onRead()}),
+    saveReaderApiProviders:async body=>{
       writes.push(connection.bridgeUrl);
-      return {data:{baseUrl:body.baseUrl,model:body.model,keyPresent:true,configured:true,revision:1}};
+      return {data:{providers:body.action==='save'?[{id:'legacy',name:body.name,baseUrl:body.baseUrl,keyPresent:true,models:[{model:body.models[0],identity:'f'.repeat(64)}]}]:[],revision:body.expectedRevision+1}};
+    },
+    discoverReaderModels:async (query:ReaderModelsQuery)=>{
+      discoveries.push(query);return {data:await onDiscover()};
     },
   }));
-  return {session,writes,setConfig:(value:typeof local)=>{config=value;},setRead:(read:()=>Promise<typeof initial>)=>{onRead=read;}};
+  return {session,writes,discoveries,setConfig:(value:typeof local)=>{config=value;},
+    setRead:(read:()=>Promise<typeof initial>)=>{onRead=read;},setDiscover:(read:typeof onDiscover)=>{onDiscover=read;}};
 }
 test('configuring a model API uses the paired Bridge that supplied the settings even if a second Bridge has the same revision',async()=>{
   const f=fixture();
@@ -26,7 +33,7 @@ test('configuring a model API uses the paired Bridge that supplied the settings 
   f.setConfig({...local,bridgeUrl:'http://127.0.0.1:8783'});
   await assert.rejects(f.session.save(input));assert.equal(f.writes.length,0);
   await f.session.read();
-  assert.equal((await f.session.save(input)).model,'demo');
+  assert.equal((await f.session.save(input)).providers[0].models[0].model,'demo');
   assert.deepEqual(f.writes,['http://127.0.0.1:8783']);
   await assert.rejects(f.session.save(input));assert.equal(f.writes.length,1);
   f.session.close();
@@ -58,4 +65,56 @@ test('a slower earlier read cannot invalidate or replace the newer revision that
   await f.session.save({...input,expectedRevision:4});
   assert.equal(f.writes.length,1);
   f.session.close();
+});
+
+const query:ReaderModelsQuery={expectedRevision:0,baseUrl:'http://127.0.0.1:9000/v1',protocol:'openai-responses',apiKey:''};
+
+test('a model discovery uses its loaded pairing and revision without consuming or saving the draft',async()=>{
+  const f=fixture();
+  assert.equal(typeof f.session.discover,'function');
+  await assert.rejects(f.session.discover(query));
+  await f.session.read();
+  await assert.rejects(f.session.discover({...query,expectedRevision:4}));
+  f.setConfig({...local,capabilityToken:'fictional-other-bridge'});
+  await assert.rejects(f.session.discover(query));
+  assert.deepEqual(f.discoveries,[]);
+  await f.session.read();
+  assert.deepEqual(await f.session.discover(query),{models:['listed'],truncated:false});
+  f.setDiscover(async()=>{throw new BridgeError('服务不列出模型',422,'reader_api_models_unsupported');});
+  await assert.rejects(f.session.discover(query),{code:'reader_api_models_unsupported'});
+  assert.deepEqual(f.writes,[]);
+  assert.equal((await f.session.save(input)).revision,1);
+});
+
+test('a late model list cannot repopulate a newer edit, pairing, revision, closed editor, or cancelled query',async()=>{
+  for(const action of ['repair','reload','save','close','supersede','abort']){
+    const f=fixture();
+    assert.equal(typeof f.session.discover,'function');
+    await f.session.read();
+    let finish!:()=>void;
+    f.setDiscover(()=>new Promise(resolve=>{finish=()=>resolve({models:['stale'],truncated:false});}));
+    const controller=new AbortController();
+    const pending=f.session.discover(query,controller.signal);
+    if(action==='repair')f.setConfig({...local,bridgeUrl:'http://127.0.0.1:8783'});
+    if(action==='reload')await f.session.read();
+    if(action==='save')await f.session.save(input);
+    if(action==='close')f.session.close();
+    if(action==='supersede'){
+      f.setDiscover(async()=>({models:['new'],truncated:false}));
+      assert.deepEqual((await f.session.discover(query)).models,['new']);
+    }
+    if(action==='abort')controller.abort('synthetic-reason-secret');
+    finish();
+    await assert.rejects(pending,error=>error instanceof Error&&!String(error).includes('synthetic-reason-secret'),action);
+  }
+});
+
+test('a discovery revision conflict requires reloading before the draft can be saved',async()=>{
+  const f=fixture();
+  assert.equal(typeof f.session.discover,'function');
+  await f.session.read();
+  f.setDiscover(async()=>{throw new BridgeError('设置已更新',409,'reader_api_conflict');});
+  await assert.rejects(f.session.discover(query),{code:'reader_api_conflict'});
+  await assert.rejects(f.session.save(input));
+  assert.deepEqual(f.writes,[]);
 });

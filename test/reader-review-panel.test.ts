@@ -6,6 +6,8 @@ import {ReaderGenerationSettings} from '../src/reader/generation-settings.ts';
 import type {ReaderWorkspace} from '../src/reader/contracts.ts';
 import type {ReviewPort, ReviewRun} from '../src/reader/review-types.ts';
 import type {WorkMapChoice} from '../src/reader/work-map-types.ts';
+import type {StoragePort} from '../src/work/store.ts';
+import * as studyFiles from '../src/reader/study-session.ts';
 
 const workId = '20261130000000-work001';
 const workspace: ReaderWorkspace = {
@@ -39,23 +41,24 @@ function deferred<T>() {
   return {promise, resolve};
 }
 
-function fixture(t: TestContext, initial: ReviewRun | null, overrides: Partial<ReviewPort> = {}, resolver?: (service: ReviewPort) => ReaderReviewPanelOptions['resolveScope'], openGenerationSettings?: ReaderReviewPanelOptions['openGenerationSettings']) {
+function fixture(t: TestContext, initial: ReviewRun | null, overrides: Partial<ReviewPort> = {}, resolver?: (service: ReviewPort) => ReaderReviewPanelOptions['resolveScope'], openGenerationSettings?: ReaderReviewPanelOptions['openGenerationSettings'] | null, study: Partial<Pick<ReaderReviewPanelOptions,'studyStorage'|'noteWrite'|'noteTitle'|'workspace'|'locateEvidence'|'consentedModel'>> = {}) {
   const dom = new JSDOM('<main class="hermes-reader"><button id="entry">读完，开始复习</button><textarea id="editor">正在编辑</textarea></main>');
   const doc = dom.window.document, host = doc.querySelector('main')!, entry = doc.querySelector<HTMLButtonElement>('#entry')!;
-  let saved = initial, current = true, closed = 0, flushed = 0;
-  const requests: Array<{agent: string; replaces?: string; current: () => boolean}> = [];
+  let saved = initial, current = true, closed = 0, flushed = 0, notesCaptured = false;
+  const requests: Array<{agent: string; identity: string; replaces?: string; current: () => boolean}> = [];
   const inspections: string[] = [], ratings: Array<[number, string]> = [], settings: HTMLElement[] = [];
   const generationSettings: Array<[string, HTMLElement]> = [];
   let catalogReads = 0;
   const service: ReviewPort = {
     read: async (work, source) => {assert.equal(work, workId); assert.equal(source, sourceId); return saved;},
     agents: async work => {assert.equal(work, workId); catalogReads++; return [agent];},
+    preferredAgent: async () => agent,
     generate: async (work, origin, choice, options) => {
       assert.equal(work, workId); assert.equal(origin, workspace);
       assert.ok(options?.isCurrent?.());
       await options?.beforeCapture?.();
-      requests.push({agent: choice.agentId, replaces: options?.replaceOperationId, current: options!.isCurrent!});
-      return saved = deck({operationId: options?.replaceOperationId ? nextOp : firstOp, agent: choice});
+      requests.push({agent: choice.agentId, identity:choice.identity, replaces: options?.replaceOperationId, current: options!.isCurrent!});
+      return saved = deck({operationId: options?.replaceOperationId ? nextOp : firstOp, agent: choice, ...(notesCaptured ? {reviewVersion:3,notesDocumentId:workspace.notesDocumentId,notesDigest:'c'.repeat(64)} : {})});
     },
     inspect: async (work, source, operation) => {
       assert.equal(work, workId); assert.equal(source, sourceId); inspections.push(operation); return saved!;
@@ -70,9 +73,10 @@ function fixture(t: TestContext, initial: ReviewRun | null, overrides: Partial<R
   };
   entry.focus();
   const panel = new ReaderReviewPanel({
-    host, workspace, workId, service, resolveScope: resolver?.(service), beforeCapture: async () => {flushed++;}, isCurrent: () => current,
+    host, workspace, workId, service, resolveScope: resolver?.(service), beforeCapture: async notes => {flushed++;notesCaptured=!!notes;}, isCurrent: () => current,
     onClose: () => {closed++; entry.focus();}, openSettings: element => {settings.push(element);},
-    openGenerationSettings: (kind, source) => {generationSettings.push([kind,source]);openGenerationSettings?.(kind,source);},
+    openGenerationSettings: openGenerationSettings===null ? undefined : (kind, source) => {generationSettings.push([kind,source]);openGenerationSettings?.(kind,source);},
+    ...study,
   });
   t.after(() => {panel.dispose(); dom.window.close();});
   const q = <T extends HTMLElement = HTMLElement>(name: string) => host.querySelector<T>('[data-reader-review-' + name + ']');
@@ -83,7 +87,7 @@ function fixture(t: TestContext, initial: ReviewRun | null, overrides: Partial<R
   };
 }
 
-test('one click opens the article and dispatches to the sole Agent after capture; no second start action', async t => {
+test('one click opens the article and uses the verified Work reading model after capture', async t => {
   const h = fixture(t, null);
   assert.equal(h.q('title')?.textContent, workspace.sourceTitle);
   assert.equal(h.q('panel')?.getAttribute('role'), 'dialog');
@@ -94,6 +98,269 @@ test('one click opens the article and dispatches to the sole Agent after capture
   assert.ok(h.requests[0].current());
   h.panel.dispose();
   assert.equal(h.requests[0].current(), false);
+});
+
+const choice = {...cards[0], format:'choice' as const, takeaway:'把重复练习分开安排。',
+  choices:['集中一次练完','分成多个时段','只练习一次'] as [string,string,string], correctIndex:1 as const};
+const brief = {...cards[1],format:'brief' as const,takeaway:'把练习安排在不同日子。'};
+const mixedDeck = () => deck({reviewVersion:4,cards:[choice,brief],ratings:[null,null]});
+function privateStorage(){
+  const values = new Map<string,unknown>();
+  const storage:StoragePort = {loadData:key=>structuredClone(values.get(key)),saveData:(key,value)=>{values.set(key,structuredClone(value));}};
+  return {storage,values};
+}
+function answerInput(node:HTMLTextAreaElement,text:string) {
+  node.value=text;
+  node.dispatchEvent(new node.ownerDocument.defaultView!.Event('input',{bubbles:true}));
+}
+
+test('one press checks a choice, keeps evidence folded and records an objective result only on Next',async t=>{
+  const h=fixture(t,mixedDeck());
+  await tick();
+  const buttons=h.host.querySelectorAll<HTMLButtonElement>('button[data-reader-review-choice]');
+  assert.deepEqual(Array.from(buttons,b=>b.textContent),choice.choices);
+  assert.equal(h.q('answer'),null);assert.equal(h.q('correct'),null);
+  buttons[0].click();
+  assert.match(h.q('choice-feedback')!.textContent!,/再看看|再看一眼|答错|待巩固/);
+  assert.equal(h.q('correct')?.textContent,choice.choices[1]);
+  assert.equal(h.q('answer')?.textContent,choice.answer);
+  const evidence=h.q<HTMLDetailsElement>('evidence')!;
+  assert.equal(evidence.open,false);assert.equal(evidence.querySelector('blockquote')?.textContent,choice.quote);
+  assert.equal(h.q('known'),null);assert.equal(h.q('again'),null);assert.deepEqual(h.ratings,[]);
+  h.button('next').click();await tick();
+  assert.deepEqual(h.ratings,[[0,'again']]);
+  assert.equal(h.q('question')?.textContent,brief.question);
+  assert.equal(h.q<HTMLDetailsElement>('writing')?.open,false);
+  h.button('reveal').click();h.button('known').click();await tick();
+  h.button('revisit').click();h.host.querySelectorAll<HTMLButtonElement>('button[data-reader-review-choice]')[1].click();
+  assert.match(h.q('choice-feedback')!.textContent!,/答对/);
+  assert.match(h.button('next').textContent!,/完成/);
+  h.button('next').click();await tick();
+  assert.deepEqual(h.ratings,[[0,'again'],[1,'known'],[0,'known']]);
+  assert.ok(h.q('result'));assert.equal(h.q('revisit'),null);
+});
+
+test('a five-card legacy set stops at three, explicitly continues with the remaining two, and bounds repeat rounds',async t=>{
+  const oldCards=Array.from({length:5},(_,i)=>({...cards[i%2],question:'旧题 '+i}));
+  const h=fixture(t,deck({cards:oldCards,ratings:[null,null,null,null,null]}));
+  await tick();
+  async function rateAt(i:number) {
+    assert.equal(h.q('question')?.textContent,oldCards[i].question);
+    assert.equal(h.q('choice'),null);
+    h.button('reveal').click();h.button('again').click();await tick();
+  }
+  assert.match(h.q('progress')!.textContent!,/1 \/ 3/);
+  await rateAt(0);await rateAt(1);await rateAt(2);
+  assert.ok(h.q('result'));assert.ok(!h.q('question'));
+  h.button('continue').click();assert.match(h.q('progress')!.textContent!,/1 \/ 2/);
+  await rateAt(3);await rateAt(4);
+  assert.equal(h.q('continue'),null);
+  h.button('revisit').click();await rateAt(0);await rateAt(1);await rateAt(2);
+  assert.ok(h.q('result'));h.button('continue').click();await rateAt(3);await rateAt(4);
+  assert.equal(h.q('continue'),null);
+  assert.deepEqual(h.ratings.map(r=>r[0]),[0,1,2,3,4,0,1,2,3,4]);
+});
+
+test('closing and reopening restores an ungraded choice, a private draft and the exact repeated card without a generation',async t=>{
+  const {storage,values}=privateStorage();
+  const show=(run:ReviewRun, other?:Partial<ReaderWorkspace>)=>fixture(t,run,{},undefined,undefined,{studyStorage:storage,workspace:{...workspace,...other}});
+  const first=show(mixedDeck());await tick();
+  first.host.querySelectorAll<HTMLButtonElement>('button[data-reader-review-choice]')[0].click();
+  first.button('close').click();await tick();
+  const same=show(mixedDeck());await tick();
+  assert.ok(same.q('choice-feedback'));assert.equal(same.q('correct')?.textContent,choice.choices[1]);
+  assert.equal(same.requests.length,0);assert.equal(same.ratings.length,0);
+  const other=show(mixedDeck(),{linkedNotesDocumentId:'20261130000000-other01'});await tick();
+  assert.ok(other.q('choice'));assert.equal(other.q('answer'),null);
+  same.button('next').click();await tick();
+  const response=same.q<HTMLTextAreaElement>('response')!;
+  answerInput(response,'这是我自己的练习计划。');same.button('close').click();await tick();
+  const saved=mixedDeck();saved.ratings=['again',null];
+  const draft=show(saved);await tick();
+  assert.equal(draft.q('question')?.textContent,brief.question);
+  assert.equal(draft.q<HTMLTextAreaElement>('response')?.value,'这是我自己的练习计划。');
+  assert.equal(draft.q('answer'),null);
+  assert.equal(values.size,1);const stored=JSON.stringify(Array.from(values.values()));
+  assert.ok(stored.includes('这是我自己的练习计划。'));assert.ok(!stored.includes(choice.quote));assert.ok(!stored.includes(brief.answer));
+  draft.button('reveal').click();draft.button('known').click();await tick();
+  draft.button('revisit-all').click();draft.host.querySelectorAll<HTMLButtonElement>('button[data-reader-review-choice]')[1].click();
+  draft.button('next').click();await tick();draft.button('close').click();await tick();
+  const finished=mixedDeck();finished.ratings=['known','known'];
+  const again=show(finished);await tick();
+  assert.equal(again.q('question')?.textContent,brief.question);
+  assert.equal(again.q('answer'),null);assert.equal(again.q<HTMLTextAreaElement>('response')?.value,'');
+});
+
+test('a second panel cannot overwrite a newer answer draft and a failed pause keeps the local text available',async t=>{
+  const {storage,values}=privateStorage();
+  const run=deck({cards:[brief],ratings:[null],reviewVersion:4});
+  const show=()=>fixture(t,run,{},undefined,undefined,{studyStorage:storage});
+  const first=show(),other=show();await tick();
+  answerInput(first.q<HTMLTextAreaElement>('response')!,'第一窗口的回答');first.button('close').click();await tick();
+  answerInput(other.q<HTMLTextAreaElement>('response')!,'第二窗口的草稿');other.button('close').click();await tick();
+  assert.ok(other.q('panel'));assert.equal(other.q<HTMLTextAreaElement>('response')?.value,'第二窗口的草稿');
+  assert.match(other.q('status')!.textContent!,/未保存|变化|其他窗口/);
+  const saved=JSON.stringify(Array.from(values.values()));assert.ok(saved.includes('第一窗口的回答'));assert.ok(!saved.includes('第二窗口的草稿'));
+  other.button('leave-unsaved').click();await tick();
+  assert.equal(other.q('panel'),null);assert.equal(JSON.stringify(Array.from(values.values())),saved);
+});
+
+test('a confirmed note uses the reader’s own preview and selected section, cancel and save return to the same revealed card',async t=>{
+  const writes:Array<[number,string,string]>=[];
+  const h=fixture(t,mixedDeck(),{},undefined,undefined,{noteTitle:'我的课程札记',noteWrite:{
+    list:async()=>[{id:'a',text:'概念',sourceHeadingId:null},{id:'b',text:'我的计划',sourceHeadingId:null}],
+    selected:()=>'b', save:async(run,index,id,body,current)=>{assert.equal(run.operationId,firstOp);assert.ok(current());writes.push([index,id,body]);},
+  }});
+  await tick();h.host.querySelectorAll<HTMLButtonElement>('button[data-reader-review-choice]')[1].click();
+  h.button('write-note').click();await tick();
+  assert.match(h.q('note-target')!.textContent!,/我的课程札记/);
+  assert.equal(h.q<HTMLSelectElement>('note-heading')?.value,'b');
+  assert.equal(h.q<HTMLTextAreaElement>('note-text')?.value,'');assert.ok(h.button('note-preview').disabled);
+  answerInput(h.q<HTMLTextAreaElement>('note-text')!,'我打算在周三复习。');
+  h.button('note-preview').click();
+  assert.ok(h.q('note-confirm'));assert.deepEqual(writes,[]);
+  assert.match(h.q('body')!.textContent!,/我的计划/);assert.match(h.q('body')!.textContent!,/我打算在周三复习/);
+  h.button('note-cancel').click();assert.equal(h.q('question')?.textContent,choice.question);assert.ok(h.q('next'));assert.deepEqual(writes,[]);
+  h.button('write-note').click();await tick();
+  assert.equal(h.q<HTMLTextAreaElement>('note-text')?.value,'我打算在周三复习。');
+  h.button('note-preview').click();h.button('note-confirm').click();await tick();
+  assert.deepEqual(writes,[[0,'b','我打算在周三复习。']]);assert.ok(h.q('next'));assert.equal(h.q('question')?.textContent,choice.question);
+  assert.deepEqual(h.ratings,[]);assert.equal(h.q('write-note'),null);
+});
+
+test('missing sections and a changed note target cannot write or move the study cursor',async t=>{
+  const headings=deferred<{id:string;text:string;sourceHeadingId:null}[]>();let saved=0;
+  const api={list:()=>headings.promise,selected:()=>null,save:async()=>{saved++;}};
+  const h=fixture(t,deck(),{},undefined,undefined,{noteWrite:api});
+  const stale=fixture(t,deck(),{},undefined,undefined,{noteWrite:api});
+  await tick();h.button('reveal').click();stale.button('reveal').click();h.button('write-note').click();stale.button('write-note').click();
+  stale.deactivate();headings.resolve([]);await tick();
+  assert.match(h.q('status')!.textContent!,/章节/);assert.equal(h.q('note-confirm'),null);
+  h.button('note-cancel').click();assert.equal(h.q('question')?.textContent,cards[0].question);
+  assert.equal(stale.q('note-confirm'),null);assert.equal(saved,0);assert.deepEqual(h.ratings,[]);
+});
+
+test('combined study locates only the requested citation after saving, retaining the revealed card when location fails',async t=>{
+  const {storage,values}=privateStorage();const calls:string[]=[];
+  const combined=deck({reviewVersion:5,notesDocumentId:workspace.notesDocumentId,notesDigest:'c'.repeat(64),
+    cards:[{...choice,support:{passage:'N4',quote:'在早班前留一段练习时间。'}}],ratings:[null]});
+  const h=fixture(t,combined,{},service=>async()=>({service,includesNotes:true,saved:combined}),undefined,{
+    studyStorage:storage,locateEvidence:async(run,i,passage,current)=>{
+      assert.equal(run.operationId,firstOp);assert.equal(i,0);assert.ok(current());calls.push(passage);
+      assert.ok(JSON.stringify([...values.values()]).includes('"choice":1'));
+      if(passage==='P1')throw Error('同一引句出现两次');
+    }
+  });
+  await tick();h.host.querySelectorAll<HTMLButtonElement>('button[data-reader-review-choice]')[1].click();
+  const evidence=h.q<HTMLDetailsElement>('evidence')!;
+  const locations=evidence.querySelectorAll<HTMLButtonElement>('button[data-reader-review-locate]');
+  assert.deepEqual(Array.from(locations,button=>button.textContent),['定位原文','定位笔记']);
+  evidence.querySelector('summary')!.click();locations[0].click();await tick();
+  assert.match(h.q('status')!.textContent!,/出现两次/);assert.equal(evidence.open,true);
+  assert.equal(h.q('support-quote')?.textContent,combined.cards[0].support?.quote);
+  locations[1].click();await tick();
+  assert.deepEqual(calls,['P1','N4']);assert.equal(h.q('panel'),null);assert.deepEqual(h.ratings,[]);assert.equal(h.requests.length,0);
+});
+
+test('reopening after a grade response is lost advances once when the authoritative deck contains the requested result',async t=>{
+  const {storage}=privateStorage();const original=mixedDeck();let rated=0;
+  const first=fixture(t,original,{rate:async()=>{rated++;original.ratings[0]='again';throw Error('回执丢失');}},undefined,undefined,{studyStorage:storage});
+  await tick();first.host.querySelectorAll<HTMLButtonElement>('button[data-reader-review-choice]')[0].click();
+  first.button('next').click();await tick();assert.match(first.q('status')!.textContent!,/回执丢失/);
+  first.button('close').click();await tick();const resumed=fixture(t,original,{},undefined,undefined,{studyStorage:storage});await tick();
+  assert.equal(rated,1);assert.equal(resumed.q('question')?.textContent,brief.question);
+  assert.deepEqual(resumed.ratings,[]);assert.deepEqual(resumed.requests,[]);
+});
+
+test('unverified scratch storage keeps a choice visible and prevents grading or navigation until rechecked',async t=>{
+  let reliable=false;const saved=privateStorage();const storage:StoragePort={loadData:saved.storage.loadData,
+    saveData:(key,value)=>reliable?saved.storage.saveData(key,value):undefined};
+  let located=0;const h=fixture(t,mixedDeck(),{},undefined,undefined,{studyStorage:storage,locateEvidence:async()=>{located++;}});
+  await tick();h.host.querySelectorAll<HTMLButtonElement>('button[data-reader-review-choice]')[1].click();await tick();
+  assert.match(h.q('status')!.textContent!,/未保存|核验/);
+  h.button('next').click();await tick();assert.equal(h.ratings.length,0);assert.ok(h.q('choice-feedback'));
+  h.q<HTMLDetailsElement>('evidence')!.open=true;h.button('locate').click();await tick();
+  assert.equal(located,0);assert.ok(h.q('panel'));
+  reliable=true;h.button('next').click();await tick();assert.deepEqual(h.ratings,[[0,'known']]);
+});
+
+test('Escape during Chinese composition keeps the note editor open, then Escape cancels to the revealed question',async t=>{
+  let saves=0;
+  const h=fixture(t,deck(),{},undefined,undefined,{noteWrite:{
+    list:async()=>[{id:'b',text:'笔记正文',sourceHeadingId:null}],selected:()=>null,save:async()=>{saves++;}
+  }});
+  await tick();h.button('reveal').click();h.button('write-note').click();await tick();
+  const input=h.q<HTMLTextAreaElement>('note-text')!;
+  input.dispatchEvent(new h.doc.defaultView!.Event('compositionstart',{bubbles:true}));
+  input.dispatchEvent(h.event('Escape'));assert.equal(h.q('note-text'),input);
+  input.value='我的中文回答';
+  input.dispatchEvent(new h.doc.defaultView!.Event('compositionend',{bubbles:true}));
+  input.dispatchEvent(h.event('Escape'));assert.equal(h.q('question')?.textContent,cards[0].question);
+  assert.equal(h.q<HTMLTextAreaElement>('response')?.value,'我的中文回答');assert.equal(saves,0);assert.ok(h.q('known'));
+});
+
+test('a confirmed note does not reach native storage if another panel already advanced its saved question',async t=>{
+  const {storage}=privateStorage();let saves=0;
+  const run=deck(),args={studyStorage:storage,noteWrite:{
+    list:async()=>[{id:'b',text:'笔记正文',sourceHeadingId:null}],selected:()=>null,save:async()=>{saves++;}
+  }};
+  const initial=fixture(t,run,{},undefined,undefined,args);await tick();
+  answerInput(initial.q<HTMLTextAreaElement>('response')!,'我的原有回答');initial.button('reveal').click();await tick();
+  const other=fixture(t,run,{},undefined,undefined,args);await tick();
+  initial.button('write-note').click();await tick();initial.button('note-preview').click();
+  other.button('known').click();await tick();
+  initial.button('note-confirm').click();await tick();
+  assert.equal(saves,0);assert.ok(initial.q('note-confirm'));assert.match(initial.q('status')!.textContent!,/变化|其他窗口/);
+});
+
+test('disposing a tab flushes an uncommitted draft and the plugin drain waits for its checked write, including failures',async t=>{
+  assert.equal(typeof studyFiles.flushStudyWrites,'function');
+  for (const fail of [false,true]) {
+    const writing=deferred<void>(),finish=deferred<void>(),saved=privateStorage();
+    const storage:StoragePort={loadData:saved.storage.loadData,saveData:async(key,value)=>{
+      writing.resolve();await finish.promise;
+      if(fail)throw Error('无法写入本地文件');
+      await saved.storage.saveData(key,value);
+    }};
+    const h=fixture(t,deck(),{},undefined,undefined,{studyStorage:storage});await tick();
+    answerInput(h.q<HTMLTextAreaElement>('response')!,'切换标签时还在编辑的文字');h.panel.dispose();
+    let ended=false;const drain=studyFiles.flushStudyWrites(storage).finally(()=>{ended=true;});
+    await writing.promise;await tick();assert.equal(ended,false);finish.resolve();
+    if(fail)await assert.rejects(drain,/无法写入本地文件/);
+    else {await drain;assert.ok(JSON.stringify([...saved.values.values()]).includes('切换标签时还在编辑的文字'));}
+  }
+});
+
+test('a late check of our own uncertain write lets a newer draft save after a temporary readback failure',async t=>{
+  const saved=privateStorage();let failNext=false;
+  const storage:StoragePort={loadData:key=>{if(failNext){failNext=false;throw Error('读取超时');}return saved.storage.loadData(key);},
+    saveData:(key,value)=>{saved.storage.saveData(key,value);failNext=true;}};
+  const h=fixture(t,deck(),{},undefined,undefined,{studyStorage:storage});await tick();
+  answerInput(h.q<HTMLTextAreaElement>('response')!,'第一稿');h.button('close').click();await tick();
+  assert.ok(h.q('panel'));assert.match(h.q('status')!.textContent!,/未保存|读取超时/);
+  storage.saveData=saved.storage.saveData;
+  answerInput(h.q<HTMLTextAreaElement>('response')!,'第二稿');h.button('close').click();await tick();
+  assert.equal(h.q('panel'),null);assert.ok(JSON.stringify([...saved.values.values()]).includes('第二稿'));
+});
+
+test('a progress-only reread preserves the typed response if the original deck disappears and cannot generate a new one',async t=>{
+  let history:ReviewRun|null=deck();
+  const h=fixture(t,history,{read:async()=>history,rate:async()=>{throw Error('另一窗口已更改原任务');}});
+  await tick();answerInput(h.q<HTMLTextAreaElement>('response')!,'此次阅读的回答');
+  h.button('reveal').click();h.button('known').click();await tick();history=null;
+  h.button('retry').click();await tick();
+  assert.equal(h.catalogReads,0);assert.equal(h.requests.length,0);
+  assert.equal(h.q<HTMLTextAreaElement>('response')?.value,'此次阅读的回答');
+  assert.equal(h.q('question')?.textContent,cards[0].question);assert.match(h.q('status')!.textContent!,/找不到|已变化/);
+});
+
+test('a slow note chapter lookup can be cancelled and its late options cannot replace the current card',async t=>{
+  const headings=deferred<{id:string;text:string;sourceHeadingId:null}[]>();
+  const h=fixture(t,deck(),{},undefined,undefined,{noteWrite:{list:()=>headings.promise,selected:()=>null,save:async()=>{}}});
+  await tick();h.button('reveal').click();h.button('write-note').click();
+  h.button('note-cancel').click();assert.equal(h.q('question')?.textContent,cards[0].question);
+  h.button('known').click();await tick();headings.resolve([{id:'w',text:'晚返回的章节',sourceHeadingId:null}]);await tick();
+  assert.equal(h.q('question')?.textContent,cards[1].question);assert.equal(h.q('note-heading'),null);
 });
 
 test('a distilled point and its two passage quotes are hidden until the saved question is revealed', async t => {
@@ -140,34 +407,51 @@ test('a short point identical to the answer appears once and legacy cards have o
   assert.equal(legacy.q('quote')?.textContent, cards[0].quote);
 });
 
-test('multiple Agents use only a verified preference or require a choice before generation', async t => {
-  const catalog = async () => [agent, otherAgent];
-  const preferred = fixture(t, null, {agents: catalog, preferredAgent: async () => ({...otherAgent})});
-  const changed = fixture(t, null, {agents: catalog, preferredAgent: async () => ({...agent, profile: 'old'})});
-  await tick();
-  assert.deepEqual(preferred.requests.map(r => r.agent), ['other']);
-  assert.equal(changed.requests.length, 0);
-  const select = changed.q<HTMLSelectElement>('agent')!, generate = changed.button('generate');
-  assert.ok(select && generate.disabled);
-  select.value = otherAgent.identity;
-  select.dispatchEvent(new changed.doc.defaultView!.Event('change', {bubbles: true}));
-  generate.click(); generate.click();
-  await tick();
-  assert.deepEqual(changed.requests.map(r => r.agent), ['other']);
+test('an unconfigured, conflicting or unsupported review model opens the common picker even for a sole target', async t => {
+  for (const preference of [
+    {agent:null,inherited:false},
+    {agent:null,inherited:false,conflict:{map:agent,review:otherAgent}},
+    {agent:null,inherited:false,unavailable:otherAgent},
+    {agent:{...agent,profile:'old'},inherited:true},
+  ]) {
+    const h=fixture(t,null,{agentPreference:async()=>preference});
+    await tick();
+    assert.equal(h.requests.length,0); assert.equal(h.flushed,0); assert.equal(h.q('agent'),null);
+    const settings=h.button('generation-settings');
+    assert.equal(settings.textContent,'选择阅读模型');
+    settings.click(); await tick();
+    assert.deepEqual(h.generationSettings,[['review',settings]]);assert.equal(h.flushed,0);
+    if ('unavailable' in preference) assert.match(h.q('status')!.textContent!,/另一个助手/);
+    if ('conflict' in preference) assert.match(h.q('status')!.textContent!,/不同|不一致|冲突/);
+  }
 });
 
-test('only a confirmed review-specific API default authorizes automatic card generation',async t=>{
- const api={...agent,connectionId:'reader-model-api',agentId:'reader-api',profile:'example/model',name:'模型 API'};
- for(const preference of [{agent:null,inherited:false},{agent:api,inherited:true},{agent:api,inherited:false}]){
-  const h=fixture(t,null,{agents:async()=>[api],agentPreference:async()=>preference});
+test('a verified API or a legacy model borrowed for notes discloses its material before an authorized send',async t=>{
+  const api={...agent,connectionId:'reader-model-api',agentId:'reader-api',profile:'example/model',name:'API · study.example'};
+  for (const [target,inherited,notes] of [[api,false,false],[api,true,false],[agent,true,true],[api,true,true]] as const) {
+    const h=fixture(t,null,{agents:async()=>[target],agentPreference:async()=>({agent:target,inherited})},
+      notes ? service=>async()=>({service,includesNotes:true}) : undefined);
+    await tick();
+    if(inherited) {
+      assert.equal(h.requests.length,0);assert.equal(h.flushed,0);
+      assert.equal(h.q('agent'),null);
+      const destination=h.q('destination')!.textContent!;
+      assert.ok(destination.includes(target.name));
+      if(notes)assert.match(destination,/原文.*笔记/);
+      h.button('generate').click();await tick();
+    }
+    assert.deepEqual(h.requests.map(r=>r.identity),[target.identity]);
+  }
+});
+
+test('a standalone service can still select its own target when it has no shared model picker', async t=>{
+  const h=fixture(t,null,{agents:async()=>[agent,otherAgent],preferredAgent:undefined},undefined,null);
   await tick();
-  if(preference.agent&&!preference.inherited){assert.deepEqual(h.requests.map(r=>r.agent),['reader-api']);continue;}
-  assert.equal(h.requests.length,0);assert.equal(h.flushed,0);
+  assert.equal(h.requests.length,0);
   const picker=h.q<HTMLSelectElement>('agent')!;
-  assert.ok(picker);picker.value=api.identity;picker.dispatchEvent(new h.doc.defaultView!.Event('change'));
+  picker.value=otherAgent.identity; picker.dispatchEvent(new h.doc.defaultView!.Event('change'));
   h.button('generate').click();await tick();
-  assert.deepEqual(h.requests.map(r=>r.agent),['reader-api']);
- }
+  assert.deepEqual(h.requests.map(r=>r.identity),[otherAgent.identity]);
 });
 
 test('review generation settings recover an empty catalog and preselect the saved default without submitting', async t => {
@@ -175,14 +459,14 @@ test('review generation settings recover an empty catalog and preselect the save
   const h = fixture(t, null, {agents: async () => agents, preferredAgent: async () => preference});
   await tick();
   const settings = h.button('generation-settings');
-  assert.equal(settings.textContent, '题卡 AI 设置');
+  assert.equal(settings.textContent, '选择阅读模型');
   settings.click();
   assert.deepEqual(h.generationSettings, [['review', settings]]);
   assert.equal(h.q('agent'), null);
   agents = [agent, otherAgent]; preference = otherAgent;
   h.panel.generationPreferenceChanged();
   await tick();
-  assert.equal(h.q<HTMLSelectElement>('agent')!.value,otherAgent.identity);
+  assert.equal(h.q('agent'),null); assert.match(h.q('destination')!.textContent!,/另一个助手/);
   assert.equal(h.requests.length, 0);
   assert.equal(h.flushed, 0);
   const start=h.button('generate');
@@ -207,15 +491,12 @@ test('review generation settings preserve the current answer and the original op
   assert.deepEqual([...ready.requests, ...waiting.requests], []);
 });
 
-test('an invalid, unavailable or unreadable review default requires an explicit choice even with one Agent', async t => {
-  for (const preferredAgent of [async () => otherAgent, async () => {throw Error('配对已更改');}]) {
-    const h = fixture(t, null, {preferredAgent});
-    await tick();
-    assert.deepEqual(h.requests, []);
-    assert.equal(h.q<HTMLSelectElement>('agent')!.value, '');
-    assert.ok(h.button('generate').disabled);
-    assert.match(h.q('status')!.textContent!, /默认.*选择/);
-  }
+test('an unreadable Work choice cannot fall through to the sole review target', async t => {
+  const h = fixture(t, null, {preferredAgent:async()=>{throw Error('配对已更改');}});
+  await tick();
+  assert.equal(h.requests.length,0);assert.equal(h.q('agent'),null);
+  assert.match(h.q('status')!.textContent!,/配对已更改/);
+  assert.equal(h.button('generation-settings').textContent,'选择阅读模型');
 });
 
 test('a settings save overtaking an older catalog read cannot submit its stale default', async t => {
@@ -227,7 +508,7 @@ test('a settings save overtaking an older catalog read cannot submit its stale d
   preferred = otherAgent;
   h.panel.generationPreferenceChanged();
   await tick();
-  assert.equal(h.q<HTMLSelectElement>('agent')!.value, otherAgent.identity);
+  assert.equal(h.q('agent'),null); assert.match(h.q('destination')!.textContent!,/另一个助手/);
   h.button('generate').click(); await tick();
   assert.deepEqual(h.requests.map(request => request.agent), ['other']);
   oldCatalog.resolve([agent]); await tick();
@@ -241,7 +522,7 @@ test('a preference change while loading the initial article offers the new defau
   h.panel.generationPreferenceChanged();
   history.resolve(null); await tick();
   assert.equal(h.requests.length, 0);
-  assert.equal(h.q<HTMLSelectElement>('agent')!.value,agent.identity);
+  assert.equal(h.q('agent'),null); assert.match(h.q('destination')!.textContent!,/阅读助手/);
   assert.equal(h.button('generate').disabled,false);
 });
 
@@ -267,7 +548,7 @@ for (const stage of ['history','catalog'] as const) {
     close.click();await tick();
     assert.equal(h.doc.activeElement,settings);
     assert.equal(h.requests.length,0);
-    assert.equal(h.q<HTMLSelectElement>('agent')?.value,agent.identity);
+    assert.equal(h.q('agent'),null); assert.match(h.q('destination')!.textContent!,/阅读助手/);
     const start=h.button('generate');
     start.click();start.click();await tick();
     assert.deepEqual(h.requests.map(request=>request.agent),[agent.agentId]);
@@ -371,16 +652,17 @@ test('a completed set can be practised offline in full and deliberately mark a p
   assert.equal(h.catalogReads, 0); assert.equal(h.requests.length, 0);
 });
 
-test('no catalog or an old Bridge gives the paired settings and an explicit retry without generating', async t => {
-  let offline = true;
-  const h = fixture(t, null, {agents: async () => {if (offline) throw Error('请更新配套 Bridge'); return [];}});
+test('an old or empty Bridge supplies the shared model dialog and a safe refresh', async t => {
+  let online = false;
+  const h = fixture(t, null, {agents: async () => {if (!online) throw Error('请更新配套 Bridge'); return [agent];}});
   await tick();
   assert.match(h.q('status')!.textContent!, /更新.*Bridge/);
-  const settings = h.button('settings'); settings.click();
-  assert.deepEqual(h.settings, [settings]);
-  offline = false; h.button('retry').click(); await tick();
-  assert.match(h.q('status')!.textContent!, /Agent/); assert.ok(h.q('settings'));
-  assert.equal(h.requests.length, 0);
+  const settings = h.button('generation-settings'); settings.click();
+  assert.deepEqual(h.generationSettings, [['review',settings]]);assert.equal(h.q('settings'),null);
+  online = true; h.button('retry').click(); await tick();
+  assert.equal(h.requests.length,0);assert.equal(h.flushed,0);
+  h.button('generate').click(); await tick();
+  assert.deepEqual(h.requests.map(r=>r.identity),[agent.identity]);
 });
 
 test('pending operations inspect only their original ID until the reader explicitly confirms replacing an unresolved task', async t => {
@@ -564,15 +846,97 @@ test('a locally verified resolution opens its saved deck without inventorying th
   assert.equal(h.catalogReads,0);
 });
 
-test('the review picker shows the real API or Hermes destination and only the active review scope; pending API checks use the Bridge receipt',async t=>{
-  const api:WorkMapChoice={...agent,connectionId:'reader-model-api',agentId:'reader-api',name:'API · study.example',profile:'model-two',identity:'e'.repeat(64)};
-  const hermes={...agent,agentId:api.agentId};const h=fixture(t,null,{agents:async()=>[api,hermes]},service=>async()=>({service,includesNotes:true}));
-  const waiting=fixture(t,pending({agent:api}));const article=fixture(t,null,{agents:async()=>[api,hermes]});
+test('changing the Work model never changes the recorded API receipt or implicitly sends checked notes',async t=>{
+  const identity='e'.repeat(64);
+  const api:WorkMapChoice={...agent,connectionId:'reader-model-api',agentId:'reader-api-'+identity.slice(0,32),name:'团队 API · study.example',profile:'model-two',identity};
+  let selected=api;
+  const port={agents:async()=>[api,agent],agentPreference:async()=>({agent:selected,inherited:false})};
+  const withNotes=fixture(t,null,port,service=>async()=>({service,includesNotes:true}),undefined,{consentedModel:null});
+  const article=fixture(t,null,port,undefined,undefined,{consentedModel:null});
+  const waiting=fixture(t,pending({agent:api}),port);
   await tick();
-  function select(view:typeof h,identity:string){const picker=view.q<HTMLSelectElement>('agent')!;picker.value=identity;picker.dispatchEvent(new view.doc.defaultView!.Event('change'));}
-  assert.equal(h.q<HTMLSelectElement>('agent')?.querySelector<HTMLOptionElement>('[data-reader-generation-source="api"]')?.value,api.identity);
-  select(h,api.identity);assert.match(h.q('destination')!.textContent!,/study\.example/);assert.match(h.q('destination')!.textContent!,/model-two/);assert.match(h.q('destination')!.textContent!,/原文.*本篇阅读笔记/);
-  select(article,api.identity);assert.match(article.q('destination')!.textContent!,/原文/);assert.doesNotMatch(article.q('destination')!.textContent!,/笔记/);
-  select(h,hermes.identity);assert.match(h.q('destination')!.textContent!,/Hermes.*阅读助手/);assert.doesNotMatch(h.q('destination')!.textContent!,/study\.example/);assert.deepEqual(h.requests,[]);
-  assert.match(waiting.q('destination')!.textContent!,/study\.example/);assert.match(waiting.q('status')!.textContent!,/Bridge.*回执/);assert.doesNotMatch(waiting.q('status')!.textContent!,/Hermes/);
+  assert.equal(withNotes.q('agent'),null);assert.equal(withNotes.flushed,0);
+  assert.match(withNotes.q('destination')!.textContent!,/study\.example/);assert.match(withNotes.q('destination')!.textContent!,/model-two/);
+  assert.match(withNotes.q('destination')!.textContent!,/原文.*本篇阅读笔记/);
+  assert.match(article.q('destination')!.textContent!,/原文/); assert.doesNotMatch(article.q('destination')!.textContent!,/笔记/);
+  selected=agent;withNotes.panel.generationPreferenceChanged();waiting.panel.generationPreferenceChanged();await tick();
+  assert.match(withNotes.q('destination')!.textContent!,/Hermes.*阅读助手/);assert.equal(withNotes.requests.length,0);
+  assert.match(waiting.q('destination')!.textContent!,/study\.example/);assert.match(waiting.q('status')!.textContent!,/Bridge.*回执/);
+  assert.deepEqual(waiting.inspections,[firstOp]);assert.equal(waiting.requests.length,0);
+  withNotes.button('generate').click();await tick();assert.deepEqual(withNotes.requests.map(r=>r.identity),[agent.identity]);
+});
+
+test('an unseen change of the verified destination between consent and capture requires a fresh Generate click',async t=>{
+  let selected=otherAgent;
+  const h=fixture(t,null,{agents:async()=>[agent,otherAgent],agentPreference:async()=>({agent:selected,inherited:false})},
+    service=>async()=>({service,includesNotes:true}),undefined,{consentedModel:agent});
+  await tick();
+  assert.equal(h.flushed,0);assert.match(h.q('destination')!.textContent!,/另一个助手/);
+  selected=agent; h.button('generate').click();await tick();
+  assert.equal(h.flushed,0);assert.equal(h.requests.length,0);assert.match(h.q('destination')!.textContent!,/阅读助手/);
+  h.button('generate').click();await tick();
+  assert.deepEqual(h.requests.map(r=>r.identity),[agent.identity]);
+});
+
+test('a replacement for an existing deck names a changed destination before it sends article and notes',async t=>{
+  const original=deck({reviewVersion:3,notesDocumentId:workspace.notesDocumentId,notesDigest:'c'.repeat(64)});
+  const h=fixture(t,original,{agents:async()=>[agent,otherAgent],agentPreference:async()=>({agent:otherAgent,inherited:false})},
+    service=>async()=>({service,includesNotes:true,saved:original}));
+  await tick();
+  assert.match(h.q('destination')!.textContent!,/阅读助手/);
+  h.button('regenerate').click();h.button('confirm-replace').click();await tick();
+  assert.equal(h.requests.length,0); assert.equal(h.flushed,0);assert.match(h.q('destination')!.textContent!,/另一个助手/);
+  assert.match(h.q('destination')!.textContent!,/原文.*笔记/);
+  h.button('generate').click(); await tick();
+  assert.deepEqual(h.requests.map(r=>[r.identity,r.replaces]),[[otherAgent.identity,firstOp]]);
+});
+
+test('returning from a new replacement destination restores the original model and the current answer',async t=>{
+  const h=fixture(t,deck(),{agents:async()=>[agent,otherAgent],agentPreference:async()=>({agent:otherAgent,inherited:false})});
+  await tick();
+  answerInput(h.q<HTMLTextAreaElement>('response')!,'我自己的初稿');
+  h.button('regenerate').click();h.button('confirm-replace').click();await tick();
+  assert.match(h.q('destination')!.textContent!,/另一个助手/);
+  h.button('back').click();
+  assert.match(h.q('destination')!.textContent!,/此次生成来源.*阅读助手/);
+  assert.equal(h.q<HTMLTextAreaElement>('response')!.value,'我自己的初稿');
+  assert.equal(h.requests.length,0);
+});
+
+test('standalone review of checked notes still needs the reader to confirm its only unconfigured target',async t=>{
+  const h=fixture(t,null,{preferredAgent:undefined},service=>async()=>({service,includesNotes:true}),null);
+  await tick();
+  assert.equal(h.requests.length,0);assert.equal(h.flushed,0);
+  assert.match(h.q('destination')!.textContent!,/原文.*笔记/);
+  h.button('generate').click();await tick();
+  assert.deepEqual(h.requests.map(r=>r.identity),[agent.identity]);
+});
+
+const studioModel:WorkMapChoice={...agent,connectionId:'reader-hermes',name:'Hermes Studio · 课堂模型',
+  identity:'f'.repeat(64),agentId:'hermes-studio-'+'f'.repeat(32),installId:null};
+
+test('standalone review requires an explicit choice before the first request to a native Hermes model',async t=>{
+  const h=fixture(t,null,{agents:async()=>[studioModel],preferredAgent:undefined},undefined,null);
+  await tick();assert.equal(h.requests.length,0);assert.equal(h.flushed,0);
+  const picker=h.q<HTMLSelectElement>('agent')!;
+  assert.equal(picker.value,'');assert.ok(h.button('generate').disabled);
+  picker.value=studioModel.identity;picker.dispatchEvent(new h.doc.defaultView!.Event('change'));
+  assert.match(h.q('destination')!.textContent!,/Hermes Studio · 课堂模型/);assert.equal(h.requests.length,0);
+  h.button('generate').click();await tick();assert.deepEqual(h.requests.map(request=>request.identity),[studioModel.identity]);
+});
+
+test('pending native Hermes review checks the original Bridge receipt before resending or restoring',async t=>{
+  const saved=pending({agent:studioModel,canRestore:true}),read=deferred<ReviewRun>();let inspections=0;
+  const h=fixture(t,saved,{inspect:async()=>{if(++inspections===1)return read.promise;throw Error('Bridge 离线');},
+    restore:async()=>deck()});
+  try{
+    await tick();assert.match(h.q('status')!.textContent!,/核对.*Bridge.*回执/);
+    read.resolve(saved);await tick();assert.match(h.button('inspect').textContent!,/Bridge.*回执/);
+    assert.match(h.q('status')!.textContent!,/Hermes.*可能已处理/);assert.equal(h.q('regenerate'),null);
+    h.button('inspect').click();await tick();assert.match(h.q('status')!.textContent!,/原回执|原配对|本机 Bridge 配对/);
+    assert.doesNotMatch(h.q('status')!.textContent!,/配对和 Agent/);
+    h.button('regenerate').click();assert.match(h.q('status')!.textContent!,/请求.*可能已被处理.*再次发送/);
+    h.button('cancel-replace').click();h.button('restore').click();
+    assert.match(h.q('status')!.textContent!,/停止核对.*回执/);assert.equal(h.requests.length,0);assert.equal(inspections,2);
+  }finally{read.resolve(saved);}
 });

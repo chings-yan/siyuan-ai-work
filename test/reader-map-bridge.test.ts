@@ -55,6 +55,35 @@ test('Reader catalog and runs require the paired capability and a valid Work roo
   }
 });
 
+test('narrowed Hermes map requests bind the exact scope on send, restart and readback with the scoped input ceiling',async t=>{
+  const f=await setup(t),ids=await selection(f);
+  assert.deepEqual((await f.call(agentsPath)).body.data.mapSourceKinds,['chapter','selection','pdf-pages']);
+  for(const sourceKind of ['chapter','selection']){
+    const text=sourceKind==='chapter'?'段'.repeat(60000):'只有这一句。',focus='';
+    const key={...ids,operationId:randomUUID(),sourceDigest:hash(text),qualityVersion:2,focusDigest:hash(focus),sourceKind,scopeDigest:hash('native-'+sourceKind)};
+    const body={...key,sourceTitle:TITLE,text,focus};
+    const tooLong=text.padEnd(60001,'长');
+    assert.equal((await f.call(runsPath,{...body,text:tooLong,sourceDigest:hash(tooLong)})).status,413);
+    for(const extra of [{sourceKind:'notes'},{scopeDigest:'bad'},{scopeDigest:undefined},{sourceKind:undefined}]){
+      assert.equal((await f.call(runsPath,{...body,...extra})).status,400);
+    }
+    const first=await f.call(runsPath,body);
+    assert.equal(first.status,200);assert.equal(first.body.data.sourceKind,sourceKind);assert.equal(first.body.data.scopeDigest,key.scopeDigest);
+    const prompt=f.calls.filter(c=>c.rpc?.method==='SendMessage').at(-1)!.rpc!.params.message.parts[0].text;
+    const lines=prompt.split('\n'),data=JSON.parse(lines.pop()!);
+    assert.deepEqual(Object.keys(data).sort(),['passages','title']);
+    assert.equal(data.passages.map((p:{text:string})=>p.text).join(''),text);
+    assert.match(lines.join('\n'),sourceKind==='chapter'?/仅.*原文章节/:/仅.*原文选段/);
+    assert.doesNotMatch(lines.join('\n'),/通读全文|保留全文主旨/);
+    const restart=await f.bridge();
+    for(const wrong of [{...key,sourceKind:sourceKind==='chapter'?'selection':'chapter'},{...key,scopeDigest:hash('foreign')},{...key,sourceKind:undefined,scopeDigest:undefined}]){
+      assert.equal((await restart(inspectPath,wrong)).status,403);
+    }
+    assert.deepEqual((await restart(inspectPath,key)).body,first.body);
+  }
+  assert.equal(f.calls.filter(c=>c.rpc?.method==='SendMessage').length,2);
+});
+
 test('only allowed health slugs with matching scoped canonical interfaces are offered', async t => {
   const f = await setup(t);
   const chosen = await selection(f);
@@ -64,7 +93,7 @@ test('only allowed health slugs with matching scoped canonical interfaces are of
   const original = f.calls.length;
   for (const [allowed, url] of [['', f.upstream], ['reader', '']]) {
     const call = await f.bridge(allowed, url);
-    assert.deepEqual((await call(agentsPath)).body, { data: { agents: [], defaultAgentId: null, qualityVersions: [2], reviewVersions: [1, 2, 3] } });
+    assert.deepEqual((await call(agentsPath)).body, { data: { agents: [], defaultAgentId: null, qualityVersions: [2], mapSourceKinds:['chapter','selection','pdf-pages'], reviewVersions: [1, 2, 3, 4, 5] } });
   }
   for (const url of [f.upstream + '/sub', 'https://127.0.0.1', 'http://user@127.0.0.1', f.upstream + '?remote=yes', 'http://localhost.example']) {
     const call = await f.bridge('reader', url);

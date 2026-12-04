@@ -1,16 +1,17 @@
-import type {ReaderLibraryPort,ReaderWorkspace,ReaderTreeNode,ReaderHeading,ReaderOutlineStatus} from './contracts.ts';
+import type {ReaderLibraryPort,ReaderWorkspace,ReaderTreeNode,ReaderHeading,ReaderOutlineStatus,ReaderMapScope} from './contracts.ts';
 import type {ReaderWorkspaceUi} from './ui-state.ts';
 import {ReaderMindMap} from './mindmap.ts';
 import {ReaderWorkMapsPanel} from './work-maps-panel.ts';
 import {WorkMapEvidence, hasSavedWorkMapQuality, type MapNodeLocation} from './work-map-evidence.ts';
 import type {WorkMapPort} from './work-map-types.ts';
+import type {ReaderExcerpt} from './ai-context.ts';
 import type {OpenGenerationSettings} from './workspace.ts';
 export const readerMapsMarkup=()=>`<div class="reader-map-bar"><div class="reader-map-modes" role="tablist" aria-label="导图模式"><button class="reader-button" role="tab" data-reader-map-mode="outline">原文导图</button><button class="reader-button" role="tab" data-reader-map-mode="ai">AI 导图</button></div><span class="reader-spacer"></span><button class="reader-button" data-reader-map-expand>扩大</button></div><div class="reader-map-caption" data-reader-map-caption></div><div data-reader-outline-tools><div class="reader-map-bar"><button class="reader-button" data-reader-outline-check>检查更新</button><button class="reader-button" data-reader-outline-update disabled>更新大纲</button></div><div class="reader-map-caption" data-reader-outline-state role="status"></div></div><label class="reader-map-bar" data-reader-ai-map-picker hidden>已保存导图<select class="reader-map-choice" data-reader-ai-map-select aria-label="已保存 AI 导图"></select></label><div class="reader-map-bar"><button class="reader-button" data-reader-map-fit>适应</button><button class="reader-button" data-reader-map-zoom="1" aria-label="放大导图">＋</button><button class="reader-button" data-reader-map-zoom="-1" aria-label="缩小导图">−</button><span data-reader-map-status role="status"></span><button class="reader-button" data-reader-map-retry hidden>重试</button></div><div class="reader-empty" data-reader-map-empty hidden></div><div class="reader-map-canvas" data-reader-map-canvas></div><div class="reader-map-footer" data-reader-ai-generation hidden><button class="reader-button" data-reader-map-generate disabled>生成 AI 导图（仅限 Work）</button><p class="reader-source-caption">此处可查看本阅读记录的已保存导图。要生成新图，请从阅读首页进入 Work。</p></div>`;
-interface Options {workMaps?:WorkMapPort;openGenerationSettings?:OpenGenerationSettings;beforeCapture?:()=>Promise<void>;isCurrentSource?:()=>boolean;beginOutlineCheck?:()=>((headings:ReaderHeading[])=>boolean);beforeOutlineCheck?:()=>Promise<void>;workId?:string;element:HTMLElement;workspace:ReaderWorkspace;library:ReaderLibraryPort;state:()=>ReaderWorkspaceUi;persist:(patch:Partial<ReaderWorkspaceUi>)=>void;locate:(ref:ReaderTreeNode['sourceRefs'][number],isCurrent?:()=>boolean)=>void|Promise<void>}
+interface Options {pdfSource?:()=>{scope:Extract<ReaderMapScope,{kind:'pdf-pages'}>|null;label:string}|null;workMaps?:WorkMapPort;openGenerationSettings?:OpenGenerationSettings;sourceChapter?:()=>Pick<ReaderHeading,'id'|'text'>|undefined;sourceExcerpt?:()=>ReaderExcerpt|null;beforeCapture?:()=>Promise<void>;isCurrentSource?:()=>boolean;beginOutlineCheck?:()=>((headings:ReaderHeading[])=>boolean);beforeOutlineCheck?:()=>Promise<void>;workId?:string;element:HTMLElement;workspace:ReaderWorkspace;library:ReaderLibraryPort;state:()=>ReaderWorkspaceUi;persist:(patch:Partial<ReaderWorkspaceUi>)=>void;locate:(ref:ReaderTreeNode['sourceRefs'][number],isCurrent?:()=>boolean)=>void|Promise<void>}
 const message=(error:unknown)=>error instanceof Error?error.message:String(error);
 /** Older payloads can carry arbitrary extra keys. Retain only the original navigation fields. */
 function legacyMapTree(node:ReaderTreeNode):ReaderTreeNode {
-  const sourceRefs = node.sourceRefs.map(({kind,documentId,digest,blockId,quote}) => ({
+  const sourceRefs = node.sourceRefs.filter(ref=>ref.kind!=='pdf-page').map(({kind,documentId,digest,blockId,quote}) => ({
     kind,documentId,digest,...(blockId ? {blockId} : {}),...(typeof quote === 'string' ? {quote} : {})
   }));
   return {id:node.id,text:node.text,sourceRefs,children:node.children.map(legacyMapTree)};
@@ -23,10 +24,12 @@ export class ReaderMapsPanel {
   private readonly workMaps?: ReaderWorkMapsPanel;
   private readonly savedEvidence?: WorkMapEvidence;
   generationPreferenceChanged(){this.workMaps?.generationPreferenceChanged();}
+  sourceScopeChanged(){this.workMaps?.sourceScopeChanged();}
+  private get sourceAvailable(){return this.documentActive||!!this.options.pdfSource?.();}
   setDocumentActive(active:boolean){
     if(this.documentActive===active)return;
     this.documentActive=active;
-    if(!active){++this.generation;this.workMaps?.hide();return;}
+    if(!this.sourceAvailable){++this.generation;this.workMaps?.hide();return;}
     if(this.options.state().rightTab==='maps')void this.load();
   }
   constructor(private readonly options:Options){
@@ -40,7 +43,7 @@ export class ReaderMapsPanel {
         draw: (map, preview, locate, unreferenced) => {
           const generation = this.generation;
           const identity = !preview && 'mapDocumentId' in map ? {mapDocumentId:map.mapDocumentId} : {previewOperationId:map.operationId};
-          this.draw(map.tree, identity, (preview ? '只读预览 · ' : '已保存 · ') + map.title, locate, () => this.isCurrent(generation), unreferenced);
+          this.draw(map.tree, identity, (preview ? '只读预览 · ' : '已保存 · 只读快照 · ') + map.title, locate, () => this.isCurrent(generation), unreferenced);
         }
       });
     } else if (!options.workId) {
@@ -72,10 +75,10 @@ export class ReaderMapsPanel {
     this.options.element.querySelectorAll<HTMLButtonElement>('[data-reader-map-fit],[data-reader-map-zoom]').forEach(button=>button.disabled=false);
   }
   private async load(updateError?:string){
-    if(this.disposed||!this.documentActive)return;const generation=++this.generation,mode=this.options.state().mapMode;this.reset();this.workMaps?.hide();this.savedEvidence?.hide();this.outline=undefined;
+    if(this.disposed||!this.sourceAvailable)return;const pdf=!!this.options.pdfSource?.(),generation=++this.generation,mode=pdf?'ai':this.options.state().mapMode;this.reset();this.workMaps?.hide();this.savedEvidence?.hide();this.outline=undefined;
     this.options.element.classList.remove('reader-show-saved-evidence');
     this.query('[data-reader-outline-tools]').hidden=mode!=='outline';this.outlineNotice('正在检查内核已保存章节…');this.outlineControls(true);
-    this.options.element.querySelectorAll<HTMLButtonElement>('[data-reader-map-mode]').forEach(button=>{const selected=button.dataset.readerMapMode===mode;button.setAttribute('aria-selected',String(selected));button.tabIndex=selected?0:-1;});
+    this.options.element.querySelectorAll<HTMLButtonElement>('[data-reader-map-mode]').forEach(button=>{button.hidden=pdf&&button.dataset.readerMapMode==='outline';button.disabled=pdf&&button.dataset.readerMapMode==='outline';const selected=button.dataset.readerMapMode===mode;button.setAttribute('aria-selected',String(selected));button.tabIndex=selected?0:-1;});
     this.query('[data-reader-ai-map-picker]').hidden=mode!=='ai';this.query('[data-reader-ai-generation]').hidden=mode!=='ai';
     this.query('[data-reader-map-caption]').textContent=mode==='outline'?'非 AI · 文档共享 · 按原文章节生成；更新大纲保留现有笔记。':'AI 导图 · 当前工作区独立保存 · 只读';
     this.query('[data-reader-map-status]').textContent='正在读取已保存导图…';const current=()=>this.isCurrent(generation);
@@ -118,7 +121,7 @@ export class ReaderMapsPanel {
       if(!current())return;
       if(map.sourceDocumentId!==this.options.workspace.sourceDocumentId||map.kind!==mode||(mode==='ai'&&map.workspaceId!==this.options.workspace.workspaceId))throw Error('导图与当前模式或工作区不符');
       if(mode==='outline')this.options.persist({activeMapDocumentId:map.mapDocumentId});
-      const identity={mapDocumentId:map.mapDocumentId},status='已读回 · '+map.title;
+      const identity={mapDocumentId:map.mapDocumentId},status=(map.kind==='ai'?'已保存 · 只读快照 · ':'已读回 · ')+map.title;
       if(map.kind==='ai' && this.savedEvidence && hasSavedWorkMapQuality(map)) {
         const {select,unreferenced}=this.savedEvidence.show(map,this.options.workspace.sourceDocumentId,this.options.locate);
         this.options.element.classList.add('reader-show-saved-evidence');
@@ -151,7 +154,7 @@ export class ReaderMapsPanel {
     if(this.isCurrent(generation))await this.load(error);
     else this.outlineControls();
   }
-  private isCurrent(generation:number){return !this.disposed&&this.documentActive&&generation===this.generation&&this.options.state().rightTab==='maps';}
+  private isCurrent(generation:number){return !this.disposed&&this.sourceAvailable&&generation===this.generation&&this.options.state().rightTab==='maps';}
   private async locateOutline(ref:ReaderTreeNode['sourceRefs'][number],generation:number){
     const location=++this.locationGeneration;
     const current=()=>this.isCurrent(generation)&&location===this.locationGeneration&&this.options.state().mapMode==='outline';if(!current())return;

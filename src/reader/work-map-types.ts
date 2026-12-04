@@ -1,12 +1,16 @@
+import type {ReadingModelCatalog} from './generation-catalog.ts';
+import type {GenerationAgentPreference} from './generation-model-service.ts';
 import {validateQualitySnapshot,type WorkMapQuality} from './map-quality.ts';
 import {isValidDocumentRootId} from '../core.ts';
-import type {ReaderAiMap, ReaderTreeNode, ReaderWorkspace} from './contracts.ts';
+import type {ReaderAiMap, ReaderMapScope, ReaderTreeNode, ReaderWorkspace} from './contracts.ts';
+import {checkedMapScope,type WorkMapSourceInput} from './map-scope.ts';
 
 export type WorkMapAgent = ReaderAiMap['generatedBy']['agent'];
 export interface GenerationReceipt {contextId:string;taskId:string|null}
 export const generationReceiptId=(value:unknown):value is string=>typeof value==='string'&&/^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}$/.test(value);
-export interface WorkMapChoice extends WorkMapAgent {name:string; installId:null; identity:string}
+export interface WorkMapChoice extends WorkMapAgent {name:string; identity:string}
 export interface WorkMapPreview {
+  scope?:ReaderMapScope;
   operationId:string; workId:string; workspaceId:string; sourceDocumentId:string;
   sourceTitle:string; sourceSnapshotDigest:string; agentIdentity:string; title:string;
   tree:ReaderTreeNode; generatedBy:ReaderAiMap['generatedBy'];quality?:WorkMapQuality;
@@ -17,16 +21,20 @@ export interface WorkMapArchive {
   workMapSaveStarted?(workId:string,operationId:string):Promise<boolean>;
   listWorkMaps(workId:string):Promise<WorkMapSummary[]>;
   loadWorkMap(workId:string,mapDocumentId:string):Promise<SavedWorkMap>;
-  saveWorkMap(workId:string,workspace:ReaderWorkspace,preview:WorkMapPreview):Promise<SavedWorkMap>;
+  saveWorkMap(workId:string,workspace:ReaderWorkspace,preview:WorkMapPreview,verifyScope?:()=>Promise<void>):Promise<SavedWorkMap>;
 }
 export interface WorkMapDraft {
+  scope?:ReaderMapScope;
+  previewUnavailable?:string;
   state:'pending'|'preview'|'rejected';qualityVersion?:2;focus?:string;issue?:string;operationId:string;workId:string;workspaceId:string;sourceDocumentId:string;
   sourceTitle:string;agent:WorkMapChoice;preview?:WorkMapPreview;savePending?:true;
 }
-export interface WorkMapCaptureOptions {focus?:string;replaceRejectedOperationId?:string;beforeCapture?:()=>Promise<void>;isCurrent?:()=>boolean}
+export interface WorkMapCaptureOptions {scope?:WorkMapSourceInput;focus?:string;replaceRejectedOperationId?:string;beforeCapture?:()=>Promise<void>;isCurrent?:()=>boolean}
 export interface WorkMapPort {
   agents(workId:string):Promise<WorkMapChoice[]>;
+  modelCatalog?(workId:string):Promise<ReadingModelCatalog>;
   preferredAgent?(workId:string):Promise<WorkMapChoice|null>;
+  agentPreference?(workId:string):Promise<GenerationAgentPreference>;
   setPreferredAgent?(workId:string,agent:WorkMapChoice,isCurrent?:()=>boolean):Promise<void>;
   current(workId:string):Promise<WorkMapDraft|null>;
   generate(workId:string,workspace:ReaderWorkspace,agent:WorkMapChoice,options?:WorkMapCaptureOptions):Promise<WorkMapDraft>;
@@ -46,16 +54,25 @@ function quotation(v:unknown):v is string {
   return typeof v==='string'&&!!v.trim()&&v.length<=1024&&!/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(v);
 }
 const only=(v:Record<string,unknown>,keys:string[])=>Object.keys(v).every(k=>keys.includes(k));
-function agent(v:unknown):v is WorkMapAgent&Record<string,unknown> {
-  return record(v)&&v.installId===null&&label(v.profile,256)&&
-    ((v.connectionId==='hermes-a2a-local'&&label(v.agentId,128))||(v.connectionId==='reader-model-api'&&v.agentId==='reader-api'));
+function agent(v:unknown,identity?:string):v is WorkMapAgent&Record<string,unknown> {
+  if(!record(v)||!label(v.profile,256)||!label(v.agentId,128))return false;
+  if(v.connectionId==='hermes-a2a-local')return v.installId===null;
+  if(v.connectionId==='reader-model-api'){
+    return v.installId===null&&(v.agentId==='reader-api'||/^reader-api-[a-f0-9]{32}$/.test(v.agentId)&&
+      (identity===undefined||v.agentId==='reader-api-'+identity.slice(0,32)));
+  }
+  if(v.connectionId!=='reader-hermes')return false;
+  const route=/^hermes-(studio|serve)-([a-f0-9]{32})$/.exec(v.agentId);
+  if(!route||identity!==undefined&&route[2]!==identity.slice(0,32))return false;
+  return route[1]==='studio'?v.installId===null:label(v.installId,256);
 }
 export function validateChoice(v:unknown):WorkMapChoice {
-  if(!record(v)||!agent(v)||!label(v.name)||!hash(v.identity))throw Error('阅读生成目录缺少可核验的来源身份');
-  return {agentId:v.agentId,profile:v.profile,connectionId:v.connectionId,installId:null,name:v.name,identity:v.identity};
+  if(!record(v)||!hash(v.identity)||!agent(v,v.identity)||!label(v.name))throw Error('阅读生成目录缺少可核验的来源身份');
+  return {agentId:v.agentId,profile:v.profile,connectionId:v.connectionId,installId:v.installId,name:v.name,identity:v.identity};
 }
 export function readGenerationCatalog(value:unknown):WorkMapChoice[] {
-  if(!Array.isArray(value)||value.length>128)throw Error('阅读生成目录格式无效');
+  // Bound the decoded A2A, Studio, Serve and configured API inventories before validating individual rows.
+  if(!Array.isArray(value)||value.length>32+2048+32+16*32)throw Error('阅读生成目录格式无效');
   const agents=value.map(validateChoice),routes=agents.map(a=>a.connectionId+':'+a.agentId);
   if(new Set(routes).size!==agents.length||new Set(agents.map(a=>a.identity)).size!==agents.length)throw Error('阅读生成目录身份重复');
   return agents;
@@ -63,16 +80,33 @@ export function readGenerationCatalog(value:unknown):WorkMapChoice[] {
 export function generationAgentMatches(value:unknown,choice:WorkMapAgent):boolean {
   return agent(value)&&value.connectionId===choice.connectionId&&value.agentId===choice.agentId&&value.profile===choice.profile&&value.installId===choice.installId;
 }
-export function readerRunSource(choice:WorkMapChoice):{connectionId?:'reader-model-api'} {
-  return choice.connectionId==='reader-model-api'?{connectionId:'reader-model-api'}:{};
+export function usesBridgeReceipt(choice:WorkMapAgent):boolean {
+  return choice.connectionId==='reader-model-api'||choice.connectionId==='reader-hermes';
+}
+export function readerRunSource(choice:WorkMapChoice):{connectionId?:'reader-model-api'|'reader-hermes'} {
+  const {connectionId}=choice;
+  return connectionId==='reader-model-api'||connectionId==='reader-hermes'?{connectionId}:{};
 }
 const apiFailures=new Map([
   ['reader_api_auth','模型 API 拒绝了凭证或访问权限，请检查 API 设置后重新生成。'],
   ['reader_api_rejected','模型 API 拒绝了此次请求，请检查模型设置后重新生成。'],
-  ['reader_api_unverified','模型 API 的响应未通过核验，请检查配置后重新生成。'],
+  ['reader_api_unverified','模型 API 的响应未通过核验。请核对服务地址、协议和具体的文本模型 ID。'],
 ]);
-export function readerApiFailure(code:string|undefined){return code&&apiFailures.get(code);}
-export function isReaderApiFailure(issue:unknown){return typeof issue==='string'&&[...apiFailures.values()].includes(issue);}
+const nativeFailures=new Map([
+  ['reader_hermes_auth','Hermes 拒绝了阅读生成授权，请检查本机 Hermes 授权后重新生成。'],
+  ['reader_hermes_rejected','Hermes 模型拒绝了本次生成，请在阅读模型中核对后重新生成。'],
+  ['reader_hermes_unverified','Hermes 的模型响应无法核验，请核对所选模型后重新生成。'],
+  ['reader_hermes_unsupported','此 Hermes 版本未提供所选模型的阅读生成接口，请核对版本后重新生成。'],
+]);
+function failuresFor(choice:WorkMapAgent){
+  if(choice.connectionId==='reader-model-api')return apiFailures;
+  if(choice.connectionId==='reader-hermes')return nativeFailures;
+}
+export function generationFailure(choice:WorkMapAgent,code:string|undefined){return code&&failuresFor(choice)?.get(code);}
+export function isGenerationFailure(choice:WorkMapAgent,issue:unknown){
+  const known=failuresFor(choice);
+  return typeof issue==='string'&&!!known&&[...known.values()].includes(issue);
+}
 
 /** Only this adapter assigns node IDs and creates refs. Quotes identify the frozen document, never an inferred block. */
 export function readGeneratedTree(output:string,sourceId:string,digest:string,sourceText:string):Pick<WorkMapPreview,'title'|'tree'> {
@@ -98,15 +132,24 @@ export function validateWorkMapPreview(v:unknown):WorkMapPreview {
   const invalid=()=>Error('AI 导图的工作区、来源、执行记录或树结构不完整');
   if(!record(v)||!operation(v.operationId)||![v.workId,v.workspaceId,v.sourceDocumentId].every(isValidDocumentRootId)||
      !label(v.sourceTitle)||!plain(v.title,256)||!hash(v.sourceSnapshotDigest)||!hash(v.agentIdentity))throw invalid();
+  const scope=Object.hasOwn(v,'scope')?checkedMapScope(v.scope,v.sourceDocumentId as string):undefined;
   const proof=v.generatedBy;
-  if(!record(proof)||!agent(proof.agent)||!label(proof.originChatId)||!label(proof.runId)||!label(proof.generatedAt,64)||!Number.isFinite(Date.parse(proof.generatedAt)))throw invalid();
+  if(!record(proof)||!agent(proof.agent,v.agentIdentity)||!label(proof.originChatId)||!label(proof.runId)||!label(proof.generatedAt,64)||!Number.isFinite(Date.parse(proof.generatedAt)))throw invalid();
   const withQuality=Object.hasOwn(v,'quality');
   const seen=new Set<string>();
   const visit=(node:unknown,depth:number)=>{
     if(!record(node)||!only(node,withQuality?['id','text','sourceRefs','children','readingRole','reviewHints']:['id','text','sourceRefs','children'])||!label(node.id,128)||seen.has(node.id)||seen.size>=500||depth>12||
        !plain(node.text,4096)||!Array.isArray(node.children)||!Array.isArray(node.sourceRefs)||node.sourceRefs.length>1)throw invalid();
     seen.add(node.id);
-    for(const ref of node.sourceRefs)if(!record(ref)||!only(ref,withQuality?['kind','documentId','digest','quote','passage']:['kind','documentId','digest','quote'])||ref.kind!=='document'||ref.documentId!==v.sourceDocumentId||ref.digest!==v.sourceSnapshotDigest||!quotation(ref.quote))throw invalid();
+    for(const ref of node.sourceRefs){
+      if(!record(ref)||ref.documentId!==v.sourceDocumentId||ref.digest!==v.sourceSnapshotDigest||!quotation(ref.quote))throw invalid();
+      if(scope?.kind==='pdf-pages'){
+        if(!withQuality||!only(ref,['kind','documentId','digest','quote','passage','attachmentDocumentId','assetPath','fileDigest','totalPages','page'])||ref.kind!=='pdf-page'||
+            ref.attachmentDocumentId!==scope.attachmentDocumentId||ref.assetPath!==scope.assetPath||ref.fileDigest!==scope.fileDigest||ref.totalPages!==scope.totalPages||
+            typeof ref.page!=='number'||!Number.isSafeInteger(ref.page)||ref.page<scope.fromPage||ref.page>scope.toPage||!record(ref.passage)||
+            ref.passage.section!=='PDF 第 '+ref.page+' 页'||ref.passage.sectionIndex!==ref.page-scope.fromPage+1)throw invalid();
+      }else if(!only(ref,withQuality?['kind','documentId','digest','quote','passage']:['kind','documentId','digest','quote'])||ref.kind!=='document')throw invalid();
+    }
     for(const child of node.children)visit(child,depth+1);
   };
   visit(v.tree,0);

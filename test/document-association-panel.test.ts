@@ -6,17 +6,18 @@ const D='20990101000000-aaaaaaa',OTHER='20990101000001-bbbbbbb';
 const task={id:'fictional-task',title:'<img src=x onerror=alert(1)> 原任务',completed:false,documentId:OTHER,projectId:'project',createdAt:''};
 const tick=()=>new Promise(r=>setTimeout(r,10));
 async function until(check:()=>boolean){for(let i=0;i<100;i++){if(check())return;await tick();}assert.fail('panel operation did not settle');}
-async function fixture(){
+async function fixture(taskIntegration=true,beforeMount?:(window:JSDOM['window'])=>void){
  const m=await import('../src/work/document-panel.ts').catch((e:any)=>{if(e.code!=='ERR_MODULE_NOT_FOUND')throw e;return {} as any;});assert.equal(typeof m.DocumentAssociationPanel,'function','production document panel must exist');
  const dom=new JSDOM(`<body>${createChatShell()}</body>`);const root=dom.window.document.querySelector<HTMLElement>('.hwb-chat')!;
  let doc={id:D,title:'普通文档'},linked=false,workLinked=false,edits=0,sends=0,confirm=true,searches=0;let lookup:any={kind:'found',value:task};
- const options:any={currentDocument:()=>doc,documentTitle:async(id:string)=>id===OTHER?'原主文档':'另一主文档',loadWorks:async()=>[{id:OTHER,title:'原 Work',goal:'工作目标',status:'active',relation:workLinked?'reference':'none'}],
+ const options:any={taskIntegration,currentDocument:()=>doc,documentTitle:async(id:string)=>id===OTHER?'原主文档':'另一主文档',loadWorks:async()=>[{id:OTHER,title:'原 Work',goal:'工作目标',status:'active',relation:workLinked?'reference':'none'}],
   linkWork:async(id:string,w:any,current:()=>boolean)=>{assert.equal(id,D);assert.equal(w.id,OTHER);assert.ok(current());workLinked=true;},
   listTaskLinks:async()=>linked?[{taskId:task.id,task:lookup}]:[],searchTasks:async()=>{searches++;return {kind:'found',value:[task]};},
   linkTask:async(id:string,t:any,current:()=>boolean)=>{assert.equal(id,D);assert.equal(t.id,task.id);assert.ok(current());linked=true;},
   unlinkTask:async(id:string,t:string,current:()=>boolean)=>{assert.equal(id,D);assert.equal(t,task.id);assert.ok(current());linked=false;},
   editTask:async(id:string,t:string,current:()=>boolean)=>{assert.equal(id,D);assert.equal(t,task.id);assert.ok(current());edits++;return '已打开原任务编辑';},openWork:()=>{},createWork:async()=>{},confirm:()=>confirm};
  root.querySelector('form')!.addEventListener('submit',e=>{e.preventDefault();sends++;});
+ beforeMount?.(dom.window);
  const panel=new m.DocumentAssociationPanel(root,options),q=(s:string)=>root.querySelector<HTMLElement>(s),click=(s:string)=>{const b=q(s);assert.ok(b,s);b.click();};
  return {panel,root,dom,options,q,click,linked:()=>linked,workLinked:()=>workLinked,edits:()=>edits,sends:()=>sends,searches:()=>searches,setLookup:(v:any)=>lookup=v,setDoc:()=>{doc={id:OTHER,title:'另一文档'};panel.documentChanged();},cancel:()=>confirm=false,close(){panel.dispose();dom.window.close();}};
 }
@@ -75,5 +76,29 @@ for(const move of ['same','outside','gone'] as const)test(`review M1: background
  const f=await fixture();try{f.click('[data-dock-tab="associations"]');f.click('[data-doc-section="tasks"]');await until(()=>!!f.q('[data-doc-action="link-task"]'));const b=f.q('[data-doc-action="link-task"]')!;b.focus();let finish!:(v:any)=>void;f.options.searchTasks=()=>new Promise(r=>finish=r);f.dom.window.dispatchEvent(new f.dom.window.Event('reminderUpdated'));await until(()=>!!finish);
  const outside=f.dom.window.document.createElement('input');f.dom.window.document.body.append(outside);if(move==='outside')outside.focus();finish({kind:'found',value:move==='gone'?[]:[task]});await until(()=>!f.q('[data-doc-results]')!.textContent?.includes('正在读取'));
  assert.equal(f.dom.window.document.activeElement,move==='outside'?outside:move==='gone'?f.q('[data-doc-results]'):f.q('[data-doc-action="link-task"]'));
+ }finally{f.close();}
+});
+
+test('disabled task integration opens old task links as Work associations and leaves task history and subscriptions untouched',async t=>{
+ let subscribed=()=>false;
+ const f=await fixture(false,window=>{
+  const add=t.mock.method(window,'addEventListener');subscribed=()=>add.mock.calls.some(call=>call.arguments[0]==='reminderUpdated');
+ });
+ try{
+  let workReads=0,taskReads=0;
+  const history=[{taskId:task.id,task:{kind:'found',value:task}}],saved=structuredClone(history);
+  const loadWorks=f.options.loadWorks;f.options.loadWorks=async(id:string)=>{workReads++;return loadWorks(id);};
+  f.options.listTaskLinks=async()=>{taskReads++;return history;};
+  f.options.unlinkTask=async()=>{history.splice(0);};
+  f.panel.show('associations','tasks');await tick();
+  const panel=f.q('[data-document-associations]')!;
+  assert.equal(panel.querySelector('[data-doc-section="tasks"],[data-doc-action*="-task"]'),null);
+  assert.doesNotMatch(panel.textContent||'',/任务|待办/);assert.doesNotMatch(f.q('[data-doc-results]')!.getAttribute('aria-label')||'',/任务|待办/);
+  assert.equal(subscribed(),false);assert.ok(f.q('[data-doc-action="link-work"]'));
+  const stale=f.dom.window.document.createElement('button');panel.append(stale);
+  stale.dataset.docSection='tasks';stale.click();delete stale.dataset.docSection;stale.dataset.docAction='unlink-task';stale.dataset.row='0';stale.click();stale.remove();
+  const before=workReads;f.dom.window.dispatchEvent(new f.dom.window.Event('reminderUpdated'));await new Promise(resolve=>setTimeout(resolve,130));
+  assert.equal(workReads,before);assert.equal(taskReads,0);assert.equal(f.searches(),0);assert.deepEqual(history,saved);
+  f.click('[data-doc-action="link-work"]');await until(()=>f.workLinked());assert.deepEqual(history,saved);
  }finally{f.close();}
 });

@@ -18,10 +18,13 @@ export class WorkNativeTab {
   private eventsBound=false;
   private readonly eventWindow=globalThis.window;
   private readonly eventDocument=globalThis.document;
-  private readonly invalidate=()=>this.refreshTasks();
+  private readonly invalidate=()=>{
+    if(this.options.taskIntegration===false)this.updateVisibility();
+    else this.refreshTasks();
+  };
   constructor(private readonly plugin: NativeTabPlugin & Pick<Plugin,'app'>, private readonly openTab: typeof sdkOpenTab,
     private readonly mount: (element: HTMLElement, context: WorkPageContext | null) => WorkPage,
-    private readonly listTabs?: typeof getAllTabs) {
+    private readonly listTabs?: typeof getAllTabs, private readonly options:{taskIntegration?:boolean}={}) {
     const owner=this;
     this.id=registerNativeTab(plugin,'work',{init:function(this:{element:HTMLElement}) {
       if(owner.disposed)return;
@@ -37,13 +40,13 @@ export class WorkNativeTab {
   }
   private bindEvents():void {
     if(this.eventsBound)return;this.eventsBound=true;
-    this.eventWindow?.addEventListener('reminderUpdated',this.invalidate);
+    if(this.options.taskIntegration!==false)this.eventWindow?.addEventListener('reminderUpdated',this.invalidate);
     this.eventWindow?.addEventListener('focus',this.invalidate);
     this.eventDocument?.addEventListener('visibilitychange',this.invalidate);
   }
   private unbindEvents():void {
     if(!this.eventsBound)return;this.eventsBound=false;
-    this.eventWindow?.removeEventListener('reminderUpdated',this.invalidate);
+    if(this.options.taskIntegration!==false)this.eventWindow?.removeEventListener('reminderUpdated',this.invalidate);
     this.eventWindow?.removeEventListener('focus',this.invalidate);
     this.eventDocument?.removeEventListener('visibilitychange',this.invalidate);
   }
@@ -64,6 +67,9 @@ export class WorkNativeTab {
     }
     await open(this.id);
     if(existing&&!startedRefresh)void existing.refresh();
+  }
+  workIdForPanel(panel:HTMLElement):string|null {
+    return this.element && panel.contains(this.element) && this.visible() ? this.page?.displayedFocusWork()??null : null;
   }
   refresh(): void { if(!this.disposed)void this.page?.refresh(); }
   closeBotRooms():void {this.page?.closeBotRooms?.();}
@@ -95,7 +101,7 @@ export class WorkNativeTab {
     }
   }
   refreshTasks():void {
-    if(this.disposed||!this.page)return;
+    if(this.options.taskIntegration===false||this.disposed||!this.page)return;
     this.tasksInvalidated=true;this.updateVisibility();
     if(this.queued||!this.wasVisible)return;
     const ticket={},page=this.page,element=this.element;this.queued=ticket;

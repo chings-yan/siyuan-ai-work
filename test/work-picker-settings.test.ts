@@ -260,3 +260,18 @@ test(`显式关联等待写入时核对原选择、工作区和文档（${change
     if(change==='other-picker')assert.ok(f.button('tasks',workB));
   }finally{f.close();}
 });
+
+test('disabled task integration turns an old quick-picker destination into a Work list and ignores retired task actions',async()=>{
+ const f=navigationPicker({taskIntegration:false});
+ try{
+  f.root.querySelector('[data-action="work-tasks"]')?.remove();
+  await f.picker.openFor('tasks');
+  assert.equal(f.menu.querySelector('h2')?.textContent,'全部工作区');
+  assert.doesNotMatch(f.menu.textContent||'',/任务|待办/);
+  assert.equal(f.button('tasks',workA),null);assert.ok(f.button('enter',workA));assert.ok(f.button('link',workB));
+  const stale=f.doc.createElement('button');stale.dataset.quickAction='tasks';stale.dataset.workId=workA;f.menu.append(stale);
+  stale.click();await tick();assert.deepEqual(f.calls,[]);assert.equal(f.menu.hidden,false);
+  f.button('close')!.click();assert.equal(f.doc.activeElement,f.selector);
+  assert.equal(f.input.value,'尚未发送的文档草稿');assert.equal(f.messages.textContent,'原会话历史');
+ }finally{f.close();}
+});

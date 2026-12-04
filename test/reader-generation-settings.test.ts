@@ -1,205 +1,529 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { JSDOM } from 'jsdom';
-import type { WorkMapChoice } from '../src/reader/work-map-types.ts';
-import { ReaderGenerationSettings, type GenerationAgentSettingsPort, type ReaderGenerationSettingsOptions } from '../src/reader/generation-settings.ts';
-const A='20261130120000-work001',B='20261130120000-work002';
-const alpha:WorkMapChoice={name:'阅读分析',profile:'reading',agentId:'alpha',connectionId:'hermes-a2a-local',installId:null,identity:'a'.repeat(64)};
-const beta:WorkMapChoice={...alpha,name:'课堂练习',profile:'study',agentId:'beta',identity:'b'.repeat(64)};
-const tick=()=>new Promise<void>(resolve=>setImmediate(resolve));
-function gate<T>(){let resolve!:(value:T)=>void,reject!:(reason:Error)=>void;const promise=new Promise<T>((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};}
-function fixture(extra:Partial<ReaderGenerationSettingsOptions>={}){
-  const dom=new JSDOM('<button id="source">打开设置</button>',{pretendToBeVisual:true});
-  const doc=dom.window.document,source=doc.querySelector<HTMLButtonElement>('#source')!;source.focus();
-  const stored={map:new Map<string,WorkMapChoice>(),review:new Map<string,WorkMapChoice>()};
-  const writes:string[][]=[],changes:string[][]=[],reads:string[][]=[];let closed=0;
-  const port=(purpose:'map'|'review'):GenerationAgentSettingsPort=>({
-    agents:async id=>{reads.push([purpose,id]);return [alpha,beta];},
-    preferredAgent:async id=>stored[purpose].get(id)??null,
-    setPreferredAgent:async(id,agent)=>{writes.push([purpose,id,agent.identity]);stored[purpose].set(id,agent);},
-    ...(purpose==='review'?{agentPreference:async(id:string)=>({agent:stored.review.get(id)??stored.map.get(id)??null,inherited:!stored.review.has(id)&&stored.map.has(id)})}:{}),
-  });
-  const options={source,listWorks:async()=>[{id:A,title:'工作甲'},{id:B,title:'工作乙'}],workMaps:port('map'),reviews:port('review'),onChange:(...args:string[])=>{changes.push(args);},onClose:()=>{closed++;},...extra};
+import {JSDOM} from 'jsdom';
+import {createServer} from 'node:http';
+import {BridgeError,HermesBridgeClient} from '../src/bridge.ts';
+import {CAP,listen,close} from './helpers/reader-a2a-fixture.ts';
+import type {ReaderApiProviderChange, ReaderApiProviders} from '../src/bridge.ts';
+import type {WorkMapChoice} from '../src/reader/work-map-types.ts';
+import {ReaderGenerationModelService} from '../src/reader/generation-model-service.ts';
+import {ReaderModelApiSettingsSession} from '../src/reader/model-api-settings-session.ts';
+import {ReaderGenerationSettings,generationTarget,type ReaderGenerationSettingsOptions} from '../src/reader/generation-settings.ts';
+
+const A = '20261130120000-work001', B = '20261130120000-work002';
+const alpha:WorkMapChoice = {name:'精读助手', profile:'reading', agentId:'alpha', connectionId:'hermes-a2a-local', installId:null, identity:'a'.repeat(64)};
+const beta:WorkMapChoice = {...alpha, name:'课堂助手', profile:'study', agentId:'beta', identity:'b'.repeat(64)};
+function apiChoice(name:string, profile:string, letter:string):WorkMapChoice {
+  const identity = letter.repeat(64);
+  return {...alpha, connectionId:'reader-model-api', agentId:'reader-api-'+identity.slice(0,32), name, profile, identity};
+}
+const first = apiChoice('松林', 'small', 'c'), large = apiChoice('松林', 'large', 'd'), second = apiChoice('平湖', 'small', 'e');
+const pineId='11111111-1111-4111-8111-111111111111', lakeId='22222222-2222-4222-8222-222222222222';
+const directory:ReaderApiProviders = {revision:7,providers:[
+  {id:pineId,name:'松林',baseUrl:'https://pine.example/v1',keyPresent:true,models:[{model:'small',identity:first.identity},{model:'large',identity:large.identity}]},
+  {id:lakeId,name:'平湖',baseUrl:'http://127.0.0.1:9100/v1',keyPresent:false,models:[{model:'small',identity:second.identity}]},
+]};
+const blank:ReaderApiProviders = {revision:0,providers:[]};
+const tick = () => new Promise<void>(resolve=>setImmediate(resolve));
+function gate<T>() {
+  let resolve!:(value:T)=>void, reject!:(reason:Error)=>void;
+  const promise=new Promise<T>((ok,err)=>{resolve=ok; reject=err;});
+  return {promise,resolve,reject};
+}
+function fixture(extra:Partial<ReaderGenerationSettingsOptions>={}) {
+  const dom = new JSDOM('<button id="source">打开设置</button>',{pretendToBeVisual:true});
+  const doc=dom.window.document, source=doc.querySelector<HTMLButtonElement>('#source')!;
+  source.focus();
+  const stored=new Map<string,WorkMapChoice>(), writes:string[]=[], changes:string[]=[], reads:string[]=[];
+  const providerWrites:ReaderApiProviderChange[]=[];
+  let providerChanges=0,closed=0;
+  const options:ReaderGenerationSettingsOptions={
+    source, listWorks:async()=>[{id:A,title:'工作甲'},{id:B,title:'工作乙'}],
+    models:{agents:async id=>{reads.push(id);return [alpha,beta,first,large,second];},
+      agentPreference:async id=>({agent:stored.get(id)??null,inherited:false}),
+      setPreferredAgent:async(id,choice,current)=>{assert.ok(current?.());writes.push(id);stored.set(id,choice);}},
+    modelProviders:{read:async()=>directory,save:async input=>{providerWrites.push(input);return directory;}},
+    onChange:id=>changes.push(id),onModelApiSaved:()=>{providerChanges++;},onClose:()=>{closed++;},...extra,
+  };
   const view=new ReaderGenerationSettings(options);
-  const el=<T extends HTMLElement>(selector:string)=>{const node=doc.querySelector<T>(selector);assert.ok(node,selector);return node;};
-  const row=(purpose:'map'|'review')=>el<HTMLElement>(`[data-reader-generation-purpose="${purpose}"]`);
-  const select=(purpose:'map'|'review')=>row(purpose).querySelector<HTMLSelectElement>('[data-reader-generation-agent]')!;
-  const save=(purpose:'map'|'review')=>row(purpose).querySelector<HTMLButtonElement>('[data-reader-generation-save]')!;
-  const change=(element:HTMLSelectElement,value:string)=>{element.value=value;element.dispatchEvent(new dom.window.Event('change',{bubbles:true}));};
-  return {dom,doc,view,source,stored,writes,reads,changes,options,row,select,save,el,change,get closed(){return closed;},dispose(){view.dispose(false);dom.window.close();}};
-}
-test('global settings wait for a named Work and save each generation default only on its own explicit action',async()=>{
-  const f=fixture();try{
-    await tick();assert.deepEqual(f.reads,[]);assert.equal(f.doc.activeElement,f.el('[data-reader-generation-work]'));
-    f.change(f.el('[data-reader-generation-work]'),A);await tick();assert.equal(f.reads.length,2);
-    assert.equal(f.select('map').value,'');assert.equal(f.select('review').value,'');
-    assert.ok(f.save('map').disabled && f.save('review').disabled);
-    f.change(f.select('review'),beta.identity);f.change(f.select('map'),alpha.identity);
-    f.save('map').click();await tick();await tick();
-    assert.deepEqual(f.writes,[['map',A,alpha.identity]]);assert.deepEqual(f.changes,[ [A,'map','save'] ]);
-    assert.equal(f.select('review').value,beta.identity,'refreshing the inherited default must retain the explicitly chosen question Agent');
-    assert.match(f.row('review').textContent!,/沿用导图默认/);
-    f.save('review').click();await tick();assert.equal(f.stored.map.get(A)?.identity,alpha.identity);assert.equal(f.stored.review.get(A)?.identity,beta.identity);
-    assert.deepEqual(f.changes,[[A,'map','save'],[A,'review','save']]);assert.ok(f.save('review').disabled);
-    assert.match(f.row('map').textContent!,/原文.*阅读重点/s);assert.match(f.row('review').textContent!,/原文.*本篇.*笔记/s);
-  }finally{f.dispose();}
-});
-test('direct review settings focus the requested use and can pin its inherited Agent as its own default',async()=>{
-  const f=fixture({workId:A,workTitle:'工作甲',initialPurpose:'review',pluginName:'demo-reader',listWorks:async()=>assert.fail('direct access must not enumerate other Works')});
-  try{f.stored.map.set(A,alpha);await tick();assert.equal(f.doc.activeElement,f.select('review'));
-    assert.equal(f.el('[data-reader-generation-settings]').dataset.hermesPlugin,'demo-reader');assert.match(f.row('review').textContent!,/沿用导图默认/);
-    assert.equal(f.select('review').value,alpha.identity);assert.equal(f.save('review').disabled,false);
-    f.save('review').click();await tick();assert.deepEqual(f.writes,[['review',A,alpha.identity]]);assert.ok(f.save('review').disabled);
-    assert.doesNotMatch(f.row('review').textContent!,/沿用导图默认/);
-  }finally{f.dispose();}
-});
-test('an unavailable saved identity is identified and preserved across refresh until the reader explicitly chooses a verified replacement',async()=>{
-  const old={...alpha,name:'旧分析',profile:'retired'};const f=fixture({workId:A});
-  try{f.stored.map.set(A,old);await tick();assert.equal(f.select('map').value,'');assert.match(f.row('map').textContent!,/旧分析/);assert.match(f.row('map').textContent!,/目录/);
-    f.el<HTMLButtonElement>('[data-reader-generation-refresh]').click();await tick();assert.deepEqual(f.writes,[]);assert.equal(f.select('map').value,'');
-    assert.deepEqual(f.changes.sort(),[[A,'map','refresh'],[A,'review','refresh']]);
-    f.change(f.select('map'),alpha.identity);assert.equal(f.save('map').disabled,false);f.save('map').click();await tick();assert.deepEqual(f.writes,[['map',A,alpha.identity]]);
-  }finally{f.dispose();}
-});
-test('late directories, failed writes and stale controls cannot change a different Work',async()=>{
-  const aRead=gate<WorkMapChoice[]>(),aWrite=gate<void>();let first=true;const writes:string[]=[];
-  const maps:GenerationAgentSettingsPort={agents:async id=>id===A&&first?(first=false,aRead.promise):[beta],preferredAgent:async()=>null,setPreferredAgent:async id=>{writes.push(id);await aWrite.promise;}};
-  const f=fixture({workMaps:maps});try{
-    await tick();const work=f.el<HTMLSelectElement>('[data-reader-generation-work]');f.change(work,A);await tick();f.change(work,B);await tick();
-    aRead.resolve([alpha]);await tick();assert.equal(f.select('map').querySelector('option[value="'+alpha.identity+'"]'),null);
-    f.change(work,A);await tick();f.change(f.select('map'),beta.identity);f.save('map').click();f.save('map').click();await tick();
-    f.change(work,B);await tick();assert.equal(f.select('map').value,'');aWrite.reject(Error('甲的配对失效'));await tick();
-    assert.deepEqual(writes,[A]);assert.doesNotMatch(f.row('map').textContent!,/甲的配对失效/);assert.deepEqual(f.changes,[]);
-  }finally{f.dispose();}
-});
-test('the configuration guide and host connection dialog are reachable on an empty or unpaired catalog and safely restore the invoking focus',async()=>{
-  const returns:(()=>void)[]=[];const f=fixture({workId:A,workMaps:{agents:async()=>{throw Error('本机 Bridge 尚未配对');},preferredAgent:async()=>alpha},reviews:{agents:async()=>[],preferredAgent:async()=>null},openConnectionSettings:(_source,back)=>{returns.push(back);}});
-  try{await tick();assert.match(f.row('map').textContent!,/本机 Bridge 尚未配对/);assert.match(f.row('review').textContent!,/暂无.*Agent/);
-    const help=f.el('[data-reader-generation-help]');assert.match(help.textContent!,/A2A/);assert.match(help.textContent!,/HERMES_READER_A2A_URL/);assert.match(help.textContent!,/HERMES_READER_A2A_AGENTS/);assert.match(help.textContent!,/重启|重新启动/);assert.match(f.el('[role="dialog"]').textContent!,/profile/);
-    const connection=f.el<HTMLButtonElement>('[data-reader-generation-connection]'),root=f.el('[data-reader-generation-settings]');connection.click();assert.equal(root.hidden,true);returns[0]();assert.equal(root.hidden,false);assert.equal(f.doc.activeElement,connection);
-    connection.click();returns[0]();assert.equal(root.hidden,true);returns[1]();connection.click();f.view.dispose();returns[2]();assert.equal(root.isConnected,false);assert.equal(f.doc.activeElement,f.source);assert.equal(f.closed,1);
-  }finally{f.dispose();}
-});
-test('a delayed reload preserves the newer catalog and a reader’s current focus, and Escape returns to the opening control',async()=>{
-  const old=gate<WorkMapChoice[]>();let first=true;
-  const f=fixture({workId:A,workMaps:{agents:async()=>first?(first=false,old.promise):[beta],preferredAgent:async()=>null,setPreferredAgent:async()=>{}}});
-  try{await tick();const refresh=f.el<HTMLButtonElement>('[data-reader-generation-refresh]');refresh.focus();refresh.click();await tick();
-    old.resolve([alpha]);await tick();assert.equal(f.doc.activeElement,refresh);assert.equal(f.select('map').querySelector('option[value="'+alpha.identity+'"]'),null);
-    refresh.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));assert.equal(f.el('body').querySelector('[data-reader-generation-settings]'),null);assert.equal(f.doc.activeElement,f.source);
-  }finally{f.dispose();}
-});
-
-test('global unavailable Works are named and disabled, and an untitled scoped entry resolves only its own ID',async()=>{
-  const listWorks=async()=>[{id:B,title:'已失效工作乙',unavailable:true},{id:A,title:'准确工作甲'}];
-  const g=fixture({listWorks});try{await tick();const list=g.el<HTMLSelectElement>('[data-reader-generation-work]');const unavailable=[...list.options].find(o=>o.value===B)!;assert.ok(unavailable.disabled);assert.match(unavailable.textContent!,/已失效工作乙/);g.change(list,B);await tick();assert.deepEqual(g.reads,[]);}finally{g.dispose();}
-  const scoped=fixture({workId:A,listWorks});try{await tick();assert.match(scoped.el('[role="dialog"]').textContent!,/准确工作甲/);assert.deepEqual(scoped.reads,[['map',A],['review',A]]);}finally{scoped.dispose();}
-});
-
-for (const leave of ['switch','dispose'] as const) test(`queued writes lose authority on ${leave} and cannot persist the obsolete Work selection`,async()=>{
-  const begin=gate<void>(),release=gate<void>();let written=false;
-  const maps:GenerationAgentSettingsPort={agents:async()=>[alpha],preferredAgent:async()=>null,
-    setPreferredAgent:async(_id,_choice,current?:()=>boolean)=>{begin.resolve();await release.promise;if(current&&!current())throw Error('入口已变化');written=true;}};
-  const f=fixture({workMaps:maps});try{
-    await tick();const work=f.el<HTMLSelectElement>('[data-reader-generation-work]');f.change(work,A);await tick();f.change(f.select('map'),alpha.identity);f.save('map').click();await begin.promise;
-    if(leave==='switch') f.change(work,B); else f.view.dispose();release.resolve();await tick();assert.equal(written,false);assert.deepEqual(f.changes,[]);
-  }finally{release.resolve();f.dispose();}
-});
-test('an untitled deep link waiting for its Work name leaves the reader’s later focus intact',async()=>{
-  const directory=gate<readonly {id:string;title:string}[]>();const f=fixture({workId:A,initialPurpose:'review',listWorks:()=>directory.promise});try{
-    const refresh=f.el<HTMLButtonElement>('[data-reader-generation-refresh]');refresh.focus();directory.resolve([{id:A,title:'工作甲'}]);await tick();assert.equal(f.doc.activeElement,refresh);
-  }finally{f.dispose();}
-});
-
-test('losing a staged Agent during refresh requires a new choice before an inherited default can be saved',async()=>{
-  let catalog=[alpha,beta];const writes:WorkMapChoice[]=[];
-  const f=fixture({workId:A,reviews:{agents:async()=>catalog,agentPreference:async()=>({agent:alpha,inherited:true}),setPreferredAgent:async(_id,choice)=>{writes.push(choice);}}});
-  try{await tick();f.change(f.select('review'),beta.identity);catalog=[alpha];f.el<HTMLButtonElement>('[data-reader-generation-refresh]').click();await tick();
-    assert.equal(f.select('review').value,'');assert.equal(f.save('review').disabled,true);assert.match(f.row('review').textContent!,/重新选择/);f.save('review').click();assert.deepEqual(writes,[]);
-    f.change(f.select('review'),alpha.identity);f.save('review').click();await tick();assert.deepEqual(writes,[alpha]);
-  }finally{f.dispose();}
-});
-
-const apiChoice: WorkMapChoice = {...alpha, connectionId:'reader-model-api',agentId:'reader-api',name:'API · inference.example',profile:'synthetic-model',identity:'c'.repeat(64)};
-const blankApi = {revision:0,configured:false,baseUrl:'',model:'',keyPresent:false};
-const configuredApi = {revision:7,configured:true,baseUrl:'https://inference.example/v1',model:'synthetic-model',keyPresent:true};
-function apiControls(f:ReturnType<typeof fixture>) {
-  const el=<T extends HTMLElement=HTMLElement>(name:string)=>f.el<T>('[data-reader-model-api-'+name+']');
-  const button=(name:string)=>el<HTMLButtonElement>(name);
-  const input=(name:string)=>el<HTMLInputElement>(name);
-  function enter(name:string,value:string) {
-    const field=input(name);field.value=value;field.dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));return field;
+  function el<T extends HTMLElement=HTMLElement>(selector:string) {
+    const node=doc.querySelector<T>(selector);assert.ok(node,selector);return node;
   }
-  return {el,button,input,enter};
+  const control=<T extends HTMLElement=HTMLElement>(name:string)=>el<T>('[data-reader-generation-'+name+']');
+  const provider=<T extends HTMLElement=HTMLElement>(name:string)=>el<T>('[data-reader-provider-'+name+']');
+  const button=(name:string)=>control<HTMLButtonElement>(name);
+  const select=(name:string)=>control<HTMLSelectElement>(name);
+  const action=(name:string)=>provider<HTMLButtonElement>(name);
+  const field=(name:string)=>provider<HTMLInputElement|HTMLTextAreaElement>(name);
+  const sourceType=(value:'hermes'|'api')=>el<HTMLInputElement>('[data-reader-generation-source="'+value+'"]');
+  const change=(name:string,value:string)=>{const elem=select(name);elem.value=value;elem.dispatchEvent(new dom.window.Event('change',{bubbles:true}));};
+  const enter=(name:string,value:string)=>{const input=field(name);input.value=value;input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));return input;};
+  const visible=(element:HTMLElement)=>!element.closest('[hidden]');
+  const navigateToProviders=()=>{sourceType('api').click();action('manage').click();};
+  const entryAction=(id:string,name:string)=>el<HTMLButtonElement>('[data-reader-provider-entry][data-provider-id="'+id+'"] [data-reader-provider-'+name+']').click();
+  return {dom,doc,source,el,control,provider,button,select,action,field,sourceType,change,enter,visible,navigateToProviders,entryAction,
+    writes,reads,stored,changes,providerWrites,view,get closed(){return closed;},get providerChanges(){return providerChanges;},dispose(){view.dispose(false);dom.window.close();}};
 }
 
-test('global API settings show the public destination before editing and save only the confirmed proposal through the paired Bridge',async()=>{
-  const writes:unknown[]=[],saved:string[]=[];
-  const f=fixture({modelApi:{read:async()=>blankApi,save:async input=>{writes.push(input);return configuredApi;}},onModelApiSaved:()=>saved.push('saved')});
-  try{await tick();const a=apiControls(f);assert.match(f.el('[data-reader-model-api]').textContent!,/接入模型 API/);
-    assert.match(a.el('summary').textContent!,/尚未|未配置/);assert.deepEqual(f.reads,[]);
-    a.button('edit').click();assert.equal(a.input('key').type,'password');assert.equal(a.input('key').value,'');
-    a.enter('url',configuredApi.baseUrl);a.enter('model',configuredApi.model);const password=a.enter('key','test-only-private-value');
-    a.button('preview').click();assert.deepEqual(writes,[]);assert.match(a.el('proposal').textContent!,/https:\/\/inference\.example\/v1/);
-    assert.match(a.el('proposal').textContent!,/synthetic-model/);assert.match(a.el('proposal').textContent!,/密钥/);assert.equal(password.getAttribute('value'),null);
-    assert.doesNotMatch(f.el('body').outerHTML,/test-only-private-value/);
-    a.enter('model','draft-model');a.button('confirm').click();assert.deepEqual(writes,[],'edits invalidate the previous confirmation');
-    a.enter('model',configuredApi.model);a.button('preview').click();a.button('confirm').click();a.button('confirm').click();
-    assert.equal(password.value,'','the in-flight request holds the only submitted copy');
-    await tick();assert.deepEqual(writes,[{expectedRevision:0,baseUrl:configuredApi.baseUrl,model:configuredApi.model,apiKey:'test-only-private-value'}]);
-    assert.deepEqual(saved,['saved']);assert.deepEqual(f.writes,[]);assert.deepEqual(f.reads,[]);
-    assert.match(a.el('summary').textContent!,/inference\.example/);assert.match(a.el('summary').textContent!,/synthetic-model/);assert.doesNotMatch(f.el('body').outerHTML,/test-only-private-value/);
+test('the home offers two access methods and one explicitly applied model for a named Work',async()=>{
+  const f=fixture();try{
+    await tick();assert.equal(f.doc.activeElement,f.select('work'));assert.deepEqual(f.reads,[]);
+    assert.equal(f.doc.querySelectorAll('[data-reader-generation-save]').length,1,'one Work has one model selection');
+    assert.equal(f.button('save').textContent,'使用此模型');
+    assert.equal(f.sourceType('hermes').type,'radio');assert.equal(f.sourceType('api').name,f.sourceType('hermes').name);
+    assert.ok(f.visible(f.sourceType('hermes')) && f.visible(f.sourceType('api')));
+    assert.doesNotMatch(f.el('[role=dialog]').textContent!,/提示词|[Ss]kill|内置生成规则|HERMES_READER_|A2A|gateway setup/);
+    f.change('work',A);await tick();assert.deepEqual(f.reads,[A]);assert.equal(f.select('agent').value,'');assert.ok(f.button('save').disabled);
+    assert.ok(f.visible(f.select('agent')));assert.equal(f.visible(f.select('model')),false);
+    f.change('agent',alpha.identity);assert.deepEqual(f.writes,[]);
+    assert.match(f.control('destination').textContent!,/原文.*阅读笔记.*Hermes.*精读助手/);
+    assert.doesNotMatch(f.control('destination').textContent!,/阅读重点/);
+    f.button('save').click();f.button('save').click();await tick();
+    assert.deepEqual(f.writes,[A]);assert.equal(f.stored.get(A)?.identity,alpha.identity);assert.deepEqual(f.changes,[A]);
+    assert.match(f.control('current').textContent!,/精读助手/);assert.ok(f.button('save').disabled);
+    f.change('work',B);await tick();assert.equal(f.select('agent').value,'');assert.deepEqual(f.writes,[A]);
   }finally{f.dispose();}
 });
 
-test('retaining a secret is limited to the same Base URL, a new loopback destination can be keyless, and a remote destination needs a fresh secret',async()=>{
-  let summary={...configuredApi};const writes:unknown[]=[];
-  const f=fixture({modelApi:{read:async()=>summary,save:async input=>{writes.push(input);return summary={...summary,baseUrl:input.baseUrl,model:input.model,revision:summary.revision+1,keyPresent:input.apiKey===undefined||!!input.apiKey};}}});
-  try{await tick();const a=apiControls(f);a.button('edit').click();assert.equal(a.input('url').value,summary.baseUrl);assert.equal(a.input('key').value,'');
-    a.enter('model','synthetic-two');a.button('preview').click();assert.match(a.el('proposal').textContent!,/沿用|保留/);a.button('confirm').click();await tick();
-    assert.deepEqual(writes,[{expectedRevision:7,baseUrl:configuredApi.baseUrl,model:'synthetic-two'}]);
-    a.button('edit').click();a.enter('url','https://different.example/v1');a.button('preview').click();assert.match(a.el('status').textContent!,/密钥/);a.button('confirm').click();assert.equal(writes.length,1);
-    a.enter('url','http://remote.example/v1');a.enter('key','bogus-test-secret');a.button('preview').click();
-    assert.match(a.el('status').textContent!,/HTTPS|本机/);assert.equal(a.button('confirm').disabled,true);
-    a.enter('url','http://127.0.0.1:11434/v1');a.enter('key','');a.button('preview').click();assert.match(a.el('proposal').textContent!,/无密钥|免密钥/);
-    a.button('confirm').click();await tick();assert.deepEqual(writes[1],{expectedRevision:8,baseUrl:'http://127.0.0.1:11434/v1',model:'synthetic-two',apiKey:''});
+test('a saved API opens directly on its provider and model and switching same-name models requires confirmation',async()=>{
+  const f=fixture({workId:A,workTitle:'工作甲',initialPurpose:'review',pluginName:'reader-test',listWorks:async()=>assert.fail('a named entry is already scoped')});
+  try{
+    f.stored.set(A,second);await tick();assert.match(f.control('work-name').textContent!,/工作甲/);
+    assert.equal(f.doc.activeElement,f.sourceType('api'),'a directly opened Work focuses its selected access method');
+    assert.equal(f.control('settings').dataset.hermesPlugin,'reader-test');assert.ok(f.sourceType('api').checked);
+    assert.equal(f.visible(f.select('agent')),false);assert.equal(f.select('provider').value,lakeId);assert.equal(f.select('model').value,second.identity);
+    assert.ok(f.button('save').disabled);assert.match(f.control('destination').textContent!,/127\.0\.0\.1:9100/);
+    f.change('provider',pineId);assert.equal(f.select('model').value,'');assert.ok(f.button('save').disabled);
+    assert.match(f.control('current').textContent!,/平湖/);assert.equal(f.select('model').options.length,3);
+    f.change('model',first.identity);assert.match(f.control('destination').textContent!,/pine\.example/);
+    assert.match(f.control('destination').textContent!,/small/);assert.doesNotMatch(f.control('destination').textContent!,/127\.0\.0\.1/);
+    f.sourceType('hermes').click();assert.equal(f.select('agent').value,'');assert.deepEqual(f.writes,[]);
+    f.sourceType('api').click();f.change('provider',pineId);f.change('model',large.identity);f.button('save').click();await tick();
+    assert.equal(f.stored.get(A)?.identity,large.identity);assert.deepEqual(f.changes,[A]);
   }finally{f.dispose();}
 });
 
-test('reload, nested pairing, cancel and disposal retire the API form, its retained password and any obsolete Bridge summary',async()=>{
-  const old=gate<typeof blankApi>(),returns:(()=>void)[]=[],writes:unknown[]=[];let reads=0;
-  const f=fixture({modelApi:{read:async()=>++reads===1?old.promise:configuredApi,save:async input=>{writes.push(input);return configuredApi;}},
-    openConnectionSettings:(_button,back)=>returns.push(back)});
-  try{await tick();const a=apiControls(f);a.button('reload').click();await tick();old.resolve(blankApi);await tick();
-    assert.match(a.el('summary').textContent!,/inference\.example/);
-    for (const leave of ['cancel','reload','pairing','close']){
-      a.button('edit').click();const key=a.enter('key','synthetic-sensitive');a.button('preview').click();
-      const confirm=a.button('confirm');
-      if(leave==='pairing'){f.el<HTMLButtonElement>('[data-reader-generation-connection]').click();assert.equal(key.value,'');returns[0]();}
-      else if(leave==='close'){f.view.dispose();} else a.button(leave).click();
-      assert.equal(key.value,'');confirm.click();await tick();assert.deepEqual(writes,[]);
-    }
-  }finally{old.resolve(blankApi);f.dispose();}
-});
-
-test('a rejected pairing or settings revision sends no secret to the DOM and requires a fresh public summary before editing again',async()=>{
-  let reads=0;
-  const f=fixture({modelApi:{read:async()=>{reads++;return configuredApi;},save:async()=>{throw Error('stale-pairing test-only-opaque-credential');}}});
-  try{await tick();const a=apiControls(f);a.button('edit').click();a.enter('key','test-only-opaque-credential');a.button('preview').click();a.button('confirm').click();await tick();
-    assert.match(a.el('status').textContent!,/重新读取/);assert.doesNotMatch(f.el('body').outerHTML,/test-only-opaque-credential/);assert.ok(a.button('edit').disabled);
-    a.button('reload').click();await tick();assert.equal(reads,2);a.button('edit').click();assert.equal(a.input('key').value,'');
+test('conflicting legacy selections are named and stay unresolved until a current target is chosen',async()=>{
+  let saved:WorkMapChoice|null=null;
+  const f=fixture({workId:A,workTitle:'工作甲',models:{agents:async()=>[alpha,beta],
+    agentPreference:async()=>saved?{agent:saved,inherited:false}:{agent:null,inherited:false,conflict:{map:alpha,review:beta}},
+    setPreferredAgent:async(_id,choice)=>{saved=choice;}}});
+  try{await tick();assert.match(f.control('current').textContent!,/导图.*精读助手.*题卡.*课堂助手/);
+    assert.equal(f.select('agent').value,'');assert.ok(f.button('save').disabled);f.button('refresh').click();await tick();
+    assert.deepEqual(f.changes,[]);f.change('agent',beta.identity);f.button('save').click();await tick();
+    assert.deepEqual(saved,beta);assert.deepEqual(f.changes,[A]);assert.doesNotMatch(f.control('current').textContent!,/精读助手/);
   }finally{f.dispose();}
 });
 
-test('per-purpose defaults identify Hermes and API independently of agent slug, disclose inputs, and require an explicit API choice',async()=>{
-  const hermes={...alpha,agentId:apiChoice.agentId};const writes:WorkMapChoice[]=[];const service:GenerationAgentSettingsPort={agents:async()=>[apiChoice,hermes],preferredAgent:async()=>null,setPreferredAgent:async(_id,agent)=>{writes.push(agent);}};
-  const f=fixture({workId:A,workTitle:'工作甲',workMaps:service,reviews:service});
-  try{await tick();for(const purpose of ['map','review'] as const){
-      const sel=f.select(purpose),dest=f.row(purpose).querySelector<HTMLElement>('[data-reader-generation-destination]');assert.ok(dest);
-      assert.equal(sel.value,'');assert.equal(sel.querySelector<HTMLOptionElement>('[data-reader-generation-source="api"]')?.value,apiChoice.identity);
-      assert.equal(sel.querySelector<HTMLOptionElement>('[data-reader-generation-source="hermes"]')?.value,hermes.identity);
-      f.change(sel,apiChoice.identity);assert.match(dest.textContent!,/inference\.example/);assert.match(dest.textContent!,/synthetic-model/);
-      assert.match(dest.textContent!,purpose==='map'?/原文.*重点/:/原文.*笔记/);f.change(sel,hermes.identity);
-      assert.match(dest.textContent!,/Hermes.*阅读分析/);assert.doesNotMatch(dest.textContent!,/inference\.example/);
-    }assert.deepEqual(writes,[]);f.change(f.select('review'),apiChoice.identity);f.save('review').click();await tick();assert.deepEqual(writes,[apiChoice]);
+test('a retired source or a disappearing staged API endpoint cannot fall back to a name match',async()=>{
+  const retired={...first,identity:'f'.repeat(64),name:'退役服务'};
+  let catalog=[first,large,second,beta], available=directory;
+  const f=fixture({workId:A,workTitle:'工作甲',models:{agents:async()=>catalog,
+    agentPreference:async()=>({agent:null,inherited:false,unavailable:retired}),setPreferredAgent:async()=>assert.fail('no implicit write')},
+    modelProviders:{read:async()=>available,save:async()=>available}});
+  try{await tick();assert.match(f.control('current').textContent!,/退役服务/);assert.match(f.control('current').textContent!,/不可用/);
+    assert.equal(f.select('model').value,'');assert.ok(f.button('save').disabled);
+    f.change('provider',pineId);f.change('model',first.identity);assert.equal(f.button('save').disabled,false);
+    available={revision:8,providers:[directory.providers[1]]};catalog=[second,beta];
+    f.button('refresh').click();await tick();assert.equal(f.select('model').value,'');assert.ok(f.button('save').disabled);
+    assert.doesNotMatch(f.control('destination').textContent!,/127\.0\.0\.1/);assert.deepEqual(f.changes,[]);
+  }finally{f.dispose();}
+});
+
+test('API identities absent from the real generation catalog cannot be chosen even when configured',async()=>{
+  const f=fixture({workId:A,workTitle:'工作甲',models:{agents:async()=>[alpha,second],preferredAgent:async()=>null,setPreferredAgent:async()=>assert.fail('unsupported target')}});
+  try{await tick();f.sourceType('api').click();f.change('provider',pineId);
+    assert.ok([...f.select('model').options].filter(o=>o.value).every(o=>o.disabled));
+    assert.match(f.control('status').textContent!,/不可用/);f.change('model',first.identity);f.button('save').click();assert.deepEqual(f.changes,[]);
+    f.change('provider',lakeId);f.change('model',second.identity);assert.equal(f.button('save').disabled,false);
+  }finally{f.dispose();}
+});
+
+test('late Work loads and a write awaiting authority cannot update a different Work',async()=>{
+  const old=gate<WorkMapChoice[]>(),began=gate<void>(),release=gate<void>();let firstRead=true;const committed:string[]=[];
+  const f=fixture({models:{agents:async id=>id===A&&firstRead?(firstRead=false,old.promise):[beta],preferredAgent:async()=>null,
+    setPreferredAgent:async(id,_choice,current)=>{began.resolve();await release.promise;if(!current?.())throw Error('retired');committed.push(id);}}});
+  try{await tick();f.change('work',A);await tick();f.change('work',B);await tick();old.resolve([alpha]);await tick();
+    assert.equal([...f.select('agent').options].some(o=>o.value===alpha.identity),false);
+    f.change('work',A);await tick();f.change('agent',beta.identity);assert.equal(f.button('save').disabled,false);f.button('save').click();await began.promise;
+    f.change('work',B);await tick();release.resolve();await tick();assert.deepEqual(committed,[]);assert.deepEqual(f.changes,[]);
+    assert.equal(f.select('agent').value,'');assert.doesNotMatch(f.control('status').textContent!,/retired/);
+  }finally{old.resolve([]);release.resolve();f.dispose();}
+});
+
+test('a lost Work-save response requires a fresh read before retrying and reports no private error body',async()=>{
+  let persisted:WorkMapChoice|null=null,writes=0;
+  const f=fixture({workId:A,workTitle:'工作甲',models:{agents:async()=>[alpha],preferredAgent:async()=>persisted,
+    setPreferredAgent:async(_id,choice)=>{writes++;persisted=choice;throw Error('private-response-body');}}});
+  try{await tick();f.change('agent',alpha.identity);f.button('save').click();await tick();
+    assert.ok(f.button('save').disabled);assert.match(f.control('status').textContent!,/刷新|重新读取/);
+    assert.doesNotMatch(f.el('body').outerHTML,/private-response-body/);assert.deepEqual(f.changes,[]);
+    f.button('save').click();f.button('refresh').click();await tick();
+    assert.equal(writes,1);assert.match(f.control('current').textContent!,/精读助手/);assert.deepEqual(f.changes,[A]);assert.ok(f.button('save').disabled);
+  }finally{f.dispose();}
+});
+
+test('missing Works, failed preference reads and a slow scoped entry preserve focus and previous settings',async()=>{
+  const workList=gate<{id:string;title:string;unavailable?:boolean}[]>();
+  const scoped=fixture({workId:A,listWorks:()=>workList.promise,models:{agents:async()=>[beta],preferredAgent:async()=>{throw Error('private-field');},setPreferredAgent:async()=>assert.fail('unverified current model')}});
+  try{scoped.button('refresh').focus();workList.resolve([{id:A,title:'准确工作甲'}]);await tick();
+    assert.equal(scoped.doc.activeElement,scoped.button('refresh'));assert.match(scoped.control('work-name').textContent!,/准确工作甲/);
+    assert.match(scoped.control('current').textContent!,/读取|核实/);assert.doesNotMatch(scoped.el('body').outerHTML,/private-field/);
+    scoped.change('agent',beta.identity);assert.ok(scoped.button('save').disabled);
+  }finally{scoped.dispose();}
+  const f=fixture({listWorks:async()=>[{id:A,title:'已失效',unavailable:true}]});try{await tick();assert.ok([...f.select('work').options].find(o=>o.value===A)?.disabled);
+    f.change('work',A);await tick();assert.deepEqual(f.reads,[]);
+  }finally{f.dispose();}
+});
+
+test('adding a first API provider sends only the confirmed revision and leaves the Work selection untouched',async()=>{
+  const writes:ReaderApiProviderChange[]=[];let data=blank;
+  const f=fixture({modelProviders:{read:async()=>data,save:async input=>{writes.push(input);return data={revision:1,providers:[directory.providers[0]]};}}});
+  try{await tick();f.navigateToProviders();f.action('add').click();
+    assert.ok(f.visible(f.field('name')));assert.equal(f.doc.activeElement,f.field('name'));assert.equal((f.field('key') as HTMLInputElement).type,'password');
+    f.enter('name','松林');f.enter('url','https://pine.example/v1');f.enter('models','small\nlarge');const key=f.enter('key','synthetic-private');
+    assert.deepEqual(writes,[]);f.action('save').click();f.action('save').click();assert.equal(key.value,'');await tick();
+    assert.deepEqual(writes,[{action:'save',expectedRevision:0,name:'松林',baseUrl:'https://pine.example/v1',models:['small','large'],apiKey:'synthetic-private'}]);
+    assert.deepEqual(f.writes,[]);assert.deepEqual(f.reads,[]);assert.equal(f.providerChanges,1);assert.doesNotMatch(f.el('body').outerHTML,/synthetic-private/);
+    assert.match(f.provider('entry').textContent!,/松林/);f.action('back').click();assert.equal(f.doc.activeElement,f.action('manage'));
+    assert.equal(f.select('provider').value,'');assert.equal(f.select('model').value,'');assert.ok(f.button('save').disabled);
+    f.change('work',A);await tick();assert.ok(f.sourceType('api').checked,'selecting a first Work keeps the access method the reader just configured');
+  }finally{f.dispose();}
+});
+
+test('new provider presets stage official URLs and discard typed credentials before switching hosts',async()=>{
+  const f=fixture();
+  try{
+    await tick();f.navigateToProviders();f.action('add').click();
+    const select=f.provider<HTMLSelectElement>('preset');
+    const choose=(value:string)=>{select.value=value;select.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));};
+    assert.ok(f.visible(select));assert.equal(select.value,'custom');
+    f.enter('key','synthetic-previous-secret');choose('zhipu');
+    assert.equal(f.field('key').value,'');
+    assert.equal(f.field('url').value,'https://open.bigmodel.cn/api/paas/v4');
+    assert.match(f.provider('preset-help').textContent!,/标准 API/);
+    f.enter('key','synthetic-standard-secret');f.enter('url','https://other.example/v1');
+    assert.equal(f.field('key').value,'');assert.equal(select.value,'custom');assert.equal(f.provider('key-label').textContent,'API 密钥');
+    choose('zhipu');
+    f.enter('key','synthetic-standard-secret');choose('openclaw');
+    assert.equal(f.field('key').value,'');assert.equal(f.field('url').value,'http://127.0.0.1:18789/v1');
+    assert.equal(f.field('models').value,'openclaw/default');
+    assert.match(f.provider('preset-help').textContent!,/OpenClaw.*Coding Plan|Coding Plan.*OpenClaw/);
+    assert.deepEqual(f.providerWrites,[]);
+    f.enter('key','synthetic-gateway-bearer');f.action('save').click();await tick();
+    assert.deepEqual(f.providerWrites,[{action:'save',expectedRevision:7,name:'本机 OpenClaw',
+      baseUrl:'http://127.0.0.1:18789/v1',models:['openclaw/default'],apiKey:'synthetic-gateway-bearer'}]);
+    f.entryAction(pineId,'edit');assert.equal(f.visible(select),false);
+    assert.equal(f.field('url').value,'https://pine.example/v1');assert.equal(f.field('key').value,'');
+    f.action('cancel').click();f.action('add').click();assert.equal(select.value,'custom');
+    assert.equal(f.field('key').value,'');assert.equal(f.field('url').value,'');
+    assert.deepEqual(f.writes,[]);
+  }finally{f.dispose();}
+});
+
+test('provider editing verifies names, models and destination changes, and never carries a secret to another endpoint',async()=>{
+  const writes:ReaderApiProviderChange[]=[];
+  const f=fixture({modelProviders:{read:async()=>directory,save:async input=>{writes.push(input);return {...directory,revision:8};}}});
+  try{await tick();f.navigateToProviders();f.entryAction(pineId,'edit');assert.equal(f.field('key').value,'');assert.equal(f.field('models').value,'small\nlarge');
+    f.enter('name','平湖');f.action('save').click();assert.match(f.provider('status').textContent!,/名称/);assert.deepEqual(writes,[]);
+    f.enter('name','松林');f.enter('models','small\nsmall');f.action('save').click();assert.match(f.provider('status').textContent!,/重复/);
+    f.enter('models','large');f.action('save').click();await tick();
+    assert.deepEqual(writes[0],{action:'save',expectedRevision:7,id:pineId,name:'松林',baseUrl:'https://pine.example/v1',models:['large']});
+    f.entryAction(pineId,'edit');const key=f.enter('key','old-typed-private');f.enter('url','https://different.example/v1');assert.equal(key.value,'');
+    f.action('save').click();assert.equal(writes.length,1);assert.match(f.provider('status').textContent!,/密钥/);
+    f.enter('url','http://127.0.0.1:9101/v1');f.action('save').click();await tick();
+    assert.deepEqual(writes[1],{action:'save',expectedRevision:8,id:pineId,name:'松林',baseUrl:'http://127.0.0.1:9101/v1',models:['small','large'],apiKey:''});
+    assert.deepEqual(f.changes,[]);assert.doesNotMatch(f.el('body').outerHTML,/old-typed-private/);
+  }finally{f.dispose();}
+});
+
+test('removing a named provider is cancellable and refreshes a selected Work without applying a fallback',async()=>{
+  const writes:ReaderApiProviderChange[]=[];let data=directory;
+  const f=fixture({workId:A,workTitle:'工作甲',modelProviders:{read:async()=>data,save:async input=>{
+    writes.push(input);return data={revision:8,providers:[directory.providers[1]]};
+  }}});
+  try{f.stored.set(A,first);await tick();f.navigateToProviders();f.entryAction(pineId,'remove');
+    assert.match(f.provider('removal').textContent!,/松林/);assert.deepEqual(writes,[]);f.action('cancel-remove').click();
+    f.entryAction(pineId,'remove');f.action('confirm-remove').click();await tick();
+    assert.deepEqual(writes,[{action:'remove',expectedRevision:7,id:pineId}]);assert.equal(f.doc.querySelector('[data-provider-id="'+pineId+'"]'),null);
+    f.action('back').click();assert.match(f.control('current').textContent!,/松林.*不可用|不可用.*松林/);
+    assert.equal(f.select('model').value,'');assert.ok(f.button('save').disabled);assert.deepEqual(f.writes,[]);assert.deepEqual(f.changes,[]);
+  }finally{f.dispose();}
+});
+
+test('a lost provider-save response clears the credential and requires a new public summary before editing',async()=>{
+  let reads=0,writes=0;
+  const f=fixture({modelProviders:{read:async()=>{reads++;return directory;},save:async()=>{writes++;throw Error('private-server-text');}}});
+  try{await tick();f.navigateToProviders();f.entryAction(pineId,'edit');const key=f.enter('key','never-expose-this');
+    f.action('save').click();await tick();assert.equal(key.value,'');assert.match(f.provider('status').textContent!,/重新读取/);
+    assert.ok(f.action('add').disabled);assert.doesNotMatch(f.el('body').outerHTML,/private-server-text|never-expose-this/);
+    f.action('reload').click();await tick();assert.equal(reads,2);f.entryAction(pineId,'edit');assert.equal(f.field('key').value,'');assert.equal(writes,1);
+  }finally{f.dispose();}
+});
+
+test('cancel, Back, nested connection, Escape and disposal release secrets and restore accessible focus',async()=>{
+  const back:(()=>void)[]=[];
+  const f=fixture({workId:A,workTitle:'工作甲',openConnectionSettings:(_source,done)=>back.push(done)});
+  try{await tick();f.navigateToProviders();f.entryAction(pineId,'edit');let key=f.enter('key','only-in-input');
+    f.action('cancel').click();assert.equal(key.value,'');assert.equal(f.doc.activeElement,f.el('[data-provider-id="'+pineId+'"] [data-reader-provider-edit]'));
+    f.entryAction(pineId,'edit');key=f.enter('key','only-in-input');key.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+    assert.equal(key.value,'');f.action('back').click();assert.equal(f.doc.activeElement,f.action('manage'));
+    f.button('connection').click();assert.ok(f.control('settings').hidden);back[0]();assert.equal(f.doc.activeElement,f.button('connection'));await tick();
+    f.button('connection').click();back[0]();assert.ok(f.control('settings').hidden);back[1]();await tick();
+    f.navigateToProviders();f.entryAction(pineId,'edit');key=f.enter('key','only-in-input');f.button('close').click();
+    assert.equal(key.value,'');assert.equal(f.doc.activeElement,f.source);assert.equal(f.closed,1);assert.deepEqual(f.providerWrites,[]);
+  }finally{f.dispose();}
+});
+
+test('a late superseded read cannot reveal the previous provider list or take keyboard focus',async()=>{
+  const late=gate<ReaderApiProviders>();let calls=0;
+  const f=fixture({workId:A,workTitle:'工作甲',modelProviders:{read:async()=>++calls===1?late.promise:{revision:8,providers:[directory.providers[1]]},save:async()=>blank}});
+  try{await tick();const refresh=f.button('refresh');refresh.focus();refresh.click();await tick();late.resolve(directory);await tick();assert.equal(f.doc.activeElement,refresh);
+    f.sourceType('api').click();assert.deepEqual([...f.select('provider').options].map(o=>o.value),['',lakeId]);
+    f.button('close').focus();f.button('close').dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true}));
+    assert.ok(f.control('settings').contains(f.doc.activeElement));assert.notEqual(f.doc.activeElement,f.button('close'));
+    f.doc.activeElement!.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));assert.equal(f.doc.activeElement,f.source);
+  }finally{late.resolve(blank);f.dispose();}
+});
+
+
+test('a change event from the previous access method cannot activate a hidden destination',async()=>{
+  const f=fixture({workId:A,workTitle:'工作甲'});try{
+    await tick();f.change('agent',alpha.identity);f.sourceType('api').click();f.change('provider',pineId);
+    f.change('agent',alpha.identity);assert.ok(f.button('save').disabled);assert.equal(f.control('destination').textContent,'');
+    f.change('model',large.identity);f.sourceType('hermes').click();
+    f.change('provider',pineId);f.change('model',large.identity);f.button('save').click();assert.deepEqual(f.writes,[]);
+    assert.ok(f.button('save').disabled);assert.equal(f.control('destination').textContent,'');
+  }finally{f.dispose();}
+});
+
+test('finishing a provider save leaves keyboard focus with a reader who moved during the write',async()=>{
+  const result=gate<ReaderApiProviders>();
+  const f=fixture({modelProviders:{read:async()=>directory,save:()=>result.promise}});
+  try{await tick();f.navigateToProviders();f.entryAction(pineId,'edit');f.enter('models','large');f.action('save').click();
+    f.button('close').focus();result.resolve({...directory,revision:8});await tick();
+    assert.equal(f.doc.activeElement,f.button('close'));assert.match(f.provider('status').textContent!,/已保存/);
+  }finally{result.resolve(directory);f.dispose();}
+});
+
+
+test('consecutive API model switches in one Work use fresh offers from the real revisioned preference store',async()=>{
+  const documents=new Map<string,unknown>();
+  const models=new ReaderGenerationModelService({
+    storage:{loadData:async key=>documents.get(key),saveData:async(key,data)=>{documents.set(key,data);}},
+    session:async()=>({pairing:'bridge:'+'7'.repeat(64)}),assertSession:()=>{},work:async()=>{},
+    catalog:async()=>structuredClone([first,large]),withWriter:async(_key,write)=>write(),
+  });
+  const f=fixture({workId:A,workTitle:'工作甲',models});try{
+    await tick();f.sourceType('api').click();f.change('provider',pineId);
+    f.change('model',first.identity);f.button('save').focus();f.button('save').click();
+    assert.ok(f.control('choice').contains(f.doc.activeElement)&&!f.doc.activeElement!.matches(':disabled'),'the modal retains usable focus while Apply is disabled');
+    await tick();assert.equal(f.doc.activeElement,f.select('model'));
+    assert.equal((await models.preferredAgent(A))?.identity,first.identity);
+    f.change('model',large.identity);assert.equal(f.button('save').disabled,false);f.button('save').click();await tick();
+    assert.equal((await models.preferredAgent(A))?.identity,large.identity);
+    assert.deepEqual(f.changes,[A,A]);assert.match(f.control('current').textContent!,/large/);
+  }finally{f.dispose();}
+});
+
+test('Tab and Escape still reach the active modal after a non-control surface takes keyboard focus',async()=>{
+  const f=fixture({workId:A,workTitle:'工作甲'});try{
+    await tick();
+    (f.doc.activeElement as HTMLElement).blur();assert.equal(f.doc.activeElement,f.doc.body);
+    const tab=new f.dom.window.KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true});
+    f.doc.body.dispatchEvent(tab);assert.equal(f.doc.activeElement,f.button('close'));assert.ok(tab.defaultPrevented);
+    f.button('close').blur();const escape=new f.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});
+    f.doc.body.dispatchEvent(escape);assert.equal(f.doc.querySelector('[data-reader-generation-settings]'),null);assert.equal(f.doc.activeElement,f.source);
+  }finally{f.dispose();}
+});
+
+
+test('the 0.4.1 missing-provider-route reply offers a companion update in both the home and provider manager',async t=>{
+  const server=createServer((_req,res)=>{res.writeHead(403,{'Content-Type':'application/json'});res.end(JSON.stringify({error:{code:'document_scope_required',message:'old-private-response'}}));});
+  const origin=await listen(server);t.after(()=>close(server));
+  const client=new HermesBridgeClient({bridgeUrl:origin,capabilityToken:CAP}),read=gate<void>();
+  const f=fixture({workId:A,workTitle:'工作甲',modelProviders:{read:async()=>{
+    try{return (await client.readerApiProviders()).data;}finally{read.resolve();}
+  },save:async()=>assert.fail('an unsupported store must not write')}});
+  try{await read.promise;await tick();f.sourceType('api').click();
+    assert.match(f.control('status').textContent!,/更新配套 Bridge/);f.action('manage').click();
+    assert.match(f.provider('status').textContent!,/更新配套 Bridge/);
+    assert.ok(f.action('add').disabled);assert.doesNotMatch(f.el('body').outerHTML,/old-private-response/);
+  }finally{f.dispose();}
+});
+
+test('returning from connection settings reloads the catalogs and keeps the exact unsaved API destination',async()=>{
+  let back!:()=>void,providerReads=0,readDestinations=[alpha,first,large,second];
+  const f=fixture({workId:A,workTitle:'工作甲',openConnectionSettings:(_button,done)=>{back=done;},
+    models:{agents:async()=>readDestinations,preferredAgent:async()=>alpha,setPreferredAgent:async()=>assert.fail('return must never apply a model')},
+    modelProviders:{read:async()=>{providerReads++;return directory;},save:async()=>directory}});
+  try{
+    await tick();f.sourceType('api').click();f.change('provider',lakeId);f.change('model',second.identity);
+    f.button('connection').click();assert.ok(f.control('settings').hidden);
+    readDestinations=[beta,first,second];back();await tick();
+    assert.ok(f.sourceType('api').checked);assert.equal(f.select('provider').value,lakeId);
+    assert.equal(f.select('model').value,second.identity);assert.equal(f.button('save').disabled,false);
+    assert.match(f.control('destination').textContent!,/127\.0\.0\.1:9100/);
+    assert.equal(providerReads,2);assert.deepEqual(f.changes,[]);
+    f.sourceType('hermes').click();assert.deepEqual([...f.select('agent').options].map(o=>o.value),['',beta.identity]);
+  }finally{f.dispose();}
+});
+
+test('changes from the shared provider directory refresh choices without losing an open edit or selecting a new default',async()=>{
+  let entries=directory;
+  const f=fixture({workId:A, modelProviders:{read:async()=>entries,save:async()=>{throw Error('unexpected save');}}});
+  try{
+    await tick();f.navigateToProviders();f.entryAction(pineId,'edit');f.enter('name','草稿中的服务名称');
+    entries={revision:8,providers:[directory.providers[1]]};
+    f.view.providersChanged();await tick();
+    assert.equal(f.field('name').value,'草稿中的服务名称');
+    f.action('cancel').click();f.action('back').click();await tick();
+    assert.equal([...f.select('provider').options].some(o=>o.value===pineId),false);
+    entries={revision:9,providers:directory.providers};
+    f.view.providersChanged();await tick();
+    assert.equal([...f.select('provider').options].some(o=>o.value===pineId),true);
+    assert.deepEqual(f.writes,[]);assert.deepEqual(f.providerWrites,[]);
+  }finally{f.dispose();}
+});
+
+test('the reading catalog distinguishes an unavailable Hermes from a usable API without choosing a fallback',async()=>{
+  const catalog={agents:[first,second],sources:{hermes:'unreachable',api:'ready'}} as const;
+  const saved:WorkMapChoice[]=[];
+  const f=fixture({workId:A,workTitle:'工作甲',models:{
+    agents:async()=>[first,second],modelCatalog:async()=>({...catalog,agents:[...catalog.agents]}),
+    preferredAgent:async()=>saved.at(-1)??null,setPreferredAgent:async(_id,agent)=>{saved.push(agent);}
+  }});
+  try{
+    await tick();assert.ok(f.sourceType('hermes').checked);assert.ok(f.select('agent').disabled);
+    assert.match(f.control('status').textContent!,/无法连接.*Hermes.*阅读|Hermes.*阅读.*无法连接/);
+    assert.equal(f.button('save').disabled,true);assert.deepEqual(saved,[]);
+    f.button('use-api').click();assert.ok(f.sourceType('api').checked);
+    assert.equal(f.select('provider').value,'');assert.equal(f.select('model').value,'');
+    f.change('provider',lakeId);f.change('model',second.identity);assert.deepEqual(saved,[]);
+    f.button('save').click();await tick();assert.deepEqual(saved,[second]);
+  }finally{f.dispose();}
+});
+
+test('the Hermes access method gives a specific next action for each empty reading source',async t=>{
+  for(const [state,reason] of [
+    ['unconfigured',/尚未配置|尚未接入/],['unauthorized',/拒绝.*授权|认证失败/],
+    ['empty',/名单|目录.*为空/],['invalid',/配置.*无效|无法核验/],['unsupported',/Hermes 服务.*生成接口/],
+  ] as const){
+    await t.test(state,async()=>{
+      const f=fixture({workId:A,workTitle:'工作甲',models:{
+        agents:async()=>[],modelCatalog:async()=>({agents:[],sources:{hermes:state,api:'unconfigured'}}),
+        preferredAgent:async()=>null,setPreferredAgent:async()=>assert.fail('no usable target'),
+      }});
+      try{
+        await tick();assert.match(f.control('status').textContent!,reason);
+        assert.ok(f.select('agent').disabled);assert.ok(f.visible(f.button('hermes-help')));
+        f.button('hermes-help').click();
+        assert.match(f.control('help').textContent!,/Studio|Serve/);
+        assert.match(f.control('help').textContent!,/阅读 Agent/);
+        assert.match(f.control('help').textContent!,/刷新/);
+        assert.doesNotMatch(f.control('help').textContent!,/提示词|[Ss]kill/);
+      }finally{f.dispose();}
+    });
+  }
+});
+
+test('an older catalog can offer a named model without implying an absent Hermes reading service was checked',async()=>{
+  const f=fixture({workId:A,workTitle:'工作甲',models:{
+    agents:async()=>[first],preferredAgent:async()=>null,setPreferredAgent:async()=>assert.fail('no implicit choice'),
+  }});
+  try{
+    await tick();assert.match(f.control('status').textContent!,/Bridge.*(未提供|未报告|未返回).*状态|更新.*Bridge/);
+    assert.doesNotMatch(f.control('status').textContent!,/尚未配置.*Agent|未连接.*阅读服务/);
+    f.button('use-api').click();f.change('provider',pineId);f.change('model',first.identity);
+    assert.equal(f.button('save').disabled,false);assert.deepEqual(f.changes,[]);
+  }finally{f.dispose();}
+});
+
+test('failed catalog reads distinguish Bridge pairing, denied authorization, reachability and compatibility',async t=>{
+  const cases=[
+    ['unpaired',new BridgeError('private-read-error',401,'reader_bridge_unpaired'),/配对.*Bridge|Bridge.*配对/],
+    ['unauthorized',new BridgeError('private-read-error',401,'auth_failed'),/拒绝.*(授权|凭证)|认证失败/],
+    ['offline',new TypeError('private-read-error'),/无法连接.*Bridge|Bridge.*无法连接/],
+    ['older',new BridgeError('private-read-error',404,'reader_generation_unsupported'),/更新.*Bridge/],
+    ['upstream auth',new BridgeError('private-read-error',503,'reader_map_upstream_auth'),/Hermes.*阅读.*(拒绝|授权|凭证)/],
+  ] as const;
+  for(const [label,error,want] of cases){
+    await t.test(label,async()=>{
+      const f=fixture({workId:A,workTitle:'工作甲',models:{agents:async()=>{throw error;},preferredAgent:async()=>null}});
+      try{
+        await tick();assert.match(f.control('status').textContent!,want);
+        assert.ok(f.button('save').disabled);assert.doesNotMatch(f.el('body').outerHTML,/private-read-error/);
+      }finally{f.dispose();}
+    });
+  }
+});
+
+test('the API manager identifies a rejected Bridge credential without showing the response text',async()=>{
+  const f=fixture({workId:A,workTitle:'工作甲',modelProviders:{
+    read:async()=>{throw new BridgeError('private-pairing-body',401,'auth_failed');},
+    save:async()=>assert.fail('read failed'),
+  }});
+  try{
+    await tick();f.sourceType('api').click();assert.match(f.control('status').textContent!,/拒绝.*(授权|凭证)|认证失败/);
+    f.action('manage').click();assert.match(f.provider('status').textContent!,/拒绝.*(授权|凭证)|认证失败/);
+    assert.ok(f.action('add').disabled);assert.doesNotMatch(f.el('body').outerHTML,/private-pairing-body/);
+  }finally{f.dispose();}
+});
+
+test('an unpaired user can see the pairing step in the API manager even before selecting a Work',async()=>{
+  const modelProviders=new ReaderModelApiSettingsSession(()=>({bridgeUrl:'http://127.0.0.1:8782',capabilityToken:''}));
+  const f=fixture({modelProviders});
+  try{
+    await tick();f.navigateToProviders();assert.match(f.provider('status').textContent!,/配对.*Bridge|Bridge.*配对/);
+    assert.ok(f.action('add').disabled);f.action('back').click();
+    assert.match(f.control('status').textContent!,/配对/);
+  }finally{f.dispose();modelProviders.close();}
+});
+
+test('a verified native Hermes model is presented with its name and profile',async()=>{
+  const native={...alpha,connectionId:'reader-hermes',name:'Hermes Studio · classroom',agentId:'hermes-studio-'+alpha.identity.slice(0,32)};
+  const f=fixture({workId:A,workTitle:'工作甲',models:{agents:async()=>[native],preferredAgent:async()=>null}});
+  try{
+    await tick();assert.equal(f.select('agent').disabled,false);
+    assert.match(f.control('hermes').textContent!,/Agent 或模型/);f.change('agent',native.identity);
+    assert.match(f.control('destination').textContent!,/Studio.*classroom/);
+    assert.doesNotMatch(f.control('destination').textContent!,/Hermes · Hermes Studio/);
+    assert.match(generationTarget(native),/Studio.*classroom.*reading/);
+    assert.doesNotMatch(generationTarget(native),/hermes-studio-|[a-f0-9]{32}/);
+  }finally{f.dispose();}
+});
+
+test('an unverifiable saved API destination keeps its name and never selects the other provider with the same model',async()=>{
+  let recovered=false;
+  const f=fixture({workId:A,workTitle:'工作甲',models:{
+    agents:async()=>[alpha],modelCatalog:async()=>({agents:recovered?[alpha,first,second]:[alpha],
+      sources:{hermes:'ready',api:recovered?'ready':'unreachable'}}),
+    agentPreference:async()=>recovered?{agent:second,inherited:false}:{agent:null,unavailable:second,inherited:false},
+    setPreferredAgent:async()=>assert.fail('refresh cannot resave or substitute providers'),
+  }});
+  try{
+    await tick();assert.ok(f.sourceType('api').checked);assert.equal(f.select('provider').value,'');
+    assert.equal(f.select('model').value,'');assert.ok(f.button('save').disabled);
+    assert.match(f.control('current').textContent!,/平湖.*暂时无法核验/);
+    assert.match(f.control('status').textContent!,/无法读取 API 服务商目录/);
+    recovered=true;f.button('refresh').click();await tick();
+    assert.equal(f.select('provider').value,lakeId);assert.equal(f.select('model').value,second.identity);
+    assert.ok(f.button('save').disabled);assert.deepEqual(f.changes,[]);
+  }finally{f.dispose();}
+});
+
+test('a temporarily unavailable Hermes source keeps the staged identity until the next successful refresh',async()=>{
+  let online=true;
+  const f=fixture({workId:A,workTitle:'工作甲',models:{
+    agents:async()=>online?[alpha]:[],modelCatalog:async()=>({
+      agents:online?[alpha]:[],sources:{hermes:online?'ready':'unreachable',api:'unconfigured'},
+    }),preferredAgent:async()=>null,setPreferredAgent:async()=>assert.fail('no explicit save'),
+  }});
+  try{
+    await tick();f.change('agent',alpha.identity);assert.equal(f.button('save').disabled,false);
+    online=false;f.button('refresh').click();await tick();assert.equal(f.select('agent').value,'');
+    assert.ok(f.button('save').disabled);assert.match(f.control('status').textContent!,/无法连接/);
+    online=true;f.button('refresh').click();await tick();assert.equal(f.select('agent').value,alpha.identity);
+    assert.equal(f.button('save').disabled,false);
   }finally{f.dispose();}
 });

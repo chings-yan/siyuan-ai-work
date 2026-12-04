@@ -2,6 +2,7 @@ import type {ReaderAiMap, ReaderTreeNode} from './contracts.ts';
 import {summarizeMapRoles} from './map-quality.ts';
 import {readerMapRoleLabels} from './mindmap.ts';
 import type {SavedWorkMap, WorkMapPreview} from './work-map-types.ts';
+import {mapScopeLabel} from './map-scope.ts';
 
 type SourceRef = ReaderTreeNode['sourceRefs'][number];
 export type MapLocation = (ref:SourceRef, isCurrent:()=>boolean) => void|Promise<void>;
@@ -51,9 +52,14 @@ export class WorkMapEvidence {
   }
   show(map:WorkMapPreview|SavedWorkMap, sourceId:string, locate:MapLocation, name?:string) {
     const proof=map.generatedBy, sameSource=map.sourceDocumentId===sourceId;
-    this.field('source').textContent = (sameSource ? '当前原文' : '其他资料') + ' · ' + map.sourceTitle + ' · ' + (name || proof.agent.agentId);
-    this.field('provenance').textContent = 'Agent ' + proof.agent.agentId + ' · Profile ' + proof.agent.profile +
-      '\n此次导图的 A2A 上下文 ' + proof.originChatId + '\n运行 ' + proof.runId + '\n生成时间 ' + proof.generatedAt +
+    const scope=map.scope,position=scope?.kind==='selection'?'\n生成时的原文块 '+scope.blockId+' · 起始偏移 '+scope.offset+' · '+scope.length+' 字符':
+      scope?.kind==='chapter'?'\n生成时的原文标题块 '+scope.headingId:
+      scope?.kind==='pdf-pages'?'\n生成范围为 PDF 文件物理页，仅使用可提取文字层；不含图片、扫描内容和图表视觉信息。':'';
+    const nativeService=proof.agent.connectionId==='reader-hermes'
+      ? (proof.agent.agentId.startsWith('hermes-studio-')?'Hermes Studio':'Hermes Serve')+' · '+proof.agent.profile : '';
+    this.field('source').textContent = (sameSource ? '当前原文' : '其他资料') + ' · ' + map.sourceTitle + ' · ' + mapScopeLabel(map.scope) + ' · ' + (name || nativeService || proof.agent.agentId);
+    this.field('provenance').textContent = '生成来源标识 ' + proof.agent.agentId + ' · Profile ' + proof.agent.profile +
+      '\n此次导图的上下文 ' + proof.originChatId + '\n运行 ' + proof.runId + '\n生成时间 ' + proof.generatedAt +position+
       (map.quality ? '' : '\n旧版导图未记录节点类型与段落上下文。');
     this.showQuality(map);
     this.element.hidden = false;
@@ -76,11 +82,12 @@ export class WorkMapEvidence {
       return;
     }
     const counts = summarizeMapRoles(map.tree);
-    this.say('recorded-focus', quality.focus ? '阅读重点 · ' + quality.focus : '');
+    this.say('recorded-focus', quality.focus ? '生成时记录的关注点 · ' + quality.focus : '');
     this.say('roles', '原文主张 ' + counts.claim + ' · 条件与局限 ' + counts.caveat + ' · AI 推论 ' + counts.inference);
-    const sections = quality.sectionCount ? '原文观点与局限所引小节 ' + quality.citedSectionCount + ' / ' + quality.sectionCount : '此次快照未区分章节';
+    const pdf=map.scope?.kind==='pdf-pages'?map.scope:undefined;
+    const sections = pdf ? '原文观点与局限所引物理页 '+quality.citedSectionCount+' / '+quality.sectionCount+' 个有文字页 · 所选范围 '+(pdf.toPage-pdf.fromPage+1)+' 页' : quality.sectionCount ? '原文观点与局限所引小节 ' + quality.citedSectionCount + ' / ' + quality.sectionCount : '此次快照未区分章节';
     this.say('coverage', sections + ' · 生成时原文共 ' + quality.passageCount + ' 个片段');
-    this.say('uncited', quality.uncitedSections.length ? '观点与局限尚未引用的小节（示例） · ' + quality.uncitedSections.join('、') : '');
+    this.say('uncited', quality.uncitedSections.length ? (pdf?'观点与局限尚未引用的物理页（示例） · ':'观点与局限尚未引用的小节（示例） · ') + quality.uncitedSections.join('、') : '');
   }
 
   private showEvidence(map:WorkMapPreview|SavedWorkMap, node?:ReaderTreeNode, ref?:SourceRef, foreign=false) {

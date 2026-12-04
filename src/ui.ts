@@ -5,7 +5,7 @@ import { markdownMarkup } from './message-renderer.ts';
 import type { Reference } from './references.ts';
 import type { EditPlan } from './core.ts';
 
-export type UIMessage = { role:'user'|'assistant'; content:string; references:Reference[]; status?:string; plan?:EditPlan[]; workflowActions?:boolean };
+export type UIMessage = { role:'user'|'assistant'; content:string; references:Reference[]; status?:string; plan?:EditPlan[]; workflowActions?:boolean; taskIntegration?:boolean };
 export type ComposerKey = { key:string; shiftKey?:boolean; isComposing?:boolean };
 export type MentionMatch = { query:string; start:number; end:number };
 export type MentionAction = { kind:'move'; index:number}|{ kind:'choose'; index:number}|{ kind:'close'}|{ kind:'ignore'};
@@ -130,15 +130,16 @@ export function renderMentionPickerMarkup<T extends {id:string;documentTitle:str
 const hermesMark = (className:string) => `<svg class="${className}" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h3v6h7V4h3v16h-3v-7H7v7H4V4Z"></path><path d="m19 2 .7 1.6L21.5 4l-1.8.7L19 6.5l-.7-1.8L16.5 4l1.8-.4L19 2Z"></path></svg>`;
 
 export function bindDockTools(root: HTMLElement): () => void {
-  const anchor = root.querySelector<HTMLElement>('[data-dock-tools-anchor]')!;
-  const button = anchor.querySelector<HTMLButtonElement>('[data-action="dock-tools"]')!;
-  const menu = anchor.querySelector<HTMLElement>('[data-dock-tools-menu]')!;
+  const anchor = root.querySelector<HTMLElement>('[data-dock-tools-anchor]');
+  const button = anchor?.querySelector<HTMLButtonElement>('[data-action="dock-tools"]');
+  const menu = anchor?.querySelector<HTMLElement>('[data-dock-tools-menu]');
+  if (!anchor || !button || !menu) return () => {};
   const close = () => {
     menu.hidden = true;
     button.setAttribute('aria-expanded', 'false');
     // The controller drops late task results when its panel is hidden.
-    menu.querySelector<HTMLElement>('[data-recent-task-menu]')!.hidden = true;
-    menu.querySelector('[data-work-action="recent-tasks"]')!.setAttribute('aria-expanded', 'false');
+    menu.querySelector('[data-recent-task-menu]')?.setAttribute('hidden', '');
+    menu.querySelector('[data-work-action="recent-tasks"]')?.setAttribute('aria-expanded', 'false');
   };
   const toggle = () => {
     if (!menu.hidden) { close(); return; }
@@ -163,7 +164,9 @@ export function bindDockTools(root: HTMLElement): () => void {
   };
 }
 
-export function createChatShell():string { return `<section class="hwb-chat" role="application" aria-label="思源 AI 对话">
+export function createChatShell({taskIntegration=true}:{taskIntegration?:boolean}={}):string {
+  const selectionTask=taskIntegration?'<button type="button" class="sac-tool" data-action="selection-task-draft" aria-label="从文档选区整理任务草稿">待办草稿</button>':'';
+  return `<section class="hwb-chat" role="application" aria-label="思源 AI 对话">
   <header class="sac-header">
     <div class="sac-header-primary">
       <div class="sac-work-menu-anchor" data-work-quick-anchor>
@@ -175,10 +178,10 @@ export function createChatShell():string { return `<section class="hwb-chat" rol
         <div class="sac-dock-tools-menu" data-dock-tools-menu role="group" aria-label="侧栏工具" hidden>
           <button type="button" data-dock-tab="associations" aria-label="文档关联">文档关联</button>
           <button type="button" data-dock-tab="knowledge" aria-label="知识检索">知识检索</button>
-          <div class="sac-task-menu-anchor" data-recent-task-anchor>
+          ${taskIntegration?`<div class="sac-task-menu-anchor" data-recent-task-anchor>
             <button type="button" data-work-action="recent-tasks" aria-label="全局最近待办" aria-expanded="false">全局最近待办</button>
             <div class="sac-task-menu" data-recent-task-menu hidden></div>
-          </div>
+          </div>`:''}
         </div>
       </div>
       <button type="button" class="sac-icon-button" data-action="toggle-settings" aria-label="更多设置" title="全局设置">•••</button>
@@ -186,18 +189,23 @@ export function createChatShell():string { return `<section class="hwb-chat" rol
     <nav class="sac-dock-tabs" aria-label="工作区导航">
       <button type="button" data-action="work-chat" data-dock-tab="chat" aria-current="page" aria-label="工作对话">工作对话</button>
       <button type="button" data-action="work-read" aria-label="阅读资料">阅读资料</button>
-      <button type="button" data-action="work-tasks" aria-label="工作区待办">工作区待办</button>
+      ${taskIntegration?'<button type="button" data-action="work-tasks" aria-label="工作区待办">工作区待办</button>':''}
     </nav>
-    <div class="sac-header-secondary"><label class="sac-current-chat"><span class="sac-session-kind" data-current-session-kind data-kind="hermes">AI 对话</span><select data-thread-selector aria-label="当前会话"></select></label><span class="sac-connection" data-connection title="Bridge 未配对"><span data-connection-label>未配对</span><button type="button" data-action="reconnect-hermes" aria-label="重新连接 Hermes" title="只读重连 Hermes" hidden>↻</button></span><div class="sac-chat-menu-anchor" data-chat-menu-anchor><button type="button" class="sac-icon-button" data-action="chat-actions-menu" aria-label="新增或关联会话" aria-expanded="false">＋</button><div class="sac-chat-menu" data-chat-menu hidden><button type="button" data-action="chat-menu-new" aria-label="新建并打开 Hermes 对话">新建 Hermes 对话</button><button type="button" data-action="associate-studio" aria-label="关联已有 Hermes 对话">关联 Hermes 对话</button><button type="button" data-action="associate-ekko" aria-label="关联 EKKO 房间">关联 EKKO 房间</button></div></div></div>
+    <div class="sac-header-secondary"><div class="sac-chat-routes" role="group" aria-label="对话接入方式">
+      <button type="button" data-model-route="hermes" data-action="hermes-chat" aria-label="使用 Hermes 对话" aria-pressed="true">Hermes</button>
+      <button type="button" data-model-route="model" data-action="model-chat" aria-label="模型对话，选择服务商与模型" aria-pressed="false">模型对话</button>
+    </div>
+    <label class="sac-current-chat"><span class="sac-session-kind" data-current-session-kind data-kind="hermes">AI 对话</span><select data-thread-selector aria-label="当前会话"></select></label><span class="sac-connection" data-connection title="Bridge 未配对"><span data-connection-label>未配对</span><button type="button" data-action="reconnect-hermes" aria-label="重新连接 Hermes" title="只读重连 Hermes" hidden>↻</button></span><div class="sac-chat-menu-anchor" data-chat-menu-anchor><button type="button" class="sac-icon-button" data-action="chat-actions-menu" aria-label="新增或关联会话" aria-expanded="false">＋</button><div class="sac-chat-menu" data-chat-menu hidden><button type="button" data-action="chat-menu-new" aria-label="新建并打开 Hermes 对话">新建 Hermes 对话</button><button type="button" data-action="associate-studio" aria-label="关联已有 Hermes 对话">关联 Hermes 对话</button><button type="button" data-action="associate-ekko" aria-label="关联 EKKO 房间">关联 EKKO 房间</button></div></div></div>
   </header>
-  <button type="button" class="sac-task-reader-link" data-action="read-task-document" aria-label="用 Reader 阅读这篇文档" hidden>用 Reader 阅读这篇文档</button>
+  ${taskIntegration?'<button type="button" class="sac-task-reader-link" data-action="read-task-document" aria-label="用 Reader 阅读这篇文档" hidden>用 Reader 阅读这篇文档</button>':''}
   <div class="sac-status-alert" data-status-alert role="status" aria-live="polite" hidden><span data-status></span><span data-pending-chats hidden></span><button type="button" data-action="review-send" aria-label="只读核对原 Hermes 会话" hidden>读取原会话核对</button><button type="button" data-action="confirm-send-reviewed" aria-label="确认已核对此轮结果" hidden>我已核对此轮</button><button type="button" data-action="retry-connection" aria-label="重新连接 Hermes" hidden>重连</button><button type="button" data-action="open-associated-chat" aria-label="打开刚关联的对话" hidden>打开对话</button><button type="button" data-action="dismiss-status" aria-label="关闭状态提示">×</button></div>
   <section class="sac-document-panel" data-document-associations aria-label="当前文档关联" hidden></section>
   <section data-knowledge-panel aria-label="知识检索" hidden></section>
   <main data-messages data-chat-only class="sac-main" aria-live="polite"></main>
   <div data-references data-chat-only class="sac-reference-chips" hidden aria-label="引用篮子"></div>
   <section class="sac-model-settings" data-model-settings data-chat-only aria-label="会话模型与思考设置" hidden></section>
-  <form class="sac-composer" data-chat-only data-composer><div class="sac-composer-resize" data-composer-resize role="separator" aria-orientation="horizontal" aria-label="调整消息输入框高度" aria-valuemin="38" aria-valuemax="240" aria-valuenow="38" tabindex="0" title="上下拖动调整输入框高度"></div><div class="sac-mention-wrap"><textarea placeholder="输入消息…" aria-label="消息" rows="1"></textarea><div data-mention-list class="sac-mention-list" hidden role="listbox" aria-label="可用引用"></div></div><div class="sac-toolbar"><div class="sac-tools"><button type="button" class="sac-tool" data-action="add-reference" aria-label="引用当前选区"><span>引用选区</span></button><button type="button" class="sac-tool" data-action="mention-reference" aria-label="选择已捕获引用" aria-haspopup="listbox"><span>@ 引用</span></button><button type="button" class="sac-tool" data-action="snapshot" aria-label="刷新当前文档上下文"><span aria-hidden="true">↻</span><span>上下文</span></button><button type="button" class="sac-tool" data-action="selection-task-draft" aria-label="从文档选区整理任务草稿">待办草稿</button></div><button type="button" class="sac-send-stop" data-action="send-stop" aria-label="发送"><span data-send-icon aria-hidden="true">↑</span><span data-generating-indicator class="sac-thinking-indicator" hidden aria-live="polite"><i></i><i></i><i></i></span></button></div></form>
+  <form class="sac-composer" data-chat-only data-composer><div class="sac-composer-resize" data-composer-resize role="separator" aria-orientation="horizontal" aria-label="调整消息输入框高度" aria-valuemin="38" aria-valuemax="240" aria-valuenow="38" tabindex="0" title="上下拖动调整输入框高度"></div><div class="sac-mention-wrap"><textarea placeholder="输入消息…" aria-label="消息" rows="1"></textarea><div data-mention-list class="sac-mention-list" hidden role="listbox" aria-label="可用引用"></div></div><div class="sac-toolbar"><div class="sac-tools"><button type="button" class="sac-tool" data-action="add-reference" aria-label="引用当前选区"><span>引用选区</span></button><button type="button" class="sac-tool" data-action="mention-reference" aria-label="选择已捕获引用" aria-haspopup="listbox"><span>@ 引用</span></button><button type="button" class="sac-tool" data-action="snapshot" aria-label="刷新当前文档上下文"><span aria-hidden="true">↻</span><span>上下文</span></button>${selectionTask}</div><button type="button" class="sac-send-stop" data-action="send-stop" aria-label="发送"><span data-send-icon aria-hidden="true">↑</span><span data-generating-indicator class="sac-thinking-indicator" hidden aria-live="polite"><i></i><i></i><i></i></span></button></div></form>
+  <section data-dock-model-chat aria-label="模型对话" hidden></section>
   <section class="sac-ekko" data-ekko-panel aria-label="EKKO 房间" hidden></section>
 </section>`; }
 
@@ -218,7 +226,9 @@ export function renderMessageMarkup(message:UIMessage, doc?:Document):string {
   const plan=message.role==='assistant'&&message.plan?.length?'<button type="button" class="sac-plan-toggle" data-action="view-plan" aria-label="查看修改建议">查看修改建议</button>':'';
   const state=message.status==='error'?'失败':message.status==='not-sent'?'未发送':message.status==='waiting'?'等待回复':message.status==='unknown'?'结果待核对':message.status==='cancelled'||message.status==='stop-pending'?'停止待确认':'';
   const hasBody=Boolean(message.content.trim());
-  const actions=role==='assistant'&&hasBody&&message.status==='complete'&&message.workflowActions?'<span class="sac-answer-actions"><button type="button" data-message-action="adopt">采纳到文档</button><button type="button" data-message-action="task-draft">整理任务</button></span>':'';
+  const taskAction=message.taskIntegration===false?'':'<button type="button" data-message-action="task-draft">整理任务</button>';
+  const actions=role==='assistant'&&hasBody&&message.status==='complete'&&message.workflowActions?
+    '<span class="sac-answer-actions"><button type="button" data-message-action="adopt">采纳到文档</button>'+taskAction+'</span>':'';
   const body=role==='assistant'&&!hasBody&&message.status==='complete'?'<p class="sac-message-state" role="status">未收到这条回复的正文，请在原 Hermes 会话核对。</p>':markdownMarkup(message.content,doc);
   return `<article class="sac-message sac-message-${role}"><div class="sac-message-author"><span class="sac-message-avatar" aria-hidden="true">${role==='user'?'你':'H'}</span><span>${role==='user'?'你':'Hermes'}</span></div><div class="sac-message-content"><div class="sac-message-body">${body}</div>${refs}${plan}${role==='assistant'&&hasBody?'<button type="button" class="sac-copy-reply" data-copy-reply>复制回复</button>':''}${actions}</div>${state?`<small class="sac-message-state" role="status">${state}</small>`:''}</article>`;
 }

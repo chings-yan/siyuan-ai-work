@@ -23,6 +23,7 @@ export type CatalogWork = {
 export type CatalogSnapshot = { works: CatalogWork[]; continueWorks: CatalogWork[]; recentTasks: Awaited<ReturnType<NativeTaskReader['listRecent']>>; error?: string };
 // Structural ports keep the catalog independent of the formal relationship schema.
 export type CatalogPorts = {
+  taskIntegration?: boolean;
   store: { listWorks(): Promise<string[]>; getResume(id: string): Promise<ResumeState | null>; listChats(id: string): Promise<SessionChat[]>; listTasks(id: string): Promise<TaskLink[]> };
   service: { readWork(id: string): Promise<WorkRecord | null>; listExternalDocuments(id: string): Promise<string[]> };
   host: { getDocumentPath(id: string): Promise<string | null>; getDocumentTitle(id: string): Promise<string>; listDescendantDocuments(id: string): Promise<string[]> };
@@ -32,7 +33,7 @@ export type CatalogPorts = {
   canOpenReader?(): boolean;
   readSupplementalTaskLinks?(documentIds: readonly string[]): Promise<DocumentTaskLink[]>;
   rooms: { listForWork(id: string): Promise<RoomLink[]> };
-  taskReader: Pick<NativeTaskReader, 'listRecent' | 'getTask'>;
+  taskReader?: Pick<NativeTaskReader, 'listRecent' | 'getTask'>;
 };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 async function read<T>(operation: () => Promise<T>): Promise<CatalogRead<T>> {
@@ -79,8 +80,10 @@ export async function loadSupplementalTaskLinks(works: readonly CatalogWork[], r
 export class WorkCatalog {
   constructor(private readonly ports: CatalogPorts) {}
   get hasMaterialCatalog():boolean{return !!this.ports.materials;}
+  private get taskReader() { return this.ports.taskIntegration === false ? undefined : this.ports.taskReader; }
   private async work(id: string): Promise<CatalogWork> {
-    const { store, host, service, rooms, taskReader } = this.ports;
+    const { store, host, service, rooms } = this.ports;
+    const taskReader = this.taskReader;
     const [record, resume, documents, tasks, chats, roomLinks] = await Promise.all([
       read(async () => { const work = await service.readWork(id); if (!work) throw new Error('Work 文档缺失或标记已移除，请核对'); return work; }),
       read(async () => {
@@ -95,9 +98,9 @@ export class WorkCatalog {
           kind: documentId === id ? 'root' as const : children.includes(documentId) ? 'child' as const : 'external' as const,
         })));
       }),
-      read(async () => Promise.all((await store.listTasks(id)).map(async link => ({ ...link,
+      taskReader ? read(async () => Promise.all((await store.listTasks(id)).map(async link => ({ ...link,
         lookup: link.connectionId === 'siyuan-native-local' ? await taskReader.getTask(link.taskId) : { kind: 'unavailable' as const, reason: '任务属于其他连接，请在原连接核对' },
-      })))),
+      })))) : {value: []},
       read(() => store.listChats(id)), read(() => rooms.listForWork(id)),
     ]);
     return { id, record, resume, documents, tasks, chats, rooms: roomLinks };
@@ -124,7 +127,7 @@ export class WorkCatalog {
   private async loadMaterialDetails(works: CatalogWork[]): Promise<void> {
     const {readSupplementalTaskLinks} = this.ports;
     await this.classifySources(works);
-    if (readSupplementalTaskLinks) await loadSupplementalTaskLinks(works, readSupplementalTaskLinks);
+    if (this.taskReader && readSupplementalTaskLinks) await loadSupplementalTaskLinks(works, readSupplementalTaskLinks);
   }
   async load(workId?:string,includeMaterials=false): Promise<CatalogSnapshot> {
     if (workId !== undefined) {
@@ -144,7 +147,9 @@ export class WorkCatalog {
       }
       return {works:[match.value],continueWorks:[],recentTasks};
     }
-    const [ids, recent] = await Promise.all([read(() => this.ports.store.listWorks()), read(() => this.ports.taskReader.listRecent(5,{allowPartial:true}))]);
+    const reader = this.taskReader;
+    const [ids, recent] = await Promise.all([read(() => this.ports.store.listWorks()),
+      reader ? read(() => reader.listRecent(5,{allowPartial:true})) : {value:undefined, error:'任务接入已暂停'}]);
     const recentTasks = recent.value ?? { kind: 'unavailable' as const, reason: recent.error! };
     if (ids.error) return { works: [], continueWorks: [], recentTasks, error: ids.error };
     const works = await Promise.all(ids.value!.map(id => this.work(id)));

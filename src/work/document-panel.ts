@@ -1,15 +1,18 @@
 import type {TaskList,TaskView} from '../task/reader.ts';
 import type {AssociationDocument,AssociationWork,AssociatedTask} from './document-association.ts';
 type Section='work'|'tasks';
-type Options={
- currentDocument():AssociationDocument|null;
- onViewChanged?:(view:'chat'|'associations'|'knowledge')=>void;
+type TaskActions={
  documentTitle(id:string):Promise<string>;
- loadWorks(documentId:string):Promise<AssociationWork[]>;linkWork(documentId:string,work:AssociationWork,isCurrent:()=>boolean):Promise<void>;
  listTaskLinks(documentId:string):Promise<AssociatedTask[]>;searchTasks(query:string):Promise<TaskList>;
  linkTask(documentId:string,task:TaskView,isCurrent:()=>boolean):Promise<void>;unlinkTask(documentId:string,taskId:string,isCurrent:()=>boolean):Promise<void>;
- editTask(documentId:string,taskId:string,isCurrent:()=>boolean):Promise<string>;openWork(id:string):void;createWork():Promise<void>;confirm(message:string):boolean;
+ editTask(documentId:string,taskId:string,isCurrent:()=>boolean):Promise<string>;
 };
+type Options={
+ currentDocument():AssociationDocument|null;
+ onViewChanged?:(view:'chat'|'associations'|'knowledge'|'model-chat')=>void;
+ loadWorks(documentId:string):Promise<AssociationWork[]>;linkWork(documentId:string,work:AssociationWork,isCurrent:()=>boolean):Promise<void>;
+ openWork(id:string):void;createWork():Promise<void>;confirm(message:string):boolean;
+} & (TaskActions & {taskIntegration?:boolean} | Partial<TaskActions> & {taskIntegration:false});
 const esc=(v:string)=>v.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const errorText=(e:unknown)=>e instanceof Error?e.message:String(e);
 const relationLabel={root:'Work 根文档',child:'Work 子文档',reference:'已关联资料',none:'未关联'};
@@ -26,28 +29,33 @@ export class DocumentAssociationPanel {
  private titles=new Map<string,string>();
  private queries:Record<Section,string>={work:'',tasks:''};private timer:ReturnType<typeof setTimeout>|undefined;
  private works:AssociationWork[]=[];private linked:AssociatedTask[]=[];private candidates:TaskView[]=[];
+ private readonly taskActions?:TaskActions;
  constructor(private readonly root:HTMLElement,private readonly options:Options){
   this.panel=root.querySelector<HTMLElement>('[data-document-associations]')!;this.win=root.ownerDocument.defaultView!;
+  this.taskActions=options.taskIntegration===false?undefined:options;
+  const sections=this.taskActions?'<nav class="sac-doc-sections" aria-label="关联类型"><button type="button" data-doc-section="work" aria-current="page">Work</button><button type="button" data-doc-section="tasks">任务</button></nav>':'';
   this.panel.innerHTML=`<div class="sac-doc-heading"><div><small>当前文档</small><strong data-doc-current></strong></div><button type="button" data-doc-action="refresh" aria-label="刷新文档关联">刷新</button></div>
-   <nav class="sac-doc-sections" aria-label="关联类型"><button type="button" data-doc-section="work" aria-current="page">Work</button><button type="button" data-doc-section="tasks">任务</button></nav>
+   ${sections}
    <p data-doc-help></p><label class="sac-doc-search"><span data-doc-search-label></span><input data-doc-search maxlength="100" autocomplete="off"></label>
-   <p data-doc-notice role="status" aria-live="polite" hidden></p><div data-doc-linked></div><div data-doc-results tabindex="-1" role="region" aria-label="可关联的 Work 或任务"></div>
+   <p data-doc-notice role="status" aria-live="polite" hidden></p><div data-doc-linked></div><div data-doc-results tabindex="-1" role="region" aria-label="${this.taskActions?'可关联的 Work 或任务':'可关联的 Work'}"></div>
    <div class="sac-doc-footer"><button type="button" data-doc-action="create-work">＋ 新建 Work</button></div>`;
   this.input=this.panel.querySelector<HTMLInputElement>('[data-doc-search]')!;
   root.addEventListener('click',this.click);this.input.addEventListener('input',this.search);
   this.input.addEventListener('compositionstart',this.compositionStart);this.input.addEventListener('compositionend',this.compositionEnd);
-  this.win.addEventListener('focus',this.sourceChanged);this.win.addEventListener('reminderUpdated',this.sourceChanged);
+  this.win.addEventListener('focus',this.sourceChanged);
+  if(this.taskActions)this.win.addEventListener('reminderUpdated',this.sourceChanged);
   root.ownerDocument.addEventListener('focusin',this.focusChanged);root.ownerDocument.addEventListener('pointerdown',this.focusChanged,true);
   this.root.dataset.dockView='chat';this.updateHeading();
  }
  dispose():void{
   this.disposed=true;this.scene++;this.read++;clearTimeout(this.timer);this.root.removeEventListener('click',this.click);
   this.input.removeEventListener('input',this.search);this.input.removeEventListener('compositionstart',this.compositionStart);this.input.removeEventListener('compositionend',this.compositionEnd);
-  this.win.removeEventListener('focus',this.sourceChanged);this.win.removeEventListener('reminderUpdated',this.sourceChanged);
+  this.win.removeEventListener('focus',this.sourceChanged);
+  if(this.taskActions)this.win.removeEventListener('reminderUpdated',this.sourceChanged);
   this.root.ownerDocument.removeEventListener('focusin',this.focusChanged);this.root.ownerDocument.removeEventListener('pointerdown',this.focusChanged,true);
  }
- show(view:'chat'|'associations'|'knowledge',section?:Section):void{
-  if(this.disposed)return;if(section)this.section=section;this.visible=view==='associations';this.scene++;this.read++;clearTimeout(this.timer);
+ show(view:'chat'|'associations'|'knowledge'|'model-chat',section?:Section):void{
+  if(this.disposed)return;if(section)this.section=section==='tasks'&&this.taskActions?'tasks':'work';this.visible=view==='associations';this.scene++;this.read++;clearTimeout(this.timer);
   this.root.dataset.dockView=view;this.panel.hidden=!this.visible;this.options.onViewChanged?.(view);
   this.root.querySelectorAll<HTMLElement>('[data-dock-tools-menu] [data-dock-tab]').forEach(b=>{if(b.dataset.dockTab===view)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
   for(const menu of this.root.querySelectorAll<HTMLElement>('[data-work-quick-menu],[data-recent-task-menu],[data-chat-menu]'))menu.hidden=true;
@@ -108,10 +116,11 @@ export class DocumentAssociationPanel {
   if(section==='work'){
    try{const rows=await this.options.loadWorks(doc.id);if(!current())return;this.works=rows;this.renderWorks();}
    catch(e){if(current())this.panel.querySelector('[data-doc-results]')!.textContent=`Work 读取失败：${errorText(e)}`;}
-  }else{
-   const [links,tasks]=await Promise.allSettled([this.options.listTaskLinks(doc.id),this.options.searchTasks(this.queries.tasks)]);if(!current())return;
+  }else if(this.taskActions){
+   const actions=this.taskActions;
+   const [links,tasks]=await Promise.allSettled([actions.listTaskLinks(doc.id),actions.searchTasks(this.queries.tasks)]);if(!current())return;
    const rows=[...(links.status==='fulfilled'?links.value.flatMap(r=>r.task.kind==='found'?[r.task.value]:[]):[]),...(tasks.status==='fulfilled'&&tasks.value.kind==='found'?tasks.value.value:[])];
-   const titles=await Promise.all([...new Set(rows.flatMap(t=>t.documentId?[t.documentId]:[]))].map(async id=>{try{return [id,(await this.options.documentTitle(id))||'名称暂不可读'] as const;}catch{return [id,'名称暂不可读'] as const;}}));if(!current())return;this.titles=new Map(titles);
+   const titles=await Promise.all([...new Set(rows.flatMap(t=>t.documentId?[t.documentId]:[]))].map(async id=>{try{return [id,(await actions.documentTitle(id))||'名称暂不可读'] as const;}catch{return [id,'名称暂不可读'] as const;}}));if(!current())return;this.titles=new Map(titles);
    if(links.status==='fulfilled'){this.linked=links.value;this.renderLinked();}else this.panel.querySelector('[data-doc-linked]')!.textContent=`补充资料关联暂不可读，原记录保留：${errorText(links.reason)}`;
    if(tasks.status==='fulfilled'&&tasks.value.kind==='found'){this.candidates=tasks.value.value;this.renderCandidates(links.status==='rejected');}
    else this.panel.querySelector('[data-doc-results]')!.textContent=`未能读取任务列表：${tasks.status==='rejected'?errorText(tasks.reason):tasks.value.kind==='unavailable'?tasks.value.reason:''}。可刷新重试。`;
@@ -138,25 +147,26 @@ export class DocumentAssociationPanel {
   const target=(event.target as Element).closest<HTMLElement>('[data-dock-tab],[data-doc-section],[data-doc-action]');if(!target||!this.root.contains(target)||this.disposed)return;
   if(target.dataset.dockTab){if(['chat','associations','knowledge'].includes(target.dataset.dockTab))this.show(target.dataset.dockTab as 'chat'|'associations'|'knowledge');return;}
   if(!this.visible)return;
-  if(target.dataset.docSection){this.section=target.dataset.docSection==='tasks'?'tasks':'work';this.scene++;this.read++;clearTimeout(this.timer);this.captureDocument();this.notice('');this.updateHeading();void this.refresh();return;}
+  if(target.dataset.docSection){if(!this.taskActions)return;this.section=target.dataset.docSection==='tasks'?'tasks':'work';this.scene++;this.read++;clearTimeout(this.timer);this.captureDocument();this.notice('');this.updateHeading();void this.refresh();return;}
   if(this.busy||(target as HTMLButtonElement).disabled)return;
   const action=target.dataset.docAction;
   if(action==='refresh'){this.notice('');void this.refresh();return;}
   if(action==='create-work'){void this.options.createWork().catch(e=>{if(!this.disposed)this.notice(errorText(e));});return;}
   const doc=this.doc,scene=this.scene,index=Number(target.dataset.row);if(!doc||!Number.isInteger(index))return;
   const taskVersion=this.taskVersion,sceneCurrent=()=>this.current(scene,doc.id),current=()=>sceneCurrent()&&(action!=='link-task'||taskVersion===this.taskVersion),work=this.works[index],task=this.candidates[index],linked=this.linked[index];
+  const taskActions=this.taskActions;
   if(action==='open-work'){if(work&&!work.error)this.options.openWork(work.id);return;}
   let run:(()=>Promise<void|string>)|undefined,success='';
   if(action==='link-work'&&work&&!work.error&&work.relation==='none'){
    if(!this.options.confirm(`将“${doc.title||'当前文档'}”关联到“${work.title}”作为 Work 资料？文档位置和当前对话保持。`))return;
    run=()=>this.options.linkWork(doc.id,{...work},current);success='已关联 Work 资料，当前对话保持不变。';
-  }else if(action==='link-task'&&task){
+  }else if(taskActions&&action==='link-task'&&task){
    if(!this.options.confirm(`将“${doc.title||'当前文档'}”关联为任务“${task.title}”的补充资料？\n${this.origin(task)}\n任务 ID：${task.id}\n原主文档、项目和进度保留。`))return;
-   run=()=>this.options.linkTask(doc.id,{...task},current);success='已关联为任务补充资料，原主文档保留。';
-  }else if(action==='unlink-task'&&linked){
+   run=()=>taskActions.linkTask(doc.id,{...task},current);success='已关联为任务补充资料，原主文档保留。';
+  }else if(taskActions&&action==='unlink-task'&&linked){
    if(!this.options.confirm(`仅移除当前文档与这条任务的补充资料关联？\n${linked.task.kind==='found'?`${linked.task.value.title}\n${this.origin(linked.task.value)}\n`:''}任务 ID：${linked.taskId}\n任务与文档均保留。`))return;
-   run=()=>this.options.unlinkTask(doc.id,linked.taskId,current);success='已移除补充资料关联，任务与文档均保留。';
-  }else if(action==='edit-task'&&linked?.task.kind==='found')run=()=>this.options.editTask(doc.id,linked.taskId,current);
+   run=()=>taskActions.unlinkTask(doc.id,linked.taskId,current);success='已移除补充资料关联，任务与文档均保留。';
+  }else if(taskActions&&action==='edit-task'&&linked?.task.kind==='found')run=()=>taskActions.editTask(doc.id,linked.taskId,current);
   if(!run||!current())return;
   this.busy=true;this.setButtons();this.notice('正在核对…');
   void (async()=>{try{const message=await run();if(current()){await this.refresh();if(current())this.notice(message||success,true);}}

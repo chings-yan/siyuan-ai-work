@@ -184,7 +184,7 @@ async function fixture(data=new Map<string,any>(),earlyDraft=''){
   async navigate(id:string){active=id;editor.protyle.block.rootID=id;await p.workController.refreshDocument(id);},
   async bind(){await p.associateStudio(root);const radio=dom.window.document.querySelector<HTMLInputElement>('[data-studio-options] input');assert.ok(radio,'standalone document must offer candidates');radio.dispatchEvent(new dom.window.Event('change'));return (dom.window.document.querySelector<HTMLButtonElement>('[data-studio-confirm]')!.onclick as any)();},
   draft(text:string){input.value=text;input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));},
-  close(){try{delay.create?.release();delay.bind?.release();delay.history?.release();delay.stream?.release();p.taskDialog.dispose();for(const r of [...p.roomViews.keys()])p.disposeRoomView(r);p.workController.detach();}finally{server.closeAllConnections();server.close();dom.window.close();}}
+  close(){try{delay.create?.release();delay.bind?.release();delay.history?.release();delay.stream?.release();for(const r of [...p.roomViews.keys()])p.disposeRoomView(r);p.workController.detach();}finally{server.closeAllConnections();server.close();dom.window.close();}}
  };
 }
 
@@ -590,7 +590,7 @@ test('cold Work Ekko entry rechecks a pending room association · ' + change, as
   let checking = false; const read = f.p.workService.readWork.bind(f.p.workService);
   f.p.workService.readWork = async (id:string) => { if (id === W) { checking=true; await pending.promise; } return read(id); };
   f.dom.window.document.querySelector<HTMLButtonElement>(selector)!.click(); await until(() => checking);
-  if (change === 'route') from.element.querySelector<HTMLButtonElement>('[data-section="tasks"]')!.click();
+  if (change === 'route') from.element.querySelector<HTMLButtonElement>('[data-section="documents"]')!.click();
   else if (change === 'bridge') f.p.bridgeToken = 'synthetic-other-capability';
   else f.marks.delete(W);
   pending.release(); await tick(); await tick();
@@ -870,10 +870,12 @@ test('full iteration reply checks require exact authenticated capability and nev
  }finally{f.close();}
 });
 
-test('full iteration ordinary completed answer opens editable task draft with zero native mutation',async()=>{
- const f=await fixture();try{await f.p.startNewChat(f.root);f.draft('虚构任务问题');await f.p.send(f.root);const before=f.calls.length;
-  const button=f.root.querySelector<HTMLButtonElement>('[data-message-action="task-draft"]');assert.ok(button);button.click();await until(()=>!!f.dom.window.document.querySelector('[data-task-draft]'));
-  assert.match(f.dom.window.document.querySelector('[data-task-draft]')!.textContent||'',/原.*任务|任务.*原/);assert.equal(f.calls.length,before);
+test('completed chat answers keep their text, copy and adoption actions with task integration disabled',async()=>{
+ const f=await fixture();try{await f.p.startNewChat(f.root);f.draft('虚构任务问题');await f.p.send(f.root);
+  const history=f.root.querySelector('[data-messages]')!;assert.match(history.textContent!,/虚构回复/);
+  assert.ok(history.querySelector('[data-copy-reply]'));assert.ok(history.querySelector('[data-message-action="adopt"]'));
+  assert.equal(history.querySelector('[data-message-action="task-draft"]'),null);assert.equal(f.dom.window.document.querySelector('[data-task-draft]'),null);
+  assert.equal(f.calls.filter(call=>call.path.endsWith('/chat/stream')).length,1);
  }finally{f.close();}
 });
 test('full iteration aborted Work scope cannot issue a later metadata request after a stalled compound host read',async()=>{
@@ -898,9 +900,20 @@ test('full iteration linked reply check uses read-only snapshots, shares view st
   assert.equal(f.input.value,'保留原草稿');assert.deepEqual(f.data.get('work-formal-v2'),formal);assert.deepEqual(await f.p.workStore.listPending(),pending);assert.equal(f.calls.filter(c=>c.path.endsWith('/chat/stream')).length,0);
  }finally{f.close();}
 });
-test('full iteration task draft cannot mistake an old native task window for opening the new source',async()=>{
- const f=await fixture();try{await f.p.startNewChat(f.root);f.draft('虚构问题');await f.p.send(f.root);let calls=0;f.p.nativeTaskAdapter.getState=()=>({kind:'opened',target:{documentId:B},reason:'旧表单'});f.p.nativeTaskAdapter.open=async()=>{calls++;return {kind:'opened',target:{documentId:B}};};
-  f.root.querySelector<HTMLButtonElement>('[data-message-action="task-draft"]')!.click();await until(()=>!!f.dom.window.document.querySelector('[data-task-draft-action="open-native"]'));f.dom.window.document.querySelector<HTMLButtonElement>('[data-task-draft-action="open-native"]')!.click();await until(()=>/本次未重新打开/.test(f.dom.window.document.querySelector('[data-task-draft]')!.textContent||''));assert.equal(calls,0);
+test('the chat sidebar captures a document selection as a reference without offering a task draft or sending it',async()=>{
+ const f=await fixture();try{
+  f.draft('未发送的草稿');const doc=f.dom.window.document,block=doc.createElement('p');
+  block.dataset.nodeId=B;block.textContent='选区引文';doc.querySelector('.protyle-wysiwyg')!.append(block);
+  const range=doc.createRange();range.selectNodeContents(block);doc.getSelection()!.addRange(range);
+  const reads:string[]=[],host=f.p.api;f.p.api=async(path:string,body:{id:string})=>{
+   if(path==='/api/block/getBlockKramdown'){reads.push(body.id);return {kramdown:'选区引文'};}
+   return host(path,body);
+  };
+  assert.equal(f.root.querySelector('[data-action="selection-task-draft"]'),null);
+  f.root.querySelector<HTMLButtonElement>('[data-action="add-reference"]')!.click();await until(()=>f.p.references.list().length===1);
+  assert.equal(f.p.references.list()[0].selectedText,'选区引文');assert.equal(f.input.value,'未发送的草稿');assert.deepEqual(reads,[B]);
+  assert.equal(f.dom.window.document.querySelector('[data-task-draft]'),null);
+  assert.equal(f.calls.filter(call=>call.path.endsWith('/chat/stream')).length,0);
  }finally{f.close();}
 });
 test('full iteration pending adoption has an explicit read-only entry without any current answer',async()=>{
@@ -913,8 +926,8 @@ test('full iteration room ordinary answer uses exact message workflow and retain
   const composer=f.root.querySelector<HTMLTextAreaElement>('[data-ekko-composer]')!;composer.value='独立房间草稿';composer.dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));
   const message={id:'fictional-complete-answer',roomId:'room-a',senderId:'fictional-agent',senderName:'虚构助手',role:'assistant',content:'- [ ] 虚构待办',preservesStreamingFlagPresence:true,timestamp:'2026-11-06T00:00:00Z'};
   f.roomStreams.get('room-a')!.at(-1)!.write('event: room.message\ndata: '+JSON.stringify(message)+'\n\n');await until(()=>!!f.root.querySelector('[data-ekko-action="adopt-answer"]'));
-  f.root.querySelector<HTMLButtonElement>('[data-ekko-action="draft-answer"]')!.click();await until(()=>!!f.dom.window.document.querySelector('[data-task-draft]'));
-  assert.match(f.dom.window.document.querySelector('[data-task-draft]')?.textContent||'',/待办/);f.p.taskDraftPanels.get(f.root).close();let source:any,writes=0;
+  assert.equal(f.root.querySelector('[data-ekko-action="draft-answer"]'),null);assert.equal(f.dom.window.document.querySelector('[data-task-draft]'),null);
+  assert.match(f.root.querySelector('[data-ekko-messages]')!.textContent!,/虚构待办/);let source:any,writes=0;
   f.p.answerAdoption={isBusy:false,pending:async()=>[],prepare:async(s:any,t:any)=>{source=s;return {operationId:'fixture',preview:s.content,target:t,mode:'formatted'};},commit:async()=>{writes++;return {state:'complete',message:'done'};}};
   f.root.querySelector<HTMLButtonElement>('[data-ekko-action="adopt-answer"]')!.click();await until(()=>!!f.dom.window.document.querySelector('[data-adoption-action="prepare"]'));f.dom.window.document.querySelector<HTMLButtonElement>('[data-adoption-action="prepare"]')!.click();await until(()=>!!f.dom.window.document.querySelector('[data-adoption-action="confirm"]'));
   assert.equal(source.messageId,message.id);assert.equal(source.content,message.content);assert.equal(source.documentId,A);assert.doesNotMatch(source.conversationKey,/fictional-token/);assert.match(source.conversationKey,/ekko-answer-v1/);

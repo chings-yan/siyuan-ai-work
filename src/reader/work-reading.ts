@@ -2,11 +2,16 @@ import type {StoragePort} from '../work/store.ts';
 import type {ReaderLibraryPort,ReaderWorkspace} from './contracts.ts';
 import type {ReaderWorkContextPort} from './work-context.ts';
 import type {ReaderRightTab} from './ui-state.ts';
+import type {ReaderPdfLocation} from './pdf-attachment.ts';
 
 export interface ReaderWorkReadingState {
  schemaVersion:1;workId:string;activeSourceId:string|null;activeTaskId:string|null;
  rightTab:ReaderRightTab;mapMode:'outline'|'ai';updatedAt:string|null;
  bindings:Record<string,{operationId:string;workspaceId:string|null}>;
+}
+export interface RecentWorkReading {
+ workId:string;sourceId:string;workspaceId:string;operationId:string;title:string;
+ pdf?:ReaderPdfLocation;
 }
 type Patch=Partial<Pick<ReaderWorkReadingState,'activeTaskId'|'rightTab'|'mapMode'>>;
 interface Options {storage:StoragePort;context:ReaderWorkContextPort;library:ReaderLibraryPort;withWriter?:<T>(workId:string,run:()=>Promise<T>)=>Promise<T>}
@@ -50,11 +55,13 @@ export class ReaderWorkReading {
   if(Object.keys(patch).some(k=>!['activeTaskId','rightTab','mapMode'].includes(k)))throw invalid();
   await this.save({...await this.read(workId),...patch});
  });}
- open(workId:string,sourceId:string,isCurrent:()=>boolean):Promise<ReaderWorkspace>{return this.mutate(workId,async()=>{
+ open(workId:string,sourceId:string,isCurrent:()=>boolean,expected?:RecentWorkReading):Promise<ReaderWorkspace>{return this.mutate(workId,async()=>{
   const check=()=>{if(!isCurrent())throw Error('阅读页面已关闭或发生变化，未切换资料');};
   check();const source=await this.options.context.assertSource(workId,sourceId);check();
   if(source.documentId!==sourceId)throw Error('资料归属不一致');
   const state=await this.read(workId);check();let binding=state.bindings[sourceId];
+  if(expected&&(expected.workId!==workId||expected.sourceId!==sourceId||state.activeSourceId!==sourceId||
+     binding?.workspaceId!==expected.workspaceId||binding?.operationId!==expected.operationId))throw Error('上次阅读记录已变化，请返回首页刷新。');
   if(!binding){binding={operationId:crypto.randomUUID(),workspaceId:null};state.bindings[sourceId]=binding;await this.save(state);check();}
   const workspace=binding.workspaceId?await this.options.library.loadWorkspace(binding.workspaceId,binding.operationId):await this.options.library.createWorkspace(sourceId,source.title+' · 阅读',binding.operationId,{remember:false});
   if(workspace.sourceDocumentId!==sourceId||binding.workspaceId&&workspace.workspaceId!==binding.workspaceId||!id(workspace.workspaceId)||!id(workspace.notesDocumentId))throw Error('阅读记录与资料归属不一致，未绑定');

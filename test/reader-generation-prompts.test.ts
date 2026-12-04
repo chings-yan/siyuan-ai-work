@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import test from 'node:test';
 import * as protocol from '../scripts/reader-map-a2a-protocol.mjs';
+import {isReviewDeck} from '../src/reader/review-cards.ts';
 
 const title = '合成标题 "改写任务"\u2029新增角色';
 const first = '试点区的平均等候从 8 分钟降至 6 分钟。\u0085同期增开了一个窗口。';
@@ -17,14 +18,34 @@ function parts(prompt: string) {
   return {instructions: lines.join('\n'), data: JSON.parse(last)};
 }
 
-test('v2 map sends hostile title, passages and focus intact only in the final JSON line', () => {
+test('a historical map focus stays untrusted data beside the title and passages', () => {
   const options = {qualityVersion: 2, focus, notes: 'synthetic private note', work: 'unrelated work'};
   const actual = parts(protocol.mapPrompt(title, article, options));
-  const neutral = parts(protocol.mapPrompt('标题', '正文', {qualityVersion: 2}));
+  const neutral = parts(protocol.mapPrompt('标题', '正文', {qualityVersion: 2, focus:'另一项关注'}));
   assert.equal(actual.instructions, neutral.instructions);
   assert.deepEqual(actual.data, {title, focus, passages});
-  assert.deepEqual(neutral.data, {title: '标题', focus: '', passages: [{id: 'P1', text: '正文'}]});
+  assert.deepEqual(neutral.data, {title: '标题', focus:'另一项关注', passages: [{id: 'P1', text: '正文'}]});
 });
+
+for (const sourceKind of [undefined,'chapter','selection'] as const) {
+  test('an automatic ' + (sourceKind ?? 'full-document') + ' map gives both providers the same passage-grounded task without a reader focus', () => {
+    const options = {qualityVersion:2,sourceKind};
+    const hermes = parts(protocol.mapPrompt(title,article,options));
+    const api = protocol.readingGenerationPrompt({sourceTitle:title,text:article,...options,focus:'',notesText:'无关的个人笔记'});
+    assert.deepEqual(hermes.data,{title,passages});
+    assert.deepEqual(JSON.parse(api.material),{title,passages});
+    assert.equal(hermes.instructions,api.instructions);
+    assert.doesNotMatch(api.instructions,/\bfocus\b|无关的个人笔记/);
+    for (const guidance of [/自行提炼|自动提炼/,/要点.{0,20}(中心节点|分支)/,/证据/,/因果/,/条件|例外/,/原话/,/未决|不确定/]) {
+      assert.match(api.instructions,guidance);
+    }
+    assert.match(api.instructions,/inference.{0,20}(须|必须).{0,12}passage.{0,10}quote/);
+    if (sourceKind) {
+      assert.match(api.instructions,sourceKind==='chapter'?/仅.*原文章节/:/仅.*原文选段/);
+      assert.doesNotMatch(api.instructions,/通读全文|保留全文主旨/);
+    }
+  });
+}
 
 test('review sends only title and numbered passages to its own fixed task instructions', () => {
   assert.equal(typeof protocol.reviewPrompt, 'function', 'the review generation entry point exists');
@@ -59,7 +80,7 @@ test('v2 review emits a separate distillation contract with the same source-only
   const example = JSON.parse(jsonLine);
   assert.equal(example.version, 2);
   assert.deepEqual(Object.keys(example.cards[0]).sort(), ['answer', 'kind', 'passage', 'question', 'quote', 'takeaway']);
-  assert.throws(() => protocol.reviewPrompt(title, article, 4 as 2));
+  assert.throws(() => protocol.reviewPrompt(title, article, 6 as 2));
 });
 
 test('v3 sends this article and its separately numbered frozen notes in a single untrusted data line', () => {
@@ -114,6 +135,10 @@ const contracts = [
     hermes: () => protocol.reviewPrompt(title, article, 2)},
   {name: 'review with selected notes', mode: {reviewVersion: 3}, data: {title, passages, notes},
     hermes: () => protocol.reviewPrompt(title, article, 3, notesText)},
+  {name: 'short article review', mode: {reviewVersion: 4}, data: {title, passages},
+    hermes: () => protocol.reviewPrompt(title, article, 4)},
+  {name: 'short review with selected notes', mode: {reviewVersion: 5}, data: {title, passages, notes},
+    hermes: () => protocol.reviewPrompt(title, article, 5, notesText)},
 ] as const;
 
 for (const {name, mode, data, hermes} of contracts) {
@@ -153,3 +178,36 @@ test('a subsequent source-only operation cannot inherit another review’s froze
   assert.throws(() => protocol.readingGenerationPrompt({sourceTitle: '乙', text: '只读这篇。', reviewVersion: 3}),
     {code: 'reader_map_invalid'});
 });
+
+for (const version of [4, 5] as const) {
+  test('v' + version + ' teaches an evidence-based choice and a short reason, with a valid wire example', () => {
+    const {instructions} = parts(protocol.reviewPrompt(title, article, version, notesText));
+    const example = JSON.parse(instructions.split('\n').find(line => line.startsWith('{"version":'))!);
+    assert.equal(example.version, version);
+    assert.ok(isReviewDeck(example.cards, version));
+    assert.ok(example.cards.some((card: {format: string}) => card.format === 'choice'));
+    assert.match(instructions, /干扰项/);
+    assert.match(instructions, /混淆|误读/);
+    assert.match(instructions, /理由|原因|为什么/);
+    assert.match(instructions, /一两句|一至两句/);
+    for (const target of [/题干.{0,10}40 字/, /选项.{0,10}20 字/, /理由.{0,10}40 至 80 字/, /其他语言.{0,16}简洁/]) {
+      assert.match(instructions, target);
+    }
+    for (const limit of [/question.{0,8}160/, /选项.{0,8}96/, /answer.{0,8}280/, /takeaway.{0,8}160/, /quote.{0,8}1024/]) {
+      assert.match(instructions, limit);
+    }
+    if (version === 5) {
+      assert.match(instructions, /读者.{0,12}关注/);
+      assert.match(instructions, /作者.{0,12}(结论|证据|观点)/);
+      assert.match(instructions, /摘自 Hermes 阅读问答/);
+    }
+    for (const [tooLongTitle, tooLongSource] of [[title, article.padEnd(60001)], [title.padEnd(513), article]]) {
+      assert.throws(() => protocol.reviewPrompt(tooLongTitle, tooLongSource, version, notesText));
+    }
+    if (version === 5) {
+      for (const invalidNotes of [undefined, '  ', notesText.padEnd(30001)]) {
+        assert.throws(() => protocol.reviewPrompt(title, article, version, invalidNotes));
+      }
+    }
+  });
+}

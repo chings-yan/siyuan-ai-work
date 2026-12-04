@@ -1,5 +1,6 @@
 import {isValidDocumentRootId} from '../core.ts';
 import type {ReaderExcerpt} from './ai-context.ts';
+import type {ReaderMapScope} from './contracts.ts';
 
 const proseBlock = '[data-node-id][data-type="NodeParagraph"], [data-node-id][data-type="NodeHeading"]';
 const containers = new Set(['NodeList', 'NodeListItem', 'NodeBlockquote', 'NodeSuperBlock', 'NodeCallout']);
@@ -88,7 +89,7 @@ export function readReaderExcerpt(sourceHost: HTMLElement, sourceId: string): Re
 }
 
 /** Parse SiYuan's native block response in an inert template. Never insert the markup into a live document. */
-export function verifyNativeExcerpt(doc: Document, dom: string, excerpt: ReaderExcerpt): string {
+export function verifyNativeExcerpt(doc: Document, dom: string, excerpt: ReaderExcerpt | Extract<ReaderMapScope,{kind:'selection'}>) {
   const invalid = () => Error('选段与当前原文不符，请在同一段或标题中重新选择文字。');
   const template = doc.createElement('template');
   template.innerHTML = dom;
@@ -97,11 +98,14 @@ export function verifyNativeExcerpt(doc: Document, dom: string, excerpt: ReaderE
   const editable = editableOf(block);
   if (!editable) throw invalid();
   const parts = proseParts(editable);
-  const whole = parts.map(p => p.text).join(''), at = whole.indexOf(excerpt.text);
+  const whole = parts.map(p => p.text).join('');
+  const text = 'text' in excerpt ? excerpt.text : whole.slice(excerpt.offset,excerpt.offset+excerpt.length);
+  const at = whole.indexOf(text);
   if (at < 0) throw invalid();
-  if (whole.indexOf(excerpt.text, at + 1) !== -1) throw Error('选段在同一块内出现多次，请多选几个字以确定原文位置。');
-  if (!parts.some(p => p.authored && p.text.includes(excerpt.text)) || isIndirectExcerpt(excerpt.text)) {
+  if ('offset' in excerpt && (at!==excerpt.offset || text.length!==excerpt.length)) throw invalid();
+  if (whole.indexOf(text, at + 1) !== -1) throw Error('选段在同一块内出现多次，请多选几个字以确定原文位置。');
+  if (!text.trim() || !parts.some(p => p.authored && p.text.includes(text)) || isIndirectExcerpt(text)) {
     throw Error('选段包含链接、引用、附件或嵌入，请重新选择普通原文文字。');
   }
-  return JSON.stringify(parts);
+  return {fingerprint:JSON.stringify(parts),text,offset:at};
 }

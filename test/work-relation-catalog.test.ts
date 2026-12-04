@@ -146,3 +146,22 @@ test('document batch reads deduplicate the scope and use the supplied read-only 
   assert.deepEqual(reads, [KEY]);
   await assert.rejects(links.listForDocuments([SHARED], {loadData: async () => { throw Error('disk offline'); }}), /disk offline/);
 });
+
+test('the paused task integration leaves formal and supplemental relations on disk and reads documents for both home and Work', async () => {
+  const f=fixture(), before=structuredClone(f.disk), taskReads:string[]=[];
+  const ports:CatalogPorts={...f.ports,taskIntegration:false,
+    store:{listWorks:()=>f.ports.store.listWorks(),getResume:id=>f.ports.store.getResume(id),
+      listChats:id=>f.ports.store.listChats(id),listTasks:async id=>{taskReads.push('formal '+id);return [];}},
+    taskReader:{listRecent:async()=>{taskReads.push('recent');return {kind:'found',value:[]};},
+      getTask:async id=>{taskReads.push('lookup '+id);return {kind:'missing'};}}};
+  const catalog=new WorkCatalog(ports);
+  for(const id of [undefined,WORK]){
+    const snapshot=await catalog.load(id,true);
+    assert.equal(snapshot.works[0]?.record.value?.id,WORK);
+    assert.ok(snapshot.works[0]?.documents.value?.some(doc=>doc.id===CHILD));
+    assert.equal(snapshot.works[0]?.supplementalTaskLinks,undefined);
+  }
+  assert.deepEqual(taskReads,[]);
+  assert.deepEqual(f.requests,[]);
+  assert.deepEqual(f.disk,before);
+});

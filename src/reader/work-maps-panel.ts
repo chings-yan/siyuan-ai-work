@@ -1,9 +1,13 @@
-import type {ReaderTreeNode, ReaderWorkspace} from './contracts.ts';
+import type {ReaderTreeNode, ReaderWorkspace, ReaderMapScope} from './contracts.ts';
 import {WorkMapEvidence, type MapLocation, type MapNodeLocation} from './work-map-evidence.ts';
 export type {MapLocation,MapNodeLocation} from './work-map-evidence.ts';
-import type {SavedWorkMap, WorkMapChoice, WorkMapDraft, WorkMapPort, WorkMapPreview, WorkMapSummary} from './work-map-types.ts';
+import {usesBridgeReceipt,type SavedWorkMap,type WorkMapChoice,type WorkMapDraft,type WorkMapPort,type WorkMapPreview,type WorkMapSummary} from './work-map-types.ts';
 import type {OpenGenerationSettings} from './workspace.ts';
-import {generationDestination, generationSource, generationTarget} from './generation-settings.ts';
+import {generationDestination, generationTarget} from './generation-settings.ts';
+import {resolveReadingModel, type ReadingModelResolution} from './generation-model.ts';
+import {sameReviewChoice} from './review-types.ts';
+import type {ReaderExcerpt} from './ai-context.ts';
+import {fullMapScope,mapScopeLabel,type WorkMapSourceInput} from './map-scope.ts';
 
 interface Options {
   element: HTMLElement;
@@ -13,6 +17,9 @@ interface Options {
   openGenerationSettings?: OpenGenerationSettings;
   beforeCapture?: () => Promise<void>;
   isCurrentSource?: () => boolean;
+  pdfSource?: () => {scope:Extract<ReaderMapScope,{kind:'pdf-pages'}>|null;label:string}|null;
+  sourceChapter?: () => {id:string;text:string}|undefined;
+  sourceExcerpt?: () => ReaderExcerpt|null;
   savedSelection: () => string | null;
   remember: (id: string) => void;
   refresh: () => void;
@@ -21,24 +28,17 @@ interface Options {
   locate: MapLocation;
 }
 
-type WorkMapListener = (workId: string, preference: boolean) => void;
+type WorkMapListener = (workId: string) => void;
 const listeners = new WeakMap<WorkMapPort, Set<WorkMapListener>>();
 const reason = (error: unknown) => error instanceof Error ? error.message : String(error);
-function sameAgent(a: WorkMapChoice, b: WorkMapChoice) {
-  return a.identity === b.identity && a.agentId === b.agentId && a.profile === b.profile &&
-    a.connectionId === b.connectionId && a.installId === b.installId && a.name === b.name;
-}
 const toolsMarkup = [
-  '<div class="reader-work-map-row"><label>生成来源<select class="reader-map-choice" data-reader-work-map-agent disabled><option value="">正在读取…</option></select></label>',
-  '<button class="reader-button" data-reader-work-map-refresh title="重新读取生成来源、预览和已保存导图">刷新</button></div>',
+  '<div class="reader-work-map-row"><button class="reader-button" type="button" aria-haspopup="dialog" data-reader-work-map-generation-settings hidden>阅读模型</button>',
+  '<button class="reader-button" type="button" data-reader-work-map-refresh title="重新读取模型、预览和已保存导图">刷新</button></div>',
   '<p data-reader-work-map-agent-status role="status" hidden></p>',
+  '<label class="reader-work-map-focus">原文范围<select class="reader-map-choice" data-reader-work-map-scope-select><option value="full-document">当前原文全文</option><option value="chapter">当前原文章节</option><option value="selection">当前原文选段</option></select></label>',
   '<p data-reader-work-map-scope></p>',
   '<p data-reader-work-map-destination hidden></p>',
-  '<label class="reader-work-map-focus">阅读重点（可选）<input class="reader-map-choice" data-reader-work-map-focus type="text" maxlength="400" placeholder="结论在哪些条件下成立？" disabled></label>',
-  '<div class="reader-work-map-actions"><button class="reader-button reader-primary" data-reader-map-generate disabled>生成 AI 导图</button>',
-  '<button class="reader-button" type="button" aria-haspopup="dialog" data-reader-work-map-generation-settings hidden>导图 AI 设置</button>',
-  '<button class="reader-button" data-reader-work-map-default hidden>设为导图默认</button></div>',
-  '<p data-reader-work-map-default-status role="status" hidden></p>',
+  '<div class="reader-work-map-actions"><button class="reader-button reader-primary" data-reader-map-generate disabled>生成 AI 导图</button></div>',
   '<p data-reader-work-map-draft-status role="status" hidden></p>',
   '<div class="reader-work-map-actions"><button class="reader-button" data-reader-work-map-inspect hidden>核对生成结果</button>',
   '<button class="reader-button reader-primary" data-reader-work-map-regenerate hidden>重新生成</button>',
@@ -53,14 +53,9 @@ export class ReaderWorkMapsPanel {
   private readonly root: HTMLElement;
   private readonly evidence: WorkMapEvidence;
   private readonly savedSelect: HTMLSelectElement;
-  private agents: WorkMapChoice[] = [];
-  private agentIdentity = '';
-  private agentChosen = false;
-  private catalogReady = false;
-  private catalogRevision = 0;
-  private preferred: WorkMapChoice | null = null;
-  private preferenceRevision = 0;
-  private savingPreference = false;
+  private model: WorkMapChoice | null = null;
+  private modelRevision = 0;
+  private standaloneSelect?: HTMLSelectElement;
   private refreshPreferenceAfterAction = false;
   private draft: WorkMapDraft | null = null;
   private draftReady = false;
@@ -88,15 +83,8 @@ export class ReaderWorkMapsPanel {
     this.savedSelect = picker.querySelector('select')!;
     this.savedId = options.savedSelection();
     this.evidence = new WorkMapEvidence(picker);
-    this.field('scope').textContent = '发送范围 · 当前原文《' + options.workspace.sourceTitle + '》全文';
-    this.field<HTMLSelectElement>('agent').onchange = event => {
-      this.agentIdentity = (event.currentTarget as HTMLSelectElement).value;
-      this.agentChosen = true;
-      ++this.inputRevision;
-      this.buttons();
-    };
-    this.focusInput.oninput = () => {++this.inputRevision; this.buttons();};
-    this.field<HTMLButtonElement>('refresh').onclick = () => {if (!this.busy && !this.savingPreference) options.refresh();};
+    this.field<HTMLSelectElement>('scope-select').onchange=()=>{++this.inputRevision;this.buttons();};
+    this.field<HTMLButtonElement>('refresh').onclick = () => {if (!this.busy) options.refresh();};
     const openSettings = options.openGenerationSettings;
     if (openSettings) {
       const settings = this.field<HTMLButtonElement>('generation-settings');
@@ -104,11 +92,15 @@ export class ReaderWorkMapsPanel {
       settings.onclick = () => {
         if (this.active() && (options.isCurrentSource?.() ?? true)) openSettings('map',settings);
       };
-    }
-    if (options.service.preferredAgent && options.service.setPreferredAgent) {
-      const button = this.field<HTMLButtonElement>('default');
-      button.hidden = false;
-      button.onclick = () => void this.setDefault();
+    } else if (!options.service.agentPreference) {
+      // Standalone hosts without a settings owner can supply a catalog for a single request.
+      const label = element.ownerDocument.createElement('label');
+      label.textContent = '阅读模型';
+      const select = this.standaloneSelect = element.ownerDocument.createElement('select');
+      select.className = 'reader-map-choice';
+      select.dataset.readerWorkMapAgent = '';
+      label.append(select);
+      this.field('refresh').before(label);
     }
     this.generateButton.onclick = () => void this.action('generate');
     for (const action of ['regenerate','inspect','save','discard'] as const) {
@@ -131,8 +123,21 @@ export class ReaderWorkMapsPanel {
   private get generateButton(): HTMLButtonElement {
     return this.root.querySelector<HTMLButtonElement>('[data-reader-map-generate]')!;
   }
-  private get focusInput(): HTMLInputElement {
-    return this.field<HTMLInputElement>('focus');
+  sourceScopeChanged(){++this.inputRevision;if(this.active())this.buttons();}
+  private sourceScope():WorkMapSourceInput|null {
+    const pdf=this.options.pdfSource?.();if(pdf)return pdf.scope;
+    switch(this.field<HTMLSelectElement>('scope-select').value){
+      case 'full-document':return fullMapScope;
+      case 'chapter':{
+        const heading=this.options.sourceChapter?.();
+        return heading?{kind:'chapter',headingId:heading.id,headingTitle:heading.text}:null;
+      }
+      case 'selection':{
+        const excerpt=this.options.sourceExcerpt?.();
+        return excerpt?.documentId===this.options.workspace.sourceDocumentId?{kind:'selection',excerpt}:null;
+      }
+      default:return null;
+    }
   }
   private say(name: string, text = '') {
     const field = this.field(name);
@@ -145,30 +150,18 @@ export class ReaderWorkMapsPanel {
     option.textContent = label;
     return option;
   }
-  private readonly otherViewChanged: WorkMapListener = (workId, preference) => {
-    if (workId !== this.options.workId || !this.active()) return;
-    if (preference) void this.readDefault(this.active);
-    else this.readLocal();
+  private readonly otherViewChanged: WorkMapListener = workId => {
+    if (workId === this.options.workId && this.active()) this.readLocal();
   };
-  private notifyOtherViews(preference = false) {
+  private notifyOtherViews() {
     for (const listener of listeners.get(this.options.service) ?? []) {
-      if (listener !== this.otherViewChanged) listener(this.options.workId, preference);
+      if (listener !== this.otherViewChanged) listener(this.options.workId);
     }
   }
 
   generationPreferenceChanged() {
-    if (this.busy || this.savingPreference) {
-      this.refreshPreferenceAfterAction = true;
-      return;
-    }
-    this.refreshPreferenceAfterAction = false;
-    this.agentChosen = false;
-    this.agentIdentity = '';
-    this.preferred = null;
-    if (this.active()) {
-      void this.readAgents(this.active);
-      void this.readDefault(this.active);
-    }
+    if (this.busy) this.refreshPreferenceAfterAction = true;
+    else if (this.active()) void this.readModel(this.active);
   }
 
   open(current: () => boolean) {
@@ -178,8 +171,7 @@ export class ReaderWorkMapsPanel {
     this.say('notice');
     this.renderRows();
     this.readLocal();
-    void this.readAgents(current);
-    void this.readDefault(current);
+    void this.readModel(current);
   }
   hide() {
     this.active = () => false;
@@ -191,92 +183,36 @@ export class ReaderWorkMapsPanel {
     this.hide();
     listeners.get(this.options.service)?.delete(this.otherViewChanged);
   }
-  private async readAgents(current: () => boolean) {
-    const {service, workId} = this.options, select = this.field<HTMLSelectElement>('agent');
-    const revision = ++this.catalogRevision;
-    this.agents = [];
-    this.catalogReady = false;
-    select.replaceChildren(this.option('正在读取 Agent…', ''));
+  private async readModel(current: () => boolean) {
+    const {service,workId} = this.options, revision = ++this.modelRevision;
+    const select = this.standaloneSelect, previous = this.model;
+    this.model = null;
+    if (select) {
+      select.replaceChildren(this.option('正在读取…',''));
+      select.disabled = true;
+    }
     this.say('agent-status');
     this.buttons();
     try {
-      const agents = await service.agents(workId);
-      if (!current() || revision !== this.catalogRevision) return;
-      this.agents = agents;
-      this.catalogReady = true;
-      select.replaceChildren(this.option(agents.length ? '选择 Hermes Agent 或模型 API' : '暂无可用生成来源', ''),
-        ...agents.map(agent => {
-          const option = this.option(generationTarget(agent), agent.identity); option.dataset.readerGenerationSource = generationSource(agent); return option;
-        }));
-      if (!agents.some(agent => agent.identity === this.agentIdentity)) this.agentIdentity = '';
-      select.value = this.agentIdentity;
-      this.applyDefault();
-      if (!agents.length) this.say('agent-status', '请在导图 AI 设置中接入模型 API，或在配套 Bridge 配置 Hermes A2A Agent，然后刷新。');
-    } catch (error) {
-      if (!current() || revision !== this.catalogRevision) return;
-      this.agentIdentity = '';
-      select.replaceChildren(this.option('Agent 目录暂不可用', ''));
-      this.say('agent-status', '无法读取生成来源。' + reason(error) + '。请在导图 AI 设置中检查本机 Bridge 配对与来源配置，然后刷新。');
-    }
-    this.buttons();
-  }
-
-  private async readDefault(current: () => boolean) {
-    const {service,workId} = this.options;
-    if (!service.preferredAgent) return;
-    const revision = ++this.preferenceRevision;
-    this.preferred = null;
-    if (!this.agentChosen) {
-      this.agentIdentity = '';
-      this.field<HTMLSelectElement>('agent').value = '';
-    }
-    this.say('default-status');
-    this.buttons();
-    try {
-      const choice = await service.preferredAgent(workId);
-      if (!current() || revision !== this.preferenceRevision) return;
-      this.preferred = choice;
-      this.applyDefault();
-    } catch (error) {
-      if (!current() || revision !== this.preferenceRevision) return;
-      this.say('default-status', '默认 Agent 暂无法读取：' + reason(error) + '。可在目录中选择生成 Agent。');
-    }
-    this.buttons();
-  }
-  private applyDefault() {
-    const preferred = this.preferred;
-    if (!preferred || !this.catalogReady) return;
-    const available = this.agents.find(a => sameAgent(a, preferred));
-    if (!this.agentChosen) {
-      this.agentIdentity = available?.identity ?? '';
-      this.field<HTMLSelectElement>('agent').value = this.agentIdentity;
-    }
-    this.say('default-status', available ? '本 Work 的导图默认来源 · ' + generationTarget(available) :
-      '之前的导图默认来源“' + generationTarget(preferred) + '”已不在当前目录，请重新选择。');
-  }
-  private async setDefault() {
-    const {service,workId} = this.options, active = this.active;
-    const choice = this.agents.find(a => a.identity === this.agentIdentity);
-    if (!active() || this.busy || this.savingPreference || !choice || !service.setPreferredAgent) return;
-    ++this.preferenceRevision;
-    this.savingPreference = true;
-    this.buttons();
-    try {
-      await service.setPreferredAgent(workId,choice);
-      if (!active()) return;
-      this.preferred = choice;
-      this.applyDefault();
-    } catch (error) {
-      if (active()) this.say('default-status', '默认 Agent 未确认：' + reason(error) + '。请刷新后核对。');
-    } finally {
-      this.savingPreference = false;
-      if (this.refreshPreferenceAfterAction) this.generationPreferenceChanged();
-      if (this.active()) {
-        if (!active()) void this.readDefault(this.active);
-        this.buttons();
+      const {agents,agent,issue,unconfigured} = await resolveReadingModel(service,workId,'导图');
+      if (!current() || revision !== this.modelRevision) return;
+      this.model = agent;
+      if (select) {
+        select.replaceChildren(this.option('请选择阅读模型',''),...agents.map(choice => this.option(generationTarget(choice),choice.identity)));
+        if (previous) this.model = agents.find(choice => sameReviewChoice(choice,previous)) ?? agent;
+        select.value = this.model?.identity ?? '';
+        select.onchange = () => {
+          this.model = agents.find(choice => choice.identity === select.value) ?? null;
+          ++this.inputRevision;
+          this.buttons();
+        };
       }
-      this.notifyOtherViews(true);
+      this.say('agent-status', select && unconfigured && agents.length ? '' : issue);
+    } catch (error) {
+      if (!current() || revision !== this.modelRevision) return;
+      this.say('agent-status','无法核验阅读模型。' + reason(error));
     }
+    this.buttons();
   }
 
   private readLocal() {
@@ -308,8 +244,8 @@ export class ReaderWorkMapsPanel {
   }
   private acceptDraft(draft:WorkMapDraft|null) {
     ++this.draftRevision;
-    if (draft && this.sameOrigin(draft) && this.draft?.operationId !== draft.operationId && draft.focus !== undefined) {
-      this.focusInput.value = draft.focus;
+    if(draft && this.draft?.operationId !== draft.operationId){
+      this.field<HTMLSelectElement>('scope-select').value=(draft.scope??fullMapScope).kind;
     }
     this.draft = draft;
     this.draftReady = true;
@@ -368,7 +304,8 @@ export class ReaderWorkMapsPanel {
         void this.openSaved(row, () => active() && this.displayRevision === revision);
       }
     } else {
-      this.options.empty(this.draft?.state === 'pending' ? (generationSource(this.draft.agent) === 'api' ? '等待核对本机 Bridge 的 API 回执。' : '等待核对 Hermes 的生成结果。') :
+      this.options.empty(this.draft?.previewUnavailable ? '原文范围暂时无法核验。可刷新重试或放弃此预览。' :
+        this.draft?.state === 'pending' ? (usesBridgeReceipt(this.draft.agent) ? '等待核对本机 Bridge 的生成回执。' : '等待核对 Hermes 的生成结果。') :
         this.draft?.state === 'rejected' ? '此次生成未产生可保存的导图。' :
         this.rowsReady ? '本 Work 暂无已保存的 AI 导图。' : '正在读取本 Work 的导图…');
     }
@@ -387,7 +324,7 @@ export class ReaderWorkMapsPanel {
     }
   }
   private draw(map: WorkMapPreview | SavedWorkMap, preview: boolean) {
-    const name = preview ? this.draft?.agent.name : this.agents.find(a => a.identity === map.agentIdentity)?.name;
+    const name = preview ? this.draft?.agent.name : map.generatedBy.agent.connectionId === 'reader-model-api' ? '直接 API · ' + map.generatedBy.agent.profile : undefined;
     const {select,unreferenced} = this.evidence.show(map,this.options.workspace.sourceDocumentId,this.options.locate,name);
     this.options.draw(map,preview,select,unreferenced);
   }
@@ -396,37 +333,45 @@ export class ReaderWorkMapsPanel {
     const draft = this.draft, pending = draft?.state === 'pending', rejected = draft?.state === 'rejected';
     const preview = draft?.state === 'preview' && !!draft.preview, savePending = !!draft?.savePending;
     const canReplace = rejected && this.sameOrigin(draft);
-    const busy = this.busy || this.savingPreference, unlocked = this.draftReady && !busy;
-    const selected = this.agents.find(a => a.identity === this.agentIdentity);
-    this.say('destination', draft && !canReplace ? '此次生成来源 · ' + generationTarget(draft.agent) :
-      selected ? generationDestination(selected, '当前原文全文和填写的阅读重点') : '');
+    const busy = this.busy, unlocked = this.draftReady && !busy;
+    const selected = this.model;
     const lockedInputs = busy || (!!draft && !canReplace);
-    this.field<HTMLSelectElement>('agent').disabled = lockedInputs || !this.agents.length;
-    this.focusInput.disabled = lockedInputs || !this.draftReady;
-    const canGenerate = unlocked && !!selected && this.focusInput.value.length <= this.focusInput.maxLength;
+    const selector=this.field<HTMLSelectElement>('scope-select');
+    selector.disabled=lockedInputs||!this.draftReady;
+    const pdf=this.options.pdfSource?.();selector.closest<HTMLElement>('label')!.hidden=!!pdf;
+    const scope=this.sourceScope();
+    const shown=draft&&!canReplace?mapScopeLabel(draft.scope):scope?
+      scope.kind==='selection'?'选段（'+scope.excerpt.text.length+' 字符）':mapScopeLabel(scope):'';
+    const article=draft&&!canReplace?draft.sourceTitle:this.options.workspace.sourceTitle;
+    this.say('scope',shown?(draft&&!this.sameOrigin(draft)?'当前打开《'+this.options.workspace.sourceTitle+'》 · 此次范围来自':'发送范围 · 当前原文')+'《'+article+'》'+shown+
+      (scope?.kind==='selection'&&!lockedInputs?' · '+scope.excerpt.text:''):
+      pdf?pdf.label:selector.value==='chapter'?'请在左侧“本篇章节”选择要使用的原文章节。':'请在左侧原文的同一段正文或标题内选择文字。');
+    this.say('destination', draft && !canReplace ? '此次生成来源 · ' + generationTarget(draft.agent) :
+      selected && scope ? generationDestination(selected, '当前原文'+shown) :
+      selected ? '接收模型 · ' + generationTarget(selected) : '');
+    if (this.standaloneSelect) this.standaloneSelect.disabled = lockedInputs || this.standaloneSelect.options.length < 2;
+    this.field('generation-settings').textContent = selected || draft && !canReplace ? '阅读模型' : '选择阅读模型';
+    const canGenerate = unlocked && !!selected && !!scope;
     this.generateButton.hidden = !!rejected;
     this.generateButton.disabled = !canGenerate || !!draft;
     const regenerate = this.field<HTMLButtonElement>('regenerate');
     regenerate.hidden = !canReplace;
     regenerate.disabled = !canReplace || !canGenerate;
     this.field<HTMLButtonElement>('refresh').disabled = busy;
-    const defaultButton = this.field<HTMLButtonElement>('default');
-    const isDefault = !!selected && !!this.preferred && sameAgent(selected,this.preferred);
-    defaultButton.disabled = busy || !selected || isDefault;
-    defaultButton.textContent = isDefault ? '已设为导图默认' : '设为导图默认';
     const inspect = this.field<HTMLButtonElement>('inspect'), save = this.field<HTMLButtonElement>('save');
-    const apiPending = !!pending && generationSource(draft.agent) === 'api';
-    inspect.textContent = apiPending ? '核对本机 Bridge 回执' : '核对生成结果';
+    const receiptPending = !!pending && usesBridgeReceipt(draft.agent);
+    inspect.textContent = receiptPending ? '核对本机 Bridge 回执' : '核对生成结果';
     const discard = this.field<HTMLButtonElement>('discard'), open = this.field<HTMLButtonElement>('preview');
-    inspect.hidden = !pending; save.hidden = !showPreview; open.hidden = !preview || showPreview;
-    discard.hidden = !rejected && !pending && !showPreview;
+    inspect.hidden = !pending; save.hidden = !showPreview && !(draft?.previewUnavailable && savePending); open.hidden = !preview || showPreview;
+    discard.hidden = !rejected && !pending && !showPreview && !draft?.previewUnavailable;
     save.textContent = savePending ? '继续保存 / 核对保存' : '保存到本 Work';
     discard.textContent = rejected ? '放弃此次结果' : pending ? '放弃本地请求' : savePending ? '核对并尝试放弃预览' : '放弃预览';
     for (const button of [inspect, save, discard]) button.disabled = !unlocked;
     if (this.draftReady) {
-      const label = draft ? '《' + draft.sourceTitle + '》 · ' + generationTarget(draft.agent) : '';
-      const retryHelp = canReplace ? '可调整阅读重点，选择 Agent 后重新生成。' : '要重新生成，请通过“选择资料”打开这篇原文。';
-      this.say('draft-status', apiPending ? label + ' 的响应尚未确认。服务端可能已处理，仅能核对本机 Bridge 的原回执。放弃本地请求后可以重新生成，每次新生成都会重新发送原文。' :
+      const label = draft ? '《' + draft.sourceTitle + '》'+mapScopeLabel(draft.scope)+' · ' + generationTarget(draft.agent) : '';
+      const retryHelp = canReplace ? '可重新生成。' : '要重新生成，请通过“选择资料”打开这篇原文。';
+      this.say('draft-status', draft?.previewUnavailable ? label+' 的原文范围未能核验。'+draft.previewUnavailable :
+        receiptPending ? label + ' 的响应尚未确认。服务端可能已处理，仅能核对本机 Bridge 的原回执。放弃本地请求后可以重新生成，每次新生成都会重新发送原文。' :
         pending ? label + ' 的上次生成结果待核对。放弃仅清除此 Work 的本地请求，Hermes 仍可能完成原任务。' :
         rejected ? label + ' 的生成结果未通过核验。' + (draft.issue ? draft.issue + ' ' : '') + retryHelp :
         savePending ? label + ' 上次保存待核对。继续保存会核对同一份成果。只有确认尚未开始原生写入，才能放弃预览。' :
@@ -435,36 +380,58 @@ export class ReaderWorkMapsPanel {
   }
   private async action(kind: 'generate' | 'regenerate' | 'inspect' | 'save' | 'discard') {
     const {service, workId, workspace} = this.options, active = this.active, draft = this.draft;
-    const agent = this.agents.find(a => a.identity === this.agentIdentity);
-    if (!active() || this.busy || this.savingPreference || !this.draftReady) return;
+    const agent = this.model;
+    if (!active() || this.busy || !this.draftReady) return;
     if (kind === 'generate' ? !!draft : !draft) return;
     const generating = kind === 'generate' || kind === 'regenerate';
-    const focus = this.focusInput.value.trim(), revision = this.inputRevision;
-    const inputsCurrent = () => active() && this.inputRevision === revision && this.agentIdentity === agent?.identity &&
-      this.focusInput.value.trim() === focus && (this.options.isCurrentSource?.() ?? true);
-    if (generating && (!agent || this.focusInput.value.length > this.focusInput.maxLength || !inputsCurrent())) return;
+    const revision = this.inputRevision;
+    const scope=this.sourceScope();
+    const inputsCurrent = () => active() && this.inputRevision === revision && this.model?.identity === agent?.identity &&
+      JSON.stringify(this.sourceScope())===JSON.stringify(scope) && (this.options.isCurrentSource?.() ?? true);
+    if (generating && (!agent || !scope || !inputsCurrent())) return;
     if (kind === 'regenerate' && (draft?.state !== 'rejected' || !this.sameOrigin(draft))) return;
     if (kind === 'inspect' && draft?.state !== 'pending') return;
-    if (kind === 'save' && (!draft?.preview || this.field('save').hidden)) return;
+    if (kind === 'save' && ((!draft?.preview && !draft?.savePending) || this.field('save').hidden)) return;
     const choice = this.choiceRevision;
-    const progress = {generate: '正在生成导图…', regenerate: '正在重新生成导图…', inspect: draft && generationSource(draft.agent) === 'api' ? '正在核对本机 Bridge 的原回执…' : '正在核对原任务…', save: '正在保存并读回…', discard: draft?.savePending ? '正在核对原生保存状态…' : '正在放弃本地草稿…'};
+    const progress = {generate: '正在生成导图…', regenerate: '正在重新生成导图…', inspect: draft && usesBridgeReceipt(draft.agent) ? '正在核对本机 Bridge 的原回执…' : '正在核对原任务…', save: '正在保存并读回…', discard: draft?.savePending ? '正在核对原生保存状态…' : '正在放弃本地草稿…'};
     this.busy = true;
     this.buttons();
     this.say('notice', progress[kind]);
     try {
+      if (generating && !this.standaloneSelect) {
+        let checked: ReadingModelResolution;
+        try {
+          checked = await resolveReadingModel(service,workId,'导图');
+        } catch (error) {
+          if (inputsCurrent()) {
+            this.model = null;
+            this.say('agent-status','无法核验阅读模型。' + reason(error));
+            this.say('notice');
+          }
+          return;
+        }
+        if (!inputsCurrent()) return;
+        if (this.refreshPreferenceAfterAction || !checked.agent || !sameReviewChoice(checked.agent,agent!)) {
+          this.model = checked.agent;
+          this.say('agent-status',checked.issue);
+          this.say('notice','阅读模型已变化，请核对后再生成。');
+          return;
+        }
+      }
       if (generating || kind === 'inspect') {
         const result = kind === 'inspect' ? await service.inspect(workId) :
-          await service.generate(workId, workspace, agent!, {focus, beforeCapture:this.options.beforeCapture, isCurrent:inputsCurrent,
+          await service.generate(workId, workspace, agent!, {scope:scope!, beforeCapture:this.options.beforeCapture, isCurrent:inputsCurrent,
             ...(kind === 'regenerate' ? {replaceRejectedOperationId:draft!.operationId} : {})});
         if (!active()) return;
         if (generating && !inputsCurrent()) {
           ++this.draftRevision;
           this.draftReady = false;
-          this.say('notice', '原文、Agent 或阅读重点已变化。请刷新核对本 Work 的生成结果。');
+          this.say('notice', '原文范围或阅读模型已变化。请刷新核对本 Work 的生成结果。');
           return;
         }
-        if (result.workId !== workId || (kind === 'inspect' && result.operationId !== draft!.operationId) ||
-            (generating && (!this.sameOrigin(result) || !sameAgent(result.agent,agent!)))) throw Error('生成结果归属不符');
+        if (result.workId !== workId || (kind === 'inspect' && (result.operationId !== draft!.operationId ||
+            result.workspaceId !== draft!.workspaceId || result.sourceDocumentId !== draft!.sourceDocumentId || !sameReviewChoice(result.agent,draft!.agent))) ||
+            (generating && (!this.sameOrigin(result) || !sameReviewChoice(result.agent,agent!)))) throw Error('生成结果归属不符');
         this.acceptDraft(result);
         if (choice === this.choiceRevision && result.preview) this.prefersSaved = false;
         this.say('notice');
@@ -499,7 +466,10 @@ export class ReaderWorkMapsPanel {
       }
     } finally {
       this.busy = false;
-      if (this.refreshPreferenceAfterAction) this.generationPreferenceChanged();
+      if (this.refreshPreferenceAfterAction) {
+        this.refreshPreferenceAfterAction = false;
+        this.generationPreferenceChanged();
+      }
       if (this.active()) {
         if (!active()) this.readLocal();
         this.buttons();

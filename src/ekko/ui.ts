@@ -14,6 +14,7 @@ export type RoomSourceOption = { label: string; source: SelectedRoomSource };
 export type RoomAnswerSource = { link: RoomLink; documentId: string; messageId: string; senderId: string; content: string };
 export type EkkoRoomUIOptions = {
   drafts?: Map<string, RoomDraft>;
+  taskIntegration?: boolean;
   isCurrent?: () => boolean;
   getSceneIdentity?: () => string;
   /** Stable host connection identity, independent of document navigation. Memory only. */
@@ -891,8 +892,10 @@ export class EkkoRoomUI {
     if (!preview || !this.active) return;
     const selected = this.selectedSources();
     const summary=this.panel.querySelector('[data-ekko-source-details] > summary');if(summary)summary.textContent=`本轮资料 ${selected.length} 项（展开）`;
+    const messageScope = this.draft().reply ? '本轮发送消息文字与已选房间引用' : '本轮仅发送消息文字';
     preview.textContent = selected.length ? `本轮发送给房间所有可见成员和 Agent 的资料：${selected.map(source =>
-      this.active!.sources.find(option => same(option.source, source))?.label ?? source.documentId).join('、')}` : this.draft().reply ? '本轮发送消息文字与已选房间引用；不附带文档、Chat 固定资料或任务资料' : '本轮仅发送消息文字；不附带文档、Chat 固定资料或任务资料';
+      this.active!.sources.find(option => same(option.source, source))?.label ?? source.documentId).join('、')}` :
+      messageScope + (this.options.taskIntegration === false ? '' : '；不附带文档、Chat 固定资料或任务资料');
     preview.title=preview.textContent;
   }
 
@@ -1169,6 +1172,7 @@ export class EkkoRoomUI {
     switch (target.dataset.ekkoAction) {
       case 'adopt-answer':
       case 'draft-answer': {
+        if (target.dataset.ekkoAction === 'draft-answer' && this.options.taskIntegration === false) break;
         const active = this.active, version = this.version;
         const source = this.answerButtons.get(target);
         if (!active || !source || !this.options.onAnswerAction) break;
@@ -1418,7 +1422,10 @@ export class EkkoRoomUI {
         '<div class="sac-ekko-message-content">'+markdownMarkup(projected.body,doc)+'</div>'+quote;
       const reply = !item.acknowledged && this.replyFor(item.id);
       const answer = !item.acknowledged && this.options.onAnswerAction && this.answerFor(item.id);
-      const actions = item.presentation === 'reply' ? '<div class="sac-ekko-message-actions"><button type="button" class="sac-copy-reply" data-copy-reply>复制</button>'+(reply ? '<button type="button" data-ekko-action="reply">引用回复</button>' : '')+(answer ? '<button type="button" data-ekko-action="adopt-answer">采纳</button><button type="button" data-ekko-action="draft-answer">待办草稿</button>' : '')+'</div>' : '';
+      const actions = item.presentation === 'reply' ? '<div class="sac-ekko-message-actions"><button type="button" class="sac-copy-reply" data-copy-reply>复制</button>' +
+        (reply ? '<button type="button" data-ekko-action="reply">引用回复</button>' : '') +
+        (answer ? '<button type="button" data-ekko-action="adopt-answer">采纳</button>' : '') +
+        (answer && this.options.taskIntegration !== false ? '<button type="button" data-ekko-action="draft-answer">待办草稿</button>' : '') + '</div>' : '';
       return '<article class="sac-ekko-message">'+meta+body+(item.acknowledged ? '<div class="sac-ekko-receipt-status" role="status">已发送，等待历史同步</div>' : '')+actions+'</article>';
     });}
     const agents=active.agents;

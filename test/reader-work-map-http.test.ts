@@ -21,6 +21,7 @@ test('map transport requires pairing and Work scope, bounds streamed JSON, hides
     await assert.rejects(createBridgeClient({bridgeUrl:url},W).mapAgents());await assert.rejects(createBridgeClient({bridgeUrl:url,capabilityToken:token},'invalid').mapAgents());
     assert.equal(calls,0);const c=createBridgeClient({bridgeUrl:url,capabilityToken:token},W);
     assert.deepEqual(await c.mapAgents(),{data:{agents:[],defaultAgentId:null}});
+    assert.ok(catalogAccept.includes('application/vnd.hermes-workbench.reader-generation+json'));
     assert.match(catalogAccept,/application\/vnd\.hermes-workbench\.reader-model-api\+json/);
     const b={operationId:crypto.randomUUID(),sourceId:W,sourceDigest:'a'.repeat(64),agentId:'fixture',agentIdentity:'b'.repeat(64)};
     await c.startMapRun({...b,sourceTitle:'合成',text:'合成'});await c.inspectMapRun(b);

@@ -1,0 +1,280 @@
+name: Publish reviewed 0.4.8
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/publish-0.4.8.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-0.4.8
+  cancel-in-progress: false
+
+env:
+  EXPECTED_SHA: ${{ github.sha }}
+  REVIEWED_COPY_SHA256: e61045729c056c40ecc490ada0caa0cdf9b6e7842c976155b86b33b1ee688a03
+  REVIEWED_COPY_BYTES: '4004'
+
+jobs:
+  verify:
+    if: github.repository == 'chings-yan/siyuan-ai-work' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      REVIEWED_TEST_COUNT: '4292'
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      source-tree: ${{ steps.commit.outputs.tree }}
+      sums-sha256: ${{ steps.assets.outputs.sums-sha256 }}
+    steps:
+      - name: Check out the exact public commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          clean: true
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify the workflow belongs to this release commit
+        id: commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          workflow=.github/workflows/publish-0.4.8.yml
+          [[ "$GITHUB_WORKFLOW_REF" == "chings-yan/siyuan-ai-work/$workflow@refs/heads/main" ]]
+          [[ "$GITHUB_WORKFLOW_SHA" == "$EXPECTED_SHA" && "$(git rev-parse HEAD)" == "$EXPECTED_SHA" ]]
+          parents=$(git show --no-patch --format=%P HEAD)
+          [[ "$parents" == '1d8166a0160c14fc4b7ef1ffd4aec474e6702ca4' ]] || { echo 'Expected one parent at the public v0.4.0 commit.' >&2; exit 1; }
+          checkout_status=$(git -c core.filemode=true status --porcelain=v1 --untracked-files=all --ignored)
+          [[ -z "$checkout_status" ]] || { echo 'Checkout files or executable modes differ from the commit.' >&2; exit 1; }
+          changed=$(git diff --name-only HEAD^1 HEAD -- "$workflow")
+          [[ "$changed" == "$workflow" ]] || { echo 'This main commit did not change the release workflow.' >&2; exit 1; }
+          git diff --quiet HEAD^1 HEAD -- .github/workflows ':(exclude).github/workflows/publish-0.4.8.yml' || { echo 'A historical release workflow changed.' >&2; exit 1; }
+          tree=$(git rev-parse 'HEAD^{tree}')
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+      - name: Prepare Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check the formal manifest and approved public copy
+        shell: bash
+        run: |
+          node --input-type=module <<'VERIFY_IDENTITY'
+          import assert from 'node:assert/strict';
+          import { createHash } from 'node:crypto';
+          import { readFileSync } from 'node:fs';
+          const json = path => JSON.parse(readFileSync(path, 'utf8'));
+          const pkg = json('package.json');
+          const lock = json('package-lock.json');
+          const plugin = json('plugin.json');
+          assert.equal(process.versions.node.split('.')[0], '24');
+          for (const item of [pkg, lock, lock.packages[''], plugin]) {
+            assert.equal(item.name, 'siyuan-ai-collab');
+            assert.equal(item.version, '0.4.8');
+          }
+          assert.equal(pkg.license, 'AGPL-3.0-only');
+          assert.equal(lock.packages[''].license, pkg.license);
+          assert.equal(pkg.scripts.test, 'node --import tsx --test test/*.test.ts');
+          assert.equal(pkg.scripts.pretest, 'node scripts/prepare-pdf-test-runtime.mjs');
+          assert.deepEqual(plugin.displayName, { default: 'Hermes Workbench', 'zh-CN': 'Hermes Workbench' });
+          assert.equal(plugin.author, 'chings-yan');
+          assert.equal(plugin.url, 'https://github.com/chings-yan/siyuan-ai-work');
+          assert.equal(plugin.minAppVersion, '3.8.4');
+          assert.deepEqual(plugin.backends, ['windows']);
+          assert.deepEqual(plugin.frontends, ['desktop']);
+          assert.deepEqual(plugin.readme, { default: 'README.md', 'zh-CN': 'README.md' });
+          assert.equal(plugin.icon, 'icon.png');
+          const readme = readFileSync('README.md');
+          assert.match(process.env.REVIEWED_COPY_BYTES, /^[1-9]\d*$/);
+          assert.equal(readme.length, Number(process.env.REVIEWED_COPY_BYTES));
+          new TextDecoder('utf-8', { fatal: true }).decode(readme);
+          assert.deepEqual(readme, readFileSync('RELEASE.md'));
+          assert.equal(createHash('sha256').update(readme).digest('hex'), process.env.REVIEWED_COPY_SHA256);
+          VERIFY_IDENTITY
+      - name: Install locked dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Type-check, build and run the default suite before and after packaging
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./node_modules/.bin/tsc --noEmit
+          npm run build
+          for phase in before after; do
+            if [[ "$phase" == after ]]; then npm run package; fi
+            log="$RUNNER_TEMP/default-tests-$phase.log"
+            NODE_OPTIONS=--test-reporter=tap npm test | tee "$log"
+            node --input-type=module - "$log" <<'VERIFY_TESTS'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const expected = process.env.REVIEWED_TEST_COUNT;
+          assert.match(expected, /^[1-9]\d*$/);
+          const lines = readFileSync(process.argv[2], 'utf8').split(/\r?\n/);
+          const counters = lines.filter(line => /^# (tests|pass|fail|cancelled|skipped|todo) /.test(line));
+          assert.deepEqual(counters, [
+            '# tests ' + expected, '# pass ' + expected,
+            '# fail 0', '# cancelled 0', '# skipped 0', '# todo 0',
+          ], 'The default suite did not report the reviewed complete passing total');
+          VERIFY_TESTS
+          done
+      - name: Generate six assets and read back the marketplace copy
+        id: assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/release-artifacts.mjs
+          node --input-type=module <<'VERIFY_PACKAGE'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import JSZip from 'jszip';
+          const zip = await JSZip.loadAsync(readFileSync('dist/package.zip'), { checkCRC32: true });
+          for (const name of ['README.md', 'plugin.json', 'LICENSE']) {
+            assert.deepEqual(await zip.file(name).async('nodebuffer'), readFileSync(name));
+          }
+          const bridge = await JSZip.loadAsync(readFileSync('dist/bridge-companion.zip'), { checkCRC32: true });
+          assert.deepEqual(await bridge.file('README.md').async('nodebuffer'), readFileSync('README.md'));
+          assert.ok(bridge.file('BRIDGE-SETUP.md'), 'The companion installation guide must remain available');
+          VERIFY_PACKAGE
+          sums_sha256=$(sha256sum dist/SHA256SUMS | cut -d' ' -f1)
+          echo "sums-sha256=$sums_sha256" >> "$GITHUB_OUTPUT"
+      - name: Upload the verified assets and release notes
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reviewed-0.4.8-${{ github.sha }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          path: |
+            dist/package.zip
+            dist/bridge-companion.zip
+            dist/siyuan-ai-collab-0.4.8-source.zip
+            dist/package-manifest.json
+            dist/source-manifest.json
+            dist/SHA256SUMS
+            RELEASE.md
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Require a single verified artifact ID
+        env:
+          ARTIFACT_ID: ${{ needs.verify.outputs.artifact-id }}
+        shell: bash
+        run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+      - name: Download this run's immutable artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact-id }}
+          merge-multiple: true
+          path: release
+          digest-mismatch: error
+      - name: Prepare Node.js 24 for the transfer checks
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check the transfer against fixed asset names and the verified source commit
+        env:
+          EXPECTED_TREE: ${{ needs.verify.outputs.source-tree }}
+          VERIFIED_SUMS_SHA256: ${{ needs.verify.outputs.sums-sha256 }}
+        shell: bash
+        run: |
+          node --input-type=module - > "$RUNNER_TEMP/verified-release-assets.json" <<'VERIFY_TRANSFER'
+          import assert from 'node:assert/strict';
+          import { createHash } from 'node:crypto';
+          import { lstatSync, readFileSync, readdirSync } from 'node:fs';
+          const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+          const payload = ['package.zip', 'bridge-companion.zip', 'siyuan-ai-collab-0.4.8-source.zip',
+            'package-manifest.json', 'source-manifest.json'];
+          const names = [...payload, 'SHA256SUMS'].sort();
+          assert.ok(lstatSync('release').isDirectory() && lstatSync('release/dist').isDirectory());
+          assert.deepEqual(readdirSync('release').sort(), ['RELEASE.md', 'dist']);
+          assert.deepEqual(readdirSync('release/dist').sort(), names);
+          assert.ok(lstatSync('release/RELEASE.md').isFile());
+          const notes = readFileSync('release/RELEASE.md');
+          new TextDecoder('utf-8', { fatal: true }).decode(notes);
+          assert.equal(sha256(notes), process.env.REVIEWED_COPY_SHA256);
+          const digest = new Map();
+          const details = names.map(name => {
+            const path = 'release/dist/' + name;
+            const file = lstatSync(path);
+            assert.ok(file.isFile() && file.size > 0);
+            const hash = sha256(readFileSync(path));
+            digest.set(name, hash);
+            return { name, size: file.size, digest: 'sha256:' + hash, state: 'uploaded' };
+          });
+          assert.equal(digest.get('SHA256SUMS'), process.env.VERIFIED_SUMS_SHA256);
+          const lines = readFileSync('release/dist/SHA256SUMS', 'utf8').split('\n');
+          assert.equal(lines.pop(), '');
+          assert.deepEqual(lines.sort(), payload.map(name => digest.get(name) + '  ' + name).sort());
+          const json = name => JSON.parse(readFileSync('release/dist/' + name, 'utf8'));
+          const source = json('source-manifest.json');
+          assert.match(process.env.EXPECTED_SHA, /^[a-f0-9]{40}$/);
+          assert.match(process.env.EXPECTED_TREE, /^[a-f0-9]{40}$/);
+          assert.equal(source.repository, 'https://github.com/chings-yan/siyuan-ai-work');
+          assert.equal(source.commit, process.env.EXPECTED_SHA);
+          assert.equal(source.tree, process.env.EXPECTED_TREE);
+          assert.equal(source.version, '0.4.8');
+          assert.equal(source.license, 'AGPL-3.0-only');
+          const manifest = json('package-manifest.json');
+          assert.equal(manifest.name, 'siyuan-ai-collab');
+          assert.equal(manifest.version, '0.4.8');
+          assert.equal(manifest.track, 'shared-service');
+          for (const [section, name] of [['plugin', 'package.zip'], ['companion', 'bridge-companion.zip']]) {
+            assert.equal(manifest[section].file, name);
+            assert.equal(manifest[section].sha256, digest.get(name));
+          }
+          console.log(JSON.stringify(details));
+          VERIFY_TRANSFER
+      - name: Verify the draft assets and publish once at the exact main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: chings-yan/siyuan-ai-work
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="repos/$GH_REPO"
+          require_main() {
+            local main_sha
+            main_sha=$(gh api "$api/git/ref/heads/main" --jq '.object.sha')
+            [[ "$main_sha" == "$EXPECTED_SHA" ]] || { echo 'Remote main has moved.' >&2; return 1; }
+          }
+          require_main
+          existing=$(gh api --paginate "$api/releases?per_page=100" --jq '.[] | select(.tag_name == "v0.4.8") | .id')
+          [[ -z "$existing" ]] || { echo 'A v0.4.8 release or draft already exists.' >&2; exit 1; }
+          tag_status=$(curl --silent --show-error --output "$RUNNER_TEMP/tag-lookup.json" --write-out '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/$api/git/ref/tags/v0.4.8")
+          [[ "$tag_status" == 404 ]] || { echo "Tag lookup returned HTTP $tag_status." >&2; exit 1; }
+
+          release_id=$(gh api --method POST "$api/releases" -f tag_name=v0.4.8 -f target_commitish="$EXPECTED_SHA" \
+            -f name='Hermes Workbench 0.4.8' -F body=@release/RELEASE.md -F draft=true -F prerelease=false --jq '.id')
+          [[ "$release_id" =~ ^[1-9][0-9]*$ ]]
+          for name in package.zip bridge-companion.zip siyuan-ai-collab-0.4.8-source.zip package-manifest.json source-manifest.json SHA256SUMS; do
+            curl --fail-with-body --silent --show-error --output "$RUNNER_TEMP/asset-upload.json" \
+              -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/octet-stream' \
+              --data-binary "@release/dist/$name" "https://uploads.github.com/$api/releases/$release_id/assets?name=$name"
+          done
+          verify_release() {
+            gh api "$api/releases/$release_id" | jq -e --argjson draft "$1" --arg sha "$EXPECTED_SHA" \
+              --rawfile notes release/RELEASE.md --slurpfile assets "$RUNNER_TEMP/verified-release-assets.json" '
+                .tag_name == "v0.4.8" and .name == "Hermes Workbench 0.4.8" and .target_commitish == $sha
+                and .draft == $draft and .prerelease == false and .body == $notes
+                and ([.assets[] | { name, size, digest, state }] | sort_by(.name)) == $assets[0]'
+          }
+          verify_release true
+          require_main
+          # Creating a new ref fails atomically if another publisher acquired this tag.
+          gh api --method POST "$api/git/refs" -f ref=refs/tags/v0.4.8 -f sha="$EXPECTED_SHA" |
+            jq -e --arg sha "$EXPECTED_SHA" '.ref == "refs/tags/v0.4.8" and .object.type == "commit" and .object.sha == $sha'
+          gh api --method PATCH "$api/releases/$release_id" -F draft=false -f make_latest=true --silent
+          verify_release false
+          gh api "$api/git/ref/tags/v0.4.8" | jq -e --arg sha "$EXPECTED_SHA" '.object.type == "commit" and .object.sha == $sha'
+          echo "Published https://github.com/$GH_REPO/releases/tag/v0.4.8" >> "$GITHUB_STEP_SUMMARY"

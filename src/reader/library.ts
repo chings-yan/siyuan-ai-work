@@ -7,10 +7,12 @@ import { NOTE_TEMPLATE, NOTE_TEMPLATE_ATTR } from './note-template.ts';
 import {assertCanonicalNote, assertNoteWorkspace, isReaderNoteHeading, LINKED_NOTES_ATTR, noteBindingChanged, noteSearchFilter, NOTES_INIT_ATTR, readLinkedNote, type NoteBinding} from './note-selection.ts';
 import { ReaderKernel, type ReaderKernelPort } from './kernel.ts';
 import {captureReviewNotes} from './review-notes.ts';
-import {fingerprintPdf, MissingPdfAsset, parsePdfBinding, pdfAssetUrl, pdfMetadata, pendingPrimaryPdf, readPdfMetadata, stagePdf, unavailablePrimaryPdf, PDF_LINK_ATTR, PDF_PAYLOAD,
-  type PdfBinding, type ReaderPdfAttachment, type StoredPdf} from './pdf-attachment.ts';
+import {verifyNativeExcerpt} from './source-excerpt.ts';
+import {fingerprintPdf, MissingPdfAsset, parsePdfBinding, pdfAssetUrl, pdfMetadata, pdfPageHref, pendingPrimaryPdf, readPdfMetadata, stagePdf, unavailablePrimaryPdf, PDF_CITATION_ATTR, PDF_LINK_ATTR, PDF_PAYLOAD,
+  type PdfBinding, type ReaderPdfAttachment, type ReaderPdfPageReference, type StoredPdf} from './pdf-attachment.ts';
 import {verifyPrimaryPdfSource} from './pdf-primary-source.ts';
-import {answerBlockDom, answerChapter, parseReaderAnswerSave, prepareAnswerSave, READER_ANSWER_AFTER, READER_ANSWER_ATTR, type ReaderAnswerSave} from './answer-note.ts';
+import {answerBlockDom, answerChapter, parseReaderAnswerSave, parseReviewAnswerSave, prepareAnswerSave, prepareReviewAnswerSave, READER_ANSWER_AFTER, READER_ANSWER_ATTR, READER_MODEL_ANSWER_ATTR, READER_REVIEW_ANSWER_ATTR, type ReaderAnswerSave, type ReaderReviewAnswerSave} from './answer-note.ts';
+import type {ReaderReviewResponse} from './contracts.ts';
 import { READER_ATTRS as A, type ReaderNativeDocument, type ReaderSourceIdentity } from './types.ts';
 import { hasWorkMapPayload, NativeWorkMapArchive, workMapOwner } from './work-map-archive.ts';
 import { validateWorkMapPreview, type SavedWorkMap, type WorkMapArchive, type WorkMapPreview, type WorkMapSummary } from './work-map-types.ts';
@@ -211,17 +213,107 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
     if(!object(stat)||stat.size!==stored.bytes)throw Error('思源中的 PDF 文件缺失或大小变化。');
     return stored;
   }
-  async readPdfAttachment(sourceId:string):Promise<ReaderPdfAttachment|null>{
+  private async storedPdf(sourceId:string):Promise<StoredPdf|null>{
     const source=await this.pdfSource(sourceId,true);
     if(!source?.record.attachmentDocumentId){if(source?.primaryDigest)throw pendingPrimaryPdf();return null;}
     try{
       const stored=await this.inspectPdfDocument(await this.document(source.record.attachmentDocumentId),sourceId,source.record.pdfBinding);
       if(source.primaryDigest&&stored.sha256!==source.primaryDigest)throw Error('PDF 原件与已登记的附件内容不符。');
-      return source.primaryDigest?{...stored.attachment,primary:true}:stored.attachment;
+      return source.primaryDigest?{...stored,attachment:{...stored.attachment,primary:true}}:stored;
     }catch(error){
       if(source.primaryDigest)throw unavailablePrimaryPdf(error);
       throw error;
     }
+  }
+  async readPdfAttachment(sourceId:string):Promise<ReaderPdfAttachment|null>{
+    return (await this.storedPdf(sourceId))?.attachment??null;
+  }
+  /** Native metadata only; the PDF text service also verifies Work membership and the served bytes. */
+  async readPdfForAi(sourceId:string):Promise<StoredPdf>{
+    const stored=await this.storedPdf(sourceId);
+    if(!stored)throw Error('本篇资料尚未绑定可核验的 PDF 原件。');
+    return stored;
+  }
+  private async pdfPageBlock(notesId:string,blockId:string,attachment:ReaderPdfAttachment,clickedHref:string):Promise<ReaderPdfPageReference>{
+    await this.belongs(blockId,notesId);
+    const attrs=await this.attrs(blockId);
+    const fields=attrs[PDF_CITATION_ATTR]?.split('/')??[];
+    const [sourceId,attachmentId,pageText,destination]=fields,page=Number(pageText);
+    if(attrs.id!==blockId||fields.length!==4||sourceId!==attachment.sourceDocumentId||attachmentId!==attachment.attachmentDocumentId||
+       !isValidDocumentRootId(destination)||String(page)!==pageText)throw Error('这条 PDF 引用的笔记或资料归属已变化。');
+    const href=pdfPageHref(attachment,page),rawHref=attachment.assetPath+'#page='+page;
+    const urls=[href,rawHref];
+    if(typeof clickedHref!=='string'||!urls.includes(clickedHref.replace(/^\//,'')))throw Error('这条链接与已保存的 PDF 原页不符。');
+    const text=await this.blockText(blockId);
+    if(!urls.some(url=>text.includes(']('+url+')')||text.includes('](<'+url+'>)')))throw Error('笔记中已找不到这条 PDF 原页链接。');
+    return {attachment,page};
+  }
+  async readPdfPageReference(workspace:ReaderWorkspace,blockId:string,href:string):Promise<ReaderPdfPageReference>{
+    const selected={...workspace},notes=await this.verifiedNoteRoot(selected);
+    const attachment=await this.readPdfAttachment(selected.sourceDocumentId);
+    if(!attachment||attachment.sourceDocumentId!==selected.sourceDocumentId)throw Error('未能核对本篇资料的 PDF。');
+    const ref=await this.pdfPageBlock(notes.id,id(blockId),attachment,href);
+    await this.currentLinkedNote(selected);
+    return ref;
+  }
+  savePdfPageReference(workspace:ReaderWorkspace,headingId:string|null,reference:ReaderPdfPageReference,isCurrent:()=>boolean,verifyScope?:()=>Promise<void>):Promise<void>{
+    const selected={...workspace},expected={...reference.attachment},page=reference.page;
+    return this.manage(async()=>{
+      const checkCurrent=()=>{if(!isCurrent())throw Error('当前 PDF、页码或笔记已切换，请重新选择。');};
+      const verifyAttachment=async()=>{
+        const live=await this.readPdfAttachment(selected.sourceDocumentId);
+        if(!live||live.sourceDocumentId!==selected.sourceDocumentId||live.sourceDocumentId!==expected.sourceDocumentId||
+           live.attachmentDocumentId!==expected.attachmentDocumentId||live.assetPath!==expected.assetPath)throw Error('本篇的 PDF 原件或资源路径已变化。');
+        return live;
+      };
+      checkCurrent();
+      const notesId=(await this.verifiedNoteRoot(selected)).id,attachment=await verifyAttachment();
+      const href=pdfPageHref(attachment,page),destination=id(headingId??notesId);
+      const marker=[attachment.sourceDocumentId,attachment.attachmentDocumentId,page,destination].join('/');
+      const section=(blocks:NativeBlock[])=>headingId===null?{section:blocks,nextId:null,tailId:blocks.at(-1)?.id}:
+        answerChapter(blocks,headingId,!!selected.linkedNotesDocumentId);
+      const children=await this.children(notesId),before=section(children);
+      // The native marker survives lost acknowledgements and plugin restarts. A manual edit stays intact.
+      const paragraphs=before.section.filter(b=>b.type==='p');
+      let existing:string|undefined;
+      for(let i=0;i<paragraphs.length;i+=100){
+        const ids=paragraphs.slice(i,i+100).map(b=>b.id);
+        const attrs=await this.kernel.call('/api/attr/batchGetBlockAttrs',{ids});
+        if(!object(attrs))throw Error('未能核对笔记中的 PDF 引用。');
+        for(const b of ids){
+          const a=attrs[b]??await this.attrs(b);
+          if(!object(a))throw Error('未能核对笔记中的 PDF 引用。');
+          if(a[PDF_CITATION_ATTR]===marker){
+            if(existing)throw Error('本节有多条相同的 PDF 引用，请在笔记中核对。');
+            existing=b;
+          }
+        }
+      }
+      if(existing){
+        await verifyScope?.();
+        await verifyAttachment();
+        await this.pdfPageBlock(notesId,existing,attachment,href);
+        await this.verifiedNoteRoot(selected);checkCurrent();return;
+      }
+      if(children.length>=5000)throw Error('笔记已达到 5000 个直接子块的完整读回上限。');
+      const blockId=id(this.nextId());
+      if(await this.kernel.call('/api/block/checkBlockExist',{id:blockId})!==false)throw Error('新的 PDF 引用块身份无法核验。');
+      const label=attachment.fileName.replace(/[\u0021-\u002f\u003a-\u0040\u005b-\u0060\u007b-\u007e]/g,c=>'\\'+c);
+      const markdown='['+label+' · 第 '+page+' 页]('+href+')\n{: id="'+blockId+'" '+PDF_CITATION_ATTR+'="'+marker+'"}\n';
+      if(before.nextId)await this.belongs(before.nextId,notesId);
+      await verifyScope?.();
+      await verifyAttachment();
+      const latest=section(await this.children(notesId));
+      if(latest.tailId!==before.tailId||latest.nextId!==before.nextId)throw Error('笔记章节在准备追加引用时已变化，请重试。');
+      await this.verifiedNoteRoot(selected);checkCurrent();
+      await this.kernel.call(before.nextId?'/api/block/insertBlock':'/api/block/appendBlock',{
+        dataType:'markdown',data:markdown,...(before.nextId?{nextID:before.nextId}:{parentID:notesId}),
+      });
+      const saved=section(await this.children(notesId));
+      if(!saved.section.some(b=>b.id===blockId&&b.type==='p'))throw Error('尚未在所选笔记位置核实 PDF 引用。');
+      await this.pdfPageBlock(notesId,blockId,attachment,href);
+      await this.currentLinkedNote(selected);checkCurrent();
+    });
   }
   private async vacantPdfIds(binding:PdfBinding):Promise<void>{
     for(const id of [binding.attachmentDocumentId,binding.payloadBlockId,binding.linkBlockId]){
@@ -590,9 +682,9 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
   async loadWorkMap(workId:string,mapDocumentId:string):Promise<SavedWorkMap>{
     await this.supported();return this.workMaps.load(workId,mapDocumentId);
   }
-  async saveWorkMap(workId:string,workspace:ReaderWorkspace,preview:WorkMapPreview):Promise<SavedWorkMap>{
+  async saveWorkMap(workId:string,workspace:ReaderWorkspace,preview:WorkMapPreview,verifyScope?:()=>Promise<void>):Promise<SavedWorkMap>{
     const target={...workspace},frozen=validateWorkMapPreview(preview);
-    return this.manage(()=>this.workMaps.save(workId,target,frozen));
+    return this.manage(()=>this.workMaps.save(workId,target,frozen,verifyScope));
   }
   async listAiMaps(workspace:ReaderWorkspace):Promise<ReaderAiMapSummary[]>{
     const w=await this.loadWorkspace(workspace.workspaceId),identity=await this.inspection(w.sourceDocumentId);
@@ -627,6 +719,32 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
     return map as unknown as ReaderAiMap;
   }
   async verifySourceBlock(sourceId:string,blockId:string):Promise<void>{await this.original(sourceId);await this.belongs(blockId,sourceId);}
+  async locateReviewQuote(workspace:ReaderWorkspace,side:'source'|'notes',quote:string,document:Document):Promise<string> {
+    if ((side!=='source' && side!=='notes') || typeof quote!=='string' || !quote.trim() || quote.length>1024) {
+      throw Error('这段题卡引文缺少可核验的出处。');
+    }
+    const selected={...workspace};
+    const root=side==='notes' ? await this.verifiedNoteRoot(selected) : await this.original(selected.sourceDocumentId);
+    // An exact SQLite text literal keeps punctuation, quotes and Unicode out of the query syntax.
+    const bytes=Array.from(new TextEncoder().encode(quote),b=>b.toString(16).padStart(2,'0')).join('');
+    const stmt="select id,root_id from blocks where root_id='"+id(root.id)+"' and type in ('p','h') and instr(content,cast(x'"+bytes+"' as text))>0 limit 2";
+    const find=async()=>{
+      const rows=await this.kernel.call('/api/query/sql',{stmt});
+      if (!Array.isArray(rows)||rows.length!==1||!object(rows[0])||rows[0].root_id!==root.id||!isValidDocumentRootId(rows[0].id)) {
+        throw Error('当前正文中未能唯一定位这段引文，可在卡片中查看生成时的依据。');
+      }
+      return rows[0].id;
+    };
+    await this.kernel.call('/api/sqlite/flushTransaction');
+    const blockId=await find();
+    await this.belongs(blockId,root.id);
+    const result=await this.kernel.call('/api/block/getBlockDOM',{id:blockId,notebook:root.notebookId});
+    if (!object(result)||result.id!==blockId||typeof result.dom!=='string') throw Error('引文对应的原生块已变化。');
+    verifyNativeExcerpt(document,result.dom,{documentId:root.id,blockId,text:quote});
+    if (side==='notes') await this.currentLinkedNote(selected);
+    if (await find()!==blockId) throw Error('引文位置已变化，请重新定位。');
+    return blockId;
+  }
   async verifySaved(workspace:ReaderWorkspace):Promise<{source:string;notes:string}>{
     const selected={...workspace},root=await this.verifiedNoteRoot(selected);
     await this.kernel.call('/api/sqlite/flushTransaction');
@@ -634,7 +752,13 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
     await this.currentLinkedNote(selected);
     return {source,notes};
   }
-  saveAnswerToChapter(workspace:ReaderWorkspace, headingId:string, answer:ReaderChapterAnswer, isCurrent:()=>boolean):Promise<void> {
+  saveAnswerToChapter(workspace:ReaderWorkspace, headingId:string, answer:ReaderChapterAnswer, isCurrent:()=>boolean, verifyOrigin?:()=>Promise<void>):Promise<void> {
+    return this.saveChapterAnswer(workspace,headingId,answer,isCurrent,verifyOrigin);
+  }
+  saveReviewResponse(workspace:ReaderWorkspace, headingId:string, response:ReaderReviewResponse, isCurrent:()=>boolean, verifyOrigin?:()=>Promise<void>):Promise<void> {
+    return this.saveChapterAnswer(workspace,headingId,response,isCurrent,verifyOrigin);
+  }
+  private saveChapterAnswer(workspace:ReaderWorkspace, headingId:string, answer:ReaderChapterAnswer|ReaderReviewResponse, isCurrent:()=>boolean, verifyOrigin?:()=>Promise<void>):Promise<void> {
     // The queue may outlive a mounted chat or a mutable caller-owned view model.
     const selected = {...workspace}, sourceAnswer = {...answer};
     return this.manage(async () => {
@@ -642,23 +766,35 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
       const checkNotesRoot = () => this.verifiedNoteRoot(selected);
       checkCurrent();
       const notesId = (await checkNotesRoot()).id, linked=notesId!==selected.notesDocumentId;
-      const {identity,keyDigest,contentDigest,text} = await prepareAnswerSave(selected,headingId,sourceAnswer);
-      const key = 'reader-v1-answer-' + keyDigest;
-      const readChapter = async () => answerChapter(await this.children(notesId),headingId,linked);
+      const study = 'operationId' in sourceAnswer;
+      const {identity,keyDigest,contentDigest,text} = study
+        ? await prepareReviewAnswerSave(selected,headingId,sourceAnswer)
+        : await prepareAnswerSave(selected,headingId,sourceAnswer);
+      const origin = study ? undefined : sourceAnswer.origin;
+      const marker = study ? READER_REVIEW_ANSWER_ATTR : origin==='model' ? READER_MODEL_ANSWER_ATTR : READER_ANSWER_ATTR;
+      const key = (study ? 'reader-review-response-v1-' : origin==='model' ? 'reader-v1-model-answer-' : 'reader-v1-answer-') + keyDigest;
+      const wholeNote = study && linked && headingId===notesId;
+      const chapter = (blocks:NativeBlock[]) => {
+        if (!wholeNote) return answerChapter(blocks,headingId,linked);
+        if (blocks.some(b=>b.type==='h')) throw Error('笔记已包含标题，请重新选择要写入的章节。');
+        return {section:blocks,nextId:null,tailId:blocks.at(-1)?.id??notesId};
+      };
+      const readChapter = async () => chapter(await this.children(notesId));
       const checkJournal = async (expected:unknown) => {
         if (!same(await this.storage.loadData(key),expected)) throw Error('回答的保存记录已变化，请核对原操作。');
       };
       const before = await readChapter();
-      await this.belongs(headingId,notesId);
+      if (!wholeNote) await this.belongs(headingId,notesId);
       const priorValue = await this.storage.loadData(key);
-      const prior = await parseReaderAnswerSave(priorValue,keyDigest);
-      if (prior && (prior.workspaceId!==selected.workspaceId || prior.sourceDocumentId!==selected.sourceDocumentId || prior.contentDigest!==contentDigest)) {
+      const prior = study ? await parseReviewAnswerSave(priorValue,keyDigest) : await parseReaderAnswerSave(priorValue,keyDigest,origin);
+      if (prior && (prior.workspaceId!==selected.workspaceId || prior.sourceDocumentId!==selected.sourceDocumentId ||
+          prior.headingId!==headingId || prior.contentDigest!==contentDigest) && !(study && prior.state==='cancelled')) {
         throw Error('这条回答或阅读记录已变化，请核对已保存的笔记。');
       }
-      const verifyBlock = async (entry:ReaderAnswerSave, expectedJournal:unknown, submittedAfter?:string) => {
+      const verifyBlock = async (entry:ReaderAnswerSave|ReaderReviewAnswerSave, expectedJournal:unknown, submittedAfter?:string) => {
         await checkNotesRoot();
         const attrs = await this.attrs(entry.blockId);
-        if (attrs.id!==entry.blockId || attrs[READER_ANSWER_ATTR]!==keyDigest) throw Error('已登记的回答块已删除、保存凭证不符或写入结果未知，请核对笔记。');
+        if (attrs.id!==entry.blockId || attrs[marker]!==keyDigest) throw Error('已登记的回答块已删除、保存凭证不符或写入结果未知，请核对笔记。');
         await this.belongs(entry.blockId,notesId);
         const {section} = await readChapter();
         const index = section.findIndex(b=>b.id===entry.blockId), block = section[index];
@@ -666,7 +802,9 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
         if (entry.state!=='ready') {
           if (block.type!=='p' || block.content!==text) throw Error('回答正文写后未能完整核验，请核对原笔记。');
           const anchor = section.findIndex(b=>b.id===attrs[READER_ANSWER_AFTER]);
-          if (anchor<0 || anchor>=index || (submittedAfter!==undefined && (section[anchor].id!==submittedAfter || anchor!==index-1))) {
+          const originallyEmpty = wholeNote && attrs[READER_ANSWER_AFTER]===notesId;
+          if (originallyEmpty ? index!==0 || (submittedAfter!==undefined && submittedAfter!==notesId) :
+              anchor<0 || anchor>=index || (submittedAfter!==undefined && (section[anchor].id!==submittedAfter || anchor!==index-1))) {
             throw Error('回答在本节内的追加位置未能核验，请核对原笔记。');
           }
         }
@@ -678,10 +816,10 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
 
       // The native marker also survives restoring the native notebook without its private journal.
       await this.kernel.call('/api/sqlite/flushTransaction');
-      const rows = await this.kernel.call('/api/query/sql',{stmt:`select b.id,b.root_id from attributes a join blocks b on b.id=a.block_id where a.name='${READER_ANSWER_ATTR}' and a.value='${keyDigest}' limit 2`});
+      const rows = await this.kernel.call('/api/query/sql',{stmt:`select b.id,b.root_id from attributes a join blocks b on b.id=a.block_id where a.name='${marker}' and a.value='${keyDigest}' limit 2`});
       if (!Array.isArray(rows) || rows.length>1 || rows.some(r=>!object(r) || !isValidDocumentRootId(r.id) || r.root_id!==notesId)) throw Error('原生回答凭证重复或归属不符，请核对笔记。');
       const blockId = id(prior?.blockId ?? rows[0]?.id ?? this.nextId());
-      const entry:ReaderAnswerSave = {...identity,schemaVersion:1,blockId,contentDigest,state:'pending'};
+      const entry:ReaderAnswerSave|ReaderReviewAnswerSave = {...identity,schemaVersion:1,blockId,contentDigest,state:'pending'};
       if (rows.length) { await verifyBlock(entry,priorValue); checkCurrent(); return; }
       if (await this.kernel.call('/api/block/checkBlockExist',{id:blockId}) !== false) throw Error('新回答块 ID 已被占用或无法核验。');
       await checkJournal(priorValue);
@@ -690,12 +828,13 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
       let data:string;
       try {
         checkCurrent();
-        await this.belongs(before.tailId,notesId);
+        if (before.tailId!==notesId) await this.belongs(before.tailId,notesId);
         await checkNotesRoot();
         await checkJournal(entry);
         const latest = await this.children(notesId);
-        if (!same(before,answerChapter(latest,headingId,linked))) throw Error('目标笔记章节在准备写入期间已变化，请重新选择。');
-        data = answerBlockDom(blockId,keyDigest,before.tailId,text,latest);
+        if (!same(before,chapter(latest))) throw Error('目标笔记章节在准备写入期间已变化，请重新选择。');
+        data = answerBlockDom(blockId,keyDigest,before.tailId,text,latest,marker);
+        await verifyOrigin?.();
         await this.currentLinkedNote(selected);
         checkCurrent();
       } catch (e) {
@@ -703,7 +842,8 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
         if (same(await this.storage.loadData(key),entry)) await this.save(key,{...entry,state:'cancelled'});
         throw e;
       }
-      const result = await this.kernel.call('/api/block/insertBlock',{dataType:'dom',data,parentID:notesId,previousID:before.tailId});
+      const sibling = before.tailId===notesId ? {} : {previousID:before.tailId};
+      const result = await this.kernel.call('/api/block/insertBlock',{dataType:'dom',data,parentID:notesId,...sibling});
       const operations = Array.isArray(result) && result.length===1 && object(result[0]) ? result[0].doOperations : null;
       const op = Array.isArray(operations) && operations.length===1 ? operations[0] : null;
       if (!object(op) || op.action!=='insert' || op.id!==blockId || op.parentID!==notesId) throw Error('思源返回的新增回答回执不完整，请核对原操作。');

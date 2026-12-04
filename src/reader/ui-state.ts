@@ -95,6 +95,13 @@ export class ReaderUiStore {
     if(!pending){pending=Promise.resolve().then(()=>this.storage.loadData('reader-v1-ui-'+workspaceId)).then(value=>{const result=workspaceValue(value,workspaceId);this.workspaces.set(workspaceId,result);return structuredClone(result);});this.workspaceLoads.set(workspaceId,pending);}
     return pending.then(value=>structuredClone(value));
   }
+  async savedWorkspace(workspaceId:string):Promise<ReaderWorkspaceUi>{
+    if(!id(workspaceId))throw invalid();
+    const key='reader-v1-ui-'+workspaceId;
+    // Another window can save a new position. A failed local write never confirms its optimistic page.
+    await this.writes.get(key);
+    return workspaceValue(await this.storage.loadData(key),workspaceId);
+  }
   updateWorkspace(workspaceId:string,patch:Partial<ReaderWorkspaceUi>):Promise<void>{
     return this.track(this.loadWorkspace(workspaceId).then(()=>{
       const value=workspaceValue({...this.workspaces.get(workspaceId),...patch},workspaceId);this.workspaces.set(workspaceId,value);

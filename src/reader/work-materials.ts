@@ -11,18 +11,25 @@ export class ReaderWorkMaterials {
  private readonly unavailablePdfs=new Map<string,string>();
  private readonly pdfIssues:string[]=[];
  constructor(private readonly options:Options){
-  this.taskId=options.taskId;const doc=options.element.ownerDocument;
+  this.taskId=options.context.taskIntegration===false?null:options.taskId;const doc=options.element.ownerDocument;
   const reselect=options.sourceId===null?options.element.querySelector<HTMLElement>('[data-reader-select-source]'):null;
   this.focus=reselect??doc.activeElement as HTMLElement|null;
   this.overlay=doc.createElement('div');this.overlay.className='reader-overlay';this.overlay.dataset.readerWorkMaterials='';
-  this.overlay.innerHTML=`<section class="reader-dialog reader-source-dialog" role="dialog" aria-modal="true" aria-label="选择工作区阅读资料"><header><span class="reader-eyebrow">当前工作区的资料</span><h2 tabindex="-1" data-reader-material-work-title>选择阅读资料</h2><p>选择资料后，将同时打开原文和这篇资料的共享笔记。</p></header><label>按任务筛选（可选）<select data-reader-work-task aria-label="筛选关联任务"><option value="">全部任务与资料</option></select></label><p data-reader-material-issues></p><div class="reader-scoped-materials"><section data-reader-material-group="internal"><h3>本工作区资料</h3><div data-reader-internal-list></div></section><section data-reader-material-group="reference"><h3>已引用资料</h3><div data-reader-referenced-list></div></section></div><button class="reader-button reader-reference-entry" data-reader-reference-search>＋ 从文档库引用…</button><section data-reader-reference-area hidden><p>选中并确认后，文档才会加入当前工作区的引用资料。</p><form data-reader-reference-form><label>搜索其他思源文档<div class="reader-search-row"><input data-reader-reference-query maxlength="160" placeholder="输入文档标题或 ID"><button class="reader-button" type="submit">搜索</button></div></label></form><div class="reader-source-results" data-reader-reference-results></div><button class="reader-button reader-primary" data-reader-reference-confirm disabled>引用并阅读</button></section><p data-reader-material-status role="status">正在读取工作区资料…</p><div class="reader-dialog-actions"><button class="reader-button" data-reader-material-close>取消</button></div></section>`;
+  const taskFilter=options.context.taskIntegration===false?'':'<label>按任务筛选（可选）<select data-reader-work-task aria-label="筛选关联任务"><option value="">全部任务与资料</option></select></label>';
+  this.overlay.innerHTML=`<section class="reader-dialog reader-source-dialog" role="dialog" aria-modal="true" aria-label="选择工作区阅读资料"><header><span class="reader-eyebrow">当前工作区的资料</span><h2 tabindex="-1" data-reader-material-work-title>选择阅读资料</h2><p>选择资料后，将同时打开原文和这篇资料的共享笔记。</p></header>${taskFilter}<p data-reader-material-issues></p><div class="reader-scoped-materials"><section data-reader-material-group="internal"><h3>本工作区资料</h3><div data-reader-internal-list></div></section><section data-reader-material-group="reference"><h3>已引用资料</h3><div data-reader-referenced-list></div></section></div><button class="reader-button reader-reference-entry" data-reader-reference-search>＋ 从文档库引用…</button><section data-reader-reference-area hidden><p>选中并确认后，文档才会加入当前工作区的引用资料。</p><form data-reader-reference-form><label>搜索其他思源文档<div class="reader-search-row"><input data-reader-reference-query maxlength="160" placeholder="输入文档标题或 ID"><button class="reader-button" type="submit">搜索</button></div></label></form><div class="reader-source-results" data-reader-reference-results></div><button class="reader-button reader-primary" data-reader-reference-confirm disabled>引用并阅读</button></section><p data-reader-material-status role="status">正在读取工作区资料…</p><div class="reader-dialog-actions"><button class="reader-button" data-reader-material-close>取消</button></div></section>`;
   options.element.append(this.overlay);
   this.query<HTMLButtonElement>('[data-reader-material-close]').onclick=()=>{if(!this.busy)this.dispose();};
   this.query<HTMLButtonElement>('[data-reader-reference-search]').onclick=()=>{this.query('[data-reader-reference-area]').hidden=false;this.query<HTMLInputElement>('[data-reader-reference-query]').focus();};
   this.query<HTMLFormElement>('[data-reader-reference-form]').onsubmit=e=>{e.preventDefault();void this.search();};
   this.query<HTMLInputElement>('[data-reader-reference-query]').oninput=()=>{++this.generation;this.selected=null;this.query('[data-reader-reference-results]').replaceChildren();this.query<HTMLButtonElement>('[data-reader-reference-confirm]').disabled=true;};
   this.query<HTMLButtonElement>('[data-reader-reference-confirm]').onclick=()=>{if(this.selected)void this.open(this.selected,true);};
-  this.query<HTMLSelectElement>('[data-reader-work-task]').onchange=()=>{const id=this.query<HTMLSelectElement>('[data-reader-work-task]').value||null;if(this.busy)return;this.busy=true;void options.setTask(id).then(()=>{if(!this.disposed){this.taskId=id;this.render();}}).catch(e=>{this.status(reason(e),true);this.query<HTMLSelectElement>('[data-reader-work-task]').value=this.taskId??'';}).finally(()=>{this.busy=false;});};
+  const taskSelect=this.overlay.querySelector<HTMLSelectElement>('[data-reader-work-task]');
+  if(taskSelect)taskSelect.onchange=()=>{
+   if(this.busy)return;
+   const id=taskSelect.value||null;this.busy=true;
+   void options.setTask(id).then(()=>{if(!this.disposed){this.taskId=id;this.render();}})
+    .catch(e=>{this.status(reason(e),true);taskSelect.value=this.taskId??'';}).finally(()=>{this.busy=false;});
+  };
   this.overlay.addEventListener('pointerdown',e=>{if(e.target===this.overlay&&!this.busy)this.dispose();});
   this.overlay.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();if(!this.busy)this.dispose();}if(e.key==='Tab'){const xs=Array.from(this.overlay.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled)')).filter(x=>!x.closest('[hidden]'));if(e.shiftKey&&(doc.activeElement===xs[0]||doc.activeElement===this.query('[data-reader-material-work-title]'))){e.preventDefault();xs.at(-1)?.focus();}else if(!e.shiftKey&&doc.activeElement===xs.at(-1)){e.preventDefault();xs[0]?.focus();}}});
   void this.load();
@@ -37,10 +44,13 @@ export class ReaderWorkMaterials {
  private status(message:string,error=false){if(this.disposed)return;this.query('[data-reader-material-status]').textContent=message;this.query('[data-reader-material-status]').setAttribute('role',error?'alert':'status');}
  private async load(){try{const scope=this.options.initialScope??await this.options.context.load(this.options.workId);if(this.disposed)return;this.scope=scope;
   this.query<HTMLButtonElement>('[data-reader-reference-confirm]').disabled=!this.selected||this.busy;
-  this.query('[data-reader-material-work-title]').textContent=scope.work.title+' · 选择阅读资料';const select=this.query<HTMLSelectElement>('[data-reader-work-task]');
-  select.disabled=scope.tasks.length>0;this.tasksReady=!scope.tasks.length;
-  this.query('[data-reader-material-issues]').textContent=scope.issues.join('；');this.render();this.status(scope.tasks.length?'资料已就绪，正在补充任务筛选；可直接选择资料。':'优先阅读本工作区资料；引用其他文档需要明确确认。');
-  if(scope.tasks.length)void this.loadTasks();
+  this.query('[data-reader-material-work-title]').textContent=scope.work.title+' · 选择阅读资料';
+  const select=this.overlay.querySelector<HTMLSelectElement>('[data-reader-work-task]');
+  const loadTasks=!!select&&scope.tasks.length>0;
+  if(select)select.disabled=loadTasks;
+  this.tasksReady=!loadTasks;
+  this.render();this.status(loadTasks?'资料已就绪，正在补充任务筛选；可直接选择资料。':'优先阅读本工作区资料；引用其他文档需要明确确认。');
+  if(loadTasks)void this.loadTasks();
   if(this.options.pdfSources&&this.options.library.readPdfAttachment)void this.loadPdfs(scope);
  }catch(e){this.status(reason(e),true);}}
  private async loadPdfs(scope:ReaderWorkScope){

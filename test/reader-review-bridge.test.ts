@@ -15,9 +15,9 @@ const answer = JSON.stringify({ version: 1, cards: [{ kind: 'recall', question: 
 const distilled = JSON.stringify({ version: 2, cards: [{ kind: 'recall', question: 'How did rain affect the January harvest?',
   answer: 'It reduced the harvest by 2 kg.', takeaway: 'The January loss was 2 kg.', passage: 'P1', quote: article }] });
 type Fixture = Awaited<ReturnType<typeof setup>>;
-type ArticleReviewKey = ReaderReviewRunKey & {reviewVersion:1|2};
+type ArticleReviewKey = ReaderReviewRunKey & {reviewVersion:1|2|4};
 
-async function selectReview(f: Fixture, reviewVersion: 1 | 2 = 1): Promise<ArticleReviewKey> {
+async function selectReview(f: Fixture, reviewVersion: 1 | 2 | 4 = 1): Promise<ArticleReviewKey> {
   const result = await f.call(catalog);
   assert.equal(result.status, 200);
   const agent = result.body.data.agents[0];
@@ -39,7 +39,7 @@ test('review discovery advertises both capabilities and requires a pairing and v
   assert.deepEqual(f.calls, []);
   const found = (await f.call(catalog)).body.data;
   assert.deepEqual(found.qualityVersions, [2]);
-  assert.deepEqual(found.reviewVersions, [1, 2, 3]);
+  assert.deepEqual(found.reviewVersions, [1, 2, 3, 4, 5]);
   assert.deepEqual(found.agents.map((agent: { agentId: string }) => agent.agentId), ['reader']);
 });
 
@@ -146,7 +146,7 @@ test('review input allows exactly its versioned source and agent fields and filt
   const key = await selectReview(f);
   const { reviewVersion, ...legacy } = key;
   const initialCalls = f.calls.length;
-  for (const extra of [{ reviewVersion: 4 }, { reviewVersion: 3 }, { reviewVersion: '1' }, { reviewVersion: '2' }, { focus: 'unrelated' }, { qualityVersion: 2 }, { focusDigest: hash('') },
+  for (const extra of [{ reviewVersion: 6 }, { reviewVersion: 5 }, { reviewVersion: 3 }, { reviewVersion: '1' }, { reviewVersion: '2' }, { focus: 'unrelated' }, { qualityVersion: 2 }, { focusDigest: hash('') },
     { chatId: 'ordinary-chat' }, { taskId: 'caller-choice' }, { notes: 'a note' }]) {
     assert.equal((await f.call(reviews, { ...input(key), ...extra })).status, 400);
     assert.equal((await f.call(reviews + '/inspect', { ...key, ...extra })).status, 400);
@@ -183,6 +183,8 @@ test('maps and every review version reject replay and relabelled journal entries
     { path: reviews, scope: { reviewVersion: 1 }, extra: {} },
     { path: reviews, scope: { reviewVersion: 2 }, extra: {} },
     { path: reviews, scope: { reviewVersion: 3, notesDigest: hash('A synthetic note') }, extra: { notesText: 'A synthetic note' } },
+    { path: reviews, scope: { reviewVersion: 4 }, extra: {} },
+    { path: reviews, scope: { reviewVersion: 5, notesDigest: hash('A synthetic note') }, extra: { notesText: 'A synthetic note' } },
   ] as const;
   const restart = await f.bridge();
   for (const owner of variants) {
@@ -210,9 +212,11 @@ test('maps and every review version reject replay and relabelled journal entries
   assert.equal(f.tasks.length, variants.length);
 });
 
-for (const version of [1, 2] as const) {
+for (const version of [1, 2, 4] as const) {
   test(`a lost review v${version} acknowledgement can be recovered using its original version after restart`, async t => {
-    const output = version === 1 ? answer : distilled;
+    const output = version === 1 ? answer : version === 2 ? distilled : JSON.stringify({version: 4, cards: [
+      {...JSON.parse(distilled).cards[0], format: 'choice', choices: ['It increased.', 'It fell by 2 kg.', 'It stayed the same.'], correctIndex: 1},
+    ]});
     const f = await setup(t, output);
     const key = await selectReview(f, version);
     f.fixtures.dropSend = true;

@@ -1,15 +1,21 @@
 import {fixture as aiFixture} from './helpers/reader-ai-fixture.ts';
-import test from 'node:test';
+import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import {ReaderFeature,type ReaderCustom,type ReaderFeatureOptions} from '../src/reader/feature.ts';
+import type {ModelChatMountContext} from '../src/model-chat/contracts.ts';
+import {ReaderAiContext} from '../src/reader/ai-context.ts';
+import type {ReaderKernelPort} from '../src/reader/kernel.ts';
 import {ReaderWorkMaterials} from '../src/reader/work-materials.ts';
 import type {ReaderLibraryPort,ReaderWorkspace} from '../src/reader/contracts.ts';
 import type {ReaderWorkActions,ReaderWorkContextPort,ReaderWorkScope} from '../src/reader/work-context.ts';
 import type {ReaderEditor,ReaderProtyleOptions} from '../src/reader/workspace.ts';
+import {WorkPage} from '../src/work/page.ts';
+import {projectFocus,WorkFocusTimer} from '../src/work/focus-timer.ts';
+import type {CatalogWork} from '../src/work/catalog.ts';
 const W='20261119000000-work001',V='20261119000000-work002',A='20261119000000-source1',B='20261119000000-source2',X='20261119000000-extern1';
 const tick=async()=>{for(let i=0;i<24;i++)await new Promise<void>(resolve=>setImmediate(resolve));};
-function fixture(ai?:ReaderFeatureOptions['ai'],workActions:ReaderWorkActions & Pick<ReaderFeatureOptions,'pdfSources'>={},generationSettings=false){
+function fixture(ai?:ReaderFeatureOptions['ai'],workActions:ReaderWorkActions & Pick<ReaderFeatureOptions,'pdfSources'|'focusTimer'|'openModelChat'|'readModelAnswer'>={},generationSettings=false,taskIntegration=true){
  const dom=new JSDOM('<html><head></head><body></body></html>',{pretendToBeVisual:true}),data=new Map<string,unknown>(),native=new Map<string,ReaderWorkspace>(),operations=new Map<string,ReaderWorkspace>();
  const measure=dom.window.HTMLElement.prototype.getBoundingClientRect;
  dom.window.HTMLElement.prototype.getBoundingClientRect=function(){
@@ -18,7 +24,7 @@ function fixture(ai?:ReaderFeatureOptions['ai'],workActions:ReaderWorkActions & 
  };
  const scopes=new Map<string,ReaderWorkScope>([W,V].map((id,i)=>[id,{work:{id,title:i?'合成工作乙':'合成工作甲',goal:'完成研究',status:'active'},materials:[{documentId:id,title:'主文档',kind:'root',taskIds:[]},{documentId:A,title:'内部 A',kind:'child',taskIds:['task-1']},{documentId:B,title:'内部 B',kind:'child',taskIds:[]}],tasks:[{id:'task-1',title:'任务一',available:true,completed:false}],issues:[]} ]));
  let globalSearches=0,referenceWrites=0,legacyAiReads=0,manage=0;
- const context:ReaderWorkContextPort={list:async()=>[...scopes.values()].map(s=>({id:s.work.id,title:s.work.title,goal:s.work.goal,internalCount:3,referenceCount:s.materials.filter(m=>m.kind==='reference').length,taskCount:1})),load:async id=>structuredClone(scopes.get(id)!),assertSource:async(w,id)=>{const row=scopes.get(w)?.materials.find(m=>m.documentId===id);if(!row)throw Error('资料不属于当前工作区');return structuredClone(row);},reference:async(w,id,current)=>{assert.ok(current());referenceWrites++;scopes.get(w)!.materials.push({documentId:id,title:'明确引用的外部文档',kind:'reference',taskIds:[]});}};
+ const context:ReaderWorkContextPort={taskIntegration,list:async()=>[...scopes.values()].map(s=>({id:s.work.id,title:s.work.title,goal:s.work.goal,internalCount:3,referenceCount:s.materials.filter(m=>m.kind==='reference').length,taskCount:1})),load:async id=>structuredClone(scopes.get(id)!),assertSource:async(w,id)=>{const row=scopes.get(w)?.materials.find(m=>m.documentId===id);if(!row)throw Error('资料不属于当前工作区');return structuredClone(row);},reference:async(w,id,current)=>{assert.ok(current());referenceWrites++;scopes.get(w)!.materials.push({documentId:id,title:'明确引用的外部文档',kind:'reference',taskIds:[]});}};
  const library:ReaderLibraryPort={inspectOutlineMap:async()=>{throw Error('outline inspection not provided by this fixture');},refreshOutlineMap:async()=>{throw Error('outline update not provided by this fixture');},version:async()=> '3.8.10',searchSources:async()=>{globalSearches++;return {items:[{documentId:X,title:'外部候选',path:'/合成/外部候选'}],hasMore:false};},source:async id=>({sourceDocumentId:id,title:'资料 '+id,workspaces:[...native.values()].filter(w=>w.sourceDocumentId===id)}),recent:async()=>[...native.values()],createWorkspace:async(id,title,op)=>{let w=operations.get(op);if(w)return structuredClone(w);w={schemaVersion:1,workspaceId:'20261119000000-read'+String(native.size+1).padStart(3,'0'),sourceDocumentId:id,sourceTitle:id===A?'内部 A':id===B?'内部 B':id===X?'引用资料':'主文档',notesDocumentId:'20261119000000-note'+(id===A?'001':id===B?'002':id===X?'003':id===W?'004':'005'),containerId:'20261119000000-fold001',outlineMapDocumentId:'20261119000000-map0001',title,defaultAgent:null,state:'ready'};native.set(w.workspaceId,w);operations.set(op,w);return structuredClone(w);},loadWorkspace:async id=>structuredClone(native.get(id)!),sourceOutline:async()=>[],notesOutline:async()=>[{id:'20261119000000-head001',text:'全文',sourceHeadingId:null}],insertTemplate:async()=>{},loadOutlineMap:async w=>({schemaVersion:1,mapDocumentId:w.outlineMapDocumentId,kind:'outline',sourceDocumentId:w.sourceDocumentId,workspaceId:null,title:'原文大纲',scope:{kind:'full-document'},sourceSnapshotDigest:'digest',tree:{id:w.sourceDocumentId,text:'全文',sourceRefs:[],children:[]},generatedBy:null}),listAiMaps:async()=>{legacyAiReads++;return [];},loadAiMap:async()=>{throw Error('legacy AI must not be adopted');},verifySourceBlock:async()=>{},verifySaved:async()=>({source:'合成原文',notes:'合成笔记'})};
  const storage={loadData:async(k:string)=>structuredClone(data.get(k)),saveData:async(k:string,v:unknown)=>{data.set(k,structuredClone(v));}};
  const previousLocks=Object.getOwnPropertyDescriptor(globalThis.navigator,'locks');Object.defineProperty(globalThis.navigator,'locks',{configurable:true,value:{request:async(_name:unknown,_opts:unknown,run:(lock:object)=>unknown)=>run({})}});
@@ -45,6 +51,406 @@ function fixture(ai?:ReaderFeatureOptions['ai'],workActions:ReaderWorkActions & 
  const dispose=()=>{feature.dispose();dom.window.close();if(previousLocks)Object.defineProperty(globalThis.navigator,'locks',previousLocks);else delete (globalThis.navigator as any).locks;};
  return {dom,feature,customs,opens,editors,native,context,library,storage,data,scopes,active,click,openReading,close,restore,dispose,sdk,get searches(){return globalSearches;},get writes(){return referenceWrites;},get legacyAiReads(){return legacyAiReads;},get manage(){return manage;}};
 }
+function focusFixture(t:TestContext){
+ t.mock.timers.enable({apis:['Date','setInterval'],now:Date.UTC(2026,11,3,9)});
+ const files=new Map<string,unknown>();
+ const timer=new WorkFocusTimer({pluginName:'reader-focus-test',hasWork:async id=>id===W||id===V,
+  withWriter:async(_name,write)=>write(),
+  storage:{loadData:key=>structuredClone(files.get(key)),saveData:(key,value)=>{files.set(key,structuredClone(value));}}});
+ const h=fixture(undefined,{focusTimer:timer});
+ t.after(()=>{h.dispose();timer.dispose();});
+ const focusState=async(id:string)=>projectFocus(await timer.read(),Date.now(),id);
+ return {...h,timer,focusState};
+}
+
+function modelMounts(){
+ const views:{host:HTMLElement;context:ModelChatMountContext;disposed:boolean;share:string}[]=[];
+ const openModelChat:NonNullable<ReaderFeatureOptions['openModelChat']>=(host,context)=>{
+  const view={host,context,disposed:false,share:'none'};
+  views.push(view);
+  return {dispose(){view.disposed=true;},updateShares(){},selectShare(id){view.share=id;return true;}};
+ };
+ return {views,openModelChat};
+}
+
+test('Reader model sessions open from reading Q&A with Hermes unavailable and keep their Work identity across article changes',async t=>{
+ const {views,openModelChat}=modelMounts(),h=fixture(undefined,{openModelChat});
+ t.after(h.dispose);
+ const reader=await h.openReading(W,A),editors=[...reader.editors],root=reader.element;
+ const trigger=root.querySelector<HTMLButtonElement>('[data-reader-chat-mode="model"]');
+ assert.ok(trigger,'reading Q&A offers ordinary model sessions without Hermes');
+ assert.ok(root.querySelector('[data-reader-panel="ai"]')?.contains(trigger));
+ assert.equal(trigger.textContent?.trim(),'模型对话');
+ assert.match(trigger.title,/服务商/);
+ assert.equal(views.length,0,'opening an article does not mount a model service');
+ trigger.click();await tick();
+ const first=views[0];assert.ok(first?.host.isConnected);
+ assert.deepEqual(first.context.scope,{kind:'reader',id:W});
+ assert.equal(first.context.current(),true);
+ assert.deepEqual(reader.editors,editors);
+ h.click(root,'[data-reader-select-source]');await tick();
+ assert.equal(first.context.current(),false,'no old source may dispatch while changing material');
+ h.click(root,`[data-reader-work-material="${B}"]`);await tick();
+ assert.equal(first.context.current(),false);assert.equal(first.disposed,true);
+ const next=views.at(-1)!;assert.notEqual(next,first);
+ assert.equal(next.context.current(),true);assert.deepEqual(next.context.scope,{kind:'reader',id:W});
+ assert.equal(next.context.sourceDocumentId?.(),B);
+ assert.equal(next.context.shares.find(s=>s.id==='selection')!.available!(),false);
+ const other=await h.openReading(V,A);h.click(other.element,'[data-reader-chat-mode="model"]');await tick();
+ assert.deepEqual(views.at(-1)?.context.scope,{kind:'reader',id:V});
+ h.close(reader);assert.equal(next.disposed,true);assert.equal(next.context.current(),false);
+ const restored=h.restore({workspaceId:null,workId:W});await tick();
+ h.click(restored.element,'[data-reader-chat-mode="model"]');await tick();
+ assert.deepEqual(views.at(-1)?.context.scope,{kind:'reader',id:W});
+ const standalone=h.restore({workspaceId:[...h.native.values()].find(w=>w.sourceDocumentId===B)!.workspaceId});
+ await tick();assert.equal(standalone.element.querySelector('[data-reader-chat-mode="model"]'),null);
+});
+
+test('Reader model sharing captures one checked article or native source selection and cancels stale material before dispatch',async t=>{
+ const {views,openModelChat}=modelMounts(),ai=await aiFixture();
+ ai.config={bridgeUrl:'http://127.0.0.1:8782',capabilityToken:''};
+ const raw=new Map([[A,'只读合成文章甲。'],[B,'只读合成文章乙。']]);
+ const blockId='20261119000000-para001',kernelReads:string[]=[];
+ const markup=(text:string)=>`<div data-node-id="${blockId}" data-type="NodeParagraph"><div contenteditable="true">${text}</div></div>`;
+ const kernel={read:{readDocument:async(id:string)=>{
+  kernelReads.push(id);assert.ok(raw.has(id),'never read the note document');
+  return {id,notebookId:W,path:`/${W}/${id}.sy`,attrs:{}};
+ }},call:async(path:string,body:Record<string,unknown>)=>{
+  if(path.endsWith('/getBlockKramdown'))return {id:body.id,kramdown:raw.get(String(body.id))};
+  assert.equal(body.id,blockId);
+  if(path.endsWith('/getBlockDOM'))return {id:blockId,dom:markup(raw.get(A)!)};
+  if(path.endsWith('/getBlockInfo'))return {rootID:A,box:W,path:`/${W}/${A}.sy`};
+  throw Error('unexpected native call');
+ }} as unknown as ReaderKernelPort;
+ const h=fixture(ai.serviceOptions,{openModelChat});t.after(h.dispose);
+ const native=new ReaderAiContext(h.context,kernel,h.dom.window.document);
+ Object.assign(ai.serviceOptions.context,{capture:native.capture.bind(native),revalidate:native.revalidate.bind(native)});
+ const reader=await h.openReading(W,A),root=reader.element,doc=root.ownerDocument;
+ const editors=[...reader.editors],source=editors[0],note=editors[1];
+ let sourceFlushes=0,noteFlushes=0;source.flushPendingTransactions=async()=>{sourceFlushes++;};note.flushPendingTransactions=async()=>{noteFlushes++;};
+ h.click(root,'[data-reader-chat-mode="model"]');await tick();
+ const view=views.at(-1)!;
+ assert.equal(kernelReads.length,0);
+ function select(side:'source'|'notes',text:string){
+  const editor=root.querySelector('[data-reader-'+side+'-editor] .protyle-content')!;
+  editor.innerHTML='<div class="protyle-wysiwyg">'+markup(text)+'</div>';
+  const range=doc.createRange();range.selectNodeContents(editor.querySelector('[contenteditable]')!);
+  const selection=doc.getSelection()!;selection.removeAllRanges();selection.addRange(range);
+  doc.dispatchEvent(new h.dom.window.Event('selectionchange'));
+ }
+ select('notes','绝不外发的合成读书笔记。');
+ await assert.rejects(view.context.prepare('selection'));
+ select('source',raw.get(A)!);
+ h.click(root,'[data-reader-use-selection]');await tick();
+ assert.equal(view.share,'selection');
+ const excerpt=await view.context.prepare('selection');
+ assert.equal(excerpt.text,'只读合成文章甲。');assert.equal(excerpt.sourceDocumentId,A);
+ await excerpt.revalidate!();
+ select('notes','另一段笔记。');
+ await assert.rejects(excerpt.revalidate!());await assert.rejects(view.context.prepare('selection'));
+ const article=await view.context.prepare('document');
+ assert.equal(article.text,'只读合成文章甲。');assert.equal(article.sourceDocumentId,A);
+ assert.ok(sourceFlushes>0);assert.equal(noteFlushes,0);
+ await article.revalidate!();
+ const readingKey='reader-work-v1-'+W,reading=h.data.get(readingKey) as {bindings:Record<string,{workspaceId:string}>};
+ const rebound=structuredClone(reading);rebound.bindings[A].workspaceId='20261119000000-read999';h.data.set(readingKey,rebound);
+ await assert.rejects(article.revalidate!());h.data.set(readingKey,reading);
+ raw.set(A,'已编辑的文章。');await assert.rejects(article.revalidate!());
+ const latest=await view.context.prepare('document');
+ h.click(root,'[data-reader-chat-mode="hermes"]');await tick();
+ await assert.rejects(latest.revalidate!());
+ assert.deepEqual(reader.editors,editors);
+ assert.ok(root.querySelector('[data-reader-ai-connection]'));
+ assert.ok(root.querySelector('[data-reader-ai-scope]'));
+});
+
+test('Reader previews a locally confirmed model answer from this article and verifies the same session at adoption',async t=>{
+ const {views,openModelChat}=modelMounts();
+ const chatId='10000000-0000-4000-8000-000000000001',messageId='20000000-0000-4000-8000-000000000002-assistant';
+ const answer={workId:W,chatId,sessionId:chatId,messageId,content:'一条合成模型答复。'};
+ const reads:string[]=[],writes:unknown[]=[];
+ const h=fixture(undefined,{openModelChat,readModelAnswer:async(scope,chat,msg,id)=>{
+  assert.deepEqual(scope,{kind:'reader',id:W});assert.equal(chat,chatId);assert.equal(msg,messageId);assert.equal(id,A);reads.push(id);return {...answer};
+ }});t.after(h.dispose);
+ h.library.saveAnswerToChapter=async(workspace,heading,record,current)=>{
+  assert.ok(current());writes.push([workspace.sourceDocumentId,heading,record]);
+ };
+ const reader=await h.openReading(W,A);h.click(reader.element,'[data-reader-chat-mode="model"]');await tick();
+ const scope=views.at(-1)!.context;
+ assert.ok(scope.adopt);
+ let selected=true;
+ await scope.adopt(chatId,messageId,answer.content,()=>selected);
+ const dialog=reader.element.querySelector<HTMLElement>('[data-reader-adopt-dialog]')!;
+ assert.equal(dialog.querySelector('[data-reader-adopt-preview]')?.textContent,'摘自模型阅读问答\n一条合成模型答复。');
+ assert.equal(writes.length,0);
+ const chooser=dialog.querySelector('select')!,confirm=dialog.querySelector<HTMLButtonElement>('[data-reader-adopt-confirm]')!;
+ chooser.value='20261119000000-head001';chooser.dispatchEvent(new h.dom.window.Event('change'));
+ selected=false;confirm.click();await tick();assert.equal(writes.length,0);
+ selected=true;confirm.click();await tick();
+ assert.ok(reads.length>=2);assert.deepEqual(writes,[[A,'20261119000000-head001',{...answer,origin:'model'}]]);
+});
+
+test('Reader PDF questions can use a model without reading an attachment, source placeholder, or notes',async t=>{
+ const {views,openModelChat}=modelMounts(),h=fixture(undefined,{openModelChat});t.after(h.dispose);
+ h.library.readPdfAttachment=async id=>({sourceDocumentId:id,attachmentDocumentId:'20261201000000-attach1',
+  fileName:'合成手册.pdf',assetPath:'assets/synthetic-manual.pdf',primary:true});
+ await h.feature.openWorkSource(W,A,undefined,undefined,'pdf');await tick();
+ const reader=h.active(W),tools=reader.element.querySelector<HTMLElement>('[data-reader-pdf-tools]')!;
+ assert.equal(tools.hidden,false);assert.equal(views.length,0);
+ h.click(tools,'[data-reader-pdf-model]');await tick();
+ const pdf=views.at(-1)!.context;
+ assert.deepEqual(pdf.scope,{kind:'reader',id:W});
+ assert.equal(pdf.current(),true);assert.deepEqual(pdf.shares,[]);
+ assert.equal(pdf.sourceDocumentId?.()??null,null);
+ assert.equal(pdf.adopt,undefined);
+ await assert.rejects(pdf.prepare('document'),/PDF/);await assert.rejects(pdf.prepare('selection'),/PDF/);
+ h.click(reader.element,'[data-reader-tab="maps"]');await tick();assert.equal(pdf.current(),false);
+ assert.equal(tools.querySelector<HTMLElement>('[data-reader-pdf-questions]')?.hidden,true);
+});
+
+test('Reader keeps a failed model draft on the original material and notifies a still-mounted session when its Q&A pane returns',async t=>{
+ let fail=true,disposals=0;const visibility:boolean[]=[];
+ const h=fixture(undefined,{openModelChat:(host,context)=>{
+  const input=host.ownerDocument.createElement('textarea');host.append(input);
+  return {flushDraft:async()=>{if(fail)throw Error('合成草稿暂不能保存');},dispose(){disposals++;},
+   visibilityChanged:()=>{visibility.push(context.current());}};
+ }});t.after(h.dispose);
+ const reader=await h.openReading(W,A),root=reader.element,editors=[...reader.editors];
+ h.click(root,'[data-reader-chat-mode="model"]');await tick();
+ const input=root.querySelector<HTMLTextAreaElement>('[data-reader-model-chat] textarea')!;
+ input.value='待保存的问题';
+ await assert.rejects(h.feature.openWorkSource(W,B),/合成草稿暂不能保存/);
+ assert.equal(input.isConnected,true);assert.equal(input.value,'待保存的问题');
+ assert.deepEqual(reader.editors,editors);assert.equal(disposals,0);
+ h.click(root,'[data-reader-chat-mode="hermes"]');await tick();
+ assert.equal(root.querySelector('[data-reader-chat-mode="model"]')?.getAttribute('aria-pressed'),'true');
+ h.click(root,'[data-reader-tab="materials"]');await tick();
+ assert.equal(visibility.at(-1),false);
+ h.click(root,'[data-reader-tab="ai"]');await tick();assert.equal(visibility.at(-1),true);
+ fail=false;await h.feature.openWorkSource(W,B);await tick();
+ assert.equal(disposals,1);assert.equal(input.isConnected,false);
+});
+
+test('Reader rejects a workspace that changes its native source between formal Work selection and editor mounting',async t=>{
+ const {views,openModelChat}=modelMounts(),h=fixture(undefined,{openModelChat});t.after(h.dispose);
+ const load=h.library.loadWorkspace;
+ h.library.loadWorkspace=async(id,operation)=>{
+  const workspace=await load(id,operation);
+  return operation?workspace:{...workspace,sourceDocumentId:B,sourceTitle:'另一份合成资料'};
+ };
+ await assert.rejects(h.feature.openWorkSource(W,A));
+ assert.equal(h.active(W).element.querySelector('[data-reader-chat-mode="model"]'),null);
+ assert.equal(views.length,0);
+});
+
+test('the Work Reader toolbar starts and finishes its own timer without disturbing native reading or note selection',async t=>{
+ const h=focusFixture(t),reader=await h.openReading(W,A);
+ const toolbar=reader.element.querySelector<HTMLElement>('header.reader-toolbar')!;
+ const host=toolbar.querySelector<HTMLElement>(':scope > .reader-focus-timer');
+ assert.ok(host,'the timer is directly accessible in the Work Reader toolbar');
+ assert.equal(host.closest('.reader-body-scroll,.reader-editor,details'),null);
+ assert.equal(host.querySelector<HTMLElement>('[data-focus-work]')?.dataset.focusWork,W);
+ const clock=()=>host.querySelector('[role="timer"]')?.textContent;
+ const act=async(name:string)=>{h.click(host,'[data-focus-action="'+name+'"]');await tick();};
+ await act('start');
+ assert.equal((await h.focusState(W)).runningWorkId,W);
+ const doc=h.dom.window.document,note=reader.element.querySelector<HTMLElement>('[data-reader-notes-editor] .protyle-content')!;
+ const editors=[...reader.editors];
+ const text=note.appendChild(doc.createTextNode('保留这段阅读笔记的选区'));
+ note.tabIndex=0;note.focus();note.scrollTop=83;
+ const range=doc.createRange();range.setStart(text,2);range.setEnd(text,6);
+ const selection=doc.getSelection()!;selection.removeAllRanges();selection.addRange(range);
+ const menu=toolbar.querySelector<HTMLDetailsElement>('.reader-toolbar-more')!;menu.open=true;
+ const imitation=note.appendChild(doc.createElement('section'));
+ imitation.dataset.workspaceScreen=W;imitation.dataset.focusWork=W;imitation.innerHTML='<button data-focus-action="finish">结束专注</button>';
+ imitation.querySelector('button')!.click();await tick();
+ t.mock.timers.tick(3000);
+ assert.equal(clock(),'24:57');assert.equal(menu.open,true);
+ assert.equal(doc.activeElement,note);assert.equal(selection.anchorNode,text);assert.equal(selection.toString(),'这段阅读');
+ assert.equal(note.scrollTop,83);assert.deepEqual(reader.editors,editors);assert.deepEqual(h.editors.map(e=>e.destroyed),[0,0]);
+ menu.open=false;
+ await act('pause');assert.equal((await h.focusState(W)).phase,'focus-paused');
+ t.mock.timers.tick(4000);
+ await act('resume');t.mock.timers.tick(2000);
+ await act('finish');assert.equal((await h.focusState(W)).workMs,5000);assert.equal((await h.focusState(A)).workMs,0);
+});
+
+test('published Reader materials keep the Work clock through an async source switch, hidden tabs and teardown',async t=>{
+ const h=focusFixture(t);
+ const subscribe=h.timer.subscribe.bind(h.timer);let subscriptions=0;
+ h.timer.subscribe=listener=>{subscriptions++;const stop=subscribe(listener);return()=>{stop();subscriptions--;};};
+ const create=h.sdk.createProtyle,pendingEditors:(()=>void)[]=[];
+ h.sdk.createProtyle=(element,options)=>create(element,options.rootId===B?{...options,after:editor=>{pendingEditors.push(()=>options.after?.(editor));}}:options);
+ const reader=await h.openReading(W,A),host='header.reader-toolbar > .reader-focus-timer';
+ const oldHost=reader.element.querySelector<HTMLElement>(host);
+ assert.ok(oldHost,'the published source has an inline timer');
+ h.click(oldHost,'[data-focus-action="start"]');await tick();
+ const oldPause=oldHost.querySelector<HTMLButtonElement>('[data-focus-action="pause"]')!;
+ const switching=h.feature.openWorkSource(W,B);await tick();assert.equal(pendingEditors.length,1);
+ assert.equal(reader.element.querySelectorAll(host).length,1);assert.equal(subscriptions,1);
+ t.mock.timers.tick(2000);pendingEditors.shift()!();await switching;await tick();
+ assert.equal(reader.element.querySelector('[data-reader-source-title]')?.textContent,'内部 B');
+ assert.equal(reader.element.querySelector(host+' [data-focus-clock]')?.textContent,'24:58');
+ if(!oldPause.isConnected){oldPause.click();await tick();}
+ assert.equal((await h.focusState(W)).phase,'focus');assert.equal(subscriptions,1);
+ reader.element.classList.add('fn__none');await tick();t.mock.timers.tick(3000);
+ await h.feature.openWorkSource(V,A);await tick();
+ const other=h.active(V),otherTimer=other.element.querySelector<HTMLElement>(host)!;
+ assert.equal(otherTimer.querySelector<HTMLElement>('[data-focus-work]')?.dataset.focusWork,V);
+ assert.ok(otherTimer.querySelector('[data-focus-action="start"]'));
+ reader.element.classList.remove('fn__none');await tick();
+ assert.equal(reader.element.querySelector(host+' [data-focus-clock]')?.textContent,'24:55');
+ const workspace=[...h.native.values()].find(entry=>entry.sourceDocumentId===A)!;
+ await h.feature.openWorkspace(workspace.workspaceId);await tick();
+ const standalone=h.customs.find(c=>c.data.workspaceId===workspace.workspaceId)!;
+ assert.ok(standalone.element.querySelector('[data-reader-source-title]'));
+ assert.equal(standalone.element.querySelector('[data-focus-work]'),null);
+ const leaving=h.feature.openWorkSource(V,B);await tick();assert.equal(pendingEditors.length,1);
+ h.close(other);pendingEditors.shift()!();await leaving;
+ h.close(reader);await tick();
+ assert.equal(subscriptions,0);assert.equal((await h.focusState(W)).runningWorkId,W);
+});
+
+test('only a verified Work Reader native panel supplies the toolbar context',async()=>{
+ const h=fixture();
+ try{
+  let release!:()=>void;const loaded=new Promise<void>(r=>release=r),load=h.context.load;
+  h.context.load=async(...args)=>{await loaded;return load(...args);};
+  await h.feature.openWork(W);
+  const reader=h.active(W),panel=reader.element;
+  assert.equal(h.feature.workIdForPanel(panel),null);
+  release();await tick();assert.equal(h.feature.workIdForPanel(panel),W);
+  const imitation=panel.appendChild(h.dom.window.document.createElement('div'));
+  imitation.dataset.readerWorkId=V;
+  assert.equal(h.feature.workIdForPanel(imitation),null);
+  panel.dataset.readerWorkId=V;assert.equal(h.feature.workIdForPanel(panel),W);
+  panel.hidden=true;assert.equal(h.feature.workIdForPanel(panel),null);panel.hidden=false;
+  await h.feature.open();await tick();
+  const home=h.customs.find(c=>!c.data.workId)!;
+  home.element.dataset.readerWorkId=W;assert.equal(h.feature.workIdForPanel(home.element),null);
+  const unloading=h.feature.unload();assert.equal(h.feature.workIdForPanel(panel),null);await unloading;
+ }finally{h.dispose();}
+});
+test('Work homepage resumes the exact scoped PDF and saved page, alongside the named collaboration document',async()=>{
+ const h=fixture(),doc=h.dom.window.document,root=doc.createElement('main');doc.body.append(root);
+ const works:CatalogWork[]=[W,V].map(id=>({
+  id,record:{value:h.scopes.get(id)!.work},tasks:{value:[]},rooms:{value:[]},chats:{value:[]},
+  documents:{value:h.scopes.get(id)!.materials.map(m=>({id:m.documentId,title:{value:m.title},kind:'child',sourceState:'verified',readerEligible:true}))},
+  resume:{value:id===W?{workId:W,documentId:B,focusBlockId:null,taskId:null,chatId:null,updatedAt:'2026-12-01T09:00:00Z'}:null},
+ }));
+ const opened:string[][]=[];
+ const home=new WorkPage(root,{context:{documentId:X,title:'其他文档',focusBlockId:null},
+  catalog:{load:async()=>({works,continueWorks:[],recentTasks:{kind:'found',value:[]}})},
+  recentReading:(id,titleOf)=>h.feature.recentReading(id,titleOf),
+  actions:{enter:async()=>assert.fail('reading must not take the Work chat'),resume:async()=>assert.fail('the named entry must pin its document'),
+   openDocument:async()=>{},task:async()=>{},create:async()=>{},linkDocument:async()=>{},
+   resumeReading:(id,reading,current)=>h.feature.resumeReading(id,reading,current),
+   resumeDocument:async(id,documentId,current)=>{assert.ok(current());opened.push([id,documentId]);}},
+ });
+ const action=(id:string,name:string)=>root.querySelector<HTMLButtonElement>('[data-work-card="'+id+'"] [data-page-action="'+name+'"]:not([hidden])');
+ try{
+  h.library.readPdfAttachment=async id=>id===A?{sourceDocumentId:A,attachmentDocumentId:'20261201000000-attach1',fileName:'课堂发言.pdf',assetPath:'assets/课堂发言.pdf'}:null;
+  await h.feature.openWorkSource(W,A,undefined,undefined,'pdf');await tick();
+  const view=h.active(W).element;
+  view.querySelector<HTMLInputElement>('[data-reader-pdf-page]')!.value='12';
+  view.querySelector('form[data-reader-pdf-jump]')!.dispatchEvent(new h.dom.window.Event('submit',{cancelable:true}));await tick();
+  await home.refresh();await tick();
+  const read=action(W,'resume-reading'),collab=action(W,'resume-document');
+  assert.ok(read,'the verified reading is directly accessible on its Work card');
+  assert.match(read.textContent!,/课堂发言\.pdf.*第\s*12\s*页/);
+  assert.ok(collab);assert.match(collab.textContent!,/继续文档协作.*内部 B/);
+  assert.ok(!read.closest('.sac-card-entry'));assert.ok(action(W,'detail'));
+  assert.equal(action(V,'resume-reading'),null,'shared source A has no confirmed binding in Work V');
+  assert.equal(action(V,'resume-document'),null);
+  collab.click();await tick();assert.deepEqual(opened,[[W,B]]);
+  h.close(h.active(W));read.click();await tick();
+  assert.equal(h.active(W).element.querySelector<HTMLIFrameElement>('[data-reader-pdf-frame]')?.getAttribute('src'),'/assets/%E8%AF%BE%E5%A0%82%E5%8F%91%E8%A8%80.pdf#page=12');
+  assert.equal(h.active(W).editors.length,2);
+  assert.equal(h.native.size,1);
+  assert.equal(h.searches,0);
+ }finally{home.dispose();h.dispose();}
+});
+test('the saved reading rejects a replaced PDF or a changed Work binding before focusing a Reader tab',async()=>{
+ const h=fixture(),id='20261201000000-attach1';let attachmentId=id;
+ const titleOf=(source:string)=>source===A?'内部 A':undefined;
+ try{
+  h.library.readPdfAttachment=async()=>({sourceDocumentId:A,attachmentDocumentId:attachmentId,fileName:'摘录.pdf',assetPath:'assets/摘录.pdf'});
+  await h.feature.openWorkSource(W,A,undefined,undefined,'pdf');await tick();
+  const entry=await h.feature.recentReading(W,titleOf);
+  assert.ok(entry);assert.equal(entry.pdf?.page,undefined,'an unconfirmed page stays unknown');
+  const opens=h.opens.length;attachmentId='20261201000000-attach2';
+  await assert.rejects(h.feature.resumeReading(W,entry,()=>true));assert.equal(h.opens.length,opens);
+  assert.equal(await h.feature.recentReading(W,titleOf),null);
+  attachmentId=id;
+  const state=structuredClone(h.data.get('reader-work-v1-'+W)) as {activeSourceId:string|null};
+  state.activeSourceId=null;h.data.set('reader-work-v1-'+W,state);
+  await assert.rejects(h.feature.resumeReading(W,entry,()=>true));assert.equal(h.opens.length,opens);
+  assert.equal(await h.feature.recentReading(W,titleOf),null);
+ }finally{h.dispose();}
+});
+test('an article shortcut checks the native workspace on click and refuses a deleted binding without creating a new record',async()=>{
+ const h=fixture();
+ try{
+  await h.openReading(W,A);
+  let nativeReads=0;h.library.loadWorkspace=async()=>{nativeReads++;throw Error('阅读记录已删除');};
+  const entry=await h.feature.recentReading(W,id=>id===A?'改名后的资料':undefined);
+  assert.equal(entry?.title,'改名后的资料');assert.equal(nativeReads,0,'rendering a card does not hydrate the full native reading workspace');
+  const opens=h.opens.length;
+  await assert.rejects(h.feature.resumeReading(W,entry!,()=>true),/已删除/);
+  assert.equal(h.opens.length,opens);assert.equal(h.native.size,1);
+ }finally{h.dispose();}
+});
+test('an unsuccessful page save does not become a confirmed homepage position',async()=>{
+ const h=fixture();
+ try{
+  h.library.readPdfAttachment=async()=>({sourceDocumentId:A,attachmentDocumentId:'20261201000000-attach1',fileName:'摘录.pdf',assetPath:'assets/摘录.pdf'});
+  await h.feature.openWorkSource(W,A,undefined,undefined,'pdf');await tick();
+  const view=h.active(W).element,save=h.storage.saveData.bind(h.storage);
+  h.storage.saveData=async(key,value)=>{if(key.startsWith('reader-v1-ui-'))throw Error('位置保存失败');return save(key,value);};
+  view.querySelector<HTMLInputElement>('[data-reader-pdf-page]')!.value='19';
+  view.querySelector('form[data-reader-pdf-jump]')!.dispatchEvent(new h.dom.window.Event('submit',{cancelable:true}));await tick();
+  const candidate=await h.feature.recentReading(W,id=>id===A?'内部 A':undefined).catch(()=>null);
+  assert.notEqual(candidate?.pdf?.page,19);
+ }finally{h.dispose();}
+});
+test('resuming into an older open Reader split opens the page actually confirmed by the other window',async()=>{
+ const h=fixture(),attachmentDocumentId='20261201000000-attach1';
+ try{
+  h.library.readPdfAttachment=async()=>({sourceDocumentId:A,attachmentDocumentId,fileName:'摘录.pdf',assetPath:'assets/article.pdf'});
+  await h.feature.openWorkSource(W,A,undefined,undefined,'pdf');await tick();
+  const workspace=[...h.native.values()][0],key='reader-v1-ui-'+workspace.workspaceId;
+  const before=h.data.get(key) as Record<string,unknown>;
+  h.data.set(key,{...before,pdfPosition:{attachmentDocumentId,page:23}});
+  const entry=await h.feature.recentReading(W,()=> '内部 A');assert.ok(entry);
+  await h.feature.resumeReading(W,entry,()=>true);await tick();
+  assert.match(h.active(W).element.querySelector('iframe[data-reader-pdf-frame]')?.getAttribute('src')??'',/#page=23$/);
+ }finally{h.dispose();}
+});
+test('a standalone PDF keeps its filename and saved page when an older reading record still prefers the document',async()=>{
+ const h=fixture(),attachmentDocumentId='20261201000000-attach1';
+ try{
+  h.library.readPdfAttachment=async()=>({sourceDocumentId:A,attachmentDocumentId,fileName:'课程大纲.pdf',assetPath:'assets/course.pdf',primary:true});
+  await h.feature.openWorkSource(W,A,undefined,undefined,'pdf');await tick();
+  const key='reader-v1-ui-'+[...h.native.keys()][0];
+  h.data.set(key,{...h.data.get(key) as object,activeResource:{kind:'document'},pdfPosition:{attachmentDocumentId,page:8}});
+  const entry=await h.feature.recentReading(W,()=> '重命名后的资料文档');
+  assert.equal(entry?.title,'课程大纲.pdf');assert.equal(entry?.pdf?.page,8);
+ }finally{h.dispose();}
+});
+test('an attachment replaced between homepage verification and the PDF viewer cannot be opened as the saved file',async()=>{
+ const h=fixture(),original={sourceDocumentId:A,attachmentDocumentId:'20261201000000-attach1',fileName:'摘录.pdf',assetPath:'assets/original.pdf'};
+ try{
+  h.library.readPdfAttachment=async()=>original;
+  await h.feature.openWorkSource(W,A,undefined,undefined,'pdf');await tick();
+  const entry=await h.feature.recentReading(W,()=> '内部 A');assert.ok(entry);
+  const opens=h.opens.length;let readsInOpenedTab=0;
+  h.library.readPdfAttachment=async()=>h.opens.length>opens&&++readsInOpenedTab>1?
+    {...original,attachmentDocumentId:'20261201000000-attach2',fileName:'别的资料.pdf',assetPath:'assets/replacement.pdf'}:original;
+  await assert.rejects(h.feature.resumeReading(W,entry,()=>true));
+  const view=h.active(W).element;assert.ok(!view.querySelector('iframe[src*="replacement"]'));
+  assert.ok(view.querySelector<HTMLElement>('[data-reader-pdf-actions]')?.hidden);
+ }finally{h.dispose();}
+});
 test('Work materials can explicitly open an article’s PDF then its original in one Reader tab with the same notes editor',async()=>{
  const h=fixture();
  try{
@@ -163,12 +569,14 @@ test('generation settings are reachable before finishing and inside the active W
  ai.config={bridgeUrl:'http://127.0.0.1:8782',capabilityToken:''};
  const h=fixture(ai.serviceOptions,{},true);
  const doc=h.dom.window.document;
- const checkSettings=async(button:HTMLButtonElement,kind:string)=>{
+ const checkSettings=async(button:HTMLButtonElement)=>{
   assert.ok(button); button.click(); button.click(); await tick();
   const dialogs=doc.querySelectorAll<HTMLElement>('[data-reader-generation-settings]');
   assert.equal(dialogs.length,1);
   assert.match(dialogs[0].querySelector('[data-reader-generation-work-name]')!.textContent!,/合成工作甲/);
-  assert.equal(doc.activeElement?.closest<HTMLElement>('[data-reader-generation-purpose]')?.dataset.readerGenerationPurpose,kind);
+  assert.equal(dialogs[0].querySelectorAll('[data-reader-generation-choice]').length,1);
+  assert.equal(dialogs[0].querySelector('[data-reader-generation-purpose]'),null);
+  assert.ok(dialogs[0].contains(doc.activeElement));
   h.click(dialogs[0],'[data-reader-generation-close]');
   assert.equal(doc.activeElement,button);
  };
@@ -180,22 +588,48 @@ test('generation settings are reachable before finishing and inside the active W
   scope.value='article';
   content.scrollTop=240;
   const before=source.querySelector<HTMLButtonElement>('[data-reader-review-generation-settings]')!;
-  assert.ok(before); assert.equal(before.textContent,'题卡 AI 设置'); await checkSettings(before,'review');
+  assert.ok(before); assert.equal(before.textContent,'阅读模型'); await checkSettings(before);
   assert.equal(reader.element.querySelector('[data-reader-review-panel]'),null);
   assert.equal(content.scrollTop,240); assert.deepEqual(reader.editors,editors);
   h.click(source,'[data-reader-finish-review]'); await tick();
   const during=reader.element.querySelector<HTMLButtonElement>('[data-reader-review-panel] [data-reader-review-generation-settings]')!;
-  await checkSettings(during,'review');
+  await checkSettings(during);
   assert.equal(reader.element.querySelector('[data-reader-review-panel] [data-reader-review-generation-settings]'),during);
   assert.equal(scope.value,'article');
   h.click(reader.element,'[data-reader-review-close]');
   h.click(reader.element,'[data-reader-tab="maps"]');
   h.click(reader.element,'[data-reader-map-mode="ai"]');await tick();
   const map=reader.element.querySelector<HTMLButtonElement>('[data-reader-work-map-generation-settings]')!;
-  await checkSettings(map,'map');
+  await checkSettings(map);
   assert.equal(ai.calls.length,0);
   assert.deepEqual(reader.editors,editors);
  } finally {h.dispose();}
+});
+
+test('the Work map scope follows native source selection and clears when the reader selects a note',async()=>{
+ const ai=await aiFixture();await ai.work.registerWork(W);
+ ai.config={bridgeUrl:'http://127.0.0.1:8782',capabilityToken:''};
+ const h=fixture(ai.serviceOptions,{},true);
+ try{
+  const reader=await h.openReading(W,A),doc=h.dom.window.document;
+  function highlight(side:'source'|'notes',text:string){
+   const editor=reader.element.querySelector('[data-reader-'+side+'-editor] .protyle-content')!;
+   editor.innerHTML='<div class="protyle-wysiwyg"><div data-type="NodeParagraph" data-node-id="20261119000000-para001"><div contenteditable="true"></div></div></div>';
+   const target=editor.querySelector('[contenteditable]')!;
+   target.textContent=text;
+   const range=doc.createRange();range.selectNodeContents(target.firstChild!);
+   const selection=doc.getSelection()!;selection.removeAllRanges();selection.addRange(range);
+   doc.dispatchEvent(new h.dom.window.Event('selectionchange'));
+  }
+  highlight('source','只取这一段。');
+  h.click(reader.element,'[data-reader-tab="maps"]');h.click(reader.element,'[data-reader-map-mode="ai"]');await tick();
+  const choice=reader.element.querySelector<HTMLSelectElement>('[data-reader-work-map-scope-select]')!;
+  choice.value='selection';choice.dispatchEvent(new h.dom.window.Event('change'));
+  const label=reader.element.querySelector('[data-reader-work-map-scope]')!;
+  assert.match(label.textContent!,/只取这一段/);
+  highlight('notes','同屏笔记不作为原文。');
+  assert.doesNotMatch(label.textContent!,/只取这一段|同屏笔记/);assert.match(label.textContent!,/左侧原文/);
+ }finally{h.dispose();}
 });
 
 test('Reader home offers first reading and resuming for the appropriate Works without searching the library',async()=>{
@@ -870,4 +1304,33 @@ test('a task revoked during the active-source save rolls back the index and keep
   assert.equal((h.data.get('reader-work-v1-'+W) as any).activeSourceId,A);
   assert.equal(reader.element.querySelector('[data-reader-source-title]')?.textContent,'内部 A');
  }finally{h.dispose();}
+});
+
+test('retired Reader task controls leave every material accessible and historical filter data intact',async()=>{
+ const opened:string[]=[];
+ const h=fixture(undefined,{openWorkChat:async id=>{opened.push('chat/'+id);},openWorkDetail:async id=>{opened.push('work/'+id);},
+  openWorkTasks:async()=>{throw Error('unexpected task navigation');}},false,false);
+ const savedKey='reader-work-v1-'+W;
+ h.data.set(savedKey,{schemaVersion:1,workId:W,activeSourceId:null,activeTaskId:'task-1',rightTab:'ai',mapMode:'outline',updatedAt:null,bindings:{}});
+ const originalLoad=h.context.load.bind(h.context);let taskReads=0;
+ h.context.load=async(id,options)=>{if(options?.tasks)taskReads++;return originalLoad(id,options);};
+ try {
+  await h.feature.open();await tick();
+  const home=h.customs.find(c=>!c.data.workId)!.element;
+  assert.match(home.querySelector('[data-reader-open-work]')!.textContent!,/内部资料.*引用资料/);
+  assert.doesNotMatch(home.textContent!,/项任务|待办/);
+  await h.feature.openWork(W);await tick();
+  const root=h.active(W).element;
+  const materials=()=>Array.from(root.querySelectorAll<HTMLElement>('[data-reader-work-material]'),el=>el.dataset.readerWorkMaterial);
+  assert.deepEqual(materials(),[W,A,B]);assert.equal(root.querySelector('[data-reader-work-task]'),null);
+  assert.equal(root.querySelector('[data-reader-open-work-tasks]'),null);
+  h.click(root,'[data-reader-work-material="'+B+'"]');await tick();
+  assert.equal((h.data.get(savedKey) as {activeTaskId:string}).activeTaskId,'task-1');
+  assert.equal(root.querySelector('[data-reader-work-task-button]'),null);assert.equal(root.querySelector('[data-reader-open-work-tasks]'),null);
+  h.click(root,'[data-reader-open-work-chat]');await tick();h.click(root,'[data-reader-open-work-detail]');await tick();
+  assert.deepEqual(opened,['chat/'+W,'work/'+W]);
+  h.click(root,'[data-reader-select-source]');await tick();
+  assert.deepEqual(materials(),[W,A,B]);assert.equal(root.querySelector('[data-reader-work-task]'),null);
+  assert.equal(taskReads,0);
+ } finally {h.dispose();}
 });

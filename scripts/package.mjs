@@ -149,11 +149,13 @@ export async function prepareDistribution(root, tracked) {
   const pluginJson = await regularFile(join(root, 'plugin.json'));
   const manifest = JSON.parse(pluginJson);
   if (manifest.name !== 'siyuan-ai-collab' || manifest.name !== pkg.name || manifest.version !== pkg.version) throw new Error('Plugin identity and version must match package.json');
-  const official = manifest.version === '0.4.0';
+  const official = manifest.version === '0.4.8';
   const license = await readProjectLicense(root, pkg);
   const lock = official ? JSON.parse(await regularFile(join(root, 'package-lock.json'))) : null;
   if (official && (!license || manifest.icon !== 'icon.png' || manifest.author !== 'chings-yan' ||
       manifest.url !== 'https://github.com/chings-yan/siyuan-ai-work' ||
+      manifest.minAppVersion !== '3.8.4' || JSON.stringify(manifest.backends) !== '["windows"]' ||
+      JSON.stringify(manifest.frontends) !== '["desktop"]' ||
       pkg.dependencies?.['simple-mind-map'] !== '0.14.0-fix.3' || !pkg.dependencies?.['socket.io-client'] ||
       [lock, lock.packages?.['']].some(item => item?.name !== pkg.name || item.version !== pkg.version))) {
     throw new Error('Official plugin, dependency lock or project license identity differs');
@@ -218,7 +220,11 @@ export async function prepareDistribution(root, tracked) {
   companion.set('companion-manifest.json', json(identity));
   const trackLabel = launcher ? '统一兼容版' : 'Studio 兼容版';
   const header = `# Bridge Companion\n\n插件：${identity.pluginName}  \n版本：${identity.pluginVersion}  \n发布轨道：${track}（${trackLabel}）\n\n---\n\n`;
-  companion.set('README.md', Buffer.concat([Buffer.from(header), await regularFile(join(root, 'docs/BRIDGE-SETUP.md'))]));
+  const guide = Buffer.concat([Buffer.from(header), await regularFile(join(root, 'docs/BRIDGE-SETUP.md'))]);
+  if (official) {
+    companion.set('README.md', plugin.get('README.md'));
+    companion.set('BRIDGE-SETUP.md', guide);
+  } else companion.set('README.md', guide);
   return {name: manifest.name, version: manifest.version, track, plugin, companion, frontendProof};
 }
 

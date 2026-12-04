@@ -17,6 +17,12 @@ export const CSS = `
 .hwb-chat .sac-dock-tabs button,.hwb-chat .sac-doc-sections button{padding:5px 8px;border:0;border-radius:6px;background:transparent;color:var(--b3-theme-on-surface);font:inherit;font-size:12px;line-height:1.5;cursor:pointer}
 .hwb-chat .sac-dock-tabs [aria-current="page"],.hwb-chat .sac-doc-sections [aria-current="page"]{background:var(--b3-theme-surface);color:var(--b3-theme-primary);font-weight:600;box-shadow:inset 0 -2px var(--b3-theme-primary)}
 .hwb-chat:is([data-dock-view="associations"],[data-dock-view="knowledge"]) [data-chat-only],.hwb-chat:is([data-dock-view="associations"],[data-dock-view="knowledge"]) [data-ekko-panel],.hwb-chat:is([data-dock-view="associations"],[data-dock-view="knowledge"]) .sac-header-secondary{display:none!important}
+.hwb-chat [data-dock-model-chat]{min-height:0;flex:1 1 0;overflow:auto}
+.hwb-chat [data-dock-model-chat][hidden],.hwb-chat[data-dock-view="model-chat"] :is([data-chat-only],[data-status-alert],[data-ekko-panel]),.hwb-chat[data-dock-view="model-chat"] .sac-header-secondary>:not(.sac-chat-routes){display:none!important}
+.hwb-chat .sac-chat-routes{display:flex;flex:0 0 auto;align-self:center;gap:2px;background:var(--b3-theme-surface);border-radius:7px;padding:2px}
+.hwb-chat .sac-chat-routes button{border:0;border-radius:5px;background:transparent;color:var(--b3-theme-on-surface);font:inherit;font-size:12px;padding:3px 10px;cursor:pointer}
+.hwb-chat .sac-chat-routes button[aria-pressed="true"]{color:var(--b3-theme-on-background);background:var(--b3-theme-background);box-shadow:0 1px 2px var(--b3-border-color)}
+.hwb-chat:is([data-dock-view="associations"],[data-dock-view="knowledge"],[data-surface="ekko"]) .sac-chat-routes{display:none}
 .sac-document-panel{flex:1 1 0;min-height:0;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:12px;padding:8px 3px 12px;font-size:13px;line-height:1.6}
 .sac-document-panel[hidden]{display:none}
 .hwb-chat [data-knowledge-panel]{flex:1 1 0;min-height:0;overflow:auto;overscroll-behavior:contain}

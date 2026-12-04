@@ -81,7 +81,9 @@ test('SiYuan can address each Workbench dock, toolbar, menu and icon alongside a
   assert.deepEqual(first.bars.map((bar:any) => [bar.id, bar.title]), [
     [undefined, 'Hermes Workbench · Work'],
     ['siyuan-ai-collab-reader-toolbar', 'Hermes Workbench · Reader · 选择阅读工作区'],
+    ['siyuan-ai-collab-focus-toolbar', '番茄钟'],
   ], 'retain SiYuan’s implicit Work toolbar slot zero and register Reader once');
+  assert.notEqual(first.bars[2].id, other.bars[2].id);
   assert.equal(first.commands[0].langKey, 'siyuan-ai-collab-open-reader');
   assert.notEqual(other.commands[0].langKey, first.commands[0].langKey);
   first.showChatDock();
@@ -129,172 +131,17 @@ test('simultaneous settings panels have the owning package name and own their st
 
 const workA='20261110000000-work001', workB='20261110000000-work002';
 const taskDoc='20261126000000-taskdoc';
-const relatedTask='native-task-26';
-
-test('reading a linked task targets its document, validates a live relation and returns to the originating task',async t=>{
-  const {load}=host(t),p=load(name);const input=useDraft(p,workA,'keep-working');
-  const page=p.mountWorkPage(p.dockElement.ownerDocument.createElement('main'),null);
-  t.after(()=>page.dispose());
-  const open=page.options.actions.openTaskDocument;
-  assert.equal(typeof open,'function');
-  const checked:string[][]=[],pages:any[]=[];
-  p.workController.assertTaskDocument=async(w:string,id:string,d:string)=>{checked.push([w,id,d]);return {id,title:'核对统计口径',documentId:d};};
-  let target:any;
-  p.readerFeature.openWorkSource=async(w:string,d:string,back:any,validateSource:()=>Promise<void>)=>{target={w,d,back,validateSource};};
-  p.openWorkPage=async(r:unknown)=>{pages.push(r);};
-  await open('read',workB,relatedTask,taskDoc,()=>true);
-  assert.deepEqual([target.w,target.d],[workB,taskDoc]);
-  assert.equal(target.back.label,'返回待办「核对统计口径」');
-  await target.validateSource();
-  assert.deepEqual(checked,[[workB,relatedTask,taskDoc],[workB,relatedTask,taskDoc]]);
-  await target.back.open(()=>false);assert.equal(pages.length,0);
-  await target.back.open(()=>true);
-  assert.deepEqual(pages,[{kind:'detail',workId:workB,section:'tasks',taskId:relatedTask}]);
-  assert.equal(input.value,'阅读前的草稿');assert.equal(p.activeThreadId,'keep-working');
-  let stale=true;target=null;
-  p.workController.assertTaskDocument=async()=>{stale=false;return {id:relatedTask,title:'已变化',documentId:taskDoc};};
-  await open('read',workB,relatedTask,taskDoc,()=>stale);
-  assert.equal(target,null);
-});
-
-test('native task collaboration opens the editor and original chat, its contextual Reader shortcut returns to the same document',async t=>{
-  const {load,doc}=host(t),p=load(name),input=useDraft(p,workA,'original-chat');
-  const page=p.mountWorkPage(doc.createElement('main'),null);t.after(()=>page.dispose());
-  const open=page.options.actions.openTaskDocument;
-  assert.equal(typeof open,'function');
-  const editor=doc.createElement('div');editor.className='protyle';doc.body.append(editor);
-  p.currentEditor=()=>({protyle:{element:editor,block:{rootID:p.currentDocumentId()}}});
-  const opened:string[][]=[];
-  let actual:any=null;
-  Object.defineProperty(p.workController,'currentTaskDocument',{get:()=>actual});
-  p.workController.enterTaskDocument=async(w:string,id:string,d:string)=>{
-    opened.push([w,id,d]);p.workController.documentId=d;actual={workId:w,taskId:id,documentId:d};
-  };
-  p.workController.assertTaskDocument=async()=>({id:relatedTask,title:'核对统计口径',documentId:taskDoc});
-  p.workHost.getDocumentTitle=async(d:string)=>d===taskDoc?'统计口径说明':'其他书';
-  let eligible=true;
-  p.readerWorkContext={assertSource:async(w:string,d:string)=>{
-    assert.deepEqual([w,d],[workA,taskDoc]);
-    if(!eligible)throw Error('资料不属于当前工作区');
-    return {documentId:d};
-  }};
-  let target:any;
-  p.readerFeature.openWorkSource=async(w:string,d:string,back:any)=>{target={w,d,back};};
-  await open('collab',workA,relatedTask,taskDoc,()=>true);
-  assert.deepEqual(opened,[[workA,relatedTask,taskDoc]]);assert.equal(Boolean(target),false);
-  assert.ok(p.dockButton.classList.contains('dock__item--active'));
-  const read=p.dockElement.querySelector('[data-action="read-task-document"]');
-  assert.ok(read);assert.equal(read.hidden,false);read.click();
-  await new Promise(resolve=>setImmediate(resolve));
-  assert.deepEqual([target.w,target.d],[workA,taskDoc]);
-  assert.equal(target.back.label,'返回文档协作《统计口径说明》');
-  await target.back.open(()=>true);
-  assert.deepEqual(opened,[[workA,relatedTask,taskDoc],[workA,relatedTask,taskDoc]]);
-  assert.equal(input.value,'阅读前的草稿');assert.equal(p.activeThreadId,'original-chat');
-  let release!:()=>void;const waiting=new Promise<void>(resolve=>{release=resolve;});
-  p.workController.assertTaskDocument=async()=>{await waiting;return {title:'核对统计口径'};};
-  target=null;read.click();editor.hidden=true;p.dockNavigation.forEach((n:any)=>n.sync());
-  release();await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(target,null,'切到其他页签后，迟到的任务读取不能抢回焦点');editor.hidden=false;
-  eligible=false;await open('collab',workA,relatedTask,taskDoc,()=>true);
-  assert.equal(read.hidden,true,'失去阅读归属后仍可协作，侧栏隐藏 Reader 快捷入口');
-  actual=null;p.dockNavigation.forEach((n:any)=>n.sync());assert.equal(read.hidden,true);
-  target=null;read.click();await new Promise(resolve=>setImmediate(resolve));assert.equal(target,null);
-});
-
-test('a completed task reopens its Reader or original collaboration while its live Work, document and status match',async t=>{
-  const {load,doc}=host(t),p=load(name),draft=useDraft(p,workA,'original-chat');
-  const page=p.mountWorkPage(doc.createElement('main'),null);t.after(()=>page.dispose());
-  const open=page.options.actions.openTaskDocument;
-  const editor=doc.createElement('div');editor.className='protyle';doc.body.append(editor);
-  p.currentEditor=()=>({protyle:{element:editor,block:{rootID:p.currentDocumentId()}}});
-  const task={id:relatedTask,title:'确认统计口径',documentId:taskDoc,completed:true,projectId:null,createdAt:''};
-  p.taskReader.getTask=async(id:string)=>id===relatedTask?{kind:'found',value:{...task}}:{kind:'missing'};
-  p.workController.options.readTaskLinks=async()=>[{workId:workA,taskId:relatedTask,connectionId:'siyuan-native-local'}];
-  p.workHost.getDocumentPath=async(id:string)=>'/'+id+'.sy';
-  p.workHost.getDocumentTitle=async(id:string)=>id===taskDoc?'口径说明':'测试工作区';
-  p.readerWorkContext.assertSource=async(w:string,d:string)=>{
-    assert.deepEqual([w,d],[workA,taskDoc]);return {documentId:d};
-  };
-  const native:string[]=[],pages:unknown[]=[];
-  p.workController.options.openDocument=async(id:string)=>{native.push(id);};
-  p.openWorkPage=async(route:unknown)=>{pages.push(route);};
-  type Reading={w:string;d:string;back:{label:string;open:(current:()=>boolean)=>Promise<void>};validate:()=>Promise<void>};
-  const reading:Reading[]=[];
-  p.readerFeature.openWorkSource=async(w:string,d:string,back:Reading['back'],validate:Reading['validate'])=>{
-    await validate();reading.push({w,d,back,validate});
-  };
-  await open('read',workA,relatedTask,taskDoc,()=>true,true);
-  assert.deepEqual([reading[0].w,reading[0].d],[workA,taskDoc]);assert.deepEqual(native,[]);
-  await reading[0].back.open(()=>true);
-  assert.deepEqual(pages,[{kind:'detail',workId:workA,section:'tasks',taskId:relatedTask}]);
-  await open('collab',workA,relatedTask,taskDoc,()=>true,true);
-  const shortcut=p.dockElement.querySelector('[data-action="read-task-document"]');
-  assert.equal(shortcut.hidden,false);shortcut.click();await new Promise(resolve=>setImmediate(resolve));
-  assert.deepEqual([reading[1].w,reading[1].d],[workA,taskDoc]);
-  p.threads.push({id:'other-chat',documentRootId:workA,title:'另一个对话',messages:[]});
-  await p.selectChat(p.dockElement,'other-chat');assert.equal(p.activeThreadId,'other-chat');
-  await reading[1].back.open(()=>true);
-  assert.deepEqual(native,[taskDoc,taskDoc]);assert.equal(p.workController.currentTask,null);
-  assert.equal(p.activeThreadId,'original-chat');assert.equal(draft.value,'阅读前的草稿');
-  task.completed=false;
-  await assert.rejects(reading[0].validate(),/任务/);await assert.rejects(reading[1].validate(),/任务/);
-  await assert.rejects(reading[1].back.open(()=>true),/任务/);assert.deepEqual(native,[taskDoc,taskDoc]);
-});
-
-test('a task with multiple linked conversations requires an explicit selection before using any conversation',async t=>{
-  const {load,doc}=host(t),p=load(name);useDraft(p,workA,'previous');
-  const page=p.mountWorkPage(doc.createElement('main'),null);t.after(()=>page.dispose());
-  const open=page.options.actions.openTaskDocument;assert.equal(typeof open,'function');
-  const S=workNavigation(p);p.workStore.listChats=async()=>[S,{...S,chatId:'another',storedSessionId:'two'}];
-  p.workStore.getResume=async()=>null;p.workStore.listPending=async()=>[];
-  p.workController.enterTaskDocument=async()=>{
-    p.workController.workId=workB;p.workController.documentId=taskDoc;
-    await p.onWorkChanged(workB);
-  };
-  await open('collab',workB,relatedTask,taskDoc,()=>true);
-  assert.equal(p.activeThreadId,'');
-  assert.equal(p.ensureThread(),undefined);
-  const select=p.dockElement.querySelector('[data-thread-selector]') as HTMLSelectElement;
-  assert.equal(select.selectedOptions[0]?.textContent,'选择工作对话');
-  assert.equal(p.threads.length,2);
-  await p.selectChat(p.dockElement,'another');
-  assert.equal(p.activeThreadId,'another');
-});
-
-test('a linked task return cannot reopen a chat whose canonical remote binding changed during reading',async t=>{
-  const {load}=host(t),p=load(name);useDraft(p,workA,'original-chat');
-  const link={...workNavigation(p),workId:workA,documentRootId:taskDoc,chatId:'original-chat'};
-  p.threads=[p.threadFromLink(link)];p.workController.documentId=taskDoc;
-  const route={workId:workA,taskId:relatedTask,documentId:taskDoc};
-  Object.defineProperty(p.workController,'currentTaskDocument',{get:()=>route});
-  p.workController.assertTaskDocument=async()=>({title:'核对口径'});p.workHost.getDocumentTitle=async()=>'口径说明';
-  let back:any; p.readerFeature.openWorkSource=async(_w:string,_d:string,origin:any)=>{back=origin;};
-  await p.readFromTaskCollaboration(route,()=>true);
-  p.workStore.listAllChatsReadOnly=async()=>[{...link,storedSessionId:'different-history'}];
-  let attempts=0;p.workController.enterTaskDocument=async()=>{attempts++;};
-  await assert.rejects(back.open(()=>true),/对话关联已变化/);
-  assert.equal(attempts,0);assert.equal(p.activeThreadId,'original-chat');
-  p.workStore.listAllChatsReadOnly=async()=>[{...link,state:'unknown'}];
-  await assert.rejects(back.open(()=>true),/对话关联已变化/);
-  assert.equal(attempts,0);
-  let changed=false;
-  p.workStore.listAllChatsReadOnly=async()=>changed?[]:[link];
-  p.workController.enterTaskDocument=async()=>{attempts++;changed=true;};
-  let revealed=false;p.showChatDock=()=>{revealed=true;return p.dockElement;};
-  await assert.rejects(back.open(()=>true),/对话关联已变化/);
-  assert.equal(attempts,1);assert.equal(revealed,false);
-});
-
-test('a known older host keeps native task collaboration available and omits Reader actions',async t=>{
+test('a known older host still opens ordinary documents and existing chat with the task integration retired',async t=>{
   const {dom,load}=host(t);
   (dom.window as any).siyuan={config:{system:{kernelVersion:'3.8.9'}}};
   const p=load(name),page=p.mountWorkPage(dom.window.document.createElement('main'),null);t.after(()=>page.dispose());
   assert.equal(page.options.actions.openReader,undefined);assert.equal(page.options.actions.openMaterial,undefined);
-  assert.equal(typeof page.options.actions.openTaskDocument,'function');
-  assert.ok(p.dockElement.querySelector('[data-thread-selector]'));
-  await assert.rejects(page.options.actions.openTaskDocument('read',workA,relatedTask,taskDoc,()=>true),/Reader/);
+  assert.equal(page.options.actions.openTaskDocument,undefined);
+  const opened:string[]=[];p.workController.openWorkDocument=async(_work:string,id:string)=>{opened.push(id);};
+  await page.options.actions.openDocument(workA,taskDoc);
+  assert.deepEqual(opened,[taskDoc]);assert.ok(p.dockElement.querySelector('[data-thread-selector]'));
 });
+
 function useDraft(p:any, workId:string, chatId:string) {
   p.workController.workId=workId;
   p.workController.documentId=workId;
@@ -398,7 +245,7 @@ test('returning from Reader reopens the original dock after SiYuan has moved and
  assert.equal(p.floatingPanel,undefined);
 });
 
-test('the original chat dock opens reading and scoped tasks in one click without replacing its draft',async t=>{
+test('the original chat dock opens reading directly with its draft intact',async t=>{
   const {load}=host(t),p=load(name),input=useDraft(p,workA,'original-chat');
   await p.workController.renderAll();
   assert.equal(p.dockElement.querySelector('[data-action="work-picker"]').hasAttribute('data-has-work'),true);
@@ -408,15 +255,15 @@ test('the original chat dock opens reading and scoped tasks in one click without
   const root=p.dockElement as HTMLElement;
   const readButton=root.querySelector<HTMLButtonElement>('[data-action="work-read"]');
   const tasks=root.querySelector<HTMLButtonElement>('[data-action="work-tasks"]');
-  assert.ok(readButton && tasks);
-  readButton.click(); tasks.click();
+  assert.ok(readButton);assert.equal(tasks,null);
+  readButton.click();
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(read,[workA]);
-  assert.deepEqual(pages,[{kind:'detail',workId:workA,section:'tasks'}]);
+  assert.deepEqual(pages,[]);
   assert.equal(p.activeThreadId,'original-chat');assert.equal(input.value,'阅读前的草稿');
 });
 
-test('ordinary document chat can choose a destination Work for reading or tasks, without entering or linking the Work',async t=>{
+test('ordinary document chat can choose a destination Work for reading, without entering or linking the Work',async t=>{
   const {load}=host(t),p=load(name),root=p.dockElement as HTMLElement;
   await p.workController.renderAll();
   assert.equal(root.querySelector('[data-work-title]')?.textContent,'选择工作区');
@@ -429,17 +276,13 @@ test('ordinary document chat can choose a destination Work for reading or tasks,
   p.openWorkPage=async(page:unknown)=>{pages.push(page);};
   p.workController.enterWork=async()=>assert.fail('reading navigated the original chat');
   p.workService.linkExternalDocument=async()=>assert.fail('reading linked a document');
-  for(const action of ['read','tasks']){
-    const button=root.querySelector<HTMLButtonElement>('[data-action="work-'+action+'"]');
-    assert.ok(button);button.click();
-    await new Promise(resolve=>setImmediate(resolve));
-    const menu=root.querySelector<HTMLElement>('[data-work-quick-menu]')!;
-    assert.equal(menu.hidden,false);
-    const target=menu.querySelector<HTMLButtonElement>('[data-quick-action="'+action+'"][data-work-id="'+workB+'"]');
-    assert.ok(target);target.click();await new Promise(resolve=>setImmediate(resolve));
-    assert.equal(menu.hidden,true);
-  }
-  assert.deepEqual(reads,[workB]);assert.deepEqual(pages,[{kind:'detail',workId:workB,section:'tasks'}]);
+  const read=root.querySelector<HTMLButtonElement>('[data-action="work-read"]');
+  assert.ok(read);read.click();await new Promise(resolve=>setImmediate(resolve));
+  const menu=root.querySelector<HTMLElement>('[data-work-quick-menu]')!;
+  assert.equal(menu.hidden,false);assert.equal(menu.querySelector('[data-quick-action="tasks"]'),null);
+  const target=menu.querySelector<HTMLButtonElement>('[data-quick-action="read"][data-work-id="'+workB+'"]');
+  assert.ok(target);target.click();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(menu.hidden,true);assert.deepEqual(reads,[workB]);assert.deepEqual(pages,[]);
   assert.equal(p.workController.currentWorkId,null);
 });
 
@@ -456,29 +299,29 @@ test('a Work transition cannot open the stale Work and a Reader error leaves the
   assert.equal(field.value,'阅读前的草稿');assert.equal(p.activeThreadId,'original-chat');
 });
 
-test('Reader returns to the scoped workspace, task list or material list from its matching entry',async t=>{
+test('Reader returns to the scoped workspace or material list from its matching entry',async t=>{
   const {load,doc}=host(t),p=load(name);useDraft(p,workA,'original-chat');
   const routes:unknown[]=[];p.openWorkPage=async(page:unknown)=>{routes.push(page);};
-  for(const open of [p.readerFeature.options.openWorkDetail,p.readerFeature.options.openWorkTasks]){
-    await open(workB,()=>false);await open(workB,()=>true);
-  }
+  assert.equal(p.readerFeature.options.openWorkTasks,undefined);
+  const detail=p.readerFeature.options.openWorkDetail;
+  await detail(workB,()=>false);await detail(workB,()=>true);
   const page=p.mountWorkPage(doc.createElement('main'),null);t.after(()=>page.dispose());
   let back:any;p.readerFeature.openWorkSource=async(_w:string,_d:string,origin:any)=>{back=origin;};
   await page.options.actions.openMaterial(workB,taskDoc,()=>true);
   await back.open(()=>false);await back.open(()=>true);
-  assert.deepEqual(routes,[{kind:'detail',workId:workB},{kind:'detail',workId:workB,section:'tasks'},{kind:'detail',workId:workB,section:'documents'}]);
+  assert.deepEqual(routes,[{kind:'detail',workId:workB},{kind:'detail',workId:workB,section:'documents'}]);
   assert.equal(p.activeThreadId,'original-chat');
 });
 
-test('a late Reader failure is not shown on the newer scoped task, Work or chat surface',async t=>{
+test('a late Reader failure does not overwrite a newer Work or chat surface',async t=>{
   const {load}=host(t),p=load(name),root=p.dockElement as HTMLElement;
   useDraft(p,workA,'original-chat');
   const read=root.querySelector<HTMLButtonElement>('[data-action="work-read"]')!;
-  const tasks=root.querySelector<HTMLButtonElement>('[data-action="work-tasks"]')!;
+  const chat=root.querySelector<HTMLButtonElement>('[data-action="work-chat"]')!;
   const errors:string[]=[];
   p.setScopePreparationStatus=(_root:HTMLElement,message:string)=>{errors.push(message);};
   p.openWorkPage=async()=>{};
-  for(const interrupt of [()=>tasks.click(),()=>{p.workController.workId=workB;},()=>{root.querySelector<HTMLElement>('.hwb-chat')!.dataset.surface='ekko';}]){
+  for(const interrupt of [()=>chat.click(),()=>{p.workController.workId=workB;},()=>{root.querySelector<HTMLElement>('.hwb-chat')!.dataset.surface='ekko';}]){
     let rejectOpen!:(error:Error)=>void;
     p.readerFeature.openWork=()=>new Promise<void>((_,reject)=>{rejectOpen=reject;});
     read.click();interrupt();rejectOpen(Error('旧请求失败'));
@@ -501,14 +344,13 @@ test('a floating chat reveals the native destination and keeps its draft for the
   assert.equal(floating.hidden,false);
   // The Custom tab may replace the previous editor while the same Work/chat remains selected.
   p.readerFeature.openWork=async()=>{p.currentDocumentId=()=>'';};p.openWorkPage=async()=>{};
-  for(const control of [destination,floating.querySelector<HTMLButtonElement>('[data-action="work-tasks"]')!]){
-    control.click();await new Promise(resolve=>setImmediate(resolve));
-    assert.equal(floating.hidden,true);
-    await p.readerFeature.options.openWorkChat(workA,()=>true);
-    assert.equal(floating.hidden,false);
-    assert.equal(p.floatingPanel,floating);
-    assert.equal(textarea.value,'浮窗未发草稿');
-  }
+  assert.equal(floating.querySelector('[data-action="work-tasks"]'),null);
+  destination.click();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(floating.hidden,true);
+  await p.readerFeature.options.openWorkChat(workA,()=>true);
+  assert.equal(floating.hidden,false);
+  assert.equal(p.floatingPanel,floating);
+  assert.equal(textarea.value,'浮窗未发草稿');
 });
 
 test('the Work chat control and the Reader return restore the Hermes surface when a room or document tool was visible',async t=>{
@@ -558,7 +400,10 @@ test('plugin settings open reading AI for a chosen Work and return from connecti
   workPicker.value = work;
   workPicker.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
   await tick();
-  for (const kind of ['map','review']) assert.ok(panel.querySelector('[data-reader-generation-purpose="'+kind+'"]'));
+  assert.equal(panel.querySelectorAll('[data-reader-generation-choice]').length,1);
+  assert.equal(panel.querySelector('[data-reader-generation-purpose]'),null);
+  assert.ok(panel.querySelector('[data-reader-generation-source="api"]'));
+  assert.doesNotMatch(panel.textContent || '',/内置生成规则/);
   const connection = panel.querySelector<HTMLButtonElement>('[data-reader-generation-connection]')!;
   connection.click();
   const hermesPane = doc.querySelector<HTMLElement>('[data-settings-pane="hermes"]')!;
@@ -578,4 +423,69 @@ test('older SiYuan keeps existing settings without the Reader-only generation en
   plugin.openSetting();
   assert.equal(doc.querySelector('[data-settings-action="reading-ai"]'), null);
   assert.ok(doc.querySelector('[data-settings-action="hermes"]'));
+});
+
+test('shipping Workbench opens documents and chat with the external task module detached', async t=>{
+  const {doc,dom,load}=host(t), plugin=load(localTest);
+  const shell=plugin.dockElement as HTMLElement, work=plugin.mountWorkPage(doc.createElement('main'),null);
+  t.after(()=>work.dispose());
+  const taskControls=['[data-action="work-tasks"]','[data-action="selection-task-draft"]',
+    '[data-action="read-task-document"]','[data-work-action="recent-tasks"]','[data-doc-section="tasks"]'];
+  for(const selector of taskControls)assert.equal(shell.querySelector(selector),null,selector);
+  assert.ok(shell.querySelector('[data-action="work-read"]'));
+  assert.ok(shell.querySelector('[data-action="work-chat"]'));
+  assert.equal(plugin.readerFeature.options.openWorkTasks,undefined);
+  assert.equal(work.options.actions.openTaskDocument,undefined);
+  assert.equal(work.options.actions.createTask,undefined);
+  assert.equal(work.options.actions.linkTask,undefined);
+  const externalReads:string[]=[];
+  plugin.workStore.listTasks=async()=>{externalReads.push('relations');return [{taskId:'old',connectionId:'siyuan-native-local'}];};
+  plugin.taskReader.getTask=async()=>{externalReads.push('external');return {kind:'missing'};};
+  plugin.workService.readWork=async()=>({id:workA,title:'合成工作区',status:'active'});
+  const updates:unknown[]=[];plugin.workService.setStatus=async(id:string,status:string)=>{updates.push([id,status]);};
+  dom.window.confirm=text=>{assert.doesNotMatch(text??'',/待办|任务/);return true;};
+  assert.equal(await work.options.actions.setStatus(workA,'completed','active',()=>true),true);
+  assert.deepEqual(updates,[[workA,'completed']]);assert.deepEqual(externalReads,[]);
+});
+
+test('installed Workbench opens the focus timer from its normal Work route and persists under its own storage', async t => {
+  const {doc, load} = host(t);
+  Object.defineProperty(doc, 'visibilityState', {configurable: true, value: 'visible'});
+  const plugin = load(localTest);
+  const workId = '20261203101010-focus01';
+  const values = new Map<string, unknown>();
+  const keys: string[] = [];
+  plugin.workflowStorage.loadData = async (key: string) => structuredClone(values.get(key));
+  plugin.workflowStorage.saveData = async (key: string, value: unknown) => {
+    keys.push(key);
+    values.set(key, structuredClone(value));
+  };
+  plugin.workStore.listWorksReadOnly = async (storage: unknown) => {
+    assert.equal(storage, plugin.workflowStorage);
+    return [workId];
+  };
+  const record = {id: workId, title: '合成专注工作区', goal: '', status: 'active'};
+  plugin.workHost.getAttrs = async (id: string) => id === workId ? {'custom-ai-work-v0': '1'} : {};
+  const row = {id: workId, record: {value: record}, resume: {value: null}, documents: {value: []},
+    chats: {value: []}, rooms: {value: []}, tasks: {value: []}};
+  plugin.workCatalog.load = async () => ({works: [row], continueWorks: [], recentTasks: {kind: 'found', value: []}});
+  const root = doc.createElement('main');
+  doc.body.append(root);
+  const page = plugin.mountWorkPage(root, null);
+  t.after(() => page.dispose());
+  await page.refresh();
+  assert.ok(root.querySelector('[data-focus-total]'), 'home has the installed timer summary');
+  assert.equal(root.querySelector('[data-page-task-results]'), null);
+  page.show({kind: 'detail', workId, section: 'documents'});
+  await page.refresh();
+  const start = root.querySelector<HTMLButtonElement>('[data-focus-action="start"]');
+  assert.ok(start, 'the material workspace offers its own timer');
+  start.click();
+  for (let attempt = 0; attempt < 100 && !keys.length; attempt++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.deepEqual(keys, ['work-focus-v1']);
+  page.show({kind: 'home'});
+  await page.refresh();
+  assert.ok(root.querySelector('[data-focus-total]'));
 });

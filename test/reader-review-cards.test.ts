@@ -82,7 +82,7 @@ test('rejects markup and links even if a literal match occurs in the source', ()
   for (const value of ['<img src=x>', '<!--hidden-->', '[点击](/path)', 'javascript:alert(1)',
     'https://example.org/a', 'www.example.org', 'siyuan://blocks/local', 'data:text/html,hello', '```js\n42\n```']) {
     for (const key of ['question', 'answer', 'quote']) {
-      const card = {...recall, passage: key === 'quote' ? 'P4' : 'P2', [key]: value};
+      const card: Record<string, unknown> = {...recall, passage: key === 'quote' ? 'P4' : 'P2', [key]: value};
       assert.equal(isReviewCard(card), false);
       assert.throws(() => parseReviewCards(packet([card]), source + '\n\n' + value));
     }
@@ -259,8 +259,116 @@ test('v3 applies takeaway, duplicate-member and deck bounds to mixed-origin card
 });
 
 test('an adopted answer attribution line cannot provide evidence of a reader concern',()=>{
-  const notes='摘自 Hermes 阅读问答\n这个推断还需更多观察。';
-  const card={...explain,takeaway:'还要考虑同期访客变化。',support:{passage:'N1',quote:'摘自 Hermes 阅读问答'}};
-  assert.throws(()=>parseReviewCards(JSON.stringify({version:3,cards:[card]}),source,3,notes),/来源行|出处标签/);
-  assert.doesNotThrow(()=>parseReviewCards(JSON.stringify({version:3,cards:[{...card,support:{passage:'N1',quote:'这个推断还需更多观察。'}}]}),source,3,notes));
+  for(const origin of ['摘自 Hermes 阅读问答','摘自模型阅读问答']){
+    const notes=origin+'\n这个推断还需更多观察。';
+    const card={...explain,takeaway:'还要考虑同期访客变化。',support:{passage:'N1',quote:origin}};
+    assert.throws(()=>parseReviewCards(JSON.stringify({version:3,cards:[card]}),source,3,notes),/来源行|出处标签/);
+    assert.doesNotThrow(()=>parseReviewCards(JSON.stringify({version:3,cards:[{...card,support:{passage:'N1',quote:'这个推断还需更多观察。'}}]}),source,3,notes));
+  }
+});
+
+const thresholdChoice = {...distilled, format: 'choice',
+  choices: ['超过 12 人才开', '达到 12 人就开', '少于 12 人才开'], correctIndex: 0};
+const limitationChoice = {...combined, format: 'choice',
+  choices: ['客流始终不变', '没有记录等候时间', '同期客流发生了变化'], correctIndex: 2};
+const shortAnswer = {...recall, takeaway: '周末平均等候缩短了 2 分钟。', format: 'brief'};
+const noteChoice = {...thresholdChoice, support: personal.support};
+const shortPacket = (version: number, cards: unknown[]) => JSON.stringify({version, cards});
+
+test('short review accepts three distinct options and a zero-based key, with at most one brief response', () => {
+  for (const cards of [[thresholdChoice], [shortAnswer], [limitationChoice, shortAnswer, thresholdChoice]]) {
+    assert.deepEqual(parseReviewCards(shortPacket(4, cards), source, 4), cards);
+    assert.ok(isReviewDeck(cards, 4));
+  }
+  const secondBrief = {...combined, format: 'brief'};
+  const fourth = {...thresholdChoice, question: '周末试点如何改变值班台数量？', takeaway: '试点周末多设一个值班台。',
+    choices: ['保持一个', '从一个增至两个', '撤掉一个'], correctIndex: 1, answer: '增设一个，原文比较了试点前后值班台的数量。',
+    passage: 'P1', quote: '周末值班台从一个增至两个。'};
+  for (const cards of [[], [shortAnswer, secondBrief], [shortAnswer, thresholdChoice, limitationChoice, fourth],
+    [thresholdChoice, {...limitationChoice, takeaway: distilled.takeaway}]]) {
+    assert.equal(isReviewDeck(cards, 4), false);
+    assert.throws(() => parseReviewCards(shortPacket(4, cards), source, 4));
+  }
+  for (const card of [distilled, {...thresholdChoice, format: 'brief'}, {...shortAnswer, choices: []},
+    {...shortAnswer, correctIndex: null}, {...thresholdChoice, kind: 'choice'}, {...thresholdChoice, format: 'other'},
+    {...shortAnswer, question: '\u3164'}, {...thresholdChoice, answer: '\u3164'}]) {
+    assert.equal(isReviewCard(card, 4), false);
+  }
+  assert.equal(isReviewCard(thresholdChoice, 2), false);
+  assert.equal(isReviewCard(noteChoice, 3), false);
+  assert.throws(() => parseReviewCards(shortPacket(2, [distilled]), source, 4));
+});
+
+test('short review rejects missing, ambiguous, unsafe or unbounded choices and verifies a key before storing it', () => {
+  const choices = ['13 人', '12 人', '11 人'];
+  const {correctIndex: omittedKey, ...noKey} = thresholdChoice;
+  const {choices: omittedOptions, ...noOptions} = thresholdChoice;
+  const invalid = [noKey, noOptions, {...thresholdChoice, correct: true}, ...[-1, 3, 0.5, '0', true].map(correctIndex => ({...thresholdChoice, correctIndex})),
+    ...[[], choices.slice(0, 2), [...choices, '10 人'], [null, '乙', '丙'], Array(3),
+      ['Wait 6 min.', 'ＷＡＩＴ　６　ＭＩＮ！', 'Wait 8 min'], ['···', '乙', '丙'], ['\u3164', '乙', '丙'],
+      ['甲', '[乙](/例)', '丙'], ['甲', '乙', 'https://example.org'], ['甲', '乙', '丙'.repeat(97)]].map(choices => ({...thresholdChoice, choices}))];
+  for (const card of invalid) {
+    assert.equal(isReviewCard(card, 4), false);
+    assert.throws(() => parseReviewCards(shortPacket(4, [card]), source, 4));
+  }
+  assert.ok(isReviewCard({...thresholdChoice, choices: ['-1.5%', '1.5%', '15%'], correctIndex: 1}, 4));
+  const raw = shortPacket(4, [thresholdChoice]);
+  assert.throws(() => parseReviewCards(raw.replace('"correctIndex":', '"correctIndex":2,"correctIndex":'), source, 4));
+  assert.throws(() => parseReviewCards(shortPacket(4, [{...thresholdChoice, quote: '错误的依据'}]), source, 4));
+});
+
+test('short note review grounds each answer in P and binds at least one reader concern to an exact N quotation', () => {
+  const cards = [limitationChoice, noteChoice, shortAnswer];
+  assert.deepEqual(parseReviewCards(shortPacket(5, cards), source, 5, notes), cards);
+  assert.deepEqual(parseReviewCards(shortPacket(5, [noteChoice]), source, 5, notes), [noteChoice]);
+  for (const bad of [[limitationChoice], [{...noteChoice, passage: 'N2'}],
+    [{...noteChoice, support: {passage: 'N1', quote: rule}}], [{...noteChoice, support: {passage: 'N2', quote: '摘自 Hermes 阅读问答'}}]]) {
+    assert.throws(() => parseReviewCards(shortPacket(5, bad), source, 5, notes + '\n摘自 Hermes 阅读问答'));
+  }
+  assert.throws(() => parseReviewCards(shortPacket(5, cards), source, 5));
+  assert.throws(() => parseReviewCards(shortPacket(4, cards), source, 4, notes));
+  assert.throws(() => parseReviewCards(shortPacket(3, [personal]), source, 5, notes));
+});
+
+test('short deck ingestion verifies evidence only in well-formed snapshots within the negotiated limits', () => {
+  const article = source.padEnd(60000, '文'), selectedNote = notes.padEnd(30000, '记');
+  const raw = shortPacket(5, [noteChoice]);
+  assert.deepEqual(parseReviewCards(raw, article, 5, selectedNote), [noteChoice]);
+  for (const [p, n] of [[article + '文', selectedNote], [article, selectedNote + '记'],
+    [source + '\ud800', selectedNote], [article, notes + '\udc00']]) {
+    assert.throws(() => parseReviewCards(raw, p, 5, n));
+  }
+});
+
+for (const version of [4, 5] as const) {
+  test('v' + version + ' bounds visible text in UTF-16 units while retaining both complete 1024-unit quotations', () => {
+    const quote = '原文'.repeat(511) + '🌱', supportQuote = '依据'.repeat(511) + '🌿';
+    const article = quote + '\n\n' + supportQuote;
+    const support = {passage: version === 5 ? 'N1' : 'P2', quote: supportQuote};
+    const visible = {question: '问'.repeat(158) + '🌱', answer: '答'.repeat(278) + '🌱', takeaway: '记'.repeat(158) + '🌱'};
+    const choice = {...thresholdChoice, ...visible, choices: ['甲'.repeat(94) + '🌱', '乙', '丙'], passage: 'P1', quote, support};
+    const brief = {...shortAnswer, ...visible, passage: 'P1', quote, support};
+    for (const card of [choice, brief]) {
+      assert.deepEqual(parseReviewCards(shortPacket(version, [card]), article, version, supportQuote), [card]);
+      for (const field of ['question', 'answer', 'takeaway'] as const) {
+        const over = {...card, [field]: card[field] + '文'};
+        assert.equal(isReviewCard(over, version), false, field);
+        assert.throws(() => parseReviewCards(shortPacket(version, [over]), article, version, supportQuote));
+      }
+    }
+    for (const index of [0, 1, 2]) {
+      const options = ['甲', '乙', '丙'];
+      options[index] = '选'.repeat(95) + '🌱';
+      assert.equal(isReviewCard({...choice, choices: options}, version), false);
+    }
+  });
+}
+
+test('v1–3 decks still read at their original question, answer and takeaway limits', () => {
+  const long = {...recall, question: '问'.repeat(320), answer: '答'.repeat(800)};
+  for (const version of [1, 2, 3] as const) {
+    const card = version === 1 ? long : {...long, takeaway: '记'.repeat(320), ...(version === 3 ? {support: personal.support} : {})};
+    assert.ok(isReviewDeck([card], version));
+    assert.deepEqual(parseReviewCards(shortPacket(version, [card]), source, version, notes), [card]);
+  }
 });

@@ -119,12 +119,16 @@ test('captured document association · leaving workspace materials after confirm
 test('工作状态入口确认具体目标，取消、请求处理中和旧页面均不修改状态',async()=>{
  const f=await fixture();try{
   const {p,root,dom}=f;const element=dom.window.document.createElement('main');dom.window.document.body.append(element);
+  await p.workStore.linkChat(link('existing-chat'));
+  const originalLinks=await p.workStore.listChats(W);
   const page=p.mountWorkPage(element,null);let writes=0,confirmation='';let current=true;
   p.workService.setStatus=async(id:string,status:string,approved:boolean,guard:any)=>{assert.equal(id,W);assert.equal(status,'completed');assert.equal(approved,true);assert.equal(guard.expectedStatus,'active');assert.equal(guard.isCurrent(),true);writes++;};
   dom.window.confirm=(message:string)=>{confirmation=message;return false;};
   assert.equal(await page.options.actions.setStatus(W,'completed','active',()=>current),false);assert.equal(writes,0);
-  assert.match(confirmation,/Work.*进行中.*已完成/);assert.match(confirmation,/保留/);
+  assert.match(confirmation,/Work.*进行中.*已完成/);
+  assert.deepEqual(await p.workStore.listChats(W),originalLinks);
   dom.window.confirm=()=>true;assert.equal(await page.options.actions.setStatus(W,'completed','active',()=>current),true);assert.equal(writes,1);
+  assert.deepEqual(await p.workStore.listChats(W),originalLinks);
   p.abortController=new AbortController();await assert.rejects(page.options.actions.setStatus(W,'completed','active',()=>current),/回复|修改/);p.abortController=undefined;
   const read=p.workService.readWork;p.workService.readWork=async(id:string)=>{current=false;return read(id);};
   await assert.rejects(page.options.actions.setStatus(W,'completed','active',()=>current),/页面|状态已变化/);assert.equal(writes,1);

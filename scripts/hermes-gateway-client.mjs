@@ -74,6 +74,7 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
 
   let socket;
   let botRoomSocket;
+  let readerSocket;
   let connecting;
   let ready = false;
   let sessionAuthority = false;
@@ -142,7 +143,16 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
     if (!request) return;
     pending.delete(frame.id);
     clearTimeout(request.timer);
+    const readingRequest = ['profiles.list', 'setup.runtime_check', 'llm.oneshot'].includes(request.method);
+    if (readingRequest && (Object.hasOwn(frame, 'method') || Object.hasOwn(frame, 'error') === Object.hasOwn(frame, 'result') ||
+        Object.hasOwn(frame, 'error') && !Number.isSafeInteger(frame.error?.code))) {
+      request.reject(Object.assign(new Error('Hermes 阅读响应无法核对'), { readerFailure: 'invalid' }));
+      return;
+    }
     if (frame.error) request.reject(Object.assign(new Error(`Hermes RPC ${request.method} 失败`), { kind: 'rejected',
+      ...(readingRequest ? {readerFailure: frame.error.code === -32601 ? 'unsupported' :
+        ['permission_denied', 'unauthorized'].includes(frame.error.data?.reason ?? frame.error.message) ? 'unauthorized' :
+        (frame.error.data?.reason ?? frame.error.message) === 'profile_mismatch' ? 'invalid' : 'rejected'} : {}),
       ...(request.method.startsWith('groups.') ? { roomFailure: groupRefusal(frame.error),
         admittedNothing: frame.error.data?.admitted === false } : {}),
       // Only a fixed protocol classification crosses the transport boundary.
@@ -187,11 +197,20 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
     }
     return promise;
   }
-  async function rpc(method, params = {}, signal) {
+  async function rpc(method, params = {}, signal, responseTimeoutMs = timeoutMs) {
     // Capabilities, room evidence and a possible Send belong to one authenticated socket.
     const botRoom = method.startsWith('groups.');
     if (botRoom && botRoomSocket && (!ready || socket !== botRoomSocket)) throw new Error('Hermes 群聊连接已断开');
-    await connect();
+    // Reader authorization, profile evidence, and the one-shot must share one socket.
+    // Reconnecting here could deliver the material to a replacement installation.
+    if (method === 'llm.oneshot' || method === 'setup.runtime_check') {
+      if (!ready || !readerSocket || socket !== readerSocket) {
+        throw Object.assign(new Error('Hermes 阅读连接已变化'), { readerFailure: 'invalid' });
+      }
+    } else {
+      await connect();
+    }
+    if (method === 'profiles.list') readerSocket = socket;
     if (botRoom) botRoomSocket = socket;
     if (signal?.aborted) throw Object.assign(new Error('Hermes 请求已取消'), { kind: 'aborted' });
     const id = ++sequence;
@@ -201,7 +220,7 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
       const yes = value => { cleanup(); resolve(value); };
       const no = error => { cleanup(); reject(error); };
       const abort = () => no(Object.assign(new Error('Hermes 请求已取消，操作结果未知'), { kind: 'aborted' }));
-      timer = setTimeout(() => no(new Error(`Hermes RPC ${method} 超时，操作结果未知`)), timeoutMs);
+      timer = setTimeout(() => no(new Error(`Hermes RPC ${method} 超时，操作结果未知`)), responseTimeoutMs);
       pending.set(id, { method, resolve: yes, reject: no, timer });
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) { abort(); return; }
@@ -243,6 +262,11 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
   }
 
   const client = {
+    readerProfiles: signal => rpc('profiles.list', { include_sessions: false }, signal),
+    readerRuntime: (provider, signal) => rpc('setup.runtime_check', provider ? { provider } : {}, signal),
+    readerOneshot: (instructions, input, { signal, timeoutMs: responseTimeoutMs } = {}) => rpc('llm.oneshot', {
+      task: 'review', instructions, input, max_tokens: 8192,
+    }, signal, responseTimeoutMs),
     botCapabilities: signal => rpc('groups.capabilities', {}, signal),
     botRooms: (offset, limit, signal) => rpc('groups.list', { offset, limit }, signal),
     botRoom: (roomId, signal) => rpc('groups.state', { room_id: roomId }, signal),

@@ -114,3 +114,12 @@ test('Work form previews exact template only for a new document and current-docu
   dom.window.document.querySelector<HTMLButtonElement>('[data-create-action="submit"]')!.click();await tick();assert.equal(submitted[0].template,undefined);assert.equal(submitted[0].documentId,doc);
  }finally{view.dispose();dom.window.close();}
 });
+
+test('the meeting template describes action items and old pending meeting documents remain verifiable',()=>{
+ const old={id:'meeting',version:1,markdown:'## 会议主题\n\n记录本次讨论的目的。\n\n## 讨论要点\n\n记录观点与需要核对的信息。\n\n## 决定\n\n记录已确认的决定及依据。\n\n## 行动项\n\n记录负责人、行动和约定时间；任务可另行手选关联。'};
+ templates.assertWorkTemplateSnapshot(old);
+ const current=templates.workTemplateSnapshot('meeting')!;
+ assert.doesNotMatch(current.markdown,/任务|待办/);assert.match(current.markdown,/负责人/);
+ templates.assertWorkTemplateSnapshot(current);
+ assert.throws(()=>templates.assertWorkTemplateSnapshot({...old,version:current.version}));
+});

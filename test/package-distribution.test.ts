@@ -14,8 +14,9 @@ const cache = join(project, '.cache');
 const windowsEntries = ['prepare-bridge.cmd', 'start-bridge.cmd'];
 const runtimeSources = [
   'bridge.mjs', 'bridge-supervisor.mjs', 'pair.mjs', 'bridge-config.mjs', 'bridge-metadata.mjs', 'studio-client.mjs',
+  'chat-codex.mjs', 'chat-model-routes.mjs', 'model-api-wire.mjs', 'provider-model-discovery.mjs',
   'reader-map-a2a.mjs', 'reader-map-a2a-protocol.mjs', 'reader-map-a2a-store.mjs', 'reader-map-passages.mjs',
-  'reader-api-settings.mjs', 'reader-model-completions.mjs',
+  'reader-hermes-studio.mjs', 'reader-hermes-serve.mjs', 'reader-api-identity.mjs', 'reader-api-settings.mjs', 'reader-model-completions.mjs',
   'ekko-routes.mjs', 'ekko-auth.mjs', 'ekko-private-file.mjs', 'ekko-room-client.mjs', 'ekko-room-roster.mjs',
   'hermes-bot-rooms.mjs', 'hermes-bot-rooms-pending.mjs',
   'hermes-session-runs.mjs', 'hermes-session-run-record.mjs', 'hermes-history-snapshot.mjs', 'hermes-model-settings.mjs',
@@ -53,7 +54,7 @@ test('marketplace manifests identify the complete Windows desktop upgrade', asyn
   const [plugin, pkg, lock] = await Promise.all(['plugin.json', 'package.json', 'package-lock.json'].map(load));
   for (const item of [plugin, pkg, lock, lock.packages['']]) {
     assert.equal(item.name, 'siyuan-ai-collab');
-    assert.equal(item.version, '0.4.0');
+    assert.equal(item.version, '0.4.8');
   }
   assert.equal(plugin.author, 'chings-yan');
   assert.equal(plugin.url, 'https://github.com/chings-yan/siyuan-ai-work');
@@ -66,7 +67,7 @@ test('marketplace manifests identify the complete Windows desktop upgrade', asyn
 test('packaging rejects a local-test identity before touching existing output', async () => {
   const root = await fixture();
   try {
-    const identity = {name: 'siyuan-hermes-workbench', version: '0.3.29'};
+    const identity = {name: 'siyuan-hermes-workbench', version: '0.4.8'};
     await writeFile(join(root, 'plugin.json'), JSON.stringify(identity));
     await writeFile(join(root, 'package.json'), JSON.stringify({...identity, type: 'module'}));
     await writeFile(join(root, 'scripts/inherit-workbench.mjs'), "console.log('synthetic offline helper');");
@@ -85,19 +86,27 @@ async function assertCompanionIdentity(root: string, plugin: JSZip, companion: J
   assert.ok(publicFile, 'Companion must identify its plugin version and release track inside the ZIP');
   const identity = JSON.parse(await publicFile.async('string'));
   assert.deepEqual(identity, { schemaVersion: 1, pluginName: pluginInfo.name, pluginVersion: pluginInfo.version, track });
-  const readme = await companion.file('README.md')!.async('string');
-  const separator = readme.indexOf('\n---\n');
+  const guideName = pluginInfo.version === '0.4.8' ? 'BRIDGE-SETUP.md' : 'README.md';
+  const guideFile = companion.file(guideName);
+  assert.ok(guideFile, 'Companion must preserve its complete setup guide');
+  if (pluginInfo.version === '0.4.8') {
+    const readme = await readFile(join(root, 'README.md'));
+    assert.deepEqual(await companion.file('README.md')!.async('nodebuffer'), readme);
+    assert.deepEqual(await plugin.file('README.md')!.async('nodebuffer'), readme);
+  }
+  const guide = await guideFile.async('string');
+  const separator = guide.indexOf('\n---\n');
   assert.ok(separator > 0 && separator < 300, 'Identity must be visible at the beginning of the companion guide');
-  const opening = readme.slice(0, separator);
+  const opening = guide.slice(0, separator);
   assert.ok(opening.includes(pluginInfo.name));
   assert.ok(opening.includes(pluginInfo.version));
   assert.ok(opening.includes(track));
-  assert.ok(readme.endsWith(await readFile(join(root, 'docs/BRIDGE-SETUP.md'), 'utf8')));
+  assert.ok(guide.endsWith(await readFile(join(root, 'docs/BRIDGE-SETUP.md'), 'utf8')));
   const outside = JSON.parse(await readFile(join(root, 'dist/package-manifest.json'), 'utf8'));
   assert.equal(identity.pluginName, outside.name);
   assert.equal(identity.pluginVersion, outside.version);
   assert.equal(identity.track, outside.track);
-  for (const name of ['companion-manifest.json', 'README.md']) {
+  for (const name of new Set(['companion-manifest.json', 'README.md', guideName])) {
     assert.equal(outside.companion.files[name], createHash('sha256').update(await companion.file(name)!.async('nodebuffer')).digest('hex'));
   }
   assert.equal(outside.companion.sha256, createHash('sha256').update(await readFile(join(root, 'dist/bridge-companion.zip'))).digest('hex'));
@@ -108,6 +117,20 @@ async function assertCompanionIdentity(root: string, plugin: JSZip, companion: J
   assert.equal(Boolean(companion.file('scripts/hermes-serve.env.example')), track === 'shared-service');
   return identity;
 }
+
+test('companion identity cannot be overridden independently of the public plugin', async () => {
+  const root = await fixture();
+  try {
+    const result = await execute(process.execPath, ['--input-type=module', '-e', `
+      const {prepareDistribution} = await import('./scripts/package.mjs');
+      const result = await prepareDistribution(process.cwd(), undefined, {name: 'siyuan-hermes-workbench', version: 'private0.4.8'});
+      console.log(result.companion.get('companion-manifest.json').toString());
+    `], {cwd: root, timeout: 20000});
+    assert.deepEqual(JSON.parse(result.stdout), {
+      schemaVersion: 1, pluginName: 'siyuan-ai-collab', pluginVersion: '0.2.17', track: 'studio-compatible',
+    });
+  } finally { await cleanup(root); }
+});
 
 test('both official archives exclude an adjacent inheritance helper and are reproducible', async () => {
   const root = await fixture();
@@ -361,8 +384,11 @@ const request = (path, headers = {}) => new Promise((resolve, reject) => {
 try {
   assert.deepEqual(await request('/health'), { status: 200, body: { ok: true, service: 'siyuan-ai-collab-bridge' } });
   const catalog = await request('/reader/map-agents', { 'X-Siyuan-Collab-Token': 'f'.repeat(64), 'X-Siyuan-Document-Root': '20261120083000-abcdefg' });
-  assert.deepEqual(catalog, { status: 200, body: { data: { agents: [], defaultAgentId: null, qualityVersions: [2], reviewVersions: [1, 2, 3] } } });
-  for(const path of ['/sessions','/connections']) {
+  assert.deepEqual(catalog, { status: 200, body: { data: { agents: [], defaultAgentId: null, qualityVersions: [2], mapSourceKinds:['chapter','selection','pdf-pages'], reviewVersions: [1, 2, 3, 4, 5] } } });
+  const modelCatalog = await request('/model-chat/catalog', { 'X-Siyuan-Collab-Token': 'f'.repeat(64) });
+  assert.equal(modelCatalog.status, 200);
+  assert.deepEqual(modelCatalog.body.data.choices, []);
+  for(const path of ['/sessions','/connections','/model-chat/catalog']) {
     const unauthorized = await request(path);
     assert.equal(unauthorized.status, 401); assert.equal(unauthorized.body.error.code, 'unauthorized');
     assert.equal(unauthorized.body.meta, undefined);

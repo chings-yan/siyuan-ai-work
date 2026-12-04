@@ -6,7 +6,7 @@ import { WorkService, type WorkHost } from '../src/work/service.ts';
 import { DocumentTaskLinks } from '../src/task/document-links.ts';
 
 const W='20261119000000-work001',C='20261119000000-child01',X='20261119000000-extern1',N='20261119000000-notes01',F='20261119000000-fold001',H='20261119000000-hidden1';
-function fixture(){
+function fixture(taskIntegration = true){
  const data=new Map<string,unknown>([['work-formal-v2',{schema:2,works:[W],chats:[],tasks:[{workId:W,taskId:'task-1',connectionId:'siyuan-native-local'}],pins:{}}],['ai-work-document-task-links-v1',{schema:1,links:[{documentId:X,taskId:'task-1',connectionId:'siyuan-native-local'}]}]]);
  const storage={loadData:async(k:string)=>structuredClone(data.get(k)),saveData:async(k:string,v:unknown)=>{data.set(k,structuredClone(v));}};
  const attrs=new Map<string,Record<string,string>>([[W,{'custom-ai-work-v0':'1','custom-ai-work-status':'active'}],[C,{}],[X,{}],[F,{'custom-hermes-reader-role':'reader-container'}],[N,{'custom-hermes-reader-role':'reader-notes'}],[H,{}]]);
@@ -22,8 +22,8 @@ function fixture(){
  const getAttrs=host.getAttrs;host.getAttrs=async id=>id.startsWith('reference-')?{'custom-ai-work-role':'external-ref','custom-ai-work-document-id':references[Number(id.slice(10))]}:getAttrs(id);
  const store=new WorkStore(storage),service=new WorkService(host,store),taskLinks=new DocumentTaskLinks(storage);
  const taskReader={getTask:async(id:string)=>({kind:'found' as const,value:{id,title:'完成综述',documentId:C,projectId:null,completed:false,createdAt:'2026-11-19T00:00:00Z'}})};
- const context=new ReaderWorkContext({store,service,host,taskLinks,taskReader});
- return {context,attrs,paths,titles,host,store,service,taskReader,data,get writes(){return writes;},clearReferences:()=>{references=[];}};
+ const context=new ReaderWorkContext({store,service,host,taskLinks,taskReader,taskIntegration});
+ return {context,attrs,paths,titles,host,store,service,taskReader,taskLinks,data,get writes(){return writes;},clearReferences:()=>{references=[];}};
 }
 test('Work materials preserve ownership order, de-duplicate references and exclude Reader role subtrees',async()=>{
  const h=fixture(),scope=await h.context.load(W,{tasks:true});
@@ -93,4 +93,16 @@ test('a single-article review still requires its live Work relationship and reje
  h.host.listDescendantDocuments=async()=>{throw Error('目录不可核验');};
  await assert.rejects(h.context.assertReviewSource(W,C),/目录不可核验/);
  assert.equal(h.writes,0);
+});
+
+test('a Reader with task integration disabled lists all materials and leaves historical task links alone',async()=>{
+ const h=fixture(false),initial=structuredClone(h.data),calls:string[]=[];
+ h.taskReader.getTask=async()=>{calls.push('native');throw Error('unexpected task lookup');};
+ h.taskLinks.list=async()=>{calls.push('document links');throw Error('unexpected link lookup');};
+ h.store.listTasks=async()=>{calls.push('formal links');throw Error('unexpected task inventory');};
+ const scope=await h.context.load(W,{tasks:true}),list=await h.context.list();
+ assert.equal(h.context.taskIntegration,false);
+ assert.deepEqual(scope.materials.map(m=>[m.documentId,m.kind]),[[W,'root'],[C,'child'],[X,'reference']]);
+ assert.deepEqual(scope.tasks,[]);assert.deepEqual(scope.issues,[]);assert.equal(list[0].taskCount,null);
+ assert.deepEqual(calls,[]);assert.deepEqual(h.data,initial);
 });

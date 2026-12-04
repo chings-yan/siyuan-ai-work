@@ -8,9 +8,10 @@ export const READER_WORK_MAP_CSS = `
 .hermes-reader .reader-work-map-tools p, .hermes-reader .reader-work-map-details p {
   margin: 0; font-size: 12px; line-height: 1.55; color: var(--b3-theme-on-surface); overflow-wrap: anywhere;
 }
-.hermes-reader .reader-work-map-row { display: flex; align-items: end; gap: 8px; }
+.hermes-reader .reader-work-map-row { display: flex; align-items: end; flex-wrap: wrap; gap: 6px; }
 .hermes-reader .reader-work-map-row label { flex: 1; min-width: 0; font-size: 12px; }
 .hermes-reader .reader-work-map-focus { font-size: 12px; }
+.hermes-reader [data-reader-work-map-scope] { max-height: 5em; overflow: auto; white-space: pre-wrap; }
 .hermes-reader .reader-work-map-tools .reader-map-choice { margin-top: 3px; }
 .hermes-reader .reader-work-map-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .hermes-reader .reader-work-map-actions:has(> [hidden]:first-child):not(:has(> :not([hidden]))) { display: none; }

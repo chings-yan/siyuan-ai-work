@@ -1,18 +1,19 @@
+import {readReadingModelCatalog} from './generation-catalog.ts';
 import {BridgeError,checkedBridgeUrl,createBridgeClient,isValidDocumentRootId,type BridgeConfig,type ReaderReviewRunInput,type ReaderReviewRunKey} from '../bridge.ts';
 import {adoptionDigest as sha256Text} from '../work/answer-adoption.ts';
 import {pairedBridgeNamespace} from '../work/reply-sync.ts';
 import type {StoragePort} from '../work/store.ts';
 import type {ReaderAiContextPort} from './ai-context.ts';
 import {readerNoteId,type ReaderWorkspace} from './contracts.ts';
+import {ReaderGenerationModelService} from './generation-model-service.ts';
 import {parseReviewCards} from './review-cards.ts';
-import {decodeReview,hermesTaskId,isRating,isStoredReady,parseReviewAgentPreference,reviewAgentMatches,reviewPairing,sameReviewChoice,type ReviewAgentPreference,type ReviewAgentSettingsPort,type ReviewCaptureOptions,type ReviewNotesBinding,type ReviewPort,type ReviewRating,type ReviewRun,type ReviewSelection,type ReviewVersion,type StoredReview} from './review-types.ts';
-import {hash,label,operation,readGenerationCatalog,readerApiFailure,readerRunSource,record,validateChoice,type WorkMapChoice} from './work-map-types.ts';
+import {decodeReview,hermesTaskId,isRating,isStoredReady,reviewAgentMatches,reviewUsesNotes,sameReviewChoice,type ReviewCaptureOptions,type ReviewNotesBinding,type ReviewPort,type ReviewRating,type ReviewRun,type ReviewSelection,type ReviewVersion,type StoredReview} from './review-types.ts';
+import {hash,label,operation,generationFailure,usesBridgeReceipt,readerRunSource,record,validateChoice,type WorkMapChoice} from './work-map-types.ts';
 
 type Config=Pick<BridgeConfig,'bridgeUrl'|'capabilityToken'>;
 type Client=Pick<ReturnType<typeof createBridgeClient>,'mapAgents'|'startReviewRun'|'inspectReviewRun'>;
 type Current=(()=>boolean)|undefined;
 type CatalogRequirement=ReviewVersion|'work-preference';
-type VerifiedCatalogs=Map<string,{pairing:string;agents:WorkMapChoice[]}>;
 interface Session {config:Config;pairing:string}
 interface ReviewRuntime {controller:AbortController;queues:Map<string,Promise<unknown>>}
 interface SelectedNotes extends ReviewNotesBinding {canonicalNotesDocumentId:string}
@@ -28,21 +29,22 @@ export interface ReviewServiceOptions {
 }
 const staleOperation=()=>Error('本篇复习任务已变化，请重新打开当前原文的复习');
 const wrongNotes=()=>Error('本篇阅读笔记与当前 Work、原文或阅读工作区的绑定不符，请重新打开');
-const preferenceKey=(workId:string)=>'reader-review-agent-v1-'+workId;
 const versionOf=(run:Pick<StoredReview,'reviewVersion'>):ReviewVersion=>run.reviewVersion??1;
 const updateBridge=(version:CatalogRequirement)=>{
-  if(version==='work-preference')return Error('设置题卡默认 Agent 需要支持复习版本 2 或 3 的 Bridge，请更新后刷新目录');
-  if(version===3)return Error('请更新配套 Bridge 以使用本篇阅读笔记生成复习卡，再刷新 Agent 目录');
-  return Error(version===2?'请更新配套 Bridge 以提炼复习要点，再刷新 Agent 目录':'当前 Bridge 不支持这次旧版复习任务，请连接支持复习版本 1 的配套 Bridge 后再核对');
+  const unsupported=(message:string)=>new BridgeError(message,404,'reader_generation_unsupported');
+  if(version==='work-preference')return unsupported('阅读模型需要支持导图版本 2 或题卡版本 4、5 的配套 Bridge，请更新后刷新目录');
+  if(version===4)return unsupported('请更新配套 Bridge 以生成单选和简答题（复习版本 4），再刷新 Agent 目录');
+  if(version===5)return unsupported('请更新配套 Bridge 以按原文和本篇阅读笔记生成短复习题（复习版本 5），再刷新 Agent 目录');
+  return unsupported('请连接支持复习版本 '+version+' 的配套 Bridge，再核对原来的复习任务');
 };
 function visible({pairing:_,receipt:__,previousReady,...run}:StoredReview):ReviewRun {
   return structuredClone({...run,reviewVersion:versionOf(run),...(previousReady?{canRestore:true as const}:{})});
 }
 function runKey(run:StoredReview):ReaderReviewRunKey {
   const identity={operationId:run.operationId,sourceId:run.sourceId,sourceDigest:run.sourceDigest,agentId:run.agent.agentId,agentIdentity:run.agent.identity,...readerRunSource(run.agent)};
-  if(run.reviewVersion===3){
+  if(reviewUsesNotes(run.reviewVersion)){
     if(!hash(run.notesDigest))throw wrongNotes();
-    return {...identity,reviewVersion:3,notesDigest:run.notesDigest};
+    return {...identity,reviewVersion:run.reviewVersion,notesDigest:run.notesDigest};
   }
   return {...identity,reviewVersion:run.reviewVersion??1};
 }
@@ -53,10 +55,12 @@ function rejectRun(run:StoredReview,issue:string):StoredReview {
 
 /** The local Work/article reservation is written before the only POST that may start a Hermes task. */
 class ScopedReviews implements ReviewPort {
-  private readonly catalogs:VerifiedCatalogs=new Map();
-  constructor(private readonly options:ReviewServiceOptions,private readonly runtime:ReviewRuntime,private readonly notes?:SelectedNotes){}
-  protected close(){this.runtime.controller.abort();this.catalogs.clear();}
-  private get newVersion():2|3 {return this.notes?3:2;}
+  private readonly models:ReaderGenerationModelService<Session>;
+  constructor(private readonly options:ReviewServiceOptions,private readonly runtime:ReviewRuntime,private readonly notes?:SelectedNotes){
+    this.models=this.modelSettings(this.newVersion);
+  }
+  protected close(){this.runtime.controller.abort();}
+  private get newVersion():4|5 {return this.notes?5:4;}
   private get linkedNotes(){return !!this.notes&&this.notes.notesDocumentId!==this.notes.canonicalNotesDocumentId;}
   private key(workId:string,sourceId:string){
     if(!isValidDocumentRootId(workId)||!isValidDocumentRootId(sourceId))throw Error('Work 或原文标识无效');
@@ -126,7 +130,7 @@ class ScopedReviews implements ReviewPort {
   }
   private async session():Promise<Session>{
     this.current();const raw=this.options.config(),config={bridgeUrl:checkedBridgeUrl(raw.bridgeUrl),capabilityToken:raw.capabilityToken};
-    if(!config.capabilityToken)throw Error('请先在 Hermes 助手连接设置中配对 Bridge');
+    if(!config.capabilityToken)throw new BridgeError('请先在 Hermes 助手连接设置中配对 Bridge',401,'reader_bridge_unpaired');
     return {config,pairing:await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken)};
   }
   private assertSession(s:Session,isCurrent?:Current){
@@ -145,7 +149,7 @@ class ScopedReviews implements ReviewPort {
       this.assertSession(s);
       if(error instanceof BridgeError){
         if(error.code==='not_found'||error.status===404&&!error.code)throw updateBridge(version);
-        if(error.code==='reader_map_unconfigured')throw Error('请在阅读 AI 设置中配置 Hermes A2A 或模型 API');
+        if(error.code==='reader_map_unconfigured')throw new BridgeError('请在阅读模型中选择 Hermes 或直接 API',error.status,error.code);
       }
       throw error;
     }
@@ -153,74 +157,29 @@ class ScopedReviews implements ReviewPort {
   private async catalog(workId:string,s:Session,version:CatalogRequirement){
     const data=await this.request(workId,s,version,20000,c=>c.mapAgents());
     const versions=data.reviewVersions;
-    if(!Array.isArray(versions)||versions.length>32)throw updateBridge(version);
-    const supported=version==='work-preference'?versions.includes(2)||versions.includes(3):versions.includes(version);
+    const reviews=Array.isArray(versions)&&versions.length<=32?versions:[];
+    const supported=version==='work-preference'?
+      reviews.includes(4)||reviews.includes(5)||Array.isArray(data.qualityVersions)&&data.qualityVersions.includes(2):
+      reviews.includes(version);
     if(!supported)throw updateBridge(version);
-    return readGenerationCatalog(data.agents);
+    return readReadingModelCatalog(data);
   }
   private async confirmAgent(workId:string,s:Session,agent:WorkMapChoice,version:CatalogRequirement){
-    if(!(await this.catalog(workId,s,version)).some(a=>sameReviewChoice(a,agent)))throw Error('所选 Agent 身份已变化，请刷新目录后重新选择');
+    const live=(await this.catalog(workId,s,version)).agents.find(a=>sameReviewChoice(a,agent));
+    if(!live)throw Error('所选阅读模型当前不可用，请刷新目录后重新选择');
+    return live;
   }
-  private async listAgents(workId:string,version:CatalogRequirement,catalogs:VerifiedCatalogs){
-    await this.work(workId);const s=await this.session(),agents=await this.catalog(workId,s,version);this.assertSession(s);
-    catalogs.set(workId,{pairing:s.pairing,agents:structuredClone(agents)});return agents;
-  }
-  agents(workId:string){return this.listAgents(workId,this.newVersion,this.catalogs);}
-  private async readPreference(workId:string,version:CatalogRequirement):Promise<ReviewAgentPreference>{
-    await this.work(workId);
-    const own=await this.options.storage.loadData(preferenceKey(workId)),inherited=own===undefined;
-    let preference:{pairing:string;agent:WorkMapChoice};
-    if(inherited){
-      const legacy=await this.options.storage.loadData('reader-map-agent-v1-'+workId);
-      if(legacy===undefined||legacy==='')return {agent:null,inherited:false};
-      if(!record(legacy)||legacy.schemaVersion!==1||legacy.workId!==workId||!reviewPairing(legacy.pairing))throw Error('旧版导图默认 Agent 记录无效');
-      preference={pairing:legacy.pairing,agent:validateChoice(legacy.agent)};
-    }else preference=parseReviewAgentPreference(own,workId);
-    const s=await this.session();this.assertSession(s);
-    if(s.pairing!==preference.pairing)throw Error('题卡默认 Agent 来自其他配对，请从当前目录重新选择');
-    await this.confirmAgent(workId,s,preference.agent,version);
-    this.assertSession(s);return {agent:preference.agent,inherited};
-  }
-  agentPreference(workId:string){return this.readPreference(workId,this.newVersion);}
-  async preferredAgent(workId:string):Promise<WorkMapChoice|null>{
-    return (await this.agentPreference(workId)).agent;
-  }
-  private async savePreference(workId:string,agent:WorkMapChoice,isCurrent:Current,version:CatalogRequirement,catalogs:VerifiedCatalogs):Promise<void>{
-    const choice=validateChoice(agent);
-    await this.work(workId,isCurrent);
-    const s=await this.session(),offered=catalogs.get(workId);
-    if(!offered||offered.pairing!==s.pairing||!offered.agents.some(item=>sameReviewChoice(item,choice)))
-      throw Error('请先刷新当前题卡的 Agent 目录并重新选择');
-    const key=preferenceKey(workId);
-    await this.changeKey(key,async()=>{
-      this.assertSession(s,isCurrent);
-      const previous=await this.options.storage.loadData(key);
-      if(previous!==undefined)parseReviewAgentPreference(previous,workId);
-      await this.confirmAgent(workId,s,choice,version);
-      await this.work(workId,isCurrent);this.assertSession(s,isCurrent);
-      await this.options.storage.saveData(key,{schemaVersion:1,workId,pairing:s.pairing,agent:choice});
-      // A legacy map preference can equal this choice even when the independent write was lost.
-      const saved=await this.options.storage.loadData(key);
-      if(saved===undefined)throw Error('题卡默认 Agent 写后核验失败，请重新打开设置核对');
-      const checked=parseReviewAgentPreference(saved,workId);
-      if(checked.pairing!==s.pairing||!sameReviewChoice(checked.agent,choice))throw Error('题卡默认 Agent 写后核验失败，请重新打开设置核对');
-      this.assertSession(s);
+  protected modelSettings(version:CatalogRequirement){
+    return new ReaderGenerationModelService<Session>({
+      storage:this.options.storage,work:id=>this.work(id),session:()=>this.session(),assertSession:s=>this.assertSession(s),
+      catalog:(id,s)=>this.catalog(id,s,version),withWriter:this.options.withWriter,
     });
   }
-  setPreferredAgent(workId:string,agent:WorkMapChoice,isCurrent?:Current){
-    return this.savePreference(workId,agent,isCurrent,this.newVersion,this.catalogs);
-  }
-  protected workPreferences():ReviewAgentSettingsPort{
-    // A settings catalog may cover either current card format. Generation requires its own exact-format catalog.
-    const catalogs:VerifiedCatalogs=new Map();
-    const agentPreference=(workId:string)=>this.readPreference(workId,'work-preference');
-    return {
-      agents:workId=>this.listAgents(workId,'work-preference',catalogs),
-      agentPreference,
-      preferredAgent:async workId=>(await agentPreference(workId)).agent,
-      setPreferredAgent:(workId,agent,isCurrent)=>this.savePreference(workId,agent,isCurrent,'work-preference',catalogs),
-    };
-  }
+  agents(workId:string){return this.models.agents(workId);}
+  modelCatalog(workId:string){return this.models.modelCatalog(workId);}
+  agentPreference(workId:string){return this.models.agentPreference(workId);}
+  preferredAgent(workId:string){return this.models.preferredAgent(workId);}
+  setPreferredAgent(workId:string,agent:WorkMapChoice,isCurrent?:Current){return this.models.setPreferredAgent(workId,agent,isCurrent);}
 
   private async entry(workId:string,sourceId:string){
     return decodeReview(await this.options.storage.loadData(this.key(workId,sourceId)),workId,sourceId,this.notes);
@@ -275,9 +234,10 @@ class ScopedReviews implements ReviewPort {
     if(this.notes&&(workspaceId!==this.notes.workspaceId||workspace.notesDocumentId!==this.notes.canonicalNotesDocumentId||
         readerNoteId(workspace)!==this.notes.notesDocumentId||sourceId!==this.notes.sourceId))throw wrongNotes();
     await this.work(workId,isCurrent);
-    const s=await this.session(),prior=this.catalogs.get(workId),choice=validateChoice(agent);
+    const s=await this.session(),offered=validateChoice(agent);
     const check=()=>this.assertSession(s,isCurrent);check();
-    if(!prior||prior.pairing!==s.pairing||!prior.agents.some(a=>sameReviewChoice(a,choice)))throw Error('请刷新并从已核验的阅读 Agent 目录选择');
+    await this.models.checkGeneration(workId,s,agent);check();
+    const choice=await this.confirmAgent(workId,s,offered,this.newVersion);check();
     const submission=await this.change(workId,sourceId,async()=>{
       check();const previous=await this.entry(workId,sourceId);
       if(replaceOperationId===undefined){
@@ -302,7 +262,7 @@ class ScopedReviews implements ReviewPort {
         check();await this.confirmAgent(workId,s,choice,this.newVersion);check();
         const key=runKey(run),article={sourceTitle:source.title,text:source.text};
         let input:ReaderReviewRunInput;
-        if(key.reviewVersion===3){
+        if(key.notesDigest!==undefined){
           // The directory lookup and reservation may outlive the selected note.
           if(this.linkedNotes)native=await this.scope(workId,sourceId,workspaceId,isCurrent);
           else await this.options.context.revalidate(workId,sourceId);
@@ -312,10 +272,12 @@ class ScopedReviews implements ReviewPort {
           if(articleNow.digest!==run.sourceDigest)throw Error('读取本篇阅读笔记期间原文已变化，请重新确认后生成');
           input={...key,...article,notesText};
         }else input={...key,...article};
-        await this.scope(workId,sourceId,workspaceId,isCurrent);
-        check();const response=this.request(workId,s,this.newVersion,210000,c=>c.startReviewRun(input));
-        // Keep the reservation after dispatch, even if the HTTP acknowledgement is lost.
-        void response.catch(()=>{});return {run,response};
+        return await this.models.dispatch(workId,s,agent,async()=>{
+          await this.scope(workId,sourceId,workspaceId,isCurrent);
+          check();const response=this.request(workId,s,this.newVersion,210000,c=>c.startReviewRun(input));
+          // Keep the reservation after dispatch, even if the HTTP acknowledgement is lost.
+          void response.catch(()=>{});return {run,response};
+        });
       }catch(error){await this.write(workId,sourceId,previous);throw error;}
     });
     return this.receive(submission.run,s,submission.response,isCurrent);
@@ -326,18 +288,25 @@ class ScopedReviews implements ReviewPort {
     if(run.state!=='pending')return visible(run);
     const s=await this.session();if(s.pairing!==run.pairing)throw Error('请恢复发起复习时的 Bridge 配对后再核对任务');
     const version=versionOf(run);
-    if(run.agent.connectionId!=='reader-model-api')await this.confirmAgent(workId,s,run.agent,version);
+    if(!usesBridgeReceipt(run.agent))await this.confirmAgent(workId,s,run.agent,version);
     if(this.notes)await this.scope(workId,sourceId,run.workspaceId,isCurrent);
     this.assertSession(s,isCurrent);
-    return this.receive(run,s,this.request(workId,s,version,30000,c=>c.inspectReviewRun(runKey(run))),isCurrent,true);
+    const response=this.request(workId,s,version,30000,c=>c.inspectReviewRun(runKey(run))).catch(async error=>{
+      // API inspection normally needs only the original receipt. Older Bridges reject an unknown version before looking it up.
+      if(run.agent.connectionId==='reader-model-api'&&(version===4||version===5)&&error instanceof BridgeError&&error.code==='reader_map_invalid'){
+        await this.catalog(workId,s,version);
+      }
+      throw error;
+    });
+    return this.receive(run,s,response,isCurrent,true);
   }
   private async receive(run:StoredReview,s:Session,response:Promise<Record<string,unknown>>,isCurrent:Current,inspecting=false){
     let outcome:Record<string,unknown>|string;
     try{outcome=await response;}
     catch(error){
       if(!(error instanceof BridgeError))throw error;
-      if(run.agent.connectionId==='reader-model-api'){
-        const issue=readerApiFailure(error.code);if(!issue)throw error;
+      if(usesBridgeReceipt(run.agent)){
+        const issue=generationFailure(run.agent,error.code);if(!issue)throw error;
         outcome=issue;
       }else if(error.code==='reader_map_task_failed')outcome='Hermes 未完成这次复习任务，可以重新生成。';
       else if(inspecting&&error.code==='reader_map_not_found')outcome='Bridge 未找到此次复习任务，可以重新生成。';
@@ -348,19 +317,18 @@ class ScopedReviews implements ReviewPort {
       check();const latest=await this.expected(run.workId,run.sourceId,run.operationId);
       if(versionOf(latest)!==versionOf(run)||latest.workspaceId!==run.workspaceId||latest.sourceDigest!==run.sourceDigest||
         latest.notesDocumentId!==run.notesDocumentId||latest.notesDigest!==run.notesDigest||latest.pairing!==s.pairing||!sameReviewChoice(latest.agent,run.agent))throw staleOperation();
-      // The paired Bridge verifies an API result against its original request and destination.
-      // Hermes inspection still verifies the live directory and authoritative A2A task.
-      if(latest.state==='pending'&&latest.agent.connectionId!=='reader-model-api'){await this.confirmAgent(run.workId,s,run.agent,versionOf(run));check();}
+      // Stateless model runs use the paired Bridge receipt. A2A runs also require the original live Agent.
+      if(latest.state==='pending'&&!usesBridgeReceipt(latest.agent)){await this.confirmAgent(run.workId,s,run.agent,versionOf(run));check();}
       const native=await this.scope(run.workId,run.sourceId,run.workspaceId,isCurrent);check();
       if(latest.state!=='pending')return visible(latest);
       const next=typeof outcome==='string'?rejectRun(latest,outcome):await this.checkedResult(latest,outcome,native,isCurrent);
       // A completed reply rereads both documents, including when a changed digest rejects the deck.
-      if(run.reviewVersion===3&&typeof outcome!=='string'&&outcome.state==='complete')await this.scope(run.workId,run.sourceId,run.workspaceId,isCurrent);
+      if(reviewUsesNotes(run.reviewVersion)&&typeof outcome!=='string'&&outcome.state==='complete')await this.scope(run.workId,run.sourceId,run.workspaceId,isCurrent);
       check();return next===latest?visible(latest):this.update(latest,next,check);
     });
   }
   private async checkedResult(run:StoredReview,r:Record<string,unknown>,native:ReaderWorkspace|undefined,isCurrent:Current):Promise<StoredReview>{
-    if((run.reviewVersion===3?r.notesDigest!==run.notesDigest:Object.hasOwn(r,'notesDigest'))||Object.hasOwn(r,'notesText')||Object.hasOwn(r,'notesDocumentId'))throw Error('返回的复习任务与此次授权的笔记范围或摘要不符');
+    if((reviewUsesNotes(run.reviewVersion)?r.notesDigest!==run.notesDigest:Object.hasOwn(r,'notesDigest'))||Object.hasOwn(r,'notesText')||Object.hasOwn(r,'notesDocumentId'))throw Error('返回的复习任务与此次授权的笔记范围或摘要不符');
     if(r.reviewVersion!==versionOf(run)||r.operationId!==run.operationId||r.workId!==run.workId||r.sourceId!==run.sourceId||r.sourceDigest!==run.sourceDigest||
       r.agentIdentity!==run.agent.identity||!reviewAgentMatches(r.agent,run.agent)||Object.hasOwn(r,'connectionId')&&r.connectionId!==run.agent.connectionId||!hermesTaskId(r.contextId)||r.taskId!==null&&!hermesTaskId(r.taskId)||
       run.receipt&&(r.contextId!==run.receipt.contextId||r.taskId&&run.receipt.taskId&&r.taskId!==run.receipt.taskId))throw Error('返回的复习任务与原请求、生成来源或回执身份不符');
@@ -371,7 +339,7 @@ class ScopedReviews implements ReviewPort {
     }
     if(r.state!=='complete'||!hermesTaskId(r.taskId)||!label(r.generatedAt,64)||!Number.isFinite(Date.parse(r.generatedAt))||typeof r.output!=='string')throw Error('复习任务的完成记录或输出无法核验');
     let notesText:string|undefined;
-    if(run.reviewVersion===3){
+    if(reviewUsesNotes(run.reviewVersion)){
       notesText=await this.notesText(native,isCurrent);
       if(!notesText||await sha256Text(notesText)!==run.notesDigest)return rejectRun(run,'生成期间本篇阅读笔记已变化，请根据当前笔记重新生成。');
     }
@@ -408,7 +376,7 @@ class ScopedReviews implements ReviewPort {
 }
 
 export class ReviewService extends ScopedReviews {
-  private readonly settings=this.workPreferences();
+  private readonly settings=this.modelSettings('work-preference');
   constructor(options:ReviewServiceOptions){super(options,{controller:new AbortController(),queues:new Map()});}
   generationSettings(){return this.settings;}
   forReading(workId:string,workspace:ReaderWorkspace,isCurrent?:Current){return this.selectReading(workId,workspace,isCurrent);}

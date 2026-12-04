@@ -1,6 +1,6 @@
-import {mapPassages,type MapPassage} from '../../scripts/reader-map-passages.mjs';
+import {checkedPdfMapScope,checkedPdfPageSpans,mapPassages,type MapPassage,type PdfPageSpan} from '../../scripts/reader-map-passages.mjs';
 import {isValidDocumentRootId} from '../core.ts';
-import type {MapEvidencePassage,MapReadingRole,MapReviewHint,ReaderTreeNode} from './contracts.ts';
+import type {MapEvidencePassage,MapReadingRole,MapReviewHint,ReaderTreeNode,ReaderPdfMapScope} from './contracts.ts';
 
 export interface WorkMapQuality {
   version:2; focus:string; passageCount:number; sectionCount:number; citedSectionCount:number; uncitedSections:string[];
@@ -62,7 +62,7 @@ function sourceEvidence(text:string,p:MapPassage,quote:string):MapEvidencePassag
   if(index<0)throw new MapQualityError('reference');
   if(p.text.indexOf(quote,index+1)>=0)throw new MapQualityError('ambiguous');
   const absolute=p.start+index;
-  let start=Math.max(0,absolute-120),end=Math.min(text.length,absolute+quote.length+180);
+  let start=Math.max(p.pageStart??0,absolute-120),end=Math.min(p.pageEnd??text.length,absolute+quote.length+180);
   if(start>0&&/[\uDC00-\uDFFF]/.test(text[start]))start--;
   if(end<text.length&&/[\uD800-\uDBFF]/.test(text[end-1]))end++;
   const prefix=text.slice(start,absolute);
@@ -74,14 +74,15 @@ function sourceEvidence(text:string,p:MapPassage,quote:string):MapEvidencePassag
   return {id:p.id,section:p.section,sectionIndex:p.sectionIndex,context:text.slice(start,end),quoteOffset:absolute-start};
 }
 
-export function readQualityTree(output:string,sourceId:string,digest:string,sourceText:string,focus:string) {
+export function readQualityTree(output:string,sourceId:string,digest:string,sourceText:string,focus:string,pdf?:{scope:ReaderPdfMapScope;pdfPages:PdfPageSpan[]}) {
   if(!isValidDocumentRootId(sourceId)||!/^[a-f0-9]{64}$/.test(digest)||!validFocus(focus))throw Error('导图资料身份或阅读重点无效');
   if(typeof output!=='string'||output.length>256000)throw new MapQualityError('format');
   const raw=output.trim(),fenced=/^```(?:json)?\s*\n([\s\S]*?)\n```$/i.exec(raw);
   let value:unknown;
   try{value=JSON.parse(fenced?fenced[1]:raw);}catch{throw new MapQualityError('format');}
   if(!obj(value)||!keys(value,['version','title','root'])||value.version!==2||!plain(value.title,256))throw new MapQualityError('format');
-  const passages=mapPassages(sourceText),byId=new Map(passages.map(p=>[p.id,p]));
+  const pdfScope=pdf&&checkedPdfMapScope(pdf.scope,sourceId);
+  const passages=mapPassages(sourceText,pdf&&checkedPdfPageSpans(sourceText,pdf.pdfPages,pdfScope)),byId=new Map(passages.map(p=>[p.id,p]));
   const sections=new Map(passages.filter(p=>p.sectionIndex>0).map(p=>[p.sectionIndex,p.section]));
   const cited=new Set<number>();let count=0,assertions=0;
 
@@ -103,7 +104,11 @@ export function readQualityTree(output:string,sourceId:string,digest:string,sour
         p=matches[0];
       }
       const passage=sourceEvidence(sourceText,p,quote);
-      refs.push({kind:'document',documentId:sourceId,digest,quote,passage});
+      if(pdfScope){
+        if(p.page===undefined)throw new MapQualityError('reference');
+        const {attachmentDocumentId,assetPath,fileDigest,totalPages}=pdfScope;
+        refs.push({kind:'pdf-page',documentId:sourceId,digest,attachmentDocumentId,assetPath,fileDigest,totalPages,page:p.page,quote,passage});
+      }else refs.push({kind:'document',documentId:sourceId,digest,quote,passage});
       if(direct(role)){assertions++;if(p.sectionIndex)cited.add(p.sectionIndex);hints=reviewHints(v.text,quote,passage.context);}
     }else if(Object.hasOwn(v,'passage'))throw new MapQualityError('evidence');
     const children=v.children.map(c=>visit(c,depth+1));

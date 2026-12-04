@@ -20,8 +20,9 @@ async function setup() {
   const state = {write:'normal' as 'normal'|'before'|'after'|'partial'};
   f.options.kernel.call = async (path, body = {}) => {
     if (path === '/api/block/checkBlockExist') return f.blocks.has(String(body.id)) || f.docs.has(String(body.id));
-    if (path === '/api/query/sql' && String(body.stmt).includes(marker)) {
-      return [...f.blocks.values()].filter(b => b.attrs[marker] && String(body.stmt).includes(b.attrs[marker])).map(b => ({id:b.id, root_id:b.root}));
+    const queriedMarker = [marker, 'custom-hermes-reader-review-answer','custom-hermes-reader-model-answer'].find(name => String(body.stmt).includes(name));
+    if (path === '/api/query/sql' && queriedMarker) {
+      return [...f.blocks.values()].filter(b => b.attrs[queriedMarker] && String(body.stmt).includes(b.attrs[queriedMarker])).map(b => ({id:b.id, root_id:b.root}));
     }
     if (path !== '/api/block/insertBlock' && path !== '/api/block/appendBlock') return nativeCall(path,body);
     assert.equal(body.dataType, 'dom', 'literal text enters SiYuan directly as BlockDOM');
@@ -45,6 +46,117 @@ async function setup() {
   assert.equal(typeof library.saveAnswerToChapter,'function','the native Reader library can save a verified answer into one notes chapter');
   return {...f,reopen:f.library,library,workspace,first,second,notes,writes,state,userBlock};
 }
+
+const reflection = {workId:origin.workId, operationId:operationB, cardIndex:0, content:'我的回答：先核对缺货记录。<b>这是我的原话</b>'};
+
+test('confirmed model chat answers keep their local origin, reconcile a lost native receipt and preserve Hermes row identities',async()=>{
+  const f=await setup(),before=structuredClone(f.notes());
+  const local={...answer,origin:'model' as const,sessionId:origin.chatId,messageId:'20000000-0000-4000-8000-000000000002-assistant'};
+  await assert.rejects(f.library.saveAnswerToChapter(f.workspace,f.first.id,{...local,origin:undefined},current));
+  await assert.rejects(f.library.saveAnswerToChapter(f.workspace,f.first.id,{...local,messageId:'42'},current));
+  await assert.rejects(f.library.saveAnswerToChapter(f.workspace,f.first.id,{...local,sessionId:'other'},current));
+  f.state.write='after';
+  await assert.rejects(f.library.saveAnswerToChapter(f.workspace,f.first.id,local,current),/synthetic transport loss/);
+  const saved=f.blocks.get(f.writes[0].id)!;
+  assert.equal(saved.content,'摘自模型阅读问答\n'+answer.content);
+  assert.equal(saved.attrs[marker],undefined);
+  assert.match(saved.attrs['custom-hermes-reader-model-answer'],/^[a-f0-9]{64}$/);
+  assert.deepEqual(f.notes().filter(b=>b.id!==saved.id),before);
+  await f.reopen().saveAnswerToChapter(f.workspace,f.first.id,local,current);
+  assert.equal(f.writes.length,1);
+  const journal=[...f.disk].find(([key])=>key.startsWith('reader-v1-model-answer-'));
+  assert.equal((journal?.[1] as {origin?:string})?.origin,'model');
+  assert.ok(!JSON.stringify(journal).includes('example.invalid'));
+  f.disk.delete(journal![0]);await f.reopen().saveAnswerToChapter(f.workspace,f.first.id,local,current);
+  assert.equal(f.writes.length,1,'recover using the original model marker after a missing journal');
+  f.state.write='normal';await f.library.saveAnswerToChapter(f.workspace,f.first.id,answer,current);
+  assert.equal(f.writes.length,2);
+  assert.match(f.blocks.get(f.writes[1].id)!.content,/^摘自 Hermes 阅读问答/);
+});
+
+test('an explicit review write adds only the reader’s words to the selected chapter, once per card and note', async () => {
+  const f = await setup(), before = structuredClone(f.notes());
+  await f.library.saveReviewResponse(f.workspace, f.first.id, reflection, current);
+  const added = f.blocks.get(f.writes[0].id)!;
+  assert.equal(added.content, reflection.content);
+  assert.match(added.attrs['custom-hermes-reader-review-answer'], /^[a-f0-9]{64}$/);
+  assert.equal(added.attrs[marker], undefined);
+  assert.equal(JSDOM.fragment(f.writes[0].dom).querySelector('b'), null);
+  assert.deepEqual(f.notes().filter(b => b.id !== added.id), before);
+  assert.equal(f.notes().at(-2)?.id, added.id);
+  added.content = '后来我在笔记里改过这句话。';
+  await f.reopen().saveReviewResponse(f.workspace, f.first.id, reflection, current);
+  await assert.rejects(f.library.saveReviewResponse(f.workspace, f.second.id, reflection, current));
+  await assert.rejects(f.library.saveReviewResponse(f.workspace, f.first.id, {...reflection, content:'替换这段'}, current));
+  assert.equal(added.content, '后来我在笔记里改过这句话。');
+  assert.equal(f.writes.length, 1);
+});
+
+test('review note write reconciles a lost native reply after reopening and never writes on stale scope', async () => {
+  const f = await setup();
+  await assert.rejects(f.library.saveReviewResponse(f.workspace, f.first.id, reflection, () => false));
+  for (const invalid of [{...reflection,cardIndex:-1}, {...reflection,operationId:'invalid'}, {...reflection,content:' '}, {...reflection,content:'我'.repeat(4001)}]) {
+    await assert.rejects(f.library.saveReviewResponse(f.workspace, f.first.id, invalid, current));
+  }
+  assert.equal(f.writes.length, 0);
+  f.state.write = 'after';
+  await assert.rejects(f.library.saveReviewResponse(f.workspace, f.first.id, reflection, current));
+  await f.reopen().saveReviewResponse(f.workspace, f.first.id, reflection, current);
+  assert.equal(f.writes.length, 1);
+  assert.equal([...f.disk.keys()].filter(key => key.startsWith('reader-v1-answer-')).length, 0);
+});
+
+test('a linked ordinary note with no headings can receive the response at its end without changing the shared default note', async () => {
+  const f = await setup(), target='20261130000000-exnote1';
+  f.docs.set(target,{id:target,notebookId:notebook,path:'/'+target+'.sy',attrs:{id:target,type:'doc',title:'研究手记'}});
+  const selected = await f.library.setNoteSelection(f.workspace,target);
+  const before = structuredClone(f.notes());
+  await f.library.saveReviewResponse(selected,target,reflection,current);
+  assert.equal(f.blocks.get(f.writes[0].id)?.root,target);
+  await f.reopen().saveReviewResponse(selected,target,reflection,current);
+  assert.equal(f.writes.length, 1);
+  assert.deepEqual(f.notes(),before);
+  const heading = '20261130000000-newhead';
+  f.blocks.set(heading,{id:heading,root:target,type:'h',subType:'h3',content:'新标题',markdown:'### 新标题',attrs:{id:heading}});
+  await assert.rejects(f.library.saveReviewResponse(selected,target,{...reflection,cardIndex:1},current));
+  assert.equal(f.writes.length,1);
+});
+
+test('a replaced study deck discovered at the dispatch boundary cancels the prepared answer append', async () => {
+  const f=await setup();
+  await assert.rejects(
+    f.library.saveReviewResponse(f.workspace,f.first.id,reflection,current,async()=>{throw Error('已换题');}), /已换题/
+  );
+  assert.equal(f.writes.length,0);
+  const entry=[...f.disk.entries()].find(([key])=>key.startsWith('reader-review-response-v1-'))?.[1] as {state:string}|undefined;
+  assert.equal(entry?.state,'cancelled');
+  await f.reopen().saveReviewResponse(f.workspace,f.first.id,reflection,current,async()=>{});
+  assert.equal(f.writes.length,1);
+});
+
+test('locating review evidence verifies a unique piece of native prose within the selected source or note', async () => {
+  const f=await setup(), phrase="读者's 原话", editor=new JSDOM('').window.document;
+  const kernel=f.options.kernel, original=kernel.call;
+  let matches=[{id:f.userBlock.id,root_id:f.workspace.notesDocumentId}];
+  let nativeText=phrase;
+  kernel.call=async(path,body={})=>{
+    if(path==='/api/query/sql' && String(body.stmt).includes('instr(')){
+      assert.ok(String(body.stmt).includes(f.workspace.notesDocumentId));
+      assert.ok(!String(body.stmt).includes(phrase));
+      return matches;
+    }
+    if(path==='/api/block/getBlockDOM')return {id:body.id,dom:'<div data-node-id="'+body.id+'" data-type="NodeParagraph"><div contenteditable="true">'+nativeText+'</div></div>'};
+    return original(path,body);
+  };
+  assert.equal(await f.library.locateReviewQuote(f.workspace,'notes',phrase,editor),f.userBlock.id);
+  nativeText=phrase+phrase;
+  await assert.rejects(f.library.locateReviewQuote(f.workspace,'notes',phrase,editor));
+  nativeText=phrase;
+  matches=[...matches,{id:f.first.id,root_id:f.workspace.notesDocumentId}];
+  await assert.rejects(f.library.locateReviewQuote(f.workspace,'notes',phrase,editor));
+  matches=[{id:h1,root_id:source}];
+  await assert.rejects(f.library.locateReviewQuote(f.workspace,'notes',phrase,editor));
+});
 
 test('saves the full literal answer after existing editable notes and before the next H2', async () => {
   const f = await setup(), before = structuredClone(f.notes());

@@ -65,9 +65,9 @@ test('review v3 sends the single article with its authored notes and binds the t
   }
 });
 
-test('v3 requires notes to match their exact digest and rejects unexpected note fields on inspection and older routes', async t => {
+for (const version of [3, 5] as const) test('v' + version + ' requires notes to match their exact digest and rejects unexpected note fields on inspection and older routes', async t => {
   const f = await setup(t, resultText);
-  const ids = await identity(f), key = { ...ids, reviewVersion: 3, notesDigest: hash(notes) };
+  const ids = await identity(f), key = { ...ids, reviewVersion: version, notesDigest: hash(notes) };
   const content = { sourceTitle: TITLE, text: article };
   const start = { ...key, ...content, notesText: notes };
   const before = f.calls.length;
@@ -82,7 +82,7 @@ test('v3 requires notes to match their exact digest and rejects unexpected note 
   assert.equal((await f.call(reviews, { ...start, notesText: notes.trim() })).status, 409);
   assert.equal((await f.call(reviews, { ...start, notesDocumentId: SOURCE })).status, 400);
   assert.equal((await f.call(reviews + '/inspect', { ...key, notesText: notes })).status, 400);
-  for (const [path, scope, extra] of [[reviews, { reviewVersion: 1 }, {}], [reviews, { reviewVersion: 2 }, {}],
+  for (const [path, scope, extra] of [[reviews, { reviewVersion: 1 }, {}], [reviews, { reviewVersion: 2 }, {}], [reviews, { reviewVersion: 4 }, {}],
     [maps, {}, {}], [maps, { qualityVersion: 2, focusDigest: hash('') }, { focus: '' }]] as const) {
     const legacy = { ...ids, ...scope };
     for (const injected of [{ notesText: notes }, { notesDigest: key.notesDigest }, { notesDigest: key.notesDigest, notesText: notes }]) {
@@ -93,12 +93,12 @@ test('v3 requires notes to match their exact digest and rejects unexpected note 
   assert.equal(f.calls.length, before);
 });
 
-test('notes and article UTF-16 limits include fully escaped JSON at their exact boundaries', async t => {
+for (const version of [3, 5] as const) test('v' + version + ' notes and article UTF-16 limits include fully escaped JSON at their exact boundaries', async t => {
   const f = await setup(t, resultText);
   const ids = await identity(f);
   const longArticle = '文'.repeat(59998) + '🌧';
   const longNotes = '笔'.repeat(29998) + '🌧';
-  const body = { ...ids, reviewVersion: 3, sourceTitle: TITLE, text: longArticle, sourceDigest: hash(longArticle),
+  const body = { ...ids, reviewVersion: version, sourceTitle: TITLE, text: longArticle, sourceDigest: hash(longArticle),
     notesText: longNotes, notesDigest: hash(longNotes) };
   const escaped = JSON.stringify(body).replaceAll('文', '\\u6587').replaceAll('笔', '\\u7b14');
   const tooLong = longNotes + '1';
@@ -116,9 +116,9 @@ test('notes and article UTF-16 limits include fully escaped JSON at their exact 
   assert.equal(f.tasks.length, 1);
 });
 
-test('lost note-review acknowledgements resume only for the original article, notes, agent and pairing', async t => {
+for (const version of [3, 5] as const) test('lost v' + version + ' note-review acknowledgements resume only for the original article, notes, agent and pairing', async t => {
   const f = await setup(t, resultText);
-  const key = { ...await identity(f), reviewVersion: 3, notesDigest: hash(notes) };
+  const key = { ...await identity(f), reviewVersion: version, notesDigest: hash(notes) };
   const body = { ...key, sourceTitle: TITLE, text: article, notesText: notes };
   f.fixtures.dropSend = true;
   const pending = await f.call(reviews, body);

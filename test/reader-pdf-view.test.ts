@@ -6,6 +6,7 @@ import type {ReaderLibraryPort, ReaderWorkspace} from '../src/reader/contracts.t
 import type {ReaderPdfAttachment} from '../src/reader/pdf-attachment.ts';
 import {ReaderUiStore} from '../src/reader/ui-state.ts';
 import {fixture as nativeFixture, source, operationA, operationB} from './helpers/reader-native-fixture.ts';
+import {nativePdf} from './helpers/reader-pdf-fixture.ts';
 import {fixture as aiFixture, W} from './helpers/reader-ai-fixture.ts';
 
 const attachment: ReaderPdfAttachment = {
@@ -19,13 +20,13 @@ function deferred<T>() {
   const promise=new Promise<T>(done=>{resolve=done;});
   return {promise,resolve};
 }
-async function fixture(record:ReaderPdfAttachment|null=attachment) {
+async function fixture(record:ReaderPdfAttachment|null=attachment,lab=nativeFixture()) {
   const dom=new JSDOM('<body></body>',{url:'http://localhost:6806/stage/build/desktop/',pretendToBeVisual:true});
   const viewport={width:445,height:779},measure=dom.window.HTMLElement.prototype.getBoundingClientRect;
   dom.window.HTMLElement.prototype.getBoundingClientRect=function(){
     return this.hasAttribute('data-reader-pdf-pages')?new dom.window.DOMRect(0,0,viewport.width,viewport.height):measure.call(this);
   };
-  const lab=nativeFixture(),library:ReaderLibraryPort=lab.library();
+  const library:ReaderLibraryPort=lab.library();
   const workspace=await library.createWorkspace(source,'合成阅读空间',operationA);
   const store=new ReaderUiStore(lab.options.storage);
   let current=true;
@@ -101,6 +102,61 @@ test('the same attachment remembers an explicit page and material separately for
     await reopened.view.showDocument();reopened.view.dispose();await h.store.flush();
     const back=h.mount();await back.view.ready;await settle();assert.equal(back.q('[data-reader-pdf-view]').hidden,true);
     await back.view.showPdf();assert.match(back.q<HTMLIFrameElement>('iframe').src,/#page=3$/);
+  }finally{h.close();}
+});
+
+test('only a confirmed PDF page can be cited, and a normal click on the saved note link restores it in a reopened Reader',async()=>{
+  const lab=nativePdf(),h=await fixture(attachment,lab);
+  try {
+    const one=h.mount();await one.view.ready;await settle();await one.view.showPdf();
+    const cite=one.q<HTMLButtonElement>('[data-reader-pdf-cite]'),input=one.q<HTMLInputElement>('[data-reader-pdf-page]');
+    assert.ok(cite,'the PDF toolbar exposes a note citation action');assert.equal(cite.disabled,true);
+    input.value='4';input.dispatchEvent(new h.dom.window.Event('input'));assert.equal(cite.disabled,true);
+    one.q('[data-reader-pdf-jump]').dispatchEvent(new h.dom.window.Event('submit',{cancelable:true}));await settle();
+    assert.equal(cite.disabled,false);assert.match(cite.textContent!,/4/);
+    const editor=one.q('[data-reader-notes-editor]');
+    editor.dispatchEvent(new h.dom.window.Event('compositionstart'));assert.equal(cite.disabled,true);
+    editor.dispatchEvent(new h.dom.window.Event('compositionend'));assert.equal(cite.disabled,false);
+    input.value='5';input.dispatchEvent(new h.dom.window.Event('input'));assert.equal(cite.disabled,true);
+    input.value='4';input.dispatchEvent(new h.dom.window.Event('input'));
+    one.q<HTMLButtonElement>('[data-reader-notes-outline-toggle]').click();await settle();
+    const heading=one.q<HTMLButtonElement>('[data-reader-notes-heading]');heading.click();await settle();
+    assert.equal(cite.disabled,false,cite.title);assert.match(cite.title,/第一章/);
+    cite.click();await settle();
+    const notes=[...lab.blocks.values()].filter(b=>b.root===h.workspace.notesDocumentId);
+    const saved=notes[1],attr='custom-hermes-reader-pdf-citation';
+    assert.equal(notes[0].id,heading.dataset.readerNotesHeading);assert.ok(saved.attrs[attr],
+      [cite.textContent,cite.title,one.q('[data-reader-status]').textContent,notes.map(b=>b.markdown)].join(' / '));
+    assert.ok(saved.markdown.includes(']('+attachment.assetPath+'#page=4)'));
+    input.value='9';one.q('[data-reader-pdf-jump]').dispatchEvent(new h.dom.window.Event('submit',{cancelable:true}));
+    await one.view.showDocument();one.view.dispose();await h.store.flush();
+    h.library.notesOutline=async()=>{throw Error('章节目录暂时不可用');};
+    const reopened=h.mount();await reopened.view.ready;await settle();assert.equal(reopened.q('[data-reader-pdf-view]').hidden,true);
+    // Protyle exposes native paragraph IAL on the block and inline links as data-type=a spans.
+    const doc=h.dom.window.document,row=doc.createElement('div'),link=doc.createElement('span');
+    row.dataset.nodeId=saved.id;row.setAttribute(attr,saved.attrs[attr]);
+    link.dataset.type='a';link.dataset.href=attachment.assetPath+'#page=4';link.textContent='合成研究样本.pdf · 第 4 页';
+    row.append(link);reopened.q('[data-reader-notes-editor] .protyle-content').append(row);
+    const click=()=>link.dispatchEvent(new h.dom.window.MouseEvent('click',{bubbles:true,cancelable:true}));
+    link.dataset.href='assets/other.pdf#page=4';assert.equal(click(),false);await settle();
+    assert.equal(reopened.q('[data-reader-pdf-view]').hidden,true);
+    link.dataset.href=attachment.assetPath+'#page=4';assert.equal(click(),false);await settle();
+    assert.equal(reopened.q('[data-reader-pdf-view]').hidden,false);assert.equal(reopened.q('[data-reader-source-editor]').hidden,true);
+    assert.equal(reopened.q<HTMLIFrameElement>('iframe').getAttribute('src'),'/'+attachment.assetPath+'#page=4');
+    assert.equal(row.isConnected,true);
+  }finally{h.close();}
+});
+
+test('a PDF citation waiting for native edits to flush loses write authority when its source changes',async()=>{
+  const lab=nativePdf(),h=await fixture(attachment,lab);
+  try {
+    const {view,q,owner}=h.mount();await view.ready;await settle();await view.showPdf();
+    q<HTMLInputElement>('[data-reader-pdf-page]').value='2';
+    q('[data-reader-pdf-jump]').dispatchEvent(new h.dom.window.Event('submit',{cancelable:true}));
+    const button=q<HTMLButtonElement>('[data-reader-pdf-cite]');assert.ok(button);
+    const flushing=deferred<void>();owner.editors[1].flushPendingTransactions=()=>flushing.promise;
+    button.click();h.setCurrent(false);flushing.resolve();await settle();
+    assert.equal([...lab.blocks.values()].some(b=>b.attrs['custom-hermes-reader-pdf-citation']),false);
   }finally{h.close();}
 });
 
@@ -316,4 +372,61 @@ test('a cold PDF tab starts its saved page at first visible measured size and re
     root.hidden=true;await settle();root.hidden=false;h.viewport.width=520;
     observed.get(pages)?.();view.resize();await settle();assert.equal(q('iframe'),frame);
   }finally{h.close();}
+});
+
+test('PDF with a text adapter exposes real map tools and shared page preparation, while notes remain mounted',async()=>{
+  const h=await fixture();
+  const identity={workId:W,sourceDocumentId:source,attachmentDocumentId:attachment.attachmentDocumentId,assetPath:attachment.assetPath,fileName:attachment.fileName,sha256:'a'.repeat(64),bytes:300,pageCount:8};
+  try{
+    const one=h.mount(h.workspace,{pdfText:{inspect:async()=>identity,capture:async(_w:string,_s:string,r:any)=>({...identity,...r,text:'[PDF 第 1 页]\n合成内容',textDigest:'b'.repeat(64),pages:[],emptyPages:[]}),revalidate:async()=>{}} as any});
+    await one.view.ready;await settle();await one.view.showPdf();await settle();
+    one.q<HTMLButtonElement>('[data-reader-tab="maps"]').click();await settle();
+    assert.ok(one.q('[data-reader-pdf-ai-range]'),'PDF has a page range selector');
+    assert.equal(one.q('[data-reader-panel="maps"]').hidden,false);
+    assert.equal(one.q('[data-reader-pdf-tools]').hidden,true,'old unsupported placeholder does not obscure real maps');
+    assert.equal(one.q('[data-reader-notes-editor]').hidden,false);
+    assert.equal(one.q('[data-reader-outline-tools]').hidden,true,'do not draw the synthetic wrapper outline as the PDF outline');
+    await one.view.showDocument();await settle();assert.equal(one.q('[data-reader-pdf-ai-range]'),null);
+    assert.equal(one.q('[data-reader-source-editor]').hidden,false);
+  }finally{h.close();}
+});
+
+test('a saved PDF map citation opens its verified attachment from the ordinary document mode',async()=>{
+ const h=await fixture();const sha256='a'.repeat(64);
+ try{
+  const one=h.mount(h.workspace,{pdfText:{inspect:async()=>({workId:W,...attachment,sha256,bytes:300,pageCount:8}),capture:async()=>{throw Error('synthetic reading paused');},revalidate:async()=>{}} as any});
+  await one.view.ready;await settle();assert.equal(one.q('[data-reader-source-editor]').hidden,false);
+  const locate=one.view as unknown as {locateReference(ref:unknown,current:()=>boolean):Promise<void>};
+  await locate.locateReference({kind:'pdf-page',documentId:source,attachmentDocumentId:attachment.attachmentDocumentId,assetPath:attachment.assetPath,fileDigest:sha256,totalPages:8,page:4,digest:'b'.repeat(64),quote:'合成引文'},()=>true);await settle();
+  assert.equal(one.q('[data-reader-pdf-view]').hidden,false);
+  assert.equal(one.q<HTMLIFrameElement>('iframe').getAttribute('src'),'/'+attachment.assetPath+'#page=4');
+ }finally{h.close();}
+});
+
+test('last PDF citation wins while an earlier file check is still running',async()=>{
+ const h=await fixture(),first=deferred<any>(),second=deferred<any>();let reads=0,armed=false;
+ const identity={workId:W,...attachment,sha256:'a'.repeat(64),bytes:300,pageCount:8};
+ try{
+  const one=h.mount(h.workspace,{pdfText:{inspect:()=>!armed?Promise.resolve(identity):++reads===1?first.promise:reads===2?second.promise:Promise.resolve(identity),capture:async()=>{throw Error('synthetic paused');},revalidate:async()=>{}} as any});
+  await one.view.ready;await settle();await one.view.showPdf();await settle();armed=true;
+  const view=one.view as unknown as {openPdfEvidence(evidence:unknown,page:number,current:()=>boolean):Promise<void>};
+  const evidence={documentId:source,attachmentDocumentId:attachment.attachmentDocumentId,sha256:identity.sha256,pageCount:8};
+  const a=view.openPdfEvidence(evidence,2,()=>true),b=view.openPdfEvidence(evidence,5,()=>true);
+  second.resolve(identity);await b;first.resolve(identity);await a;await settle();
+  assert.match(one.q<HTMLIFrameElement>('iframe').getAttribute('src')!,/#page=5$/);
+ }finally{h.close();}
+});
+
+test('PDF citation cannot navigate after its chat guard expires during the final native attachment read',async()=>{
+ const h=await fixture(),native=deferred<ReaderPdfAttachment>();let current=true,started=false;
+ const identity={workId:W,...attachment,sha256:'a'.repeat(64),bytes:300,pageCount:8};
+ try{
+  const one=h.mount(h.workspace,{pdfText:{inspect:async()=>identity,capture:async()=>{throw Error('synthetic paused');},revalidate:async()=>{}} as any});
+  await one.view.ready;await settle();
+  h.library.readPdfAttachment=async()=>{started=true;return native.promise;};
+  const view=one.view as unknown as {openPdfEvidence(evidence:unknown,page:number,current:()=>boolean):Promise<void>};
+  const navigation=view.openPdfEvidence({documentId:source,attachmentDocumentId:attachment.attachmentDocumentId,sha256:identity.sha256,pageCount:8},4,()=>current);
+  await settle();assert.equal(started,true);current=false;native.resolve(attachment);await navigation;await settle();
+  assert.equal(one.q('[data-reader-pdf-view]').hidden,true);
+ }finally{h.close();}
 });

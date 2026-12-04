@@ -72,6 +72,8 @@ export const READER_CSS = String.raw`
   flex-shrink: 0;
 }
 .hermes-reader .reader-toolbar > .reader-button { flex-shrink: 0; }
+.hermes-reader .reader-toolbar:has(> .reader-focus-timer) { flex-wrap: wrap; row-gap: 4px; }
+.hermes-reader .reader-focus-timer { min-width: 0; max-width: 100%; }
 .hermes-reader .reader-toolbar > .reader-back {
   flex: 0 1 auto; min-width: 0; max-width: 51%; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; border: 0; padding-inline: 2px 8px; background: transparent; text-align: start;
@@ -400,6 +402,12 @@ export const READER_CSS = String.raw`
 }
 .hermes-reader .reader-right-panel[hidden],
 .hermes-reader [hidden] { display: none !important; }
+.hermes-reader .reader-question-panel { display:flex; flex-direction:column; gap:8px; padding:0; overflow:hidden; }
+.hermes-reader .reader-chat-modes { display:flex; align-items:stretch; flex-wrap:wrap; gap:4px; padding:8px 8px 0; }
+.hermes-reader .reader-chat-modes button { flex:1 1 auto; min-width:0; }
+.hermes-reader .reader-chat-modes button[aria-pressed=true] { color:var(--b3-theme-primary); background:var(--b3-theme-primary-lightest); }
+.hermes-reader .reader-chat-modes span { font-size:11px; }
+.hermes-reader .reader-chat-content { flex:1; min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain; }
 .hermes-reader .reader-material-card {
   display: flex;
   flex-direction: column;
@@ -533,7 +541,7 @@ export const READER_CSS = String.raw`
   .hermes-reader .reader-map-bar { flex-wrap: wrap; padding-inline: 6px; gap: 4px; }
   .hermes-reader .reader-map-bar .reader-map-modes { min-width: 0; max-width: 100%; flex-wrap: wrap; }
   .hermes-reader .reader-map-modes [role=tab] { flex: 1 1 auto; padding-inline: 4px; }
-  .hermes-reader .reader-right-panel.reader-ai-panel { overflow-y: auto; }
+  .hermes-reader .reader-right-panel.reader-ai-panel,.hermes-reader .reader-chat-content.reader-ai-panel { overflow-y: auto; }
   .hermes-reader .reader-ai-panel .reader-ai-header,
   .hermes-reader .reader-ai-panel .reader-ai-connect,
   .hermes-reader .reader-ai-panel .reader-ai-session { flex-wrap: wrap; padding-inline: 8px; }
@@ -823,4 +831,14 @@ export const READER_CSS = String.raw`
 .hermes-reader .reader-task-filter { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hermes-reader .reader-work-material-overview { display: grid; gap: 6px; margin: 12px 0; }
 .hermes-reader .reader-work-material-overview h4 { font-size: 12px; color: var(--b3-theme-on-surface); margin: 10px 0 0; }
+
+.hermes-reader .reader-pdf-ai-range { flex: 0 0 auto; margin: 0 12px 6px; padding: 12px 0 10px; border-bottom: 1px solid var(--b3-border-color); }
+.hermes-reader .reader-pdf-ai-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 13px; }
+.hermes-reader .reader-pdf-ai-heading span { font-size: 12px; color: var(--b3-theme-on-surface); }
+.hermes-reader .reader-pdf-ai-fields { display: flex; align-items: flex-end; gap: 7px; margin-top: 8px; }
+.hermes-reader .reader-pdf-ai-fields label { display: grid; gap: 3px; min-width: 0; flex: 1; font-size: 12px; color: var(--b3-theme-on-surface); }
+.hermes-reader .reader-pdf-ai-fields input { width: 100%; min-width: 0; min-height: 30px; padding: 4px 7px; border: 1px solid var(--b3-border-color); border-radius: 8px; background: var(--b3-theme-background); color: var(--b3-theme-on-background); font: inherit; box-sizing: border-box; }
+.hermes-reader .reader-pdf-ai-fields input:focus-visible { outline: 2px solid var(--b3-theme-primary); outline-offset: 2px; }
+.hermes-reader .reader-pdf-ai-fields button { white-space: nowrap; flex-shrink: 0; min-height: 30px; }
+.hermes-reader .reader-pdf-ai-range p { margin: 6px 0 0; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 `+READER_AI_CSS+READER_WORK_MAP_CSS+REVIEW_CSS+READER_NOTE_PICKER_CSS+READER_TEMPLATE_CSS;

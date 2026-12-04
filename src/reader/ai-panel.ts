@@ -2,9 +2,116 @@ import type {ReaderAiService} from './ai-service.ts';
 import type {ReaderAiChat,ReaderAiState} from './ai-store.ts';
 import {ReaderChatConnections} from './chat-connections.ts';
 import type {ReaderExcerpt,ReaderQuestionScope} from './ai-context.ts';
-export type ReaderNoteAnswer=Awaited<ReturnType<ReaderAiService['answerForNotes']>>;
+import type {ModelChatMountContext,ModelChatScope} from '../model-chat/contracts.ts';
+import type {ReaderChapterAnswer} from './contracts.ts';
+import {renderPdfQuestionAnswer,type ReaderPdfQuestionScope,type ReaderPdfQuestionEvidence} from './pdf-question.ts';
+export type ReaderNoteAnswer=ReaderChapterAnswer;
 
-interface Options {isCurrentSource?:()=>boolean;adoptAnswer?:(answer:ReaderNoteAnswer,verify:()=>Promise<void>,current:()=>boolean)=>Promise<void>;element:HTMLElement;workId:string;service:ReaderAiService;source:()=>{id:string;title:string};beforeCapture?:()=>Promise<void>;confirm?:(text:string)=>boolean;isVisible?:()=>boolean;openConnectionSettings?:(source:HTMLElement)=>void}
+export type ReaderChatMode='hermes'|'model';
+interface ReaderModelPanel {
+ dispose():void;
+ visibilityChanged?():void;
+ updateShares?():void;
+ selectShare?(id:string):void;
+ flushDraft?():Promise<void>;
+}
+export interface ReaderModelChatOptions {
+ openModelChat?:(host:HTMLElement,context:ModelChatMountContext)=>ReaderModelPanel;
+ readModelAnswer?:(scope:ModelChatScope,chatId:string,messageId:string,sourceId:string)=>Promise<{
+  chatId:string;sessionId:string;messageId:string;content:string;
+ }>;
+}
+
+interface QuestionPanelOptions {
+ element:HTMLElement;
+ mode:ReaderChatMode;
+ current:()=>boolean;
+ visible:()=>boolean;
+ onMode:(mode:ReaderChatMode)=>void;
+ onError:(error:unknown)=>void;
+ hermes?:(host:HTMLElement,active:()=>boolean)=>ReaderAiPanel;
+ model?:(host:HTMLElement,active:()=>boolean)=>ReaderModelPanel;
+}
+
+/** Only a deliberate model choice mounts the local chat. The native editors stay in place. */
+export class ReaderQuestionPanel {
+ private mode:ReaderChatMode;
+ private readonly hermesHost:HTMLElement;
+ private modelHost?:HTMLElement;
+ private hermes?:ReaderAiPanel;
+ private model?:ReaderModelPanel;
+ private disposed=false;
+ private changing=false;
+ private generation=0;
+ constructor(private readonly options:QuestionPanelOptions){
+  const root=options.element;
+  this.mode=options.model?options.mode:'hermes';
+  if(options.model){
+   root.classList.add('reader-question-panel');
+   root.innerHTML=`<div class="reader-chat-modes" role="group" aria-label="阅读问答服务">
+    <button type="button" class="reader-button" data-reader-chat-mode="hermes">Hermes</button>
+    <button type="button" class="reader-button" data-reader-chat-mode="model" title="选择服务商与模型，在当前工作区讨论这篇资料">模型对话</button>
+   </div><div class="reader-chat-content" data-reader-hermes-chat></div><div class="reader-chat-content" data-reader-model-chat hidden></div>`;
+   this.hermesHost=root.querySelector('[data-reader-hermes-chat]')!;
+   this.modelHost=root.querySelector('[data-reader-model-chat]')!;
+   for(const button of root.querySelectorAll<HTMLButtonElement>('[data-reader-chat-mode]')){
+    button.onclick=()=>void this.choose(button.dataset.readerChatMode as ReaderChatMode);
+   }
+  }else this.hermesHost=root;
+  this.renderMode();
+ }
+ private async choose(mode:ReaderChatMode){
+  if(this.disposed||this.changing||this.mode===mode||!this.options.current())return;
+  this.changing=true;
+  try{
+   await this.flushDraft();
+   if(this.disposed||!this.options.current())return;
+   this.generation++;
+   if(this.mode==='model'){
+    this.model?.dispose();this.model=undefined;this.modelHost?.replaceChildren();
+   }
+   this.mode=mode;this.options.onMode(mode);
+  }catch(error){this.options.onError(error);}
+  finally{this.changing=false;if(!this.disposed)this.renderMode();}
+ }
+ private renderMode(){
+  if(this.modelHost){this.hermesHost.hidden=this.mode!=='hermes';this.modelHost.hidden=this.mode!=='model';}
+  for(const button of this.options.element.querySelectorAll<HTMLButtonElement>('[data-reader-chat-mode]')){
+   button.setAttribute('aria-pressed',String(button.dataset.readerChatMode===this.mode));
+  }
+  if(this.mode==='hermes'&&!this.hermes){
+   if(this.options.hermes)this.hermes=this.options.hermes(this.hermesHost,()=>this.mode==='hermes'&&!this.changing);
+   else this.hermesHost.textContent='当前没有可用的 Hermes 连接，可选择模型对话。';
+  }
+  this.visibilityChanged();
+ }
+ visibilityChanged(){
+  this.hermes?.visibilityChanged();
+  this.model?.visibilityChanged?.();
+  if(this.disposed||this.changing||this.mode!=='model'||this.model||!this.modelHost||!this.options.model||!this.options.visible()||!this.options.current())return;
+  const generation=this.generation;
+  const active=()=>!this.disposed&&!this.changing&&this.mode==='model'&&this.generation===generation&&this.options.visible()&&this.options.current();
+  this.model=this.options.model(this.modelHost,active);
+ }
+ useExcerpt(excerpt:ReaderExcerpt){
+  if(this.mode==='model')this.model?.selectShare?.('selection');
+  else this.hermes?.useExcerpt(excerpt);
+ }
+ updateShares(){this.hermes?.updateShares();this.model?.updateShares?.();}
+ async flushDraft(){await Promise.all([this.hermes?.flushDraft(),this.model?.flushDraft?.()]);}
+ dispose(){
+  if(this.disposed)return;
+  this.disposed=true;
+  this.model?.dispose();this.hermes?.dispose();
+ }
+}
+
+export interface ReaderPdfQuestionsOptions {
+ scope:()=>ReaderPdfQuestionScope|null;
+ label:()=>string;
+ openPage:(evidence:ReaderPdfQuestionEvidence,page:number,isCurrent?:()=>boolean)=>Promise<void>;
+}
+interface Options {pdf?:ReaderPdfQuestionsOptions;isCurrentSource?:()=>boolean;adoptAnswer?:(answer:ReaderNoteAnswer,verify:()=>Promise<void>,current:()=>boolean)=>Promise<void>;element:HTMLElement;workId:string;service:ReaderAiService;source:()=>{id:string;title:string};beforeCapture?:()=>Promise<void>;confirm?:(text:string)=>boolean;isVisible?:()=>boolean;openConnectionSettings?:(source:HTMLElement)=>void}
 /** A view only: switching materials disposes this DOM, never the Work-owned remote session. */
 export class ReaderAiPanel {
  private disposed=false;private generation=0;private selectedId:string|null=null;private renderedId:string|null=null;private loadedId:string|null=null;
@@ -21,6 +128,13 @@ export class ReaderAiPanel {
    <div class="reader-ai-notice" data-reader-ai-notice role="status"></div><button class="reader-button reader-ai-recover" data-reader-ai-recover>核对历史 / 恢复</button>
    <div class="reader-ai-composer"><label>本轮资料范围<select data-reader-ai-scope aria-label="本轮资料范围"><option value="document">当前资料全文</option><option value="selection">原文选区</option><option value="none">仅提问</option></select></label><p class="reader-ai-scope" data-reader-ai-source></p><textarea data-reader-ai-draft aria-label="阅读问题" placeholder="针对资料提问…" rows="3" maxlength="12000"></textarea><div class="reader-ai-send-row"><button class="reader-button" data-reader-ai-stop disabled>停止</button><button class="reader-button reader-primary" data-reader-ai-send disabled>发送</button></div></div>
    <details class="reader-ai-capabilities"><summary>可用范围</summary><p>复用原助手的 Bridge 设置。可只发送原文中选定的一段。阅读问答不会取用中栏笔记。仅提问仍沿用本聊天历史。</p><p>聊天使用所选 Bridge 连接，聊天 Agent 切换尚未验证。生成导图时，可在“导图 → AI 导图”选择生成 Agent。PDF 原页可在左栏阅读；问答范围限于思源原文。</p></details>`;
+  if(options.pdf){
+   this.q<HTMLSelectElement>('[data-reader-ai-scope]').innerHTML='<option value="pdf-pages">已读取的 PDF 页码范围</option><option value="none">仅提问</option>';
+   this.q('[data-reader-ai-draft]').setAttribute('placeholder','针对已读取的 PDF 页码提问…');
+   const capabilities=this.q('.reader-ai-capabilities');
+   capabilities.replaceChildren();const summary=root.ownerDocument.createElement('summary');summary.textContent='可用范围';
+   const detail=root.ownerDocument.createElement('p');detail.textContent='只发送已读取的物理页范围，最多 60000 字符；不代表已理解整本书。空白或扫描页没有可供问答的文字。引用可点回原 PDF。仅提问继续沿用本聊天历史；不会读取阅读笔记。';capabilities.append(summary,detail);
+  }
   this.connections=new ReaderChatConnections({root,workId:options.workId,service:options.service,isVisible:options.isVisible,openConnectionSettings:options.openConnectionSettings,changed:()=>this.buttons()});
   this.q<HTMLButtonElement>('[data-reader-ai-new]').onclick=()=>{const choice=this.connections.selected;if(!choice||!this.connections.canCreate)return;void this.action(async()=>{await this.flushDraft();this.selectedId=null;this.loadedId=null;this.viewMode='active';const c=await options.service.create(options.workId,choice.id,choice);this.selectedId=c.id;},true);};
   this.q<HTMLButtonElement>('[data-reader-ai-archived]').onclick=()=>void this.action(async()=>{await this.flushDraft();this.viewMode=this.viewMode==='active'?'archived':'active';this.selectedId=null;this.loadedId=null;});
@@ -44,6 +158,7 @@ export class ReaderAiPanel {
  private async action(run:()=>Promise<void>,recheckConnection=false){if(this.disposed||this.actionBusy)return;this.actionBusy=true;this.localNotice='';this.buttons();try{await run();}catch(e){this.notice(e);if(recheckConnection)void this.connections.refresh();}finally{this.actionBusy=false;if(!this.disposed)await this.render().catch(e=>this.notice(e));}}
  private current():ReaderAiChat|undefined{return this.state?.chats.find(c=>c.id===this.selectedId&&c.lifecycle!=='deleted-local');}
  visibilityChanged(){this.connections.visibilityChanged();}
+ updateShares(){if(!this.disposed){this.scopeLabel();this.buttons();}}
  useExcerpt(excerpt:ReaderExcerpt){
   if(this.disposed || excerpt.documentId!==this.options.source().id)return;
   this.excerpt={...excerpt};this.q<HTMLSelectElement>('[data-reader-ai-scope]').value='selection';
@@ -54,7 +169,9 @@ export class ReaderAiPanel {
  private scopeLabel(){
   const source=this.options.source(),kind=this.q<HTMLSelectElement>('[data-reader-ai-scope]').value;
   const label=this.q('[data-reader-ai-source]');
-  if(kind==='selection'){
+  if(kind==='pdf-pages'){
+   label.textContent=this.options.pdf?.label()??'请先读取当前 PDF 的物理页范围。';
+  }else if(kind==='selection'){
    label.textContent=this.excerpt?.documentId===source.id?'只发送《'+source.title+'》中的选段 · '+this.excerpt.text:
     '在左栏选中一段原文，再点「就选段提问」。';
   }else label.textContent=kind==='document'?'将发送：'+source.title+' · 原文全文（不含共享笔记）':'本轮不附加文档；保留此聊天之前的讨论。';
@@ -62,7 +179,8 @@ export class ReaderAiPanel {
  private buttons(){if(this.disposed)return;const c=this.current(),activity=c?this.options.service.view(c.id):undefined,busy=this.actionBusy||!!activity?.busy;
   this.q<HTMLButtonElement>('[data-reader-ai-new]').disabled=this.actionBusy||!this.connections.canCreate;
   const missingExcerpt=this.q<HTMLSelectElement>('[data-reader-ai-scope]').value==='selection' && this.excerpt?.documentId!==this.options.source().id;
-  this.q<HTMLButtonElement>('[data-reader-ai-send]').disabled=missingExcerpt||busy||!c||c.lifecycle!=='active'||c.bindingState==='creating'||!!c.run||!this.q<HTMLTextAreaElement>('textarea').value.trim();
+  const missingPdf=this.q<HTMLSelectElement>('[data-reader-ai-scope]').value==='pdf-pages'&&!this.options.pdf?.scope();
+  this.q<HTMLButtonElement>('[data-reader-ai-send]').disabled=missingExcerpt||missingPdf||busy||!c||c.lifecycle!=='active'||c.bindingState==='creating'||!!c.run||!this.q<HTMLTextAreaElement>('textarea').value.trim();
   this.q<HTMLTextAreaElement>('textarea').disabled=busy||!c||c.lifecycle!=='active'||!!c.run||c.bindingState==='creating';
   this.q<HTMLButtonElement>('[data-reader-ai-stop]').disabled=!activity?.canStop;
   for(const key of ['archive','restore','delete','recover'])this.q<HTMLButtonElement>('[data-reader-ai-'+key+']').disabled=busy||!c;
@@ -76,10 +194,12 @@ export class ReaderAiPanel {
  private async send(){
   const id=this.selectedId;if(!id)return;
   const source=this.options.source().id,kind=this.q<HTMLSelectElement>('[data-reader-ai-scope]').value;
-  const scope:ReaderQuestionScope|undefined=kind==='selection'?this.excerpt:kind==='document'?'document':kind==='none'?'none':undefined;
-  if(!scope || typeof scope==='object' && scope.documentId!==source){this.notice('请在本篇原文重新选择要讨论的文字。');return;}
+  const pdfScope=kind==='pdf-pages'?this.options.pdf?.scope():undefined;
+  const scope:ReaderQuestionScope|undefined=pdfScope?{...pdfScope}:kind==='selection'?this.excerpt:kind==='document'?'document':kind==='none'?'none':undefined;
+  if(!scope || typeof scope==='object' && 'documentId' in scope && scope.documentId!==source){this.notice(kind==='pdf-pages'?'请先读取当前 PDF 的物理页范围。':'请在本篇原文重新选择要讨论的文字。');return;}
   const current=()=>!this.disposed && (this.options.isCurrentSource?.()??true) && this.options.source().id===source && this.selectedId===id &&
-    this.q<HTMLSelectElement>('[data-reader-ai-scope]').value===kind && (kind!=='selection'||this.excerpt===scope);
+    this.q<HTMLSelectElement>('[data-reader-ai-scope]').value===kind && (kind!=='selection'||this.excerpt===scope) &&
+    (kind!=='pdf-pages'||JSON.stringify(this.options.pdf?.scope())===JSON.stringify(scope));
   await this.action(async()=>{await this.flushDraft();await this.options.service.send(this.options.workId,id,source,scope,this.options.beforeCapture,current);},true);
  }
  private async adopt(chatId:string,messageId:string,content:string){
@@ -111,6 +231,20 @@ export class ReaderAiPanel {
   this.q('[data-reader-ai-binding]').textContent=c?c.connection.displayName+' · '+(c.storedSessionId?'已绑定 Hermes 持久会话':'首次发送后建立持久历史'):'会话属于当前 Work；切换资料仍保留本聊天。';
   const history=this.q('[data-reader-ai-history]'),bottom=history.scrollHeight-history.scrollTop-history.clientHeight<48;history.replaceChildren();
   for(const m of activity?.messages??[]){if(m.role==='system')continue;const row=history.ownerDocument.createElement('article');row.className='reader-ai-message reader-ai-message-'+m.role;const label=history.ownerDocument.createElement('strong'),body=history.ownerDocument.createElement('div');label.textContent=m.role==='user'?'你':'Hermes';body.textContent=m.content;row.append(label,body);
+   const pdfSources=activity?.pdfSources?.[m.id]??[];
+   if(m.role==='assistant'&&this.options.pdf&&pdfSources.length)renderPdfQuestionAnswer(body,m.content,pdfSources,async(evidence,page)=>{
+    const chatId=c?.id;
+    const current=()=>{
+     if(!chatId||this.disposed||this.actionBusy||this.selectedId!==chatId||this.options.source().id!==evidence.documentId||
+        !(this.options.isCurrentSource?.()??true)||!(this.options.isVisible?.()??true))return false;
+     const view=this.options.service.view(chatId);
+     return view.messages.some(row=>row.id===m.id&&row.role==='assistant'&&row.content===m.content)&&
+      !!view.pdfSources[m.id]?.some(source=>JSON.stringify(source)===JSON.stringify(evidence));
+    };
+    if(!current())throw Error('阅读资料或会话已变化，请重新打开原回答。');
+    await this.options.pdf!.openPage(evidence,page,current);
+   },error=>this.notice(error),this.options.source().id);
+   if(m.role==='user'&&pdfSources.length){const source=pdfSources.at(-1)!,detail=history.ownerDocument.createElement('small');detail.textContent=source.title+' · PDF 物理页 '+source.fromPage+'–'+source.toPage;row.append(detail);}
    if(m.role==='assistant' && c && this.options.adoptAnswer && activity?.answerSources?.[m.id]===this.options.source().id){
     const save=history.ownerDocument.createElement('button');save.type='button';save.className='reader-button reader-answer-save';
     save.dataset.readerAiAdopt=m.id;save.textContent='存入笔记';save.setAttribute('aria-haspopup','dialog');

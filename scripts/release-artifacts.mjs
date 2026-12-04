@@ -15,23 +15,23 @@ const publicFiles = new Set([
   'test/shared-ui-fixture.ts', 'test/studio-projection-fixture.ts', 'test/helpers/public-upgrade-host.ts',
   'test/helpers/reader-a2a-fixture.ts', 'test/helpers/reader-ai-fixture.ts', 'test/helpers/reader-native-fixture.ts', 'test/helpers/reader-pdf-fixture.ts',
   ...['publish-0.3.25', 'publish-0.3.26', 'publish-0.3.27', 'refresh-release-copy-0.3.27',
-    'publish-0.3.28', 'publish-0.3.29', 'publish-0.4.0'].map(name => '.github/workflows/' + name + '.yml'),
+    'publish-0.3.28', 'publish-0.3.29', 'publish-0.4.0', 'publish-0.4.8'].map(name => '.github/workflows/' + name + '.yml'),
   ...['.env.example', 'hermes-serve.env.example', 'prepare-bridge.cmd', 'start-bridge.cmd', 'reader-map-eval.ts',
     'bridge-supervisor.mjs.d.mts', 'bridge-supervisor.mjs.d.ts', 'bridge.mjs.d.mts', 'bridge.mjs.d.ts',
     'diagnose-task-read.d.mts', 'ekko-room-roster.d.mts', 'reader-map-a2a-protocol.d.mts', 'reader-map-passages.d.mts',
   ].map(name => 'scripts/' + name),
-  ...['bridge-chat-store', 'bridge-config', 'bridge-metadata', 'bridge-supervisor', 'bridge', 'diagnose-hermes-read',
+  ...['bridge-chat-store', 'bridge-config', 'bridge-metadata', 'bridge-supervisor', 'bridge', 'chat-codex', 'chat-model-routes', 'diagnose-hermes-read',
     'diagnose-task-read', 'ekko-auth', 'ekko-private-file', 'ekko-room-client', 'ekko-room-roster', 'ekko-routes',
     'hermes-bot-rooms', 'hermes-bot-rooms-pending', 'hermes-connections', 'hermes-gateway-client',
     'hermes-history-snapshot', 'hermes-model-settings', 'hermes-serve-launcher', 'hermes-session-run-record', 'hermes-session-runs',
-    'package', 'pair', 'reader-api-settings', 'reader-map-a2a', 'reader-map-a2a-protocol', 'reader-map-a2a-store',
+    'model-api-wire', 'package', 'pair', 'prepare-pdf-test-runtime', 'provider-model-discovery', 'reader-api-identity', 'reader-api-settings', 'reader-hermes-studio', 'reader-hermes-serve', 'reader-map-a2a', 'reader-map-a2a-protocol', 'reader-map-a2a-store',
     'reader-map-passages', 'reader-model-completions', 'release-artifacts', 'studio-client'].map(name => 'scripts/' + name + '.mjs'),
 ]);
 function publicSource(path) {
   if (!safeArchivePath(path)) return false;
   if (publicFiles.has(path)) return true;
   if (/(?:^|[./-])(?:private|internal|cache|backups?|handoff|credentials?|secrets?|tokens?|local|dist|node_modules)(?:[./-]|$)/i.test(path)) return false;
-  return /^src\/(?:(?:ekko|knowledge|reader|task|types|work)\/)?[a-z][a-z0-9-]*(?:\.d)?\.ts$/.test(path) ||
+  return /^src\/(?:(?:ekko|knowledge|model-chat|reader|task|types|work)\/)?[a-z][a-z0-9-]*(?:\.d)?\.ts$/.test(path) ||
     path === 'src/styles.css' || /^test\/[a-z][a-z0-9-]*\.test\.ts$/.test(path);
 }
 function git(root, args) {
@@ -114,16 +114,17 @@ export async function createReleaseArtifacts(root = scriptRoot) {
   root = resolve(root);
   const {commit, tree, entries, modes, files} = await sourceSnapshot(root);
   const buildScripts = ['scripts/package.mjs', 'scripts/release-artifacts.mjs'];
-  for (const name of [...buildScripts, 'tsconfig.json', 'package.json', 'package-lock.json', 'plugin.json', 'README.md', 'LICENSE', 'icon.png', 'src/index.ts',
-    'docs/BRIDGE-SETUP.md', 'docs/WORKBENCH-GUIDE.md', 'licenses/simple-mind-map-MIT.txt', '.github/workflows/publish-0.4.0.yml']) {
+  for (const name of [...buildScripts, 'tsconfig.json', 'package.json', 'package-lock.json', 'plugin.json', 'README.md', 'RELEASE.md', 'LICENSE', 'icon.png', 'src/index.ts',
+    'docs/BRIDGE-SETUP.md', 'docs/WORKBENCH-GUIDE.md', 'licenses/simple-mind-map-MIT.txt', '.github/workflows/publish-0.4.8.yml']) {
     if (!entries.has(name)) throw new Error('Required public source is not tracked: ' + name);
   }
   for (const name of buildScripts) {
     if (!(await regularFile(join(scriptRoot, name))).equals(entries.get(name))) throw new Error('Packaging tool differs from the tracked release source: ' + name);
   }
+  if (!entries.get('README.md').equals(entries.get('RELEASE.md'))) throw new Error('README.md and RELEASE.md must be byte-identical');
   const pkg = JSON.parse(entries.get('package.json'));
   const plugin = JSON.parse(entries.get('plugin.json'));
-  if (pkg.name !== 'siyuan-ai-collab' || pkg.version !== '0.4.0' || plugin.name !== pkg.name || plugin.version !== pkg.version ||
+  if (pkg.name !== 'siyuan-ai-collab' || pkg.version !== '0.4.8' || plugin.name !== pkg.name || plugin.version !== pkg.version ||
       plugin.author !== 'chings-yan' || plugin.url !== 'https://github.com/chings-yan/siyuan-ai-work' || pkg.license !== 'AGPL-3.0-only') {
     throw new Error('Official release identity, version or license differs from public source');
   }

@@ -244,8 +244,13 @@ export class WorkStore {
   async listTasks(workId: string): Promise<TaskLink[]> { return (await this.formal()).tasks.filter(x => x.workId === workId); }
   async getResume(workId: string): Promise<ResumeState | null> { return (await this.resume()).items[workId] ?? null; }
   async listResume(): Promise<ResumeState[]> { return Object.values((await this.resume()).items); }
-  async saveResume(state: ResumeState): Promise<void> {
-    await this.enqueue(async () => { const data = await this.resume(); data.items[state.workId] = { ...state }; await this.storage.saveData(RESUME, data); });
+  async saveResume(state: ResumeState, options?: {preserveTask: boolean}): Promise<void> {
+    await this.enqueue(async () => {
+      const data = await this.resume();
+      const taskId = options?.preserveTask ? data.items[state.workId]?.taskId ?? null : state.taskId;
+      data.items[state.workId] = {...state,taskId};
+      await this.storage.saveData(RESUME,data);
+    });
   }
   async listPending(): Promise<PendingOperation[]> { return [...(await this.pending()).items]; }
   async setPending(item: PendingOperation, options?: {ifAbsent:boolean}): Promise<void> {

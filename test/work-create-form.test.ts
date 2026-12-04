@@ -203,3 +203,16 @@ test('creation form submits the task identity frozen when the user selected it',
   assert.deepEqual(submitted[0].taskSelection,{id:'task-selected',title:'初始任务',documentId:doc,projectId:'project-a'});
   view.dispose();dom.window.close();
 });
+
+test('Work creation with suspended tasks offers document and goal fields without task prompts or task reads',async()=>{
+  const dom=new JSDOM('<body></body>');Object.assign(globalThis,{document:dom.window.document,window:dom.window});
+  let reads=0;
+  const creator={taskIntegration:false,prepare:async()=>({context:null,notebooks:[{id:box,name:'工作本'}],notebookId:box,locationError:''}),
+    recentTasks:async()=>{reads++;return {kind:'found',value:[]};},pending:async()=>[]} as unknown as WorkCreator;
+  const view=new form.WorkCreateForm(creator,async()=>{});
+  try{
+    await view.open(null);assert.equal(reads,0);assert.ok(dom.window.document.querySelector('[name="goal"]'));
+    assert.equal(dom.window.document.querySelector('[name="task"],[name="taskSearch"]'),null);
+    assert.doesNotMatch(dom.window.document.body.textContent!,/任务|待办/);
+  }finally{view.dispose();dom.window.close();}
+});

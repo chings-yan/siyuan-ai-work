@@ -25,6 +25,7 @@ function authorizationStep(service:ConnectionView):string {
 type SettingsActions={
   pluginName?:string;
   openReadingAI?(source:HTMLElement):void;
+  openModelProviders?(source:HTMLElement):void;
   onClose?():void;
   pluginVersion?():string;confirmedKind?():ConnectionKind|null;lastInspection?():BridgeInspection|null;lastSaveOutcome?():SaveOutcome|undefined;
   inspectionMatchesSaved?(inspection:BridgeInspection):boolean|undefined;
@@ -65,7 +66,7 @@ export class SettingsDialog {
     const connections=this.inspection?.connections||(this.saveUncertain?[]:this.actions.connections?.());
     const title=esc(pluginIdentity(this.actions.pluginName).displayName+' 设置');
     const overlay=this.doc.createElement('div');markPluginRoot(overlay,this.actions.pluginName);overlay.className='sac-settings-overlay';overlay.tabIndex=-1;
-    overlay.innerHTML=`<section class="sac-settings-dialog" role="dialog" aria-modal="true" aria-label="${title}"><header><h2>${title}</h2><button type="button" data-settings-action="close" aria-label="关闭设置">×</button></header><div class="sac-settings-layout"><nav aria-label="设置分类"><button type="button" data-settings-action="work" aria-current="page">工作文档</button><button type="button" data-settings-action="hermes">Hermes 连接</button>${this.actions.openReadingAI?'<button type="button" data-settings-action="reading-ai" aria-haspopup="dialog" title="AI 导图与复习题卡">阅读 AI</button>':''}<button type="button" data-settings-action="ekko">EKKO 连接</button></nav><main><p role="alert" data-settings-error hidden></p>
+    overlay.innerHTML=`<section class="sac-settings-dialog" role="dialog" aria-modal="true" aria-label="${title}"><header><h2>${title}</h2><button type="button" data-settings-action="close" aria-label="关闭设置">×</button></header><div class="sac-settings-layout"><nav aria-label="设置分类"><button type="button" data-settings-action="work" aria-current="page">工作文档</button><button type="button" data-settings-action="hermes">Hermes 连接</button>${this.actions.openModelProviders?'<button type="button" data-settings-action="model-providers" aria-haspopup="dialog">模型服务商</button>':''}${this.actions.openReadingAI?'<button type="button" data-settings-action="reading-ai" aria-haspopup="dialog" title="为导图和题卡选择阅读模型">阅读模型</button>':''}<button type="button" data-settings-action="ekko">EKKO 连接</button></nav><main><p role="alert" data-settings-error hidden></p>
       <section data-settings-pane="work"><h3>Work 默认保存位置</h3><label>新建工作文档的笔记本<select data-setting="defaultNotebook" disabled><option value="">跟随打开主页前的文档</option></select></label><p>新文档保存在所选笔记本根目录；创建表单仍可临时改选。使用现有文档时保留其原位置。</p><button type="button" data-settings-action="save-location" disabled>保存默认位置</button><p data-location-info>正在读取笔记本…</p></section>
       <section data-settings-pane="hermes" hidden><h3>连接 Hermes</h3>
         <div class="sac-connection-card" data-connection-card aria-label="当前 Hermes 连接">
@@ -125,6 +126,9 @@ export class SettingsDialog {
     if(event.target===this.overlay){if(!this.busy)this.close();return;}
     const button=(event.target as Element).closest<HTMLButtonElement>('[data-settings-action]');if(!button||button.disabled||this.busy)return;
     const action=button.dataset.settingsAction;
+    if(action==='model-providers'&&this.actions.openModelProviders){
+      const source=this.returnFocus??this.doc.body;this.close();this.actions.openModelProviders(source);return;
+    }
     if(action==='reading-ai'&&this.actions.openReadingAI){
       const source=this.returnFocus??this.doc.body;
       this.close();

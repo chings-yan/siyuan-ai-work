@@ -1,4 +1,4 @@
-type DockView = 'chat' | 'associations' | 'knowledge';
+type DockView = 'chat' | 'associations' | 'knowledge' | 'model-chat';
 const tabPanel = '.layout-tab-container > [data-id]';
 const tabHeader = '.layout-tab-bar .item--focus[data-id]';
 
@@ -14,7 +14,7 @@ export class WorkDockNavigation {
   private disposed = false;
 
   constructor(private readonly shell: HTMLElement, private readonly currentWork: () => string | null,
-    private readonly taskEditor?: () => Element | null) {
+    private readonly taskEditor?: () => Element | null, private readonly scopeChanged?:()=>void) {
     this.doc = shell.ownerDocument;
     this.key = shell.closest<HTMLElement>('[data-hermes-plugin]')?.dataset.hermesPlugin;
     this.buttons = [...shell.querySelectorAll<HTMLButtonElement>('.sac-dock-tabs button[data-action]')];
@@ -25,13 +25,13 @@ export class WorkDockNavigation {
         const relevant = changes.some(change => {
           const element = change.target as Element;
           if (change.type === 'childList') return element.matches?.('.layout-tab-bar,.layout-tab-container');
-          if (change.attributeName !== 'class') return element === shell || element.matches?.(tabPanel);
+          if (change.attributeName !== 'class') return change.attributeName==='data-model-chat-work' || element === shell || element.matches?.(tabPanel);
           return element.matches?.('[data-type="wnd"],.layout-tab-bar > [data-id],.layout-tab-container > [data-id],.layout__tab--active');
         });
         if (relevant) this.sync();
       });
       this.observer.observe(this.doc.body, { subtree: true, childList: true, attributes: true,
-        attributeFilter: ['class', 'data-work-tasks-id', 'data-reader-work-id', 'data-surface'] });
+        attributeFilter: ['class', 'data-work-tasks-id', 'data-reader-work-id', 'data-model-chat-work', 'data-surface'] });
     }
     this.sync();
   }
@@ -65,6 +65,7 @@ export class WorkDockNavigation {
   }
   sync(): void {
     if (this.disposed) return;
+    this.scopeChanged?.();
     const panel = this.foregroundPanel(), dock = this.doc.querySelector('.layout__tab--active');
     const shortcut = this.shell.querySelector<HTMLButtonElement>('[data-action="read-task-document"]');
     if (shortcut) {
@@ -79,7 +80,7 @@ export class WorkDockNavigation {
     let action: string | null = null;
     if (this.dockFocus || (!this.nativeFocus && dock?.contains(this.shell))) {
       const view = this.dockFocus ? this.dockFocus.view : this.shell.dataset.dockView ?? 'chat';
-      if (view === 'chat' && this.shell.dataset.surface !== 'ekko') action = 'work-chat';
+      if ((view === 'chat' || view === 'model-chat') && this.shell.dataset.surface !== 'ekko') action = 'work-chat';
     } else if ((!dock || this.nativeFocus) && panel && this.key && panel.dataset.hermesPlugin === this.key) {
       const id = this.currentWork();
       if (id && panel.dataset.readerWorkId === id) action = 'work-read';
@@ -95,7 +96,8 @@ export class WorkDockNavigation {
     const element = event.target as Element | null;
     if (!element?.closest) return;
     if (this.shell.contains(element)) {
-      if (element.closest('[data-chat-only],[data-thread-selector]')) this.showDock('chat');
+      if (element.closest('[data-dock-model-chat],[data-action="model-chat"]')) this.showDock('model-chat');
+      else if (element.closest('[data-chat-only],[data-thread-selector]')) this.showDock('chat');
       else if (element.closest('[data-dock-tools-menu],[data-document-associations],[data-knowledge-panel],[data-ekko-panel]')) {
         this.nativeFocus = false; this.dockFocus = { view: null, panel: this.foregroundPanel() }; this.sync();
       }

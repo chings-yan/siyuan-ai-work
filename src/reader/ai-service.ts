@@ -3,9 +3,10 @@ import type {ChatLink,PendingOperation,WorkStore} from '../work/store.ts';
 import {pairedBridgeNamespace} from '../work/reply-sync.ts';
 import {ReaderAiStore,checkedReaderConnection,type ReaderAiChat,type ReaderAiRun,type ReaderAiScope} from './ai-store.ts';
 import type {ReaderAiContextPort,ReaderQuestionScope} from './ai-context.ts';
-import {identifyReaderQuestion,prepareReaderQuestion,readerDisplayQuestion} from './question-turn.ts';
+import {identifyReaderQuestion,prepareReaderQuestion,readerDisplayQuestion,readerPdfEvidenceFromQuestion} from './question-turn.ts';
 import type {ReaderAnswerSource} from './answer-sources.ts';
 import {adoptionDigest} from '../work/answer-adoption.ts';
+import {pdfQuestionEvidence,type ReaderPdfQuestionEvidence} from './pdf-question.ts';
 
 export type ReaderAiClient=Pick<ReturnType<typeof createBridgeClient>,'listConnections'|'createChat'|'chatForChat'|'historySnapshotForChat'|'statusForChat'|'streamChatForChat'|'stopChat'>;
 export interface ReaderAiConnectionChoice extends ConnectionView {pairingNamespace:string}
@@ -19,16 +20,26 @@ export interface ReaderAiOptions {
  pending:Pick<WorkStore,'listPending'|'setPending'|'clearPending'>;context:ReaderAiContextPort;config:()=>Config;
  client?:(config:BridgeConfig,root:string)=>ReaderAiClient;
 }
-export interface ReaderAiActivity {answerSources:Record<string,string>;busy:boolean;partial:string;notice:string;messages:HermesHistorySnapshotMessage[];canStop:boolean}
+export interface ReaderAiActivity {answerSources:Record<string,string>;pdfSources:Record<string,ReaderPdfQuestionEvidence[]>;busy:boolean;partial:string;notice:string;messages:HermesHistorySnapshotMessage[];canStop:boolean}
 interface Activity extends ReaderAiActivity {controller?:AbortController;runId?:string;config?:Config;materialUserRows:Set<string>;singleField?:boolean}
 const fault=(message:string)=>new Error(message);
 const same=(a:unknown,b:unknown):boolean=>{
  if(a===b)return true;if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
  const x=a as Record<string,unknown>,y=b as Record<string,unknown>,keys=Object.keys(x);return keys.length===Object.keys(y).length&&keys.every(k=>Object.hasOwn(y,k)&&same(x[k],y[k]));
 };
-const publicScope=(s:ReaderAiScope):ReaderAiScope=>s.kind==='selection'?
+const publicScope=(s:ReaderAiScope):ReaderAiScope=>s.kind==='pdf-pages'?pdfQuestionEvidence(s):s.kind==='selection'?
  {kind:s.kind,documentId:s.documentId,title:s.title,digest:s.digest,blockId:s.blockId}:
  {kind:s.kind,documentId:s.documentId,title:s.title,digest:s.digest};
+async function confirmedPdfSources(messages:readonly HermesHistorySnapshotMessage[],materialUserRows:ReadonlySet<string>){
+ const sources:Record<string,ReaderPdfQuestionEvidence[]>={},available:ReaderPdfQuestionEvidence[]=[];
+ for(const row of messages){
+  if(row.role==='user'&&materialUserRows.has(row.id)){
+   const evidence=await readerPdfEvidenceFromQuestion(row.content);
+   if(evidence){available.push(evidence);sources[row.id]=[evidence];}
+  }else if(row.role==='assistant'&&available.length)sources[row.id]=[...available];
+ }
+ return sources;
+}
 export const readerPendingRun=(workId:string,chatId:string,r:ReaderAiRun):PendingOperation=>({id:'chat-run:'+chatId,kind:'chat',workId,state:'unknown',details:'Reader 发送结果待核对；attemptId='+r.attemptId,updatedAt:r.intentAt});
 export function readerChatLink(workId:string,c:ReaderAiChat):ChatLink{return {chatId:c.id,workId,documentRootId:workId,connectionId:c.connection.id,adapter:c.connection.kind,profile:c.connection.profile,installId:c.connection.installId,storedSessionId:c.storedSessionId,title:c.title,state:c.bindingState==='ready'?'ready':'pending'};}
 
@@ -39,10 +50,10 @@ export class ReaderAiService {
  constructor(private readonly options:ReaderAiOptions){}
  subscribe(fn:(workId:string)=>void):()=>void{this.listeners.add(fn);return ()=>this.listeners.delete(fn);}
  private emit(workId:string){if(!this.disposed)for(const fn of this.listeners)fn(workId);}
- private activity(id:string):Activity{let a=this.activities.get(id);if(!a){a={busy:false,partial:'',notice:'',messages:[],canStop:false,answerSources:{},materialUserRows:new Set()};this.activities.set(id,a);}return a;}
+ private activity(id:string):Activity{let a=this.activities.get(id);if(!a){a={busy:false,partial:'',notice:'',messages:[],canStop:false,answerSources:{},pdfSources:{},materialUserRows:new Set()};this.activities.set(id,a);}return a;}
  view(id:string):ReaderAiActivity{
   const a=this.activity(id);
-  return {busy:a.busy,partial:a.partial,notice:a.notice,canStop:a.canStop,answerSources:{...a.answerSources},
+  return {busy:a.busy,partial:a.partial,notice:a.notice,canStop:a.canStop,answerSources:{...a.answerSources},pdfSources:structuredClone(a.pdfSources),
    messages:a.messages.map(m=>({...m,content:m.role==='user'?readerDisplayQuestion(m.content,a.materialUserRows.has(m.id),a.singleField===true):m.content}))};
  }
  async state(workId:string){return this.options.store.read(workId);}
@@ -131,9 +142,10 @@ export class ReaderAiService {
   const {answerSources,materialUserRows}=await this.options.store.answerSources.confirmed(workId,id,ready.storedSessionId!,snapshot.messages);
   const pending=latest.run,user=pending?.acceptedUserId && snapshot.messages.find(m=>m.role==='user' && m.id===pending.acceptedUserId);
   if(pending && user && await identifyReaderQuestion(pending,user.content)==='material')materialUserRows.add(user.id);
+  const pdfSources=await confirmedPdfSources(snapshot.messages,materialUserRows);
   this.current(config);check();
   const activity=this.activity(id);
-  activity.messages=structuredClone(snapshot.messages);activity.answerSources=answerSources;activity.materialUserRows=materialUserRows;activity.singleField=ready.connection.kind==='serve';
+  activity.messages=structuredClone(snapshot.messages);activity.answerSources=answerSources;activity.pdfSources=pdfSources;activity.materialUserRows=materialUserRows;activity.singleField=ready.connection.kind==='serve';
   this.emit(workId);return snapshot.messages;
  }
  async answerForNotes(workId:string,id:string,sourceId:string,messageId:string){
@@ -178,7 +190,10 @@ export class ReaderAiService {
       messageId:final.id,answerDigest:await adoptionDigest(final.content)};
     }
     await this.clearRun(workId,c,c.run,true,proof);
-    if(proof){a.answerSources[proof.messageId]=proof.documentId;a.materialUserRows.add(proof.userId);}
+    if(proof){
+     a.answerSources[proof.messageId]=proof.documentId;a.materialUserRows.add(proof.userId);
+     a.pdfSources=await confirmedPdfSources(a.messages,a.materialUserRows);
+    }
     a.partial='';a.notice='已按同一 Hermes 会话的显示历史核对；可以继续提问。';
    }else a.notice='本轮仍未确认；历史已读取，未自动重发。请继续核对或在 Hermes 中处理。';
   }else a.notice='已读取同一 Hermes 会话的显示历史。';this.emit(workId);

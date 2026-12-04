@@ -20,13 +20,19 @@ function isVisible(element: Element): boolean {
   return true;
 }
 
-export function foregroundNativeEditorPanel(document: Document): HTMLElement | undefined {
+export function foregroundNativeTabPanel(document: Document): HTMLElement | undefined {
   const activeWindow = document.querySelector('.layout__wnd--active');
   const headers = (activeWindow || document).querySelectorAll<HTMLElement>('.layout-tab-bar .item--focus[data-id]');
   if (headers.length !== 1) return undefined;
   const head = headers[0], wnd = head.closest('[data-type="wnd"]');
-  const panels = wnd?.querySelectorAll<HTMLElement>('.layout-tab-container > .protyle[data-id]') ?? [];
-  return [...panels].find(panel => panel.dataset.id === head.dataset.id && !panel.closest('.hermes-reader') && isVisible(panel));
+  const panels = wnd?.querySelectorAll<HTMLElement>('.layout-tab-container > [data-id]') ?? [];
+  const matches = [...panels].filter(panel => panel.dataset.id === head.dataset.id && isVisible(panel));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+export function foregroundNativeEditorPanel(document: Document): HTMLElement | undefined {
+  const panel=foregroundNativeTabPanel(document);
+  return panel?.matches('.protyle') && !panel.closest('.hermes-reader') ? panel : undefined;
 }
 
 function editorAtTarget(editors: readonly EditorLike[], target: Node | null): EditorLike | undefined {

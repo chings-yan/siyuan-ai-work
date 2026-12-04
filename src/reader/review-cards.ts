@@ -1,12 +1,11 @@
-import {mapPassages,readerAnswerAttribution} from '../../scripts/reader-map-passages.mjs';
+import {isReviewVersion, isShortReview, mapPassages, modelAnswerAttribution, readerAnswerAttribution, reviewUsesNotes, shortReviewTextLimits, type ReviewVersion} from '../../scripts/reader-map-passages.mjs';
 
-type ReviewVersion = 1 | 2 | 3;
 interface ReviewCitation {
   passage: string;
   quote: string;
 }
 
-export interface ReviewCard extends ReviewCitation {
+interface ReviewContent extends ReviewCitation {
   kind: 'recall' | 'explain' | 'apply';
   question: string;
   answer: string;
@@ -14,10 +13,19 @@ export interface ReviewCard extends ReviewCitation {
   support?: ReviewCitation;
 }
 
+export type ReviewCard = ReviewContent & (
+  | {format?: undefined}
+  | {format: 'brief'; takeaway: string}
+  | {format: 'choice'; takeaway: string; choices: [string, string, string]; correctIndex: 0 | 1 | 2}
+);
+
 const cardFields = ['kind', 'question', 'answer', 'passage', 'quote'];
 const distilledFields = [...cardFields, 'takeaway'];
+const briefFields = [...distilledFields, 'format'];
+const choiceFields = [...briefFields, 'choices', 'correctIndex'];
 const citationFields = ['passage', 'quote'];
 const deckFields = ['version', 'cards'];
+const legacyTextLimits = {question: 320, answer: 800, takeaway: 320};
 const hiddenControl = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\p{Cs}]/u;
 const markup = /<!--|<!doctype\b|<\?|<\/?[a-z][\w:-]*(?=[\s/>])[^>]*>|`{3}|~{3}|\[[^\]\r\n]*\]\s*[([]|\[\[[^\]]+\]\]|\(\(\d{14}-[a-z0-9]{7}/i;
 const url = /[a-z][a-z\d+.-]*:\/\/|\b(?:javascript|vbscript|mailto):|\b(?:file|siyuan|https?|ftp):[^\s]|\bdata:[^,\s]*,|(?:^|[\s("'=])\/\/[\w[]|\bwww\.[\p{L}\p{N}]/iu;
@@ -39,21 +47,39 @@ function validCitation(passage: unknown, quote: unknown, allowNotes = false): bo
     && (allowNotes || passage.startsWith('P')) && Number(passage.slice(1)) <= 400 && plain(quote, 1024, true);
 }
 
+function distinctChoices(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length !== 3) return false;
+  const seen = new Set<string>();
+  for (const choice of value) {
+    if (!plain(choice, shortReviewTextLimits.choice)) return false;
+    const key = comparisonKey(choice);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+  }
+  return true;
+}
+
 /** Offline validation inspects stored card fields without opening the source document. */
 export function isReviewCard(value: unknown, version: ReviewVersion = 1): value is ReviewCard {
-  if (version === 2 || version === 3) {
+  const short = isShortReview(version), limits = short ? shortReviewTextLimits : legacyTextLimits;
+  if (short) {
+    if (exactFields(value, choiceFields, 'support')) {
+      if (value.format !== 'choice' || !distinctChoices(value.choices)
+        || (value.correctIndex !== 0 && value.correctIndex !== 1 && value.correctIndex !== 2)) return false;
+    } else if (!exactFields(value, briefFields, 'support') || value.format !== 'brief') return false;
+  } else if (version === 2 || version === 3) {
     if (!exactFields(value, distilledFields, 'support')) return false;
   } else if (version !== 1 || !exactFields(value, cardFields)) return false;
   if ((value.kind !== 'recall' && value.kind !== 'explain' && value.kind !== 'apply')
-    || !plain(value.question, 320) || !plain(value.answer, 800) || !validCitation(value.passage, value.quote)) return false;
+    || !plain(value.question, limits.question) || !plain(value.answer, limits.answer) || !validCitation(value.passage, value.quote)) return false;
   if (version === 1) return true;
-  if (!plain(value.takeaway, 320)) return false;
-  const point = comparisonKey(value.takeaway);
-  if (!point || point === comparisonKey(value.question)) return false;
+  if (!plain(value.takeaway, limits.takeaway)) return false;
+  const point = comparisonKey(value.takeaway), question = comparisonKey(value.question);
+  if (!point || point === question || short && (!question || !comparisonKey(value.answer))) return false;
   if (!Object.hasOwn(value, 'support')) return true;
   const support = value.support;
   return exactFields(support, citationFields) && support.passage !== value.passage
-    && validCitation(support.passage, support.quote, version === 3);
+    && validCitation(support.passage, support.quote, reviewUsesNotes(version));
 }
 
 function comparisonKey(text: string): string {
@@ -63,12 +89,14 @@ function comparisonKey(text: string): string {
 }
 
 export function isReviewDeck(value: unknown, version: ReviewVersion = 1): value is ReviewCard[] {
-  if (!Array.isArray(value) || value.length < 1 || value.length > 5) return false;
+  if (!Array.isArray(value) || value.length < 1 || value.length > (isShortReview(version) ? 3 : 5)) return false;
   const questions = new Set<string>();
   const takeaways = new Set<string>();
   let hasNoteEvidence = false;
+  let briefCount = 0;
   for (const card of value) {
     if (!isReviewCard(card, version)) return false;
+    if (isShortReview(version) && card.format === 'brief' && ++briefCount > 1) return false;
     const key = comparisonKey(card.question);
     if (questions.has(key)) return false;
     questions.add(key);
@@ -77,9 +105,9 @@ export function isReviewDeck(value: unknown, version: ReviewVersion = 1): value 
       if (takeaways.has(point)) return false;
       takeaways.add(point);
     }
-    if (version === 3 && Object.hasOwn(card, 'support') && card.support?.passage.startsWith('N')) hasNoteEvidence = true;
+    if (Object.hasOwn(card, 'support') && card.support?.passage.startsWith('N')) hasNoteEvidence = true;
   }
-  return version !== 3 || hasNoteEvidence;
+  return !reviewUsesNotes(version) || hasNoteEvidence;
 }
 
 function locate(citation: ReviewCitation, passages: ReadonlyMap<string, string>): void {
@@ -92,7 +120,7 @@ function locate(citation: ReviewCitation, passages: ReadonlyMap<string, string>)
   if (citation.passage.startsWith('N')) {
     let offset=0;
     for(const line of passage.split('\n')){
-      if(line.trimEnd()===readerAnswerAttribution && first<offset+line.length && first+citation.quote.length>offset){
+      if([readerAnswerAttribution,modelAnswerAttribution].includes(line.trimEnd()) && first<offset+line.length && first+citation.quote.length>offset){
         throw Error('笔记来源行不能充当引文，请引用笔记中实际讨论的内容。');
       }
       offset+=line.length+1;
@@ -102,11 +130,15 @@ function locate(citation: ReviewCitation, passages: ReadonlyMap<string, string>)
 
 export function parseReviewCards(raw: string, sourceText: string, expectedVersion: ReviewVersion = 1, notesText?: string): ReviewCard[] {
   const formatError = () => Error('复习卡回复必须是单个有效 JSON，并使用约定的字段。');
-  if ((expectedVersion !== 1 && expectedVersion !== 2 && expectedVersion !== 3) || typeof raw !== 'string' || raw.length > 131072) throw formatError();
+  if (!isReviewVersion(expectedVersion) || typeof raw !== 'string' || raw.length > 131072) throw formatError();
   let data: unknown;
   try { data = JSON.parse(raw); } catch { throw formatError(); }
   if (!exactFields(data, deckFields) || data.version !== expectedVersion) throw formatError();
   if (!isReviewDeck(data.cards, expectedVersion)) {
+    if (isShortReview(expectedVersion)) {
+      const note = reviewUsesNotes(expectedVersion) ? '至少一题须引用本篇笔记中的关注点。' : '';
+      throw Error('每组需要 1 至 3 道有原文依据的不同题，简答最多一道。单选须有三个不同选项和一个有效答案序号。' + note);
+    }
     if (expectedVersion === 3) throw Error('复习卡需要 1 至 5 个有原文依据的不同要点，并至少有一张卡引用本篇阅读笔记。');
     throw Error(expectedVersion === 2
       ? '复习卡需要 1 至 5 个不同的提炼要点，各有不同的问题、答案和有效引文。'
@@ -122,9 +154,11 @@ export function parseReviewCards(raw: string, sourceText: string, expectedVersio
   if (members !== expectedMembers) throw formatError();
 
   if (typeof sourceText !== 'string') throw Error('缺少本次生成使用的原文。');
+  if (isShortReview(expectedVersion) && (sourceText.length > 60000 || /\p{Cs}/u.test(sourceText))) throw Error('原文需为最多 60000 字符的有效文本。');
   const passages = new Map(mapPassages(sourceText).map(passage => [passage.id, passage.text]));
-  if (expectedVersion === 3) {
+  if (reviewUsesNotes(expectedVersion)) {
     if (typeof notesText !== 'string' || !notesText.trim()) throw Error('缺少本次生成使用的阅读笔记。');
+    if (isShortReview(expectedVersion) && (notesText.length > 30000 || /\p{Cs}/u.test(notesText))) throw Error('阅读笔记需为最多 30000 字符的有效文本。');
     for (const note of mapPassages(notesText)) passages.set('N' + note.id.slice(1), note.text);
   }
   for (const card of data.cards) {

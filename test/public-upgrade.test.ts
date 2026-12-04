@@ -40,8 +40,9 @@ const pendingSend = { ...roomOwner, clientMessageId: 'original-message', state: 
 const supplemental = { documentId: note, taskId: task, connectionId: 'siyuan-native-local' };
 const legacyFormal = { schema: 1, works: [work], chats: [{ chatId: chat, workId: work, documentRootId: article, connectionId: base }], tasks: [taskLink], pins: { [chat]: [pin] } };
 
-test('0.3.29 Work resumes its saved document, focus, task and selected conversation in the public installation', async t => {
+test('0.3.29 Work resumes its document, focus and selected conversation while its dormant task relations stay untouched', async t => {
   const nativeNote = '用户修改后保留的笔记正文。';
+  const taskRequests: string[] = [];
   const requests: string[] = [];
   const data = (body: unknown) => Response.json({ code: 0, data: body });
   const host = upgradeHost(t, (url, init) => {
@@ -75,10 +76,8 @@ test('0.3.29 Work resumes its saved document, focus, task and selected conversat
     }
     if (url === '/api/export/exportMdContent' && body.id === note) return data({ content: nativeNote });
     if (url === '/mcp') {
-      if (body.method === 'initialize') return Response.json({ result: {} });
-      if (body.method === 'tools/list') return Response.json({ result: { tools: [{ name: 'plugin__siyuan_plugin_task_note_management__task__fixture' }] } });
-      if (body.method === 'tools/call' && body.params.arguments.action === 'get_task' && body.params.arguments.id === task)
-        return Response.json({ result: { structuredContent: { success: true, data: { id: task, title: '保留原任务', completed: false, docId: note } } } });
+      taskRequests.push(body.method);
+      return Response.json({ error: { message: 'external tasks are offline' } });
     }
   });
   const records: Record<string, unknown> = {
@@ -102,7 +101,7 @@ test('0.3.29 Work resumes its saved document, focus, task and selected conversat
   assert.deepEqual(await p.workStore.getResume(work), resume);
   assert.deepEqual(await p.workStore.getPins(chat), [pin]);
   assert.deepEqual(await p.workStore.listTasks(work), [taskLink]);
-  assert.deepEqual(await p.readSupplementalTaskLinks([note]), [supplemental]);
+  assert.deepEqual(host.files.get(privatePath(publicId,'ai-work-document-task-links-v1')), before.get(privatePath(publicId,'ai-work-document-task-links-v1')));
   assert.deepEqual(await p.roomStore.listForWork(work), [room]);
   assert.deepEqual(await p.pendingRoomSendStore.get(room), pendingSend);
   assert.deepEqual(await p.workStore.pendingPort(p.workflowStorage).listPending(), [pending]);
@@ -113,7 +112,8 @@ test('0.3.29 Work resumes its saved document, focus, task and selected conversat
   await p.workController.resumeWork(work);
   assert.deepEqual(host.opened.map((options: any) => options.doc), [{ id: focus, action: ['cb-get-focus'] }]);
   assert.equal(p.workController.currentWorkId, work);
-  assert.equal(p.workController.currentTask, task);
+  assert.equal(p.workController.currentTask, null);
+  assert.deepEqual(taskRequests, []);
   assert.equal(p.activeThreadId, chat);
   const thread = p.threads.find((value: { id: string }) => value.id === chat);
   assert.equal(thread.storedSessionId, link.storedSessionId);

@@ -36,10 +36,11 @@ export function operationFiles(directory, operationId) {
       await checkDirectory();
       const target = file(kind);
       const info = await lstat(target);
-      // Only a directly returned API completion stores output. Existing Hermes records remain metadata-only.
-      const limit = kind === 'api-result' ? 800 * 1024 : 4096;
+      // Single-call transports keep a private local result. A2A tasks keep metadata and fetch the result upstream.
+      const storesOutput = kind === 'api-result' || kind === 'hermes-result';
+      const limit = storesOutput ? 800 * 1024 : 4096;
       if (!info.isFile() || info.isSymbolicLink() || info.size > limit ||
-          kind === 'api-result' && process.platform !== 'win32' && (info.mode & 0o077)) throw new Error();
+          storesOutput && process.platform !== 'win32' && (info.mode & 0o077)) throw new Error();
       const fd = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
       try {
         const value = JSON.parse(await fd.readFile('utf8'));

@@ -565,3 +565,23 @@ test('skip recovery retains pending task intent when formal relation read fails'
   const pending=await f.store.listPending();assert.equal(pending.length,1);assert.equal(JSON.parse(pending[0].details).input.taskId,'t');
   f.failFormalRead=false;assert.equal((await f.store.listTasks(doc))[0].taskId,'t');assert.equal(f.creates,1);
 });
+
+test('paused task integration creates a document Work without tasks, and preserves an older pending task link across recovery',async()=>{
+  const f=fixture();let reads=0;
+  f.tasks.getTask=async()=>{reads++;return {kind:'missing'};};
+  f.tasks.listRecent=async()=>{reads++;return {kind:'unavailable',reason:'offline'};};
+  const creator=new creation.WorkCreator(f.host,f.store,f.service,f.tasks,{taskIntegration:false});
+  await assert.rejects(creator.submit({...blank,taskId:'unselected-legacy-task'}));
+  assert.equal(f.creates,0);assert.equal(reads,0);
+  const old='work-create:old-link', input={...blank,mode:'current',documentId:doc,taskId:'old-task',goal:''};
+  f.attrs.set(doc,{'custom-ai-work-v0':'1','custom-ai-work-status':'paused'});await f.store.registerWork(doc);
+  const intent={version:1,input,documentId:doc,workReady:true};
+  const previous={id:old,kind:'work' as const,workId:doc,state:'partial' as const,details:JSON.stringify(intent),updatedAt:'2026-12-01'};
+  await f.store.setPending(previous);
+  const restored=await creator.resume(old);assert.equal(restored.work?.status,'paused');
+  assert.deepEqual((await f.store.listPending())[0],previous);
+  assert.deepEqual(await creator.pending(),[]);assert.deepEqual(await f.store.listTasks(doc),[]);
+  const created=await creator.submit({...blank,goal:'',title:'另一项工作'});
+  assert.equal(created.kind,'complete');assert.doesNotMatch(created.message,/任务|待办/);
+  assert.equal(f.creates,1);assert.deepEqual(await f.store.listPending(),[previous]);assert.equal(reads,0);
+});
