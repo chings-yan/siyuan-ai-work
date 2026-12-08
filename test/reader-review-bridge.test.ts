@@ -39,7 +39,7 @@ test('review discovery advertises both capabilities and requires a pairing and v
   assert.deepEqual(f.calls, []);
   const found = (await f.call(catalog)).body.data;
   assert.deepEqual(found.qualityVersions, [2]);
-  assert.deepEqual(found.reviewVersions, [1, 2, 3, 4, 5]);
+  assert.deepEqual(found.reviewVersions, [1, 2, 3, 4, 5, 6, 7]);
   assert.deepEqual(found.agents.map((agent: { agentId: string }) => agent.agentId), ['reader']);
 });
 
@@ -146,7 +146,7 @@ test('review input allows exactly its versioned source and agent fields and filt
   const key = await selectReview(f);
   const { reviewVersion, ...legacy } = key;
   const initialCalls = f.calls.length;
-  for (const extra of [{ reviewVersion: 6 }, { reviewVersion: 5 }, { reviewVersion: 3 }, { reviewVersion: '1' }, { reviewVersion: '2' }, { focus: 'unrelated' }, { qualityVersion: 2 }, { focusDigest: hash('') },
+  for (const extra of [{ reviewVersion: 8 }, { reviewVersion: 5 }, { reviewVersion: 3 }, { reviewVersion: '1' }, { reviewVersion: '2' }, { focus: 'unrelated' }, { qualityVersion: 2 }, { focusDigest: hash('') },
     { chatId: 'ordinary-chat' }, { taskId: 'caller-choice' }, { notes: 'a note' }]) {
     assert.equal((await f.call(reviews, { ...input(key), ...extra })).status, 400);
     assert.equal((await f.call(reviews + '/inspect', { ...key, ...extra })).status, 400);

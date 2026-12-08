@@ -33,3 +33,19 @@ test('a dedicated PDF source never sends its placeholder as an article or excerp
  assert.equal(f.reads,0);
  assert.equal((await context.capture(W,S,'none')).text,'');
 });
+test('EPUB context uses native chapter text and captions without opening the original archive, images or external links',async()=>{
+ const f=fixture();f.kernel.read.readDocument=async id=>({id,notebookId:W,path:`/${id}.sy`,attrs:{'custom-hermes-epub-sha256':'a'.repeat(64)}});
+ f.text='[EPUB 原件](assets/reader-epub-test-original.epub)\n{: id="20261120000000-block01" custom-hermes-epub-original="assets/reader-epub-test-original.epub"}\n\n# 章节一\n\n原文事实。\n\n![合成插图](assets/reader-epub-test-image-0.png)\n{: id="'+S+'" custom-hermes-epub-original="assets/reader-epub-test-original.epub"}';
+ const value=await f.capture();assert.match(value.text,/原文事实/);assert.match(value.text,/未分析图片/);assert.doesNotMatch(value.text,/assets\/|\.epub|\.png/);
+ assert.deepEqual(new Set(f.calls),new Set(['/api/block/getBlockKramdown']));
+ f.text='正文\n[笔记](siyuan://blocks/'+N+')';await assert.rejects(f.capture(),/引用|链接/);
+ f.text='正文'.repeat(30001);await assert.rejects(f.capture(),/整本书|上限/);
+});
+test('adjacent imported illustrations are captions, while real reference links remain blocked',async()=>{
+ const f=fixture();f.kernel.read.readDocument=async id=>({id,notebookId:W,path:`/${id}.sy`,attrs:{'custom-hermes-epub-sha256':'a'.repeat(64)}});
+ f.text='# 序言\n\n合成原文。\n\n![图一](assets/reader-epub-test-image-0.png)\n\n![图二](assets/reader-epub-test-image-1.jpg)';
+ const value=await f.capture();assert.match(value.text,/合成原文/);assert.equal((value.text.match(/未分析图片/g)||[]).length,2);
+ for(const link of ['[private][ref]','[private](assets/private.pdf)','[private]\n\n[ref]']){
+  f.text+='\n\n'+link;await assert.rejects(f.capture(),/引用|链接|附件/);
+ }
+});

@@ -1,19 +1,22 @@
 import type { ReaderTreeNode } from './contracts.ts';
-export interface ReaderMapInstance {on(event:string,callback:(...args:any[])=>void):void;off(event:string,callback:(...args:any[])=>void):void;resize():void;destroy():void;setThemeConfig(options:Record<string,unknown>):void;view:{fit():void;enlarge():void;narrow():void}}
+import {mapNodeAppearance} from './map-appearance.ts';
+export {readerMapRoleLabels} from './map-appearance.ts';
+export interface ReaderMapInstance {on(event:string,callback:(...args:any[])=>void):void;off(event:string,callback:(...args:any[])=>void):void;resize():void;destroy():void;setThemeConfig(options:Record<string,unknown>):void;view:{fit():void;enlarge():void;narrow():void};renderer?:{root:unknown;findNodeByUid?(id:string):unknown;moveNodeToCenter(node:unknown,resetScale?:boolean):void}}
 export type ReaderMapFactory=(options:Record<string,unknown>)=>ReaderMapInstance;
 const defaultFactory=async():Promise<ReaderMapFactory>=>{const {default:MindMap}=await import('simple-mind-map/index.js');return options=>new MindMap(options);};
-export const readerMapRoleLabels = {topic:'主题', claim:'原文主张', caveat:'条件与局限', inference:'AI 推论'} as const;
 /** Store plain labels only; neither rich text nor user-supplied HTML is enabled. */
-export function readerMapData(node:ReaderTreeNode):unknown {
+export function readerMapData(node:ReaderTreeNode,depth=0):unknown {
   return {
-    data:{uid:node.id, text:node.text, sourceRefs:structuredClone(node.sourceRefs), richText:false, expand:true,
+    data:{uid:node.id, text:node.text, sourceRefs:structuredClone(node.sourceRefs), richText:false, expand:true,readerDepth:depth,
       ...(node.readingRole ? {readingRole:node.readingRole} : {})},
-    children:node.children.map(readerMapData)
+    children:node.children.map(child=>readerMapData(child,depth+1))
   };
 }
 export class ReaderMindMap {
   private instance?:ReaderMapInstance;private disposed=false;private pending=false;private themeObserver?:MutationObserver;private resizeObserver?:ResizeObserver;
   private themeKey='';
+  private focusId?:string;
+  private readonly rendered=()=>{if(this.focusId)this.focus(this.focusId);};
   private readonly themeLoaded=(event:Event)=>{const target=event.target as Element|null;if(target?.tagName==='LINK'&&target.getAttribute('rel')?.split(/\s+/).includes('stylesheet'))this.applyTheme();};
   private readonly nodes=new Map<string,ReaderTreeNode>();
   private readonly click=(node:{getData?:(key:string)=>unknown;nodeData?:{data?:{uid?:string}}})=>{
@@ -36,16 +39,7 @@ export class ReaderMindMap {
   private label(node:{getData:(key:string)=>unknown}):HTMLElement{
     const content=this.element.ownerDocument.createElement('div');content.textContent=String(node.getData('text')??'');
     content.style.cssText='display:inline-block;box-sizing:border-box;min-width:28px;min-height:33px;max-width:320px;padding:6px 10px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.5;font-family:var(--b3-font-family, sans-serif);color:var(--b3-theme-on-background, #222);';
-    const role=node.getData('readingRole');
-    if(role==='caveat'||role==='inference'){
-      content.dataset.readerMapNodeRole=role;
-      const badge=this.element.ownerDocument.createElement('span');
-      badge.textContent=readerMapRoleLabels[role];
-      // The renderer measures an HTML clone before embedding this content in SVG.
-      badge.style.cssText='display:block;font-size:11px;font-weight:600;line-height:1.4;';
-      badge.style.color=role==='inference'?'var(--b3-theme-primary, currentColor)':'var(--b3-theme-on-surface, currentColor)';
-      content.prepend(badge);
-    }
+    mapNodeAppearance(content,node.getData('readingRole'),Number(node.getData('readerDepth')??0));
     return content;
   }
   resize():void{
@@ -53,10 +47,16 @@ export class ReaderMindMap {
     if(this.instance){this.instance.resize();return;}if(this.pending)return;this.pending=true;
     void this.loader().then(factory=>{if(this.disposed||!this.element.isConnected||this.element.clientWidth<=0||this.element.clientHeight<=0)return;
       const theme=this.theme();this.themeKey=JSON.stringify(theme);
-      this.instance=factory({el:this.element,data:readerMapData(this.map.tree),readonly:true,layout:'logicalStructure',fit:true,themeConfig:theme,isUseCustomNodeContent:true,customCreateNodeContent:(node:{getData:(key:string)=>unknown})=>this.label(node),enableFreeDrag:false,mousewheelAction:'move',enableShortcutOnlyWhenMouseInSvg:true,undoRedoLimit:0});this.instance.on('node_click',this.click);
+      this.instance=factory({el:this.element,data:readerMapData(this.map.tree),readonly:true,layout:'logicalStructure',fit:false,initRootNodePosition:['15%','50%'],themeConfig:theme,isUseCustomNodeContent:true,customCreateNodeContent:(node:{getData:(key:string)=>unknown})=>this.label(node),enableFreeDrag:false,mousewheelAction:'move',enableShortcutOnlyWhenMouseInSvg:true,undoRedoLimit:0});this.instance.on('node_click',this.click);this.instance.on('node_tree_render_end',this.rendered);
     }).catch(error=>{if(!this.disposed)this.error(error);}).finally(()=>{this.pending=false;});
   }
+  focus(id:string):void{
+    if(this.disposed||!this.nodes.has(id))return;this.focusId=id;
+    const renderer=this.instance?.renderer,node=renderer?.findNodeByUid?.(id)??(id===this.map.tree.id?renderer?.root:undefined);
+    if(node&&renderer){this.focusId=undefined;renderer.moveNodeToCenter(node,true);}
+  }
+  readable():void{if(!this.disposed&&this.instance?.renderer)this.instance.renderer.moveNodeToCenter(this.instance.renderer.root,true);}
   fit():void{if(!this.disposed)this.instance?.view.fit();}
   zoom(direction:1|-1):void{if(!this.disposed){if(direction===1)this.instance?.view.enlarge();else this.instance?.view.narrow();}}
-  dispose():void{if(this.disposed)return;this.disposed=true;this.resizeObserver?.disconnect();this.themeObserver?.disconnect();this.element.ownerDocument.removeEventListener('load',this.themeLoaded,true);if(this.instance){this.instance.off('node_click',this.click);this.instance.destroy();this.instance=undefined;}}
+  dispose():void{if(this.disposed)return;this.disposed=true;this.resizeObserver?.disconnect();this.themeObserver?.disconnect();this.element.ownerDocument.removeEventListener('load',this.themeLoaded,true);if(this.instance){this.instance.off('node_click',this.click);this.instance.off('node_tree_render_end',this.rendered);this.instance.destroy();this.instance=undefined;}}
 }

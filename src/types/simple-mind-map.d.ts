@@ -6,6 +6,7 @@ declare module 'simple-mind-map/index.js' {
     resize():void;
     destroy():void;
     setThemeConfig(options:Record<string,unknown>):void;
+    renderer:{root:unknown;moveNodeToCenter(node:unknown,resetScale?:boolean):void};
     view:{fit():void;enlarge():void;narrow():void};
   }
 }

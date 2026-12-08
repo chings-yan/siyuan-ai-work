@@ -134,6 +134,16 @@ test('selected blank physical pages are disclosed and image-only ranges explicit
   }finally{service.dispose();}
 });
 
+test('a 451-page PDF with only one text page is not usable book material for maps or questions',async()=>{
+  const contents=Array.from({length:451},(_,i)=>i===450?textPage('A small publisher imprint'):'q 0 0 100 100 re f Q');
+  const {service}=await harness(syntheticPdf(contents));
+  try{
+    await assert.rejects(service.capture(workId,source,{fromPage:1,toPage:451}),/450.*没有可提取文字.*仅 1 页/);
+    const page=await service.capture(workId,source,{fromPage:451,toPage:451});
+    assert.equal(page.pages[0].text,'A small publisher imprint\nSecond line');
+  }finally{service.dispose();}
+});
+
 test('a malformed PDF is an unsupported source rather than a successful empty text snapshot',async()=>{
   const {service}=await harness(new Uint8Array(Buffer.from('%PDF-1.7\nnot a PDF document')));
   try{await assert.rejects(service.capture(workId,source,{fromPage:1,toPage:1}),/损坏|解析|格式/);}finally{service.dispose();}

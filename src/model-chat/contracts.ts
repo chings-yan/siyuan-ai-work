@@ -1,3 +1,4 @@
+import {isArticleQuestionMaterial,type ArticleQuestionMaterial} from '../reader/article-whole.ts';
 export interface ModelChatScope {
   kind: 'work' | 'reader' | 'document';
   id: string;
@@ -35,7 +36,7 @@ export interface ModelChatContext {
   sourceDocumentId:string|null;
   revalidate?:()=>Promise<void>;
   tools?:ModelChatMaterialTools;
-  pdf?:ReaderPdfQuestionMaterial;
+  pdf?:ReaderPdfQuestionMaterial;article?:ArticleQuestionMaterial;
 }
 
 export interface ModelChatShare {id:string;label:string;available?:()=>boolean}
@@ -43,7 +44,7 @@ export interface ModelChatMountContext {
   scope:ModelChatScope;
   shares:readonly ModelChatShare[];
   initialShare?:string;
-  prepare:(shareId:string)=>Promise<ModelChatContext>;
+  prepare:(shareId:string,question?:string)=>Promise<ModelChatContext>;
   current:()=>boolean;
   sourceDocumentId?:()=>string|null;
   adopt?:(chatId:string,messageId:string,content:string,current:()=>boolean)=>Promise<void>;

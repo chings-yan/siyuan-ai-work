@@ -3,6 +3,8 @@ import {READER_WORK_MAP_CSS} from './work-maps-styles.ts';
 import {REVIEW_CSS} from './review-styles.ts';
 import {READER_NOTE_PICKER_CSS} from './note-picker-styles.ts';
 import {READER_TEMPLATE_CSS} from './template-styles.ts';
+import {READER_MAP_APPEARANCE_CSS} from './map-appearance.ts';
+import {READER_NOTES_GUIDE_CSS} from './notes-guide.ts';
 export const READER_CSS = String.raw`
 .hermes-reader {
   height: 100%;
@@ -261,8 +263,39 @@ export const READER_CSS = String.raw`
   gap: 5px 10px;
   flex-shrink: 0;
   padding: 6px 12px;
-  border-top: 1px solid var(--b3-border-color);
+  border-bottom: 1px solid var(--b3-border-color);
 }
+.hermes-reader .reader-source-actions details { font-size:12px; max-width:100%; }
+.hermes-reader .reader-source-actions details[open] { flex-basis:100%; }
+.hermes-reader .reader-source-actions small { display:block; overflow-wrap:anywhere; }
+.hermes-reader.reader-guide-open .reader-analysis-tools { flex:1 1 0; max-height:none; }
+.hermes-reader.reader-guide-open .reader-right-panel,.hermes-reader.reader-guide-open .reader-pdf-ai-range { display:none !important; }
+.hermes-reader .reader-study-guide { line-height:1.65; font-size:14px; overflow-wrap:anywhere; }
+.hermes-reader .reader-study-guide header,.hermes-reader .reader-study-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.hermes-reader .reader-study-guide header { justify-content:space-between; }
+.hermes-reader .reader-study-guide h3 { font-size:16px; margin:14px 0 8px; }
+.hermes-reader .reader-study-choice { display:grid; gap:6px; margin-block:16px; }
+.hermes-reader .reader-study-card { margin-block:14px; padding:18px; border:1px solid var(--b3-border-color); border-radius:14px; background:var(--b3-theme-background); }
+.hermes-reader .reader-study-card h4 { font-size:17px; line-height:1.6; margin:12px 0 20px; }
+.hermes-reader .reader-study-card button { margin:8px 8px 0 0; }
+.hermes-reader .reader-study-card blockquote { margin:12px 0; padding-left:12px; border-left:3px solid var(--b3-theme-primary-light); color:var(--b3-theme-on-surface); }
+.hermes-reader .reader-study-guide [aria-pressed=true] { color:var(--b3-theme-primary); background:var(--b3-theme-primary-lightest); }
+.hermes-reader .reader-study-guide [hidden] { display:none; }
+.hermes-reader .reader-analysis-tools { flex:0 1 auto; min-height:0; max-height:48%; overflow:auto; padding:8px 12px; border-bottom:1px solid var(--b3-border-color); }
+.hermes-reader .reader-analysis-tools[hidden] { display:none; }
+.hermes-reader .reader-analysis-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.hermes-reader .reader-book-panel { font-size:12px; line-height:1.65; overflow-wrap:anywhere; }
+.hermes-reader .reader-book-panel header { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.hermes-reader .reader-book-panel h3 { font-size:14px; margin:12px 0 4px; }
+.hermes-reader .reader-book-panel p { margin:8px 0; }
+.hermes-reader [data-reader-managed-notes="true"] .protyle-wysiwyg [data-type="NodeHeading"][data-subtype="h2"] { font-size:1.25em; line-height:1.5; margin-block:1em .5em; }
+.hermes-reader [data-reader-managed-notes="true"] .protyle-wysiwyg [data-type="NodeHeading"] > [contenteditable] { padding-inline-start:0!important; }
+.hermes-reader [data-reader-managed-notes="true"] .protyle-wysiwyg [data-type="NodeHeading"] > [contenteditable]::before { content:none!important; display:none!important; }
+.hermes-reader [data-reader-managed-notes="true"] .protyle-heading-number { display:none!important; }
+.hermes-reader .reader-book-dialog { max-height:85%; overflow:auto; }
+.hermes-reader .reader-book-dialog header,.hermes-reader .reader-book-actions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.hermes-reader .reader-book-dialog header h2 { flex:1; }
+.hermes-reader .reader-book-dialog p { overflow-wrap:anywhere; }
 .hermes-reader .reader-source-actions label {
   display: flex; gap: 6px; align-items: center; color: var(--b3-theme-on-surface); font-size: 12px;
 }
@@ -832,7 +865,7 @@ export const READER_CSS = String.raw`
 .hermes-reader .reader-work-material-overview { display: grid; gap: 6px; margin: 12px 0; }
 .hermes-reader .reader-work-material-overview h4 { font-size: 12px; color: var(--b3-theme-on-surface); margin: 10px 0 0; }
 
-.hermes-reader .reader-pdf-ai-range { flex: 0 0 auto; margin: 0 12px 6px; padding: 12px 0 10px; border-bottom: 1px solid var(--b3-border-color); }
+.hermes-reader .reader-pdf-ai-range { flex: 0 1 auto; min-height: 0; max-height: 45%; overflow-y: auto; margin: 0 12px 6px; padding: 12px 0 10px; border-bottom: 1px solid var(--b3-border-color); }
 .hermes-reader .reader-pdf-ai-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 13px; }
 .hermes-reader .reader-pdf-ai-heading span { font-size: 12px; color: var(--b3-theme-on-surface); }
 .hermes-reader .reader-pdf-ai-fields { display: flex; align-items: flex-end; gap: 7px; margin-top: 8px; }
@@ -841,4 +874,16 @@ export const READER_CSS = String.raw`
 .hermes-reader .reader-pdf-ai-fields input:focus-visible { outline: 2px solid var(--b3-theme-primary); outline-offset: 2px; }
 .hermes-reader .reader-pdf-ai-fields button { white-space: nowrap; flex-shrink: 0; min-height: 30px; }
 .hermes-reader .reader-pdf-ai-range p { margin: 6px 0 0; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
-`+READER_AI_CSS+READER_WORK_MAP_CSS+REVIEW_CSS+READER_NOTE_PICKER_CSS+READER_TEMPLATE_CSS;
+.hermes-reader .reader-pdf-ocr-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.hermes-reader .reader-pdf-ocr-actions [hidden] { display: none; }
+.hermes-reader .reader-pdf-ai-preview { margin-top: 8px; font-size: 12px; }
+.hermes-reader .reader-pdf-ai-preview summary { cursor: pointer; color: var(--b3-theme-primary); }
+.hermes-reader .reader-pdf-ai-preview pre { max-height: 144px; overflow: auto; margin: 6px 0 0; padding: 8px; border: 1px solid var(--b3-border-color); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.5; background: var(--b3-theme-background); }
+
+.hermes-reader .reader-pdf-whole {min-width:0;padding-block:8px;}
+.hermes-reader .reader-pdf-whole-actions,.hermes-reader .reader-pdf-whole-modes {display:flex;flex-wrap:wrap;gap:6px;}
+.hermes-reader .reader-pdf-whole [data-whole-status] {max-height:6em;overflow:auto;overflow-wrap:anywhere;}
+.hermes-reader .reader-pdf-whole [data-whole-budget],.hermes-reader .reader-pdf-whole [data-whole-coverage] {overflow-wrap:anywhere;}
+.hermes-reader .reader-pdf-whole-modes [aria-pressed=true] {background:var(--b3-theme-primary-lightest);color:var(--b3-theme-primary);}
+.hermes-reader .reader-pdf-whole [hidden] {display:none;}
+`+READER_AI_CSS+READER_WORK_MAP_CSS+REVIEW_CSS+READER_NOTE_PICKER_CSS+READER_TEMPLATE_CSS+READER_MAP_APPEARANCE_CSS+READER_NOTES_GUIDE_CSS;

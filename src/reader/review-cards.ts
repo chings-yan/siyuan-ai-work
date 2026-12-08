@@ -110,12 +110,21 @@ export function isReviewDeck(value: unknown, version: ReviewVersion = 1): value 
   return !reviewUsesNotes(version) || hasNoteEvidence;
 }
 
-function locate(citation: ReviewCitation, passages: ReadonlyMap<string, string>): void {
+function locate(citation: ReviewCitation, passages: ReadonlyMap<string, string>, whole = false): void {
   const passage = passages.get(citation.passage) ?? '';
   const first = passage.indexOf(citation.quote);
   if (first < 0 || passage.indexOf(citation.quote, first + 1) !== -1) {
     if (citation.passage.startsWith('N')) throw Error('复习卡的笔记引文无法在指定的阅读笔记片段中唯一定位。');
     throw Error('复习卡引文无法在指定的原文片段中唯一定位。');
+  }
+  if (whole && citation.passage.startsWith('P')) {
+    let offset=0;
+    for(const line of passage.split('\n')){
+      if(/^#{1,6}\s/.test(line) && first<offset+line.length && first+citation.quote.length>offset){
+        throw Error('章节和页码标记不能充当引文，请引用原文正文。');
+      }
+      offset+=line.length+1;
+    }
   }
   if (citation.passage.startsWith('N')) {
     let offset=0;
@@ -162,8 +171,8 @@ export function parseReviewCards(raw: string, sourceText: string, expectedVersio
     for (const note of mapPassages(notesText)) passages.set('N' + note.id.slice(1), note.text);
   }
   for (const card of data.cards) {
-    locate(card, passages);
-    if (Object.hasOwn(card, 'support') && card.support) locate(card.support, passages);
+    locate(card, passages, expectedVersion === 6 || expectedVersion === 7);
+    if (Object.hasOwn(card, 'support') && card.support) locate(card.support, passages, expectedVersion === 6 || expectedVersion === 7);
   }
   return data.cards;
 }

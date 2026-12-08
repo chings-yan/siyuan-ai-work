@@ -1,3 +1,8 @@
+import {ReaderStudyGuidePanel} from './study-guide-panel.ts';
+import {ReaderNotesGuide} from './notes-guide.ts';
+import {ReaderArticleAnalysisPanel} from './article-analysis-panel.ts';
+import type {ReaderArticleWhole} from './article-whole.ts';
+import type {ReaderPdfWhole} from './pdf-whole.ts';
 import type { Protyle } from 'siyuan';
 import { pluginIdentity } from '../plugin-identity.ts';
 import { readerNoteId, type ReaderNoteSelection } from './contracts.ts';
@@ -53,7 +58,7 @@ type NavigationSide='source'|'notes';
 interface NavigationState {status:'loading'|'ready'|'error';error:string;generation:number}
 interface EditorSlot {editor?:ReaderEditor;scroller?:HTMLElement;ready:boolean;removeScroll?:()=>void;generation:object}
 export type OpenGenerationSettings = (kind:'map'|'review',source:HTMLElement,onSaved?:()=>void)=>void;
-export interface ReaderWorkspaceOptions extends ReaderModelChatOptions {pdfText?:ReaderPdfTextPort;articleContext?:ReaderAiContextPort;studyStorage?:StoragePort;pluginName?:string;initialMaterial?:'pdf'|'document';openNativePdf?:(assetPath:string,page?:number)=>Promise<void>;openGenerationSettings?:OpenGenerationSettings;openConnectionSettings?:(source:HTMLElement)=>void;workMaps?:WorkMapPort;reviews?:ReviewPort;ai?:ReaderAiService;workContext?:ReaderWorkNavigation;custom:ReaderEditorOwner;workspaceId:string;library:ReaderLibraryPort;store:ReaderUiStore;createProtyle:(element:HTMLElement,options:ReaderProtyleOptions)=>ReaderEditor;openPicker:()=>void;createWorkspace:(sourceId:string,title:string)=>Promise<ReaderWorkspace>;pendingCreation:(sourceId:string)=>Promise<{sourceId:string;title:string;operationId:string}|null>;resumeCreation:(sourceId:string,operationId:string)=>Promise<ReaderWorkspace>;openWorkspace:(workspaceId:string)=>Promise<void>;onError:(error:unknown)=>void;onTitle?:(title:string)=>void}
+export interface ReaderWorkspaceOptions extends ReaderModelChatOptions {articleWhole?:ReaderArticleWhole;pdfWhole?:ReaderPdfWhole;pdfText?:ReaderPdfTextPort;articleContext?:ReaderAiContextPort;studyStorage?:StoragePort;pluginName?:string;initialMaterial?:'pdf'|'document';openNativePdf?:(assetPath:string,page?:number)=>Promise<void>;openGenerationSettings?:OpenGenerationSettings;openConnectionSettings?:(source:HTMLElement)=>void;workMaps?:WorkMapPort;reviews?:ReviewPort;ai?:ReaderAiService;workContext?:ReaderWorkNavigation;custom:ReaderEditorOwner;workspaceId:string;library:ReaderLibraryPort;store:ReaderUiStore;createProtyle:(element:HTMLElement,options:ReaderProtyleOptions)=>ReaderEditor;openPicker:()=>void;createWorkspace:(sourceId:string,title:string)=>Promise<ReaderWorkspace>;pendingCreation:(sourceId:string)=>Promise<{sourceId:string;title:string;operationId:string}|null>;resumeCreation:(sourceId:string,operationId:string)=>Promise<ReaderWorkspace>;openWorkspace:(workspaceId:string)=>Promise<void>;onError:(error:unknown)=>void;onTitle?:(title:string)=>void}
 const reason=(error:unknown)=>error instanceof Error?error.message:String(error);
 export async function waitForReaderSaves(writes:Array<Promise<void>|undefined>):Promise<void>{
   const results=await Promise.allSettled(writes);
@@ -209,6 +214,7 @@ export class ReaderWorkspaceView {
   private renderNoteHeader(){
     const note=this.note;
     if(!note)return;
+    this.query('[data-reader-notes-editor]').dataset.readerManagedNotes=String(!note.linked);
     const title=this.query('[data-reader-note-title]');title.textContent=title.title=note.title;
     this.query('[data-reader-note-kind]').textContent=note.linked?'阅读笔记 · 已选思源笔记':'本篇共享 · 默认笔记';
     const picker=this.query<HTMLButtonElement>('[data-reader-note-picker]');
@@ -316,12 +322,14 @@ export class ReaderWorkspaceView {
     const document=mode==='document';
     this.query('[data-reader-source-editor]').hidden=!document;
     this.query('[data-reader-document-navigation]').hidden=!document;
-    const reviews=this.element.querySelector<HTMLElement>('.reader-source-actions');if(reviews)reviews.hidden=!document;
+    const reviews=this.element.querySelector<HTMLElement>('.reader-source-actions');if(reviews)reviews.hidden=mode==='loading';
     this.query('[data-reader-source-kind]').textContent=document?'当前资料 · 思源文档':mode==='pdf'?'当前资料 · PDF 原页':this.pdf?.primaryOnly?'当前资料 · PDF':'当前资料';
     const currentWorkRow=this.element.querySelector<HTMLElement>('[data-reader-current-work-source]');if(currentWorkRow)currentWorkRow.hidden=!!this.pdf?.primaryOnly;
     this.query('[data-reader-source-title]').textContent=mode==='pdf'?this.pdf?.fileName??'PDF':this.workspace.sourceTitle;
     this.query('[data-reader-verify]').textContent=document?'检查保存状态':'检查笔记保存状态';
     if(previous!==mode){
+      this.closeGuide();this.guideReady=false;this.notesGuide?.clear();void this.refreshGuideIndicator();
+      this.bookPanel?.dispose();this.bookPanel=undefined;this.element.querySelector('[data-reader-analyze-book]')?.setAttribute('aria-expanded','false');this.reviewPanel?.dispose();this.reviewPanel=undefined;
       this.aiPanel?.dispose();this.aiPanel=undefined;this.excerptButton?.remove();this.excerptButton=undefined;
     }
     if(previous==='pdf'&&mode!=='pdf'){
@@ -350,7 +358,7 @@ export class ReaderWorkspaceView {
     if(this.pdfRange||!this.workspace||!this.options.workContext||!this.options.pdfText)return;
     const element=this.element.ownerDocument.createElement('section');this.pdfRangeElement=element;
     this.query('.reader-tabs').after(element);
-    this.pdfRange=new ReaderPdfRangePanel({element,workId:this.options.workContext.workId,sourceId:this.workspace.sourceDocumentId,service:this.options.pdfText,
+    this.pdfRange=new ReaderPdfRangePanel({whole:this.options.pdfWhole,openModel:source=>this.options.openGenerationSettings?.('map',source),element,workId:this.options.workContext.workId,sourceId:this.workspace.sourceDocumentId,service:this.options.pdfText,
       savedPage:()=>this.ui?.pdfPosition?.page,isCurrent:()=>!this.disposed&&this.pdfAiActive&&(this.options.workContext?.isCurrentSource?.()??true),
       changed:()=>{this.map?.sourceScopeChanged();this.aiPanel?.updateShares();}});
     void this.pdfRange.start();
@@ -389,6 +397,7 @@ export class ReaderWorkspaceView {
       task.setAttribute('aria-haspopup','dialog');task.onclick=context.chooseTask;
       this.query('.reader-toolbar-menu').append(task);
     }
+    this.addAnalysisEntry();
     if(this.options.reviews && this.workspace)this.addReviewEntry(context,this.options.reviews);
     this.setReturnAction();
     const panel=this.query('[data-reader-panel="materials"]');panel.querySelector('h3')!.textContent='当前工作区资料';
@@ -400,7 +409,11 @@ export class ReaderWorkspaceView {
     }
     this.query('[data-reader-pdf-card]').after(list);
   }
+  private bookPanel?:ReaderArticleAnalysisPanel;
+  private guidePanel?:ReaderStudyGuidePanel;private guideRevision=0;private guideReady=false;private guideRefreshRevision=0;private openCombinedReview?:()=>void;
+  private notesGuide?:ReaderNotesGuide;
   private refreshReviewModel?:()=>void;
+  private refreshReviewEntry?:()=>void;
   private addReviewEntry(work:ReaderWorkNavigation,service:ReviewPort){
     const doc=this.element.ownerDocument;
     const footer=doc.createElement('footer'),button=doc.createElement('button');
@@ -418,13 +431,14 @@ export class ReaderWorkspaceView {
     button.setAttribute('aria-haspopup','dialog');
     button.textContent='读完，开始复习';
     const explain=()=>{
-      button.title=scope.value==='combined'?'生成时将原文和《'+(this.note?.title??'阅读笔记')+'》中已写的正文发送给所选 Agent。只有模板时仅用原文。':'生成时只向所选 Agent 发送当前原文。';
+      button.title=this.guideReady?'直接复习已准备的章节题卡。也可在题卡中主动选择结合最新笔记出题。':scope.value==='combined'?'生成时将原文和《'+(this.note?.title??'阅读笔记')+'》中已写的正文发送给所选 Agent。只有模板时仅用原文。':'生成时只向所选 Agent 发送当前原文。';
+      button.setAttribute('aria-haspopup',this.guideReady?'false':'dialog');
       button.setAttribute('aria-description',button.title);
     };
+    this.refreshReviewEntry=explain;
     scope.onchange=explain;explain();
-    footer.append(label,button);
-    const pdfMode=this.pdfAiActive;
-    const current=()=>(pdfMode?this.pdfAiActive:this.documentActive) && !this.disposed && this.visible() && (work.isCurrentSource?.()??true);
+    const detail=doc.createElement('details'),summary=doc.createElement('summary');summary.textContent='复习选项';detail.append(summary,label);footer.append(button,detail);
+    const current=()=>(this.pdfAiActive||this.documentActive) && !this.disposed && this.visible() && (work.isCurrentSource?.()??true);
     const openSettings=this.options.openGenerationSettings;
     let shownModel:WorkMapChoice|null=null;
     if(openSettings){
@@ -446,18 +460,21 @@ export class ReaderWorkspaceView {
           :service.preferredAgent?.(work.workId).then(choice=>update(choice))??update(null)
         ).catch(()=>update(null,'阅读模型暂时无法核对'));
       };
-      footer.append(settings,model);
+      detail.append(settings,model);
     }
-    this.query('[data-reader-source-editor]').after(footer);
+    this.query('[data-reader-document-navigation]').before(footer);
+    const analysis=this.query<HTMLButtonElement>('[data-reader-analyze-book]');
+    const saved=doc.createElement('button');saved.type='button';saved.className='reader-button';saved.textContent='已有题卡';saved.dataset.readerSavedReview='';footer.insertBefore(saved,detail);
     this.refreshReviewModel?.();
-    button.onclick=()=>{
+    const open=(existingOnly=false)=>{
       const workspace=this.workspace;
       if(!workspace||this.reviewPanel||this.dialog||!current())return;
-      const sameReading=()=>current()&&this.workspace===workspace;
-      let selectedService=service;
+      const pdfMode=this.pdfAiActive,activeService=service.forMaterial?.(pdfMode)??service;
+      const sameReading=()=>current()&&this.workspace===workspace&&this.pdfAiActive===pdfMode;
+      let selectedService=activeService;
       let locatedEvidence=false;
       const panel:ReaderReviewPanel=new ReaderReviewPanel({
-        host:this.element,workId:work.workId,workspace,service,noteTitle:this.note?.title,isCurrent:sameReading,
+        host:this.element,workId:work.workId,workspace,service:activeService,autoGenerate:!existingOnly,prepareMaterial:()=>{this.reviewPanel?.dispose();this.reviewPanel=undefined;void this.openBookAnalysis(analysis).catch(e=>this.status(reason(e),true));},noteTitle:this.note?.title,isCurrent:sameReading,
         ...(openSettings?{consentedModel:shownModel}:{}),
         studyStorage:this.options.studyStorage,
         noteWrite:this.reviewNoteWriter(workspace,work.workId,()=>selectedService,()=>sameReading()&&this.reviewPanel===panel),
@@ -468,6 +485,13 @@ export class ReaderWorkspaceView {
           if (!citation) throw Error('当前题卡缺少这段引文。');
           const side=passage.startsWith('N') ? 'notes' : 'source';
           if (side==='notes'&&run.notesDocumentId!==readerNoteId(workspace)) throw Error('这段引文属于另一篇笔记。');
+          if(side==='source'&&pdfMode){
+            const restored=await this.options.pdfWhole?.restore(work.workId,workspace.sourceDocumentId);
+            if(!restored?.ready||!live())throw Error('请先恢复整份 PDF 分析后定位引文。');
+            const hits=restored.document.pages.filter(p=>p.text.includes(citation.quote));if(hits.length!==1)throw Error('此引文无法唯一定位到当前 PDF，请对照原页核对。');
+            const material=await this.options.pdfWhole!.captureQuestion(work.workId,workspace.sourceDocumentId,restored.ready.questionScope);
+            await this.openPdfEvidence(material,hits[0].page,live);locatedEvidence=true;return;
+          }
           const slot=this.slots[side];
           if (!slot.ready || !slot.editor) throw Error('编辑器尚未就绪，请稍后再定位。');
           await slot.editor.flushPendingTransactions?.();
@@ -484,8 +508,8 @@ export class ReaderWorkspaceView {
         resolveScope:scope.value==='combined'?async isCurrent=>{
           await this.flushReviewEditors(true);
           if(!isCurrent())throw Error('阅读资料已切换，请返回当前资料复习。');
-          if(!service.forReading)throw Error('当前版本缺少合并笔记复习能力，可选择仅原文。');
-          const resolved=await service.forReading(work.workId,workspace,isCurrent);
+          if(!activeService.forReading)throw Error('当前版本缺少合并笔记复习能力，可选择仅原文。');
+          const resolved=await activeService.forReading(work.workId,workspace,isCurrent);
           if(isCurrent())selectedService=resolved.service;
           return resolved;
         }:undefined,
@@ -494,11 +518,86 @@ export class ReaderWorkspaceView {
           if(this.reviewPanel!==panel)return;
           panel.dispose();
           this.reviewPanel=undefined;
-          if(current()&&!locatedEvidence)button.focus({preventScroll:true});
+          if(current()&&!locatedEvidence)(existingOnly?saved:button).focus({preventScroll:true});
         }
       });
       this.reviewPanel=panel;
     };
+    this.openCombinedReview=()=>{scope.value='combined';explain();open();};
+    button.onclick=()=>{if(this.guideReady)void this.openGuide(true);else open();};saved.onclick=()=>open(true);
+  }
+  private addAnalysisEntry(){
+    const noteHost=this.element.ownerDocument.createElement('div');noteHost.dataset.readerNotesGuide='';
+    this.query('[data-reader-notes-editor]').before(noteHost);
+    this.notesGuide=new ReaderNotesGuide({host:noteHost,
+      open:(review,chapterId)=>{this.closeGuide();void this.openGuide(review,chapterId);},
+      refresh:()=>{void (async()=>{try{if(this.documentActive)await this.flushSource();await this.refreshGuideIndicator();}catch(e){if(!this.disposed)this.notesGuide?.clear(reason(e));}})();}});
+    const source=this.query('[data-reader-source-editor]');
+    const changed=()=>{if(!this.documentActive)return;++this.guideRefreshRevision;this.guideReady=false;this.refreshReviewEntry?.();this.notesGuide?.clear('原文已更改，刷新导读以核对资料。');};
+    source.addEventListener('input',changed);this.cleanup.push(()=>{source.removeEventListener('input',changed);this.notesGuide?.dispose();});
+    const host=this.element.ownerDocument.createElement('div');host.dataset.readerAnalysisTools='';host.className='reader-analysis-tools';
+    host.innerHTML='<div class="reader-analysis-bar"><button type="button" class="reader-button" data-reader-analyze-book aria-expanded="false">AI 全文分析</button><span class="reader-source-caption">问答 · 导图共用</span><button type="button" class="reader-button" data-reader-study-guide-open aria-expanded="false">章节导读 / 题卡</button><span class="reader-source-caption" data-reader-study-progress role="status"></span></div><div data-reader-analysis-body></div>';
+    this.query('[data-reader-right] > .reader-tabs').after(host);
+    const trigger=host.querySelector<HTMLButtonElement>('[data-reader-analyze-book]')!;
+    const guide=host.querySelector<HTMLButtonElement>('[data-reader-study-guide-open]')!;guide.onclick=()=>{if(this.guidePanel)this.closeGuide();else void this.openGuide();};
+    const work=this.options.workContext,workspace=this.workspace;if(work&&workspace){
+      for(const analysis of [this.options.articleWhole?.analysis,this.options.pdfWhole?.analysis])if(analysis){let count=-1;this.cleanup.push(analysis.subscribeSource(work.workId,workspace.sourceDocumentId,a=>{
+        if(this.disposed||analysis!==(this.pdfAiActive?this.options.pdfWhole?.analysis:this.options.articleWhole?.analysis))return;
+        const status=host.querySelector('[data-reader-study-progress]')!;status.textContent=a.state==='running'?'后台分析 · '+(a.progress?.completed??0)+' / '+(a.progress?.total??'…'):a.state==='error'?'分析待处理':a.state==='paused'?'分析已暂停':'';
+        if(count!==a.progress?.completed||a.state!=='running'){count=a.progress?.completed??0;void this.refreshGuideIndicator();}
+      }));}
+      void this.refreshGuideIndicator();
+    }
+    trigger.onclick=()=>{this.closeGuide();if(this.bookPanel){this.bookPanel.dispose();this.bookPanel=undefined;trigger.setAttribute('aria-expanded','false');this.map?.sourceScopeChanged();return;}void this.openBookAnalysis(trigger).catch(e=>this.status(reason(e),true));};
+  }
+  private async openBookAnalysis(trigger:HTMLElement){
+    this.closeGuide();
+    const work=this.options.workContext,workspace=this.workspace;if(!work||!workspace||this.disposed)return;
+    if(this.ui?.rightTab==='materials')this.openTool('maps');
+    if(this.options.store.layout.rightCollapsed)await this.options.store.updateLayout({rightCollapsed:false});
+    if(this.compact)this.compactToolsOpen=true;this.applyLayout();
+    if(this.pdfAiActive){this.pdfRangeElement?.querySelector<HTMLButtonElement>('[data-pdf-mode="whole"]')?.click();this.pdfRangeElement?.querySelector<HTMLElement>('[data-whole-analyze]')?.focus();return;}
+    if(!this.documentActive||this.bookPanel)return;
+    if(!this.options.articleWhole)throw Error('请先在连接设置中连接阅读服务，再选择阅读模型。');
+    this.bookPanel=new ReaderArticleAnalysisPanel({host:this.query('[data-reader-analysis-body]'),service:this.options.articleWhole,workId:work.workId,sourceId:workspace.sourceDocumentId,
+      current:()=>!this.disposed&&this.documentActive&&this.workspace===workspace&&(work.isCurrentSource?.()??true),before:()=>this.flushSource(),openModel:b=>this.options.openGenerationSettings?.('map',b),
+      changed:()=>{this.map?.sourceScopeChanged();this.aiPanel?.updateShares();},
+      close:()=>{this.bookPanel?.dispose();this.bookPanel=undefined;trigger.setAttribute('aria-expanded','false');trigger.focus();this.map?.sourceScopeChanged();this.aiPanel?.updateShares();}});
+    trigger.setAttribute('aria-expanded','true');
+  }
+  private async guideMaterial(){
+    const work=this.options.workContext,workspace=this.workspace;if(!work||!workspace)return null;
+    if(this.pdfAiActive&&this.options.pdfWhole){const restored=await this.options.pdfWhole.restore(work.workId,workspace.sourceDocumentId);return restored?{document:restored.document,analysis:this.options.pdfWhole.analysis}:null;}
+    if(this.documentActive&&this.options.articleWhole){const restored=await this.options.articleWhole.restore(work.workId,workspace.sourceDocumentId);return {document:restored.document,analysis:this.options.articleWhole.analysis};}
+    return null;
+  }
+  private async refreshGuideIndicator(){
+    const revision=++this.guideRefreshRevision,pdf=this.pdfAiActive;
+    try{const material=await this.guideMaterial(),study=material?await material.analysis.study(material.document):null;
+      if(this.disposed||revision!==this.guideRefreshRevision||pdf!==this.pdfAiActive||this.options.workContext?.isCurrentSource?.()===false)return;
+      const ready=study?.chapters.filter(c=>c.ready&&c.questions.length).length??0;this.guideReady=ready>0;
+      this.notesGuide?.update(study,pdf?undefined:this.sourceHeadings.find(h=>h.id===this.ui?.sourceChapterId)?.text);
+      this.refreshReviewEntry?.();
+      const button=this.element.querySelector('[data-reader-study-guide-open]');if(button)button.textContent='章节导读 / 题卡'+(ready?' · '+ready+' 节已备':'');
+    }catch{if(!this.disposed&&revision===this.guideRefreshRevision){this.guideReady=false;this.refreshReviewEntry?.();this.notesGuide?.clear('导读暂未就绪，可准备或刷新。你的笔记仍可正常编辑。');}/* Opening the guide reports source/record validation errors in place. */}
+  }
+  private closeGuide(){++this.guideRevision;this.guidePanel?.dispose();this.guidePanel=undefined;if(!this.bookPanel)this.element.querySelector('[data-reader-analysis-body]')?.replaceChildren();this.element.classList.remove('reader-guide-open');this.element.querySelector('[data-reader-study-guide-open]')?.setAttribute('aria-expanded','false');}
+  private async openGuide(review=false,chapterId?:string){
+    const workspace=this.workspace,work=this.options.workContext;if(!workspace||!work||this.disposed||this.guidePanel)return;
+    if(this.ui?.rightTab==='materials')this.openTool('ai');
+    if(this.options.store.layout.rightCollapsed)await this.options.store.updateLayout({rightCollapsed:false});
+    if(this.compact)this.compactToolsOpen=true;this.applyLayout();
+    this.bookPanel?.dispose();this.bookPanel=undefined;this.query('[data-reader-analyze-book]').setAttribute('aria-expanded','false');
+    const revision=++this.guideRevision,pdf=this.pdfAiActive,current=()=>!this.disposed&&revision===this.guideRevision&&this.workspace===workspace&&this.pdfAiActive===pdf&&(work.isCurrentSource?.()??true);
+    const host=this.query('[data-reader-analysis-body]');host.textContent='正在核对本篇导读与题卡…';
+    try{if(this.documentActive)await this.flushSource();if(!current())return;const material=await this.guideMaterial();if(!current())return;
+      if(!material)throw Error(pdf?'请先准备整份 PDF，取得正文后即可准备导读与题卡。':'请先连接阅读服务并选择阅读模型。');
+      host.replaceChildren();this.element.classList.add('reader-guide-open');this.query('[data-reader-study-guide-open]').setAttribute('aria-expanded','true');
+      this.guidePanel=new ReaderStudyGuidePanel({host,...material,review,chapterId,chapterTitle:this.sourceHeadings.find(h=>h.id===this.ui?.sourceChapterId)?.text,
+        close:()=>{this.closeGuide();this.query('[data-reader-study-guide-open]').focus();this.map?.resize();},
+        combined:this.openCombinedReview?()=>{this.closeGuide();this.openCombinedReview?.();}:undefined,
+        openModel:b=>this.options.openGenerationSettings?.('review',b)});
+    }catch(e){if(current()){host.textContent=reason(e);host.setAttribute('role','status');}}
   }
   private async checkedStudyCard(service:ReviewPort,workspace:ReaderWorkspace,workId:string,run:ReviewRun,index:number,current:()=>boolean) {
     if (!current()) throw Error('题卡已关闭或阅读资料已切换。');
@@ -551,10 +650,11 @@ export class ReaderWorkspaceView {
     await slot.editor.flushPendingTransactions?.();
   }
   private async flushReviewEditors(includesNotes:boolean){
-    if(!includesNotes)return this.flushSource();
+    const sourceSave=()=>this.pdfAiActive?(this.options.workContext?.verifyPdfScope?.()??Promise.resolve()):this.flushSource();
+    if(!includesNotes)return sourceSave();
     const notes=this.slots.notes;
     if(!notes.ready||!notes.editor)throw Error('笔记编辑器尚未就绪，请稍后重试。');
-    await waitForReaderSaves([this.flushSource(),notes.editor.flushPendingTransactions?.()]);
+    await waitForReaderSaves([sourceSave(),notes.editor.flushPendingTransactions?.()]);
   }
   setReturnAction(returnAction?:ReaderReturnAction):void{
     const context=this.options.workContext;
@@ -626,7 +726,7 @@ export class ReaderWorkspaceView {
     this.element.querySelectorAll<HTMLElement>('[data-reader-divider]').forEach(divider=>this.bindDivider(divider));
   }
   private openTool(tab:ReaderRightTab){
-    if(this.disposed||!this.ui)return;
+    if(this.disposed||!this.ui)return;this.closeGuide();
     const recheck=tab==='maps'&&this.ui.rightTab!==tab?this.map:undefined;
     if(this.compact)this.compactToolsOpen=true;
     if(tab!==this.ui.rightTab)this.persist({rightTab:tab});
@@ -680,6 +780,7 @@ export class ReaderWorkspaceView {
   }
   private renderOutlines(){
     if(!this.ui)return;const doc=this.element.ownerDocument,sourceState=this.navigation.source,notesState=this.navigation.notes;
+    if(this.documentActive)this.notesGuide?.follow(sourceState.status==='ready'?this.sourceHeadings.find(h=>h.id===this.ui?.sourceChapterId)?.text:undefined);
     const select=this.query<HTMLSelectElement>('[data-reader-source-outline]');select.replaceChildren();const empty=doc.createElement('option');empty.value='';
     empty.textContent=sourceState.status==='loading'?'正在读取章节…':sourceState.status==='error'?'目录暂不可用':this.sourceHeadings.length?'跳转本篇章节…':'全文 · 暂无标题章节';select.append(empty);
     for(const heading of this.sourceHeadings){const option=doc.createElement('option');option.value=heading.id;option.textContent='　'.repeat(Math.min(heading.level-1,5))+heading.text;select.append(option);}
@@ -752,6 +853,8 @@ export class ReaderWorkspaceView {
     this.query('[data-reader-notes-outline-toggle]').setAttribute('aria-expanded',String(!layout.notesOutlineCollapsed));
     const expand=this.query('[data-reader-map-expand]');
     expand.hidden=compact;expand.textContent=layout.mapExpanded?'还原':'扩大';expand.setAttribute('aria-expanded',String(layout.mapExpanded));
+    const analysisTools=this.element.querySelector<HTMLElement>('[data-reader-analysis-tools]');
+    if(analysisTools)analysisTools.hidden=!toolsOpen||this.ui.rightTab==='materials'||(!this.documentActive&&!this.pdfAiActive);
     const materialTools=this.query('[data-reader-pdf-tools]');
     materialTools.hidden=true;
     if(this.pdfRangeElement)this.pdfRangeElement.hidden=!this.pdfAiActive||!toolsOpen||this.ui.rightTab==='materials';
@@ -869,13 +972,13 @@ export class ReaderWorkspaceView {
   private modelContext(work:ReaderWorkNavigation,workspace:ReaderWorkspace,article:ReaderAiContextPort,current:()=>boolean):ModelChatMountContext {
     const sourceId=workspace.sourceDocumentId,scope={kind:'reader' as const,id:work.workId};
     const pdfMode=this.pdfAiActive;
-    const prepare=async(share:string):Promise<ModelChatContext>=>{
+    const prepare=async(share:string,question?:string):Promise<ModelChatContext>=>{
       if(pdfMode){
         const range=this.pdfQuestionScope();
         if(share!=='pdf-pages'||!range)throw Error('请先读取 PDF 页码范围。');
         const check=()=>{if(!current()||!this.pdfAiActive||JSON.stringify(this.pdfQuestionScope())!==JSON.stringify(range))throw Error('PDF 或取材页码已变化，请重新确认。');};
         check();await work.verifyPdfScope?.();check();
-        const snapshot=await article.capture(work.workId,sourceId,range);check();
+        const snapshot=await article.capture(work.workId,sourceId,range,question);check();
         return readerPdfModelContext(snapshot,async()=>{check();await work.verifyPdfScope?.();await article.revalidate(work.workId,sourceId,snapshot);check();});
       }
       const excerpt=share==='selection'?this.sourceExcerpt:null;
@@ -885,11 +988,11 @@ export class ReaderWorkspaceView {
         if(!current()||!editor||this.slots.source.editor!==editor||excerpt&&this.sourceExcerpt!==excerpt)throw Error('阅读资料或选段已变化，请重新确认本轮范围。');
       };
       check();await work.verifyMaterial?.();check();await this.flushSource();check();
-      const snapshot=await article.capture(work.workId,sourceId,excerpt??'document');
+      const snapshot=await article.capture(work.workId,sourceId,excerpt??'document',question);
       check();
-      if(snapshot.documentId!==sourceId||snapshot.kind!==share||snapshot.kind==='selection'&&
+      if(snapshot.documentId!==sourceId||(snapshot.kind!==share&&!(share==='document'&&snapshot.kind==='article-document'))||snapshot.kind==='selection'&&
          (snapshot.blockId!==excerpt?.blockId||snapshot.text!==excerpt.text))throw Error('所选资料或选段的原生身份无法核验。');
-      return {title:snapshot.title,text:snapshot.text,sourceDocumentId:sourceId,revalidate:async()=>{
+      return {title:snapshot.title,text:snapshot.text,sourceDocumentId:sourceId,...(snapshot.kind==='article-document'?{article:snapshot as import('./article-whole.ts').ArticleQuestionMaterial}:{}),revalidate:async()=>{
         check();await work.verifyMaterial?.();check();await this.flushSource();check();
         await article.revalidate(work.workId,sourceId,snapshot);check();
       }};
@@ -909,7 +1012,7 @@ export class ReaderWorkspaceView {
     }:undefined;
     return {scope,current,prepare,sourceDocumentId:()=>current()?sourceId:null,
       ...(pdfMode?{initialShare:'pdf-pages',openPdfPage:(evidence:ReaderPdfQuestionEvidence,page:number,isCurrent?:()=>boolean)=>this.openPdfEvidence(evidence,page,isCurrent)}:{}),
-      shares:pdfMode?[{id:'pdf-pages',label:'PDF 所选页码',available:()=>!!this.pdfQuestionScope()}]:[
+      shares:pdfMode?[{id:'pdf-pages',label:'PDF 当前分析资料',available:()=>!!this.pdfQuestionScope()}]:[
       {id:'document',label:'当前资料全文'},
       {id:'selection',label:'原文选区',available:()=>this.sourceExcerpt?.documentId===sourceId},
     ],adopt};
@@ -1000,7 +1103,7 @@ export class ReaderWorkspaceView {
     else if(ref.kind==='document'){this.slots.source.scroller?.scrollTo?.({top:0});}
   }
   private pdfQuestionScope(){
-    const s=this.pdfRange?.snapshot;return s?{kind:'pdf-pages' as const,attachmentDocumentId:s.attachmentDocumentId,sha256:s.sha256,fromPage:s.fromPage,toPage:s.toPage}:null;
+    return this.pdfRange?.questionScope()??null;
   }
   private async openPdfEvidence(evidence:Pick<ReaderPdfQuestionEvidence,'documentId'|'attachmentDocumentId'|'sha256'|'pageCount'>&{assetPath?:string},page:number,current:()=>boolean=()=>true){
     const work=this.options.workContext,service=this.options.pdfText;
@@ -1045,7 +1148,7 @@ export class ReaderWorkspaceView {
   private closeDialog(){this.dialog?.remove();this.dialog=undefined;this.dialogFocus?.focus();this.dialogFocus=undefined;}
   generationPreferenceChanged(kind:'map'|'review'){
     if(this.disposed)return;
-    if(kind==='map')this.map?.generationPreferenceChanged();
+    if(kind==='map'){this.map?.generationPreferenceChanged();this.bookPanel?.generationPreferenceChanged();}
     else {this.refreshReviewModel?.();this.reviewPanel?.generationPreferenceChanged();}
   }
   updateWorkTools(rightTab:ReaderRightTab,mapMode:'outline'|'ai'){if(this.disposed||!this.ui)return;const changed=this.ui.mapMode!==mapMode||(rightTab==='maps'&&this.ui.rightTab!=='maps');this.ui.rightTab=rightTab;this.ui.mapMode=mapMode;this.applyLayout();if(changed)this.map?.refresh();}
@@ -1056,5 +1159,5 @@ export class ReaderWorkspaceView {
     if(this.disposed)return;this.capture('source');this.capture('notes');
     if(this.ui&&this.workspace)await this.options.store.updateWorkspace(this.workspace.workspaceId,{sourcePosition:this.ui.sourcePosition,notesPosition:this.ui.notesPosition});
   }
-  dispose(){if(this.disposed)return;this.cancelEditors(Error('阅读视图已关闭'));if(this.scrollTimer)clearTimeout(this.scrollTimer);this.capture('source');this.capture('notes');if(this.ui)this.persist({sourcePosition:this.ui.sourcePosition,notesPosition:this.ui.notesPosition});this.disposed=true;this.pdf?.dispose();this.pdfRange?.dispose();this.pdfChat?.dispose();this.reviewPanel?.dispose();this.sourcePicker?.dispose();this.workspacePicker?.dispose();this.unsubscribe?.();this.visibility?.disconnect();this.resizeObserver?.disconnect();this.map?.dispose();this.aiPanel?.dispose();this.closeDialog();this.cleanup.forEach(fn=>fn());for(const slot of Object.values(this.slots)){slot.generation={};slot.removeScroll?.();if(slot.editor)this.destroyEditor(slot.editor);slot.editor=undefined;}this.options.custom.editors=[];}
+  dispose(){if(this.disposed)return;this.cancelEditors(Error('阅读视图已关闭'));if(this.scrollTimer)clearTimeout(this.scrollTimer);this.capture('source');this.capture('notes');if(this.ui)this.persist({sourcePosition:this.ui.sourcePosition,notesPosition:this.ui.notesPosition});this.disposed=true;this.closeGuide();this.bookPanel?.dispose();this.pdf?.dispose();this.pdfRange?.dispose();this.pdfChat?.dispose();this.reviewPanel?.dispose();this.sourcePicker?.dispose();this.workspacePicker?.dispose();this.unsubscribe?.();this.visibility?.disconnect();this.resizeObserver?.disconnect();this.map?.dispose();this.aiPanel?.dispose();this.closeDialog();this.cleanup.forEach(fn=>fn());for(const slot of Object.values(this.slots)){slot.generation={};slot.removeScroll?.();if(slot.editor)this.destroyEditor(slot.editor);slot.editor=undefined;}this.options.custom.editors=[];}
 }

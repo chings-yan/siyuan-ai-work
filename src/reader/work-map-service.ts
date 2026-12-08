@@ -1,3 +1,4 @@
+import type {ReaderPdfWhole} from './pdf-whole.ts';
 import {checkedPdfPageSpans,mapPassages} from '../../scripts/reader-map-passages.mjs';
 import type {ReaderPdfTextService} from './pdf-text.ts';
 import {readReadingModelCatalog} from './generation-catalog.ts';
@@ -13,9 +14,9 @@ import {isMapQualityIssue,MapQualityError,readQualityTree} from './map-quality.t
 import {generationAgentMatches,generationReceiptId,hash,isGenerationFailure,label,operation,readGeneratedTree,generationFailure,usesBridgeReceipt,readerRunSource,record,validateChoice,validateWorkMapPreview,type GenerationReceipt,type WorkMapArchive,type WorkMapCaptureOptions,type WorkMapChoice,type WorkMapDraft,type WorkMapPort} from './work-map-types.ts';
 
 type Config=Pick<BridgeConfig,'bridgeUrl'|'capabilityToken'>;
-type Client=Pick<ReturnType<typeof createBridgeClient>,'mapAgents'|'startMapRun'|'inspectMapRun'>;
+type Client=Pick<ReturnType<typeof createBridgeClient>,'mapAgents'|'startMapRun'|'inspectMapRun'>&Partial<Pick<ReturnType<typeof createBridgeClient>,'documentAgents'>>;
 interface Options {
-  storage:StoragePort;config:()=>Config;context:ReaderAiContextPort;pdfContext?:Pick<ReaderPdfTextService,'capture'>;archive:WorkMapArchive;
+  wholePdf?:()=>ReaderPdfWhole|undefined;storage:StoragePort;config:()=>Config;context:ReaderAiContextPort;pdfContext?:Pick<ReaderPdfTextService,'capture'>;archive:WorkMapArchive;
   checkWork:(workId:string)=>Promise<void>;
   workspace:(workId:string,sourceId:string,workspaceId:string)=>Promise<ReaderWorkspace>;
   client?:(config:BridgeConfig,root:string)=>Client;
@@ -55,7 +56,7 @@ async function decode(v:unknown,workId:string):Promise<Entry|null>{
      !label(d.sourceTitle)||!hash(d.sourceDigest)||typeof d.pairing!=='string'||!/^bridge:[a-f0-9]{64}$/.test(d.pairing)||!['pending','preview','rejected'].includes(String(d.state)))throw invalid();
   const scope=Object.hasOwn(d,'scope')?checkedMapScope(d.scope,d.sourceDocumentId):undefined;
   if(scope?(d.qualityVersion!==2||!hash(d.scopeDigest)||await scopeDigest(d.sourceDocumentId,d.sourceDigest,scope)!==d.scopeDigest):Object.hasOwn(d,'scopeDigest'))throw invalid();
-  if(scope?.kind==='pdf-pages'?!hash(d.pdfPagesDigest):Object.hasOwn(d,'pdfPagesDigest'))throw invalid();
+  if((scope?.kind==='pdf-pages'||scope?.kind==='pdf-document')?!hash(d.pdfPagesDigest):Object.hasOwn(d,'pdfPagesDigest'))throw invalid();
   if(Object.hasOwn(d,'qualityVersion')){
     if(d.qualityVersion!==2||typeof d.focus!=='string'||normalizedFocus(d.focus)!==d.focus||!hash(d.focusDigest)||await sha256Text(d.focus)!==d.focusDigest)throw invalid();
   }else if(Object.hasOwn(d,'focus')||Object.hasOwn(d,'focusDigest')||d.state==='rejected')throw invalid();
@@ -82,13 +83,34 @@ export class WorkMapService implements WorkMapPort {
   private readonly models:ReaderGenerationModelService<Session>;
   private readonly queues=new Map<string,Promise<unknown>>();
   private readonly lifetime=new AbortController();
+  private readonly observers=new Map<string,Set<()=>void>>();
+  private readonly watchers=new Map<string,{operationId:string;timer?:ReturnType<typeof setTimeout>;attempts:number}>();
   constructor(private readonly options:Options){
     this.models=new ReaderGenerationModelService<Session>({
       storage:options.storage,work:id=>this.work(id),session:()=>this.session(),assertSession:s=>this.assertSession(s),
       catalog:(id,s)=>this.catalog(id,s),withWriter:options.withWriter,
     });
   }
-  dispose(){this.lifetime.abort();}
+  dispose(){this.lifetime.abort();for(const w of this.watchers.values())clearTimeout(w.timer);this.watchers.clear();this.observers.clear();}
+  subscribe(workId:string,fn:()=>void){const set=this.observers.get(workId)??new Set();set.add(fn);this.observers.set(workId,set);return ()=>{set.delete(fn);if(!set.size)this.observers.delete(workId);};}
+  private watch(e:Entry){
+    if(this.lifetime.signal.aborted||this.watchers.get(e.workId)?.operationId===e.operationId)return;
+    const old=this.watchers.get(e.workId);if(old)clearTimeout(old.timer);
+    const watcher={operationId:e.operationId,attempts:0,timer:undefined as ReturnType<typeof setTimeout>|undefined};
+    this.watchers.set(e.workId,watcher);
+    const finish=()=>{if(this.watchers.get(e.workId)===watcher)this.watchers.delete(e.workId);};
+    const schedule=()=>{if(this.watchers.get(e.workId)!==watcher)return;if(this.lifetime.signal.aborted){finish();return;}
+      // Retain the exhausted operation marker: reopening a view must not restart its polling budget.
+      if(watcher.attempts>=40){watcher.timer=undefined;return;}
+      watcher.timer=setTimeout(()=>void check(),15000);watcher.timer.unref?.();};
+    const check=async()=>{
+      ++watcher.attempts;
+      try{const current=await this.entry(e.workId);if(!sameRun(current,e)||current.state!=='pending'){finish();return;}
+        const result=await this.inspect(e.workId);if(result.state!=='pending'){finish();return;}
+      }catch{/* Keep the original pending receipt; never resubmit after an uncertain reply. */}
+      if(this.watchers.get(e.workId)===watcher)schedule();
+    };schedule();
+  }
   private async work(id:string){if(this.lifetime.signal.aborted)throw Error('Reader 导图已关闭');if(!isValidDocumentRootId(id))throw Error('Work 标识无效');await this.options.checkWork(id);}
   private async session():Promise<Session>{
     const raw=this.options.config(),config={bridgeUrl:checkedBridgeUrl(raw.bridgeUrl),capabilityToken:raw.capabilityToken};
@@ -116,7 +138,7 @@ export class WorkMapService implements WorkMapPort {
     }
   }
   private async catalog(workId:string,s:Session,kind:ReaderMapScope['kind']='full-document'){
-    const v=await this.request(workId,s,20000,b=>b.mapAgents());
+    const v=await this.request(workId,s,20000,b=>(kind==='pdf-document'||kind==='article-document')?b.documentAgents?b.documentAgents():Promise.reject(Error('请更新配套 Bridge。')):b.mapAgents());
     if(!Array.isArray(v.qualityVersions)||!v.qualityVersions.includes(2))throw new BridgeError('请更新配套 Bridge 以生成带原文依据的 AI 导图，然后刷新 Agent 目录',404,'reader_generation_unsupported');
     if(kind!=='full-document'&&(!Array.isArray(v.mapSourceKinds)||!v.mapSourceKinds.includes(kind)))throw new BridgeError('请更新配套 Bridge 以生成所选范围导图，然后刷新生成来源。',404,'reader_generation_unsupported');
     return readReadingModelCatalog(v);
@@ -138,12 +160,13 @@ export class WorkMapService implements WorkMapPort {
     }
     return draft;
   }
-  async current(workId:string){await this.work(workId);const e=await this.entry(workId);return e?this.visibleDraft(e):null;}
+  async current(workId:string){await this.work(workId);const e=await this.entry(workId);if(e?.state==='pending')this.watch(e);return e?this.visibleDraft(e):null;}
   private async write(workId:string,entry:Entry|null){
     const value={schemaVersion:1,workId,draft:entry};await decode(value,workId);
     await this.options.storage.saveData(key(workId),value);
     const readback=await this.options.storage.loadData(key(workId));
     if(!record(readback)||JSON.stringify(await decode(readback,workId))!==JSON.stringify(entry))throw Error('导图草稿写后核验失败，请重新打开并检查此 Work');
+    for(const fn of this.observers.get(workId)??[]){try{fn();}catch{/* A view does not own the request. */}}
   }
   private async lock<T>(workId:string,run:()=>Promise<T>):Promise<T>{
     if(this.options.withWriter)return this.options.withWriter(workId,run);
@@ -160,17 +183,22 @@ export class WorkMapService implements WorkMapPort {
   private runKey(e:Entry):ReaderMapRunKey {
     return {operationId:e.operationId,sourceId:e.sourceDocumentId,sourceDigest:e.sourceDigest,agentId:e.agent.agentId,agentIdentity:e.agent.identity,...readerRunSource(e.agent),
       ...(e.scope&&e.scope.kind!=='full-document'?{sourceKind:e.scope.kind,scopeDigest:e.scopeDigest}:{}),
-      ...(e.scope?.kind==='pdf-pages'?{pdfPagesDigest:e.pdfPagesDigest}:{}),
+      ...((e.scope?.kind==='pdf-pages'||e.scope?.kind==='pdf-document')?{pdfPagesDigest:e.pdfPagesDigest}:{}),
       ...(e.qualityVersion===2?{qualityVersion:2,focusDigest:e.focusDigest}:{})};
   }
-  private async snapshot(workId:string,sourceId:string,request:WorkMapSourceInput|ReaderMapScope):Promise<MapSourceSnapshot>{
+  private async snapshot(workId:string,sourceId:string,request:WorkMapSourceInput|ReaderMapScope,legacy=false):Promise<MapSourceSnapshot>{
     const invalid=()=>Error('当前原文没有可核验的所选范围内容，请重新选择。');
     let source:MapSourceSnapshot;
-    if(request.kind==='full-document'){
+    if(request.kind==='full-document'||request.kind==='article-document'){
       checkedMapScope(request,sourceId);
-      const s=await this.options.context.capture(workId,sourceId,'document');
-      if(s.kind!=='document'||s.documentId!==sourceId||!hash(s.digest))throw invalid();
-      source={scope:fullMapScope,documentId:s.documentId,title:s.title,digest:s.digest,text:s.text};
+      const s=legacy&&request.kind==='full-document'&&this.options.context.captureRawDocument?await this.options.context.captureRawDocument(workId,sourceId):await this.options.context.capture(workId,sourceId,'document');
+      if((s.kind!=='document'&&s.kind!=='article-document')||s.documentId!==sourceId||!hash(s.digest))throw invalid();
+      source={scope:s.kind==='article-document'?{kind:s.kind,sourceDigest:s.sourceDigest,analysisDigest:s.analysisDigest}:fullMapScope,documentId:s.documentId,title:s.title,digest:s.digest,text:s.text,...(s.documentContext?{documentContext:s.documentContext}:{})};
+      if(request.kind==='article-document'&&!sameMapScope(source.scope,request))throw invalid();
+    }else if(request.kind==='pdf-document'){
+      const scope=checkedMapScope(request,sourceId);
+      if(scope.kind!=='pdf-document'||!this.options.wholePdf?.())throw Error('请先完成全文分析。');
+      source=await this.options.wholePdf()!.captureMap(workId,sourceId,scope);
     }else if(request.kind==='pdf-pages'){
       const scope=checkedMapScope(request,sourceId);
       if(scope.kind!=='pdf-pages'||!this.options.pdfContext)throw Error('当前宿主尚未提供可核验的 PDF 页码文本，请更新并重新打开资料。');
@@ -196,12 +224,14 @@ export class WorkMapService implements WorkMapPort {
     const workspace=await this.options.workspace(e.workId,e.sourceDocumentId,e.workspaceId);
     if(workspace.workspaceId!==e.workspaceId||workspace.sourceDocumentId!==e.sourceDocumentId)throw Error('导图与此 Work 的原文阅读记录不符。');
     await this.options.context.revalidate(e.workId,e.sourceDocumentId);
-    const source=await this.snapshot(e.workId,e.sourceDocumentId,e.scope??fullMapScope);
+    const source=await this.snapshot(e.workId,e.sourceDocumentId,e.scope??fullMapScope,true);
     if(source.digest!==e.sourceDigest||source.title!==e.sourceTitle||
-      (source.scope.kind==='pdf-pages'?await sha256Text(JSON.stringify(source.pdfPages))!==e.pdfPagesDigest:e.pdfPagesDigest!==undefined))throw Error('原文已变化，无法用当前正文核验本次导图，请重新选择。');
+      ((source.scope.kind==='pdf-pages'||source.scope.kind==='pdf-document')?await sha256Text(JSON.stringify(source.pdfPages))!==e.pdfPagesDigest:e.pdfPagesDigest!==undefined))throw Error('原文已变化，无法用当前正文核验本次导图，请重新选择。');
     return source;
   }
   async generate(workId:string,workspace:ReaderWorkspace,agent:WorkMapChoice,options:WorkMapCaptureOptions={}){
+    const progress=(stage:'checking'|'source'|'waiting'|'validating')=>{try{options.onProgress?.({stage});}catch{/* view observers never change dispatch semantics */}};
+    progress('checking');
     const {sourceDocumentId:sourceId,workspaceId}=workspace;
     const request=structuredClone(options.scope===undefined?fullMapScope:options.scope);
     if(!record(request)||request.kind==='selection'&&(!record(request.excerpt)||request.excerpt.documentId!==sourceId))throw Error('请重新选择当前原文中的导图范围。');
@@ -222,11 +252,11 @@ export class WorkMapService implements WorkMapPort {
     await this.models.checkGeneration(workId,s,agent);
     assertCanStart(await this.entry(workId));
     const live=(await this.catalog(workId,s,request.kind)).agents.find(a=>sameGenerationChoice(a,agent));if(!live)throw Error('所选 Agent 身份已变化，请刷新目录');
-    await this.options.workspace(workId,sourceId,workspaceId);await options.beforeCapture?.();isCurrent();
+    progress('source');await this.options.workspace(workId,sourceId,workspaceId);await options.beforeCapture?.();isCurrent();
     const snap=await this.snapshot(workId,sourceId,request);isCurrent();
     const e:Entry={workId,workspaceId,sourceDocumentId:sourceId,sourceTitle:snap.title,sourceDigest:snap.digest,
       scope:snap.scope,scopeDigest:await scopeDigest(sourceId,snap.digest,snap.scope),
-      ...(snap.scope.kind==='pdf-pages'?{pdfPagesDigest:await sha256Text(JSON.stringify(snap.pdfPages))}:{}),
+      ...((snap.scope.kind==='pdf-pages'||snap.scope.kind==='pdf-document')?{pdfPagesDigest:await sha256Text(JSON.stringify(snap.pdfPages))}:{}),
       qualityVersion:2,focus,focusDigest:await sha256Text(focus),state:'pending',operationId:crypto.randomUUID(),agent:live,pairing:s.pairing};
     const submission=await this.change(workId,async()=>{
       const previous=await this.entry(workId);
@@ -234,10 +264,12 @@ export class WorkMapService implements WorkMapPort {
       try{
         await this.write(workId,e);
         return await this.models.dispatch(workId,s,agent,async()=>{
-          if(!(await this.catalog(workId,s,request.kind)).agents.some(a=>sameGenerationChoice(a,live)))throw Error('所选阅读模型已变化，请刷新目录。');
+          if(!(await this.catalog(workId,s,snap.scope.kind)).agents.some(a=>sameGenerationChoice(a,live)))throw Error('所选阅读模型已变化，请刷新目录。');
           await this.boundSource(e);isCurrent();
+          progress('waiting');
           const response=this.request(workId,s,210000,b=>b.startMapRun({...this.runKey(e),sourceTitle:snap.title,text:snap.text,focus,
-            ...(snap.scope.kind==='pdf-pages'?{pdfScope:snap.scope,pdfPages:snap.pdfPages}:{})}));
+            ...(snap.scope.kind==='article-document'?{articleScope:snap.scope,documentContext:snap.documentContext}:{}),
+            ...((snap.scope.kind==='pdf-pages'||snap.scope.kind==='pdf-document')?{pdfScope:snap.scope,pdfPages:snap.pdfPages,...(snap.scope.kind==='pdf-document'?{documentContext:snap.documentContext}:{})}:{})}));
           void response.catch(()=>{});
           return {response};
         });
@@ -246,7 +278,8 @@ export class WorkMapService implements WorkMapPort {
         throw err;
       }
     });
-    return this.receive(e,s,submission.response);
+    try{return await this.receive(e,s,submission.response,()=>progress('validating'));}
+    finally{this.watch(e);}
   }
   async inspect(workId:string){
     await this.work(workId);const e=await this.entry(workId);
@@ -254,7 +287,7 @@ export class WorkMapService implements WorkMapPort {
     const s=await this.session();if(s.pairing!==e.pairing)throw Error('请恢复发起生成时的 Bridge 配对');
     return this.receive(e,s,this.request(workId,s,30000,b=>b.inspectMapRun(this.runKey(e))));
   }
-  private async receive(e:Entry,s:Session,response:Promise<Record<string,unknown>>){
+  private async receive(e:Entry,s:Session,response:Promise<Record<string,unknown>>,validating?:()=>void){
     let data:Record<string,unknown>;
     try{data=await response;}
     catch(error){
@@ -263,7 +296,7 @@ export class WorkMapService implements WorkMapPort {
       await this.work(e.workId);
       return this.finish(e,s,{state:'rejected',issue});
     }
-    return this.publish(e,s,data);
+    if(data.state==='complete')validating?.();return this.publish(e,s,data);
   }
   private async publish(e:Entry,s:Session,r:Record<string,unknown>){
     if(r.operationId!==e.operationId||r.workId!==e.workId||r.sourceId!==e.sourceDocumentId||r.sourceDigest!==e.sourceDigest||r.agentIdentity!==e.agent.identity||
@@ -290,7 +323,7 @@ export class WorkMapService implements WorkMapPort {
     const {agentId,profile,connectionId,installId}=e.agent;
     try{
       const generated=e.qualityVersion===2?readQualityTree(output,e.sourceDocumentId,e.sourceDigest,source.text,e.focus!,
-        source.scope.kind==='pdf-pages'?{scope:source.scope,pdfPages:source.pdfPages!}:undefined):
+        (source.scope.kind==='pdf-pages'||source.scope.kind==='pdf-document')?{scope:source.scope,pdfPages:source.pdfPages!}:undefined):
         readGeneratedTree(output,e.sourceDocumentId,e.sourceDigest,source.text);
       const preview=validateWorkMapPreview({workId:e.workId,operationId:e.operationId,workspaceId:e.workspaceId,sourceDocumentId:e.sourceDocumentId,
         sourceTitle:e.sourceTitle,sourceSnapshotDigest:e.sourceDigest,...(e.scope?{scope:e.scope}:{}),agentIdentity:e.agent.identity,...generated,

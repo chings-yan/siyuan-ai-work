@@ -141,7 +141,7 @@ export function createBridgeServer({ fetchImpl = fetch, capability = loadCapabil
   const nativeCatalog = async (kind, secrets) => {
     const configured = connections.connections.filter(c => ['studio', 'serve'].includes(c.kind) && (!kind || c.kind === kind));
     const results = await Promise.allSettled(configured.map(async connection => {
-      const options = { fetchImpl, capability, secrets, timeoutMs: probeTimeoutMs };
+      const options = { fetchImpl, capability, secrets, timeoutMs: modelDiscoveryTimeoutMs };
       if (connection.kind === 'studio') return discoverStudioReader(connection, { ...options, studioBase: connection.baseUrl ?? studioBase,
         tokenProvider: tokenProvider || (() => studioToken ?? loadStudioToken()) });
       return discoverServeReader(connection, { ...options, gatewayFactory });
@@ -149,7 +149,8 @@ export function createBridgeServer({ fetchImpl = fetch, capability = loadCapabil
     const catalogs = results.map(result => result.status === 'fulfilled' ? result.value : { state: 'unknown', agents: [] });
     const agents = catalogs.flatMap(c => c.agents);
     if (new Set(agents.map(a => a.identity)).size !== agents.length) return { state: 'invalid', agents: [] };
-    return { state: readerCatalogState(catalogs.map(c => c.state)), agents };
+    return { state: readerCatalogState(catalogs.map(c => c.state)), agents,
+      diagnostics: catalogs.flatMap(c => c.diagnostic ? [c.diagnostic] : []) };
   };
   const readerRunRoutes = createReaderRunRoutes({ directory: join(dirname(bindingsFile), 'reader-map-runs'),
     capability, fetchImpl, timeoutMs: probeTimeoutMs, apiSettings, nativeCatalog });

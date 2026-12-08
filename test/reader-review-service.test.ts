@@ -44,6 +44,25 @@ function workspace(w=work,s=article):ReaderWorkspace {
 }
 function deferred(){let resolve!:()=>void;const promise=new Promise<void>(r=>{resolve=r;});return {resolve,promise};}
 
+test('review progress describes actual capture, dispatch and validation, never fabricates model completion',async()=>{
+ const h=fixture(),phases:string[]=[];
+ try{
+  await h.service.agents(work);
+  const result=await h.service.generate(work,workspace(),choice,{onProgress:phase=>{
+   phases.push(phase);if(phase==='material')assert.equal(h.submits.length,0);
+   if(phase==='validate')assert.equal(h.submits.length,1);
+  }});
+  assert.equal(result.state,'ready');assert.deepEqual(phases,['model','material','request','validate']);
+ }finally{h.service.dispose();}
+});
+
+test('progress listeners cannot prevent a durable review request, and pending responses never report validation completion',async()=>{
+ const h=fixture();h.f.mode='pending';const phases:string[]=[];
+ try{await h.service.agents(work);const result=await h.service.generate(work,workspace(),choice,{onProgress:phase=>{phases.push(phase);throw Error('closed progress view');}});
+  assert.equal(result.state,'pending');assert.equal(h.submits.length,1);assert.deepEqual(phases,['model','material','request']);
+ }finally{h.service.dispose();}
+});
+
 function fixture(bridgeUrl?:string){
   const files=new Map<string,unknown>(), submits:ReaderReviewRunInput[]=[], inspections:ReaderReviewRunKey[]=[], writes:string[]=[], captures:string[]=[], noteReads:string[]=[], workspaceReads:string[]=[];
   const f={token,online:true,text:sourceText,notesText,nativeNotesId:'',linkedNotesId:'',noteBodies:new Map<string,string>(),notesError:null as Error|null,notesHook:()=>{},sourceTitle:'蒸发实验',validSource:true,formalWork:true,validWorkspace:true,

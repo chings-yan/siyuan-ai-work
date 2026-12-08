@@ -218,9 +218,10 @@ function checkedHeaders(value:Record<string,string>):Record<string,string> {
   return value;
 }
 
-async function readerResponseJson(response:Response,botRoom=false):Promise<unknown>{
-  const limit=2*1024*1024;
-  const large=()=>botRoom?new BridgeError('群聊响应超过 2 MiB 大小上限',413,'hermes_bots_protocol'):new BridgeError('阅读生成响应超过 2 MiB 大小上限',413,'reader_map_too_large');
+async function readerResponseJson(response:Response,botRoom=false,catalog=false):Promise<unknown>{
+  // Effort-specific identities expand the bounded catalog, not generated content.
+  const limit=(catalog?16:2)*1024*1024;
+  const large=()=>botRoom?new BridgeError('群聊响应超过 2 MiB 大小上限',413,'hermes_bots_protocol'):new BridgeError(catalog?'阅读模型目录超过 16 MiB 大小上限':'阅读生成响应超过 2 MiB 大小上限',413,'reader_map_too_large');
   if(Number(response.headers.get('content-length'))>limit){void response.body?.cancel().catch(()=>{});throw large();}
   if(!response.body)return {};
   const reader=response.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true}),pieces:string[]=[];
@@ -346,13 +347,15 @@ function discoveredModels(value:unknown,protectedKeys:readonly (string|undefined
 }
 
 export interface ReaderMapRunKey extends ReaderRunIdentity {
-  qualityVersion?:2;focusDigest?:string;sourceKind?:'chapter'|'selection'|'pdf-pages';scopeDigest?:string;pdfPagesDigest?:string;
+  qualityVersion?:2;focusDigest?:string;sourceKind?:'chapter'|'selection'|'pdf-pages'|'pdf-document'|'article-document';scopeDigest?:string;pdfPagesDigest?:string;
 }
-export interface ReaderMapRunInput extends ReaderMapRunKey {sourceTitle:string;text:string;focus?:string;pdfScope?:PdfMapScope;pdfPages?:PdfPageSpan[]}
-type ArticleReviewIdentity = ReaderRunIdentity & {reviewVersion:1|2|4;notesDigest?:never};
-type NotesReviewIdentity = ReaderRunIdentity & {reviewVersion:3|5;notesDigest:string};
+export interface ReaderMapRunInput extends ReaderMapRunKey {sourceTitle:string;text:string;focus?:string;articleScope?:import('./reader/article-whole.ts').ArticleMapScope;pdfScope?:PdfMapScope;pdfPages?:PdfPageSpan[];documentContext?:string}
+export interface ReaderDocumentRunKey extends ReaderRunIdentity {documentVersion:1|2;documentStage:'section'|'merge';documentDigest:string}
+export interface ReaderDocumentRunInput extends ReaderDocumentRunKey {sourceTitle:string;text:string}
+type ArticleReviewIdentity = ReaderRunIdentity & {reviewVersion:1|2|4|6;notesDigest?:never};
+type NotesReviewIdentity = ReaderRunIdentity & {reviewVersion:3|5|7;notesDigest:string};
 export type ReaderReviewRunKey = ArticleReviewIdentity | NotesReviewIdentity;
-export type ReaderReviewRunInput = {sourceTitle:string;text:string} & (
+export type ReaderReviewRunInput = {sourceTitle:string;text:string;documentContext?:string} & (
   (ArticleReviewIdentity & {notesText?:never}) | (NotesReviewIdentity & {notesText:string})
 );
 
@@ -373,7 +376,7 @@ export class HermesBridgeClient {
     const headers=this.requestHeaders(path,init.headers);
     const base=checkedBridgeUrl(this.config.bridgeUrl); const response=await fetch(`${base}${path}`,{...init,signal:init.signal??this.config.signal,headers,redirect:'error',credentials:'omit'});
     const botRoom=path.startsWith('/hermes-bots/');
-    const data:any=path.startsWith('/reader/')||path.startsWith('/model-chat/')||botRoom?await readerResponseJson(response,botRoom):await response.json().catch(()=>({}));
+    const data:any=path.startsWith('/reader/')||path.startsWith('/model-chat/')||botRoom?await readerResponseJson(response,botRoom,path==='/reader/map-agents'):await response.json().catch(()=>({}));
     if(!response.ok){
       const remoteCode=data?.error?.code;
       if(botRoom&&response.status===401&&remoteCode==='unauthorized')
@@ -479,8 +482,11 @@ export class HermesBridgeClient {
   }
   mapAgents():Promise<unknown>{
     // Older companions ignore Accept; older readers keep their Hermes-only catalog.
-    return this.request('/reader/map-agents',{headers:{Accept:'application/vnd.hermes-workbench.reader-generation+json, application/vnd.hermes-workbench.reader-model-providers+json, application/vnd.hermes-workbench.reader-model-api+json, application/json'}});
+    return this.request('/reader/map-agents',{headers:{Accept:'application/vnd.hermes-workbench.reader-reasoning+json, application/vnd.hermes-workbench.reader-generation+json, application/vnd.hermes-workbench.reader-model-providers+json, application/vnd.hermes-workbench.reader-model-api+json, application/json'}});
   }
+  documentAgents():Promise<unknown>{return this.request('/reader/map-agents',{headers:{Accept:'application/vnd.hermes-workbench.reader-reasoning+json, application/vnd.hermes-workbench.reader-document+json, application/vnd.hermes-workbench.reader-generation+json, application/json'}});}
+  startDocumentRun(body:ReaderDocumentRunInput):Promise<unknown>{return this.request('/reader/document-runs',{method:'POST',body:JSON.stringify(body)});}
+  inspectDocumentRun(body:ReaderDocumentRunKey):Promise<unknown>{return this.request('/reader/document-runs/inspect',{method:'POST',body:JSON.stringify(body)});}
   startMapRun(body:ReaderMapRunInput):Promise<unknown>{return this.request('/reader/map-runs',{method:'POST',body:JSON.stringify(body)});}
   inspectMapRun(body:ReaderMapRunKey):Promise<unknown>{return this.request('/reader/map-runs/inspect',{method:'POST',body:JSON.stringify(body)});}
   startReviewRun(body:ReaderReviewRunInput):Promise<unknown>{return this.request('/reader/review-runs',{method:'POST',body:JSON.stringify(body)});}

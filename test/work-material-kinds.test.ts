@@ -444,3 +444,17 @@ test('hiding the Work during an import guard check clears pending feedback witho
     assert.equal(v.button('add-pdf')?.disabled,false);
   }finally{release();v.close();}
 });
+test('EPUB has a separate native picker and retry entry, and switching Work invalidates an old selection',async()=>{
+  const f=fixture(),files:File[]=[],seen:string[]=[];let current!:()=>boolean,release!:()=>void;
+  const wait=new Promise<void>(resolve=>{release=resolve;});
+  const v=pdfPage(f,{addPdfMaterial:async()=>assert.fail('EPUB must not use PDF importer'),addEpubMaterial:async(id,file,active)=>{files.push(file);seen.push(id);current=active;if(files.length===1)throw Error('尚未确认');await wait;}});
+  try{
+    await v.show(A);const add=v.button('add-epub')!,input=v.root.querySelector<HTMLInputElement>('[data-work-epub-file]')!;
+    assert.equal(add.textContent,'添加 EPUB');assert.match(input.accept,/\.epub/);let picks=0;input.onclick=()=>{picks++;};add.click();assert.equal(picks,1);
+    const file=new v.dom.window.File(['synthetic'],'书籍.epub');v.choose(input,file);await tick();
+    assert.match(v.root.textContent!,/尚未确认/);assert.equal(v.button('retry-epub')!.hidden,false);
+    v.button('retry-epub')!.click();await tick();assert.deepEqual(files,[file,file]);assert.equal(current(),true);
+    await v.show(B);assert.equal(current(),false);v.choose(input,file);assert.deepEqual(seen,[A,A]);release();await tick();
+    assert.doesNotMatch(v.root.textContent!,/电子书已添加/);
+  }finally{release();v.close();}
+});

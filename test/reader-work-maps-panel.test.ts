@@ -3,6 +3,7 @@ import test from 'node:test';
 import {JSDOM} from 'jsdom';
 import {ReaderMapsPanel, readerMapsMarkup} from '../src/reader/maps-panel.ts';
 import {readQualityTree} from '../src/reader/map-quality.ts';
+import {BridgeError} from '../src/bridge.ts';
 import {defaultWorkspaceUi} from '../src/reader/ui-state.ts';
 import type {ReaderAiMap, ReaderLibraryPort, ReaderTreeNode, ReaderWorkspace} from '../src/reader/contracts.ts';
 import type {SavedWorkMap, WorkMapCaptureOptions, WorkMapChoice, WorkMapDraft, WorkMapPort} from '../src/reader/work-map-types.ts';
@@ -80,7 +81,120 @@ function fixture(changes: Partial<WorkMapPort> = {}, shared?: {dom: JSDOM; servi
     close() {panel.dispose();element.remove();if (!shared) dom.window.close();}};
 }
 const settled = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+const microtasks = async () => {for(let i=0;i<40;i++)await Promise.resolve();};
 function deferred<T>() {let resolve!: (value: T) => void; const promise = new Promise<T>(r => resolve = r); return {promise, resolve};}
+
+test('restored whole-article preview leaves a usable full-document scope after saving or discarding',async()=>{
+ for(const action of ['save','discard']){
+  let current:WorkMapDraft|null={...draft(),scope:{kind:'article-document',sourceDigest:digest,analysisDigest:'c'.repeat(64)}};
+  const h=fixture({current:async()=>current,save:async()=>{current=null;return first;},discard:async()=>{current=null;}});
+  try{
+   await settled();
+   assert.equal(h.q<HTMLSelectElement>('[data-reader-work-map-scope-select]').value,'full-document');
+   h.button('work-map-'+action).click();await settled();
+   assert.equal(h.button('map-generate').disabled,false);
+   h.button('map-generate').click();await settled();
+   assert.equal(h.submissions.length,1);
+  }finally{h.close();}
+ }
+});
+
+test('new-map action preserves the preview until an explicit save or discard and never auto-submits',async()=>{
+ for(const choice of ['save','discard']){
+  let current:WorkMapDraft|null=draft();
+  const actions:string[]=[];
+  const h=fixture({current:async()=>current,save:async()=>{actions.push('save');current=null;return first;},discard:async()=>{actions.push('discard');current=null;}});
+  try{
+   await settled();
+   assert.equal(h.button('map-generate').disabled,false);
+   h.button('map-generate').click();await settled();
+   assert.deepEqual(actions,[]);assert.deepEqual(h.submissions,[]);
+   assert.ok(current?.preview);assert.equal(h.q('[data-reader-work-map-new]').hidden,false);
+   h.button('work-map-new-cancel').click();assert.ok(current?.preview);
+   h.button('map-generate').click();h.button('work-map-new-'+choice).click();await settled();
+   assert.deepEqual(actions,[choice]);assert.deepEqual(h.submissions,[]);
+   assert.equal(h.element.classList.contains('reader-map-reading'),false);
+   assert.equal(h.button('map-generate').disabled,false);
+   h.button('map-generate').click();await settled();assert.equal(h.submissions.length,1);
+  }finally{h.close();}
+ }
+});
+
+test('opening maps automatically restores the Work model after a temporary connection failure',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ let reads=0;
+ const h=fixture({modelCatalog:async()=>{if(++reads===1)throw new TypeError('fetch failed');return {agents:[agent]};}});
+ try{
+  await microtasks();assert.equal(h.button('map-generate').disabled,true);
+  assert.match(h.q('[data-reader-work-map-agent-status]').textContent!,/自动/);
+  t.mock.timers.tick(5000);await microtasks();
+  assert.equal(h.button('map-generate').disabled,false);assert.deepEqual(h.generationSettings,[]);
+  assert.match(h.q('[data-reader-work-map-destination]').textContent!,/研究助手/);
+  assert.equal(reads,2);assert.deepEqual(h.submissions,[]);
+ }finally{h.close();}
+});
+
+test('authorization failure never loops or substitutes another model during restoration',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});let reads=0;
+ const h=fixture({modelCatalog:async()=>{reads++;throw new BridgeError('denied',401,'reader_bridge_unpaired');}});
+ try{await microtasks();t.mock.timers.tick(60000);await microtasks();assert.equal(reads,1);assert.equal(h.button('map-generate').disabled,true);assert.deepEqual(h.submissions,[]);}finally{h.close();}
+});
+
+test('failed save during new-map preparation keeps the old preview and sends nothing',async()=>{
+ const old=draft(),h=fixture({current:async()=>old,save:async()=>{throw Error('原生保存尚未确认');}});
+ try{
+  await settled();h.button('map-generate').click();h.button('work-map-new-save').click();await settled();
+  assert.equal(h.q('[data-reader-map-canvas]').dataset.previewOperationId,old.operationId);
+  assert.match(h.q('[data-reader-work-map-notice]').textContent!,/保存尚未确认/);
+  assert.deepEqual(h.submissions,[]);assert.deepEqual(h.actions,[]);
+ }finally{h.close();}
+});
+
+test('automatic model restoration is bounded and stops when the map view is left',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});let reads=0;
+ const h=fixture({modelCatalog:async()=>{reads++;throw new TypeError('offline');}});
+ try{
+  await microtasks();for(let i=0;i<5;i++){t.mock.timers.tick(5000);await microtasks();}
+  assert.equal(reads,3);assert.equal(h.button('map-generate').disabled,true);
+  h.panel.refresh();await microtasks();assert.equal(reads,4);
+  h.q<HTMLButtonElement>('[data-reader-map-mode="outline"]').click();await microtasks();
+  t.mock.timers.tick(30000);await microtasks();assert.equal(reads,4);assert.deepEqual(h.submissions,[]);
+ }finally{h.close();}
+});
+
+test('waiting map shows elapsed time without inventing remote progress and clears its timer on close',async t=>{
+ t.mock.timers.enable({apis:['setInterval','Date']});
+ const response=deferred<WorkMapDraft>();let calls=0;
+ const h=fixture({generate:async(_w,_s,_a,o)=>{calls++;o?.onProgress?.({stage:'waiting'});return response.promise;}});
+ try{
+  await settled();h.button('map-generate').click();await settled();
+  t.mock.timers.tick(65000);
+  const status=h.q('[data-reader-work-map-progress]');assert.match(status.textContent!,/1:05/);assert.match(status.textContent!,/等待.*返回/);assert.doesNotMatch(status.textContent!,/\d+%/);
+  assert.equal(calls,1);h.panel.dispose();const text=status.textContent;t.mock.timers.tick(5000);assert.equal(status.textContent,text);
+  response.resolve(draft());await settled();
+ }finally{h.close();}
+});
+test('unconfirmed map checks the same request a bounded number of times without regenerating',async t=>{
+ t.mock.timers.enable({apis:['setInterval','Date']});let sends=0,checks=0,current:WorkMapDraft|null=null;
+ const h=fixture({current:async()=>current,generate:async()=>{sends++;return current=draft('pending');},inspect:async()=>{checks++;return current!;}});
+ try{
+  await settled();h.button('map-generate').click();await settled();
+  for(let i=0;i<4;i++){t.mock.timers.tick(10000);await settled();}
+  assert.equal(sends,1);assert.equal(checks,3);assert.match(h.q('[data-reader-work-map-draft-status]').textContent!,/未确认|未收到|待核对/);
+  h.button('work-map-inspect').click();await settled();assert.equal(checks,4);assert.equal(sends,1);
+ }finally{h.close();}
+});
+test('automatic map inspection reveals a late preview and stops on completion or leaving the panel',async t=>{
+ t.mock.timers.enable({apis:['setInterval','Date']});let sends=0,checks=0,current:WorkMapDraft|null=null;
+ const h=fixture({current:async()=>current,generate:async()=>{sends++;return current=draft('pending');},inspect:async()=>{checks++;return current=draft();}});
+ try{
+  await settled();h.button('map-generate').click();await settled();t.mock.timers.tick(10000);await settled();
+  assert.equal(checks,1);assert.equal(sends,1);assert.equal(h.button('work-map-save').hidden,false);
+  t.mock.timers.tick(40000);await settled();assert.equal(checks,1);
+ }finally{h.close();}
+ const pending=fixture({current:async()=>draft('pending'),inspect:async()=>{checks++;return draft('pending');}});
+ try{await settled();pending.panel.dispose();t.mock.timers.tick(30000);await settled();assert.equal(checks,1);}finally{pending.close();}
+});
 
 const focusText = '哪些条件会限制结论？';
 const exactQuote = '只有样本充足时';
@@ -98,6 +212,54 @@ function qualityMap(unheaded = false): SavedWorkMap {
   return {...first,...readQualityTree(output,workspace.sourceDocumentId,digest,sourceText,focusText)};
 }
 const mapView = (panel: ReaderMapsPanel) => (panel as unknown as {map:{click(node:{getData:()=>string}):void}}).map;
+
+test('map evidence starts closed, opens on a node and can be closed without replacing the map',async()=>{
+ const h=fixture({current:async()=>draft()});
+ try{
+  await settled();
+  const inspector=h.q<HTMLElement>('[data-reader-map-inspector]'), canvas=h.q('[data-reader-map-canvas]');
+  assert.equal(inspector.hidden,true);
+  mapView(h.panel).click({getData:()=>'root'});
+  assert.equal(inspector.hidden,false);
+  assert.match(h.q('[data-reader-work-map-quote]').textContent!,/本篇合成引文/);
+  inspector.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  assert.equal(inspector.hidden,true);assert.equal(h.q('[data-reader-map-canvas]'),canvas);
+  h.button('map-evidence-toggle').click();assert.equal(inspector.hidden,false);
+  h.button('map-evidence-close').click();assert.equal(inspector.hidden,true);
+  assert.deepEqual(h.submissions,[]);assert.deepEqual(h.actions,[]);
+ }finally{h.close();}
+});
+
+test('branch reading exposes the same full node text and evidence offline without changing a saved map',async()=>{
+ const map=qualityMap(),before=JSON.stringify(map);
+ const h=fixture({list:async()=>[map],load:async()=>map,agents:async()=>{throw Error('offline');}});
+ try{
+  await settled();
+  h.q<HTMLButtonElement>('[data-reader-map-view="reading"]').click();
+  const reading=h.q('[data-reader-map-reading-list]');
+  assert.equal(reading.hidden,false);assert.equal(h.q('[data-reader-map-canvas]').hidden,true);
+  assert.ok(reading.textContent!.includes(map.tree.children[0].text));
+  const branch=h.q<HTMLSelectElement>('[data-reader-map-branch]');
+  branch.value=map.tree.children[1].id;branch.dispatchEvent(new h.dom.window.Event('change'));
+  assert.ok(reading.textContent!.includes(map.tree.children[1].text));
+  assert.ok(!reading.textContent!.includes(map.tree.children[0].text));
+  reading.querySelector<HTMLButtonElement>('[data-reader-map-node-evidence]')!.click();
+  assert.equal(h.q('[data-reader-map-inspector]').hidden,false);
+  assert.equal(h.q('[data-reader-work-map-context] mark').textContent,exactQuote);
+  h.q<HTMLButtonElement>('[data-reader-map-view="graph"]').click();
+  assert.equal(reading.hidden,true);assert.equal(h.q('[data-reader-map-canvas]').hidden,false);
+  assert.equal(JSON.stringify(map),before);assert.deepEqual(h.actions,[]);assert.deepEqual(h.submissions,[]);
+ }finally{h.close();}
+});
+
+test('a detached reading button cannot expose old evidence after another saved map is selected',async()=>{
+ const h=fixture({list:async()=>[first,second],load:async(_,id)=>id===first.mapDocumentId?first:second});
+ try{await settled();h.q<HTMLButtonElement>('[data-reader-map-view="reading"]').click();
+  const old=h.q<HTMLButtonElement>('[data-reader-map-node-evidence]');
+  h.select('ai-map-select',second.mapDocumentId);await settled();old.click();
+  assert.equal(h.q('[data-reader-map-inspector]').hidden,true);assert.deepEqual(h.located,[]);
+ }finally{h.close();}
+});
 
 test('scope selector requires a current source chapter or excerpt and binds the choice to the request',async()=>{
  const excerpt={documentId:workspace.sourceDocumentId,blockId:'20261120000000-block01',text:'左侧正文'};
@@ -751,4 +913,24 @@ test('PDF generation is disabled until a verified range is ready, then invalidat
     scope=pdfScope;h.panel.sourceScopeChanged();assert.equal(h.button('map-generate').disabled,false);
     scope=null;h.panel.sourceScopeChanged();assert.equal(h.button('map-generate').disabled,true);
   }finally{h.close();}
+});
+
+test('saved map opens in reading view; generation setup can be reopened without losing the map or sending anything',async()=>{
+ const h=fixture({list:async()=>[first],load:async()=>first});
+ try{await settled();await settled();
+  assert.equal(h.element.classList.contains('reader-map-reading'),true);
+  const canvas=h.q('[data-reader-map-canvas]');assert.equal(canvas.dataset.mapDocumentId,first.mapDocumentId);
+  const toggle=h.button('map-setup');assert.equal(toggle.getAttribute('aria-expanded'),'false');
+  toggle.click();assert.equal(toggle.getAttribute('aria-expanded'),'true');assert.equal(h.element.classList.contains('reader-map-reading'),false);
+  assert.equal(canvas.dataset.mapDocumentId,first.mapDocumentId);assert.deepEqual(h.submissions,[]);
+  toggle.click();assert.equal(h.element.classList.contains('reader-map-reading'),true);assert.equal(canvas.dataset.mapDocumentId,first.mapDocumentId);
+ }finally{h.close();}
+});
+
+test('switching map modes while source capture waits does not cancel the requested generation',async()=>{
+ const capture=deferred<void>();let accepted=false;
+ const h=fixture({generate:async(_w,_s,_a,o)=>{await capture.promise;assert.equal(o?.isCurrent?.(),true,'display mode is not source ownership');accepted=true;return draft();}});
+ try{await settled();h.button('map-generate').click();await settled();h.q<HTMLButtonElement>('[data-reader-map-mode="outline"]').click();
+  capture.resolve();await settled();assert.equal(accepted,true);h.q<HTMLButtonElement>('[data-reader-map-mode="ai"]').click();await settled();
+ }finally{h.close();}
 });

@@ -7,6 +7,8 @@ import {isReviewDeck,type ReviewCard} from './review-cards.ts';
 import {generationAgentMatches,generationReceiptId,hash,label,operation,record,validateChoice,type GenerationReceipt,type WorkMapChoice} from './work-map-types.ts';
 
 export type ReviewRating='known'|'again';
+/** Local milestones only. The model service does not expose a completion percentage. */
+export type ReviewGenerationPhase='model'|'material'|'request'|'validate';
 export {reviewUsesNotes,type ReviewVersion};
 export interface ReviewRun {
   state:'pending'|'ready'|'rejected';
@@ -30,10 +32,12 @@ export interface ReviewCaptureOptions {
   beforeCapture?:()=>Promise<void>;
   isCurrent?:()=>boolean;
   replaceOperationId?:string;
+  onProgress?:(phase:ReviewGenerationPhase)=>void;
 }
 export interface ReviewSelection {service:ReviewPort;includesNotes:boolean;saved?:ReviewRun|null}
 export type ReviewAgentPreference=GenerationAgentPreference;
 export interface ReviewPort {
+  forMaterial?(pdf:boolean):ReviewPort;
   forReading?(workId:string,workspace:ReaderWorkspace,isCurrent?:()=>boolean):Promise<ReviewSelection>;
   read(workId:string,sourceId:string):Promise<ReviewRun|null>;
   agents(workId:string):Promise<WorkMapChoice[]>;

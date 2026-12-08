@@ -32,6 +32,16 @@ export function sourceIssueMessage(source:GenerationSource,state:GenerationSourc
 
 export interface GenerationReadIssue {source?:GenerationSource;message:string}
 
+/** Only retry read failures that can recover without changing saved credentials or model identity. */
+export function temporaryModelReadFailure(error:unknown,depth=0):boolean {
+  if(depth>3)return false;
+  if(error instanceof BridgeError)return ['reader_map_unavailable','reader_hermes_unavailable','reader_api_network'].includes(error.code??'')||
+    [408,429,502,503,504].includes(error.status);
+  if(error instanceof Error)return error instanceof TypeError||['TimeoutError','AbortError','NetworkError'].includes(error.name)||
+    temporaryModelReadFailure(error.cause,depth+1);
+  return false;
+}
+
 /** Translate only local codes and HTTP status. Upstream messages can contain credentials. */
 export function generationReadIssue(error:unknown,fallback:string):GenerationReadIssue {
   const offline='无法连接本机 Bridge。请确认 Bridge 已启动，核对连接地址后刷新。';

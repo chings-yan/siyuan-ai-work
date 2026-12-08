@@ -99,6 +99,12 @@ export function postModelText(fetchImpl, config, model, system, messages, signal
     if (miniMaxBases.includes(origin)) payload.reasoning_split = true;
   }
   if (origin === openRouterBase) payload.provider = { allow_fallbacks: false };
+  if (config.reasoningEffort !== undefined) {
+    if (!['low','medium','high','xhigh'].includes(config.reasoningEffort) ||
+        ![defaultProtocol,'openai-responses'].includes(protocol)) throw new Error('Unsupported reasoning request');
+    if (protocol === 'openai-responses') payload.reasoning = {effort: config.reasoningEffort};
+    else payload.reasoning_effort = config.reasoningEffort;
+  }
   return fetchModelApi(fetchImpl, origin + suffix, { method: 'POST', headers, body: JSON.stringify(payload), signal });
 }
 

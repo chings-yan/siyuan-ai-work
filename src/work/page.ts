@@ -13,6 +13,7 @@ import { isDocumentCategory, type CatalogMaterial, type DocumentCategory, type M
 import type {ReaderMap} from '../reader/contracts.ts';
 import type {RecentWorkReading} from '../reader/work-reading.ts';
 import {isPdfFileName} from '../reader/pdf-attachment.ts';
+import {isEpubName} from '../reader/epub.ts';
 import {showMaterialMap} from './material-map.ts';
 import {focusDetail, focusSummary, WorkFocusPanel} from './focus-panel.ts';
 import type {FocusPort} from './focus-timer.ts';
@@ -34,6 +35,7 @@ export type WorkPageActions = {
   openReader?(workId: string, isCurrent: () => boolean): Promise<void>;
   openMaterial?(workId: string, documentId: string, isCurrent: () => boolean): Promise<void>;
   addPdfMaterial?(workId:string,file:File,isCurrent:()=>boolean):Promise<void>;
+  addEpubMaterial?(workId:string,file:File,isCurrent:()=>boolean,navigationCopy?:boolean):Promise<void>;
   openPdfMaterial?(workId:string,sourceId:string,isCurrent:()=>boolean):Promise<void>;
   classifyMaterial?(workId:string,row:CatalogMaterial,category:DocumentCategory,current:()=>boolean):Promise<void>;
   resolveMaterial?(workId:string,row:CatalogMaterial,current:()=>boolean):Promise<ReaderMap|null>;
@@ -116,6 +118,8 @@ export class WorkPage {
   private pdfPicker?:{route:WorkPageRoute;input:HTMLInputElement};
   private pdfRetry?:{route:WorkPageRoute;file:File};
   private readonly pdfImports=new Set<string>();
+  private epubPicker?:{route:WorkPageRoute;input:HTMLInputElement};
+  private epubRetry?:{route:WorkPageRoute;file:File;navigationCopy:boolean};
   private readonly focusPanel?: WorkFocusPanel;
   constructor(private readonly root: HTMLElement, private readonly options: {
     pluginName?:string;
@@ -400,6 +404,7 @@ export class WorkPage {
     this.closeMaterialMap?.();
     this.disposed = true; this.closeBotRooms(); this.generation++;
     this.pdfPicker?.input.remove();this.pdfPicker=undefined;this.pdfRetry=undefined;
+    this.epubPicker?.input.remove();this.epubPicker=undefined;this.epubRetry=undefined;
     delete this.root.dataset.workTasksId;delete this.root.dataset.modelChatWork;
     this.readingQueue = []; this.readingButtons.clear(); this.readingProgress.clear();this.recentReadings.clear();this.homeResumes=undefined;
     this.taskGeneration++;if(this.taskTimer)clearTimeout(this.taskTimer);
@@ -407,6 +412,9 @@ export class WorkPage {
   }
   private filter = (event: Event): void => {
     const target = event.target as HTMLInputElement;
+    if(target===this.epubPicker?.input){
+      if(event.type==='change'){const file=target.files?.[0];target.value='';if(file)void this.addEpub(target.dataset.workId!,file,target.dataset.navigationCopy==='true');}return;
+    }
     if(target===this.pdfPicker?.input){
       if(event.type==='change'){
         const file=target.files?.[0];
@@ -697,7 +705,7 @@ export class WorkPage {
     if(!isPdfFileName(file.name)){
       this.syncPdfControls();this.updateNotice('请选择一个本地 PDF 文件。');return;
     }
-    this.pdfImports.add(workId);this.syncPdfControls();
+    this.pdfImports.add(workId);this.syncPdfControls();this.syncEpubControls();
     this.updateNotice('正在添加《'+file.name+'》…');
     try{
       await add(workId,file,current);
@@ -712,8 +720,30 @@ export class WorkPage {
       }else if(sameWork())this.updateNotice('');
     }finally{
       this.pdfImports.delete(workId);
-      if(!this.disposed)this.syncPdfControls();
+      if(!this.disposed){this.syncPdfControls();this.syncEpubControls();}
     }
+  }
+  private syncEpubControls():void {
+    const add=this.root.querySelector<HTMLButtonElement>('[data-page-action="add-epub"]');
+    if(!add||this.epubRetry?.route!==this.route)this.epubRetry=undefined;
+    if(!add||this.epubPicker?.route!==this.route){this.epubPicker?.input.remove();this.epubPicker=undefined;}
+    if(!add)return;
+    if(!this.epubPicker){const input=this.root.ownerDocument.createElement('input');input.type='file';input.accept='.epub,application/epub+zip';input.hidden=true;
+      input.dataset.workEpubFile='';input.dataset.workId=add.dataset.workId;input.setAttribute('aria-label','选择 EPUB 电子书');this.epubPicker={route:this.route,input};this.root.append(input);}
+    add.disabled=this.pdfImports.has(add.dataset.workId!);
+    const copy=this.root.querySelector<HTMLButtonElement>('[data-page-action="reimport-epub"]');if(copy)copy.disabled=add.disabled;
+    const retry=this.root.querySelector<HTMLButtonElement>('[data-page-action="retry-epub"]')!;retry.hidden=!this.epubRetry;retry.disabled=add.disabled;
+  }
+  private async addEpub(workId:string,file:File,navigationCopy=false):Promise<void>{
+    const route=this.route,add=this.options.actions.addEpubMaterial;
+    const same=()=>!this.disposed&&this.route===route&&route.kind==='detail'&&route.section==='documents'&&route.workId===workId&&this.snapshot?.works.some(w=>w.id===workId&&w.record.value?.id===workId)===true;
+    const current=()=>same()&&isWorkPageVisible(this.root);
+    if(!add||this.pdfImports.has(workId)||!isValidDocumentRootId(workId)||!current())return;
+    this.epubRetry=undefined;if(!isEpubName(file.name)){this.syncEpubControls();this.updateNotice('请选择 EPUB 文件。');return;}
+    this.pdfImports.add(workId);this.syncPdfControls();this.syncEpubControls();this.updateNotice('正在导入《'+file.name+'》的章节与插图…');
+    try{await add(workId,file,current,navigationCopy);if(same()){this.notice=current()?(navigationCopy?'目录修订副本已添加。旧阅读笔记仍在旧资料下；副本默认新建笔记，不自动搬移内容。':'电子书已添加，原件已保留。'):'';await this.refresh();}}
+    catch(error){if(current()){this.epubRetry={route,file,navigationCopy};this.updateNotice(error instanceof Error?error.message:String(error));}else if(same())this.updateNotice('');}
+    finally{this.pdfImports.delete(workId);if(!this.disposed){this.syncPdfControls();this.syncEpubControls();}}
   }
   private async followRelation(action: RelationAction, target: HTMLButtonElement): Promise<void> {
     const {workId,taskId,documentId,relation:role} = target.dataset;
@@ -802,6 +832,11 @@ export class WorkPage {
       return;
     }
     if (action === 'refresh') { void this.refresh();return; }
+    if(action==='add-epub'||action==='retry-epub'||action==='reimport-epub'){
+      const picker=this.epubPicker;if(!picker||picker.route!==this.route||picker.input.dataset.workId!==id||this.pdfImports.has(id)||!isWorkPageVisible(target))return;
+      if(action!=='retry-epub'){picker.input.dataset.navigationCopy=String(action==='reimport-epub');picker.input.click();}
+      else if(this.epubRetry?.route===this.route)void this.addEpub(id,this.epubRetry.file,this.epubRetry.navigationCopy);return;
+    }
     if(action==='add-pdf'||action==='retry-pdf'){
       const picker=this.pdfPicker;
       if(!picker||picker.route!==this.route||picker.input.dataset.workId!==id||this.pdfImports.has(id)||!isWorkPageVisible(target))return;
@@ -1234,7 +1269,9 @@ export class WorkPage {
     if (section === 'documents') {
       const link = this.context && this.context.documentId !== row.id ? button('link','关联当前文档作为资料',workId) : '';
       const pdf=this.options.actions.addPdfMaterial?button('add-pdf','添加 PDF',workId)+button('retry-pdf','重试添加 PDF',workId+' hidden'):'';
-      content = `<div class="sac-page-actions sac-material-tools">${pdf}${this.readerButton(row)}${link}</div>${this.materials(row)}`;
+      const epub=this.options.actions.addEpubMaterial?button('add-epub','添加 EPUB',workId+' title="保留电子书原件，按章节导入思源正文，无需 OCR"')+button('retry-epub','继续导入 EPUB',workId+' hidden')+
+        '<details><summary>旧 EPUB 目录有误？</summary><p>选择原 EPUB，按正式目录重新导入一个副本。旧正文、笔记和导图保留在旧资料下；副本默认新建笔记，不自动迁移或覆盖。</p>'+button('reimport-epub','创建目录修订副本',workId)+'</details>':'';
+      content = `<div class="sac-page-actions sac-material-tools">${pdf}${epub}${this.readerButton(row)}${link}</div>${this.materials(row)}`;
     } else if (section === 'sessions') {
       const choices = sessionChoices(id,row.chats.value || [],row.rooms.value || []);
       const reading = this.options.actions.openReader
@@ -1365,11 +1402,12 @@ export class WorkPage {
       ${this.loading ? '<p role="status">正在读取工作区…</p>' : ''}${data?.error ? errorMarkup(data.error) : ''}${this.notice ? `<p role="status" aria-live="polite" class="sac-page-notice" data-page-notice>${esc(this.notice)}</p>` : ''}${body}</div></div>`;
     if (!this.renderAroundFocusedTimer(screen)) {
       const previous=this.root.firstElementChild;
-      if((this.botPanel||this.pdfPicker)&&previous?.classList.contains('sac-work-page'))previous.outerHTML=screen;
+      if((this.botPanel||this.pdfPicker||this.epubPicker)&&previous?.classList.contains('sac-work-page'))previous.outerHTML=screen;
       else this.root.innerHTML=screen;
     }
     this.focusPanel?.paint();
     this.syncPdfControls();
+    this.syncEpubControls();
     this.scheduleReadingLabels();
     this.revealRequestedRow(rowFocused);
     if (this.route.kind === 'home' && focusedFilter && Object.hasOwn(homeStatusLabels, focusedFilter) && isWorkPageVisible(this.root)) {

@@ -8,6 +8,7 @@ import {trapDialogKey} from '../work/dialog-focus.ts';
 import type {OpenGenerationSettings} from './workspace.ts';
 import {generationDestination, generationSource, generationTarget} from './generation-settings.ts';
 import {resolveReadingModel, type ReadingModelResolution} from './generation-model.ts';
+import {ReviewGenerationProgress} from './review-generation-progress.ts';
 
 export interface ReaderReviewPanelOptions {
   host: HTMLElement;
@@ -21,6 +22,8 @@ export interface ReaderReviewPanelOptions {
   onClose: () => void;
   openSettings?: (source: HTMLElement) => void;
   openGenerationSettings?: OpenGenerationSettings;
+  autoGenerate?:boolean;
+  prepareMaterial?:()=>void;
   consentedModel?: WorkMapChoice | null;
   studyStorage?: StoragePort;
   locateEvidence?: (run: ReviewRun, index: number, passage: string, isCurrent: () => boolean) => Promise<void>;
@@ -59,6 +62,8 @@ export class ReaderReviewPanel {
   private timer?: ReturnType<typeof setTimeout>;
   private automaticChecks = 0;
   private pendingCheckedByReader = false;
+  private checksCompleted=0;
+  private readonly generationProgress:ReviewGenerationProgress;
 
   constructor(private readonly options: ReaderReviewPanelOptions) {
     const doc = options.host.ownerDocument;
@@ -100,7 +105,8 @@ export class ReaderReviewPanel {
     this.status = this.element('p', 'status');
     this.status.setAttribute('role', 'status');
     this.body = this.element('div', 'body');
-    this.dialog.append(header, this.status, this.body);
+    this.generationProgress=new ReviewGenerationProgress(doc);
+    this.dialog.append(header, this.generationProgress.element, this.status, this.body);
     this.overlay.append(this.dialog);
     let composing = false;
     this.overlay.addEventListener('compositionstart', () => { composing = true; });
@@ -121,7 +127,7 @@ export class ReaderReviewPanel {
     });
     options.host.append(this.overlay);
     this.closeButton.focus();
-    void this.action(() => this.load(this.autoStartRevision));
+    void this.action(() => this.load(options.autoGenerate===false?null:this.autoStartRevision));
   }
 
   private element<K extends keyof HTMLElementTagNameMap>(tag: K, field: string, text?: string): HTMLElementTagNameMap[K] {
@@ -164,6 +170,7 @@ export class ReaderReviewPanel {
     const active = this.dialog.ownerDocument.activeElement;
     const moveFocus = this.dialog.contains(active) && active !== this.generationSettingsButton;
     clearTimeout(this.timer);
+    this.generationProgress.hide();
     this.agentPicker = undefined;
     this.status.textContent = message;
     this.body.replaceChildren(...nodes);
@@ -173,6 +180,7 @@ export class ReaderReviewPanel {
   private problem(message: string, label: string, retry: () => Promise<void>, settings = false) {
     const again = this.button('retry', label, () => void this.action(retry), true);
     const row = this.actions(again);
+    if(this.options.prepareMaterial)row.append(this.button('prepare','准备 / 分析原文',()=>this.options.prepareMaterial!()));
     if (settings) this.addSettings(row);
     if (this.run?.state === 'ready' && this.study) this.addReturnToRun(row);
     this.addRestore(row);
@@ -340,10 +348,12 @@ export class ReaderReviewPanel {
     const {workspace, workId} = this.options, service = this.service;
     this.showDestination(agent);
     this.view(generationTarget(agent) + (this.includesNotes ? ' 正在结合原文和你的笔记出题…' : ' 正在从原文提炼要点并出题…'));
+    this.checksCompleted=0;this.generationProgress.begin();
     let result: ReviewRun;
     try {
       result = await service.generate(workId, workspace, agent, {
         beforeCapture: () => this.options.beforeCapture(this.includesNotes), isCurrent: this.current, ...(replaces ? {replaceOperationId: replaces} : {}),
+        onProgress:phase=>{if(this.current())this.generationProgress.show(phase);},
       });
       if (!this.current()) return;
       this.verify(result);
@@ -380,11 +390,13 @@ export class ReaderReviewPanel {
   private async inspect(original: ReviewRun, manual: boolean) {
     const localReceipt = usesBridgeReceipt(original.agent);
     this.view(localReceipt ? '正在核对本机 Bridge 的原回执…' : '正在核对原任务…');
+    this.generationProgress.show('inspect',this.checksCompleted);
     if (manual) this.pendingCheckedByReader = true;
     try {
       const result = await this.service.inspect(this.options.workId, original.sourceId, original.operationId, this.current);
       if (!this.current()) return;
       this.verify(result, original);
+      this.checksCompleted++;
       this.remember(result);
       await this.showRun(result);
     } catch (error) {
@@ -403,8 +415,9 @@ export class ReaderReviewPanel {
     if (this.pendingCheckedByReader) row.append(this.replaceButton(run));
     this.view(localReceipt ? source + ' 响应尚未确认，服务端可能已处理。可核对本机 Bridge 的原回执。重新出题会发送一次新请求。' + (message ? ' ' + message : '') :
       message || '卡片尚未就绪，正在等待原任务的结果。', [row], inspect);
-    if (message || this.pendingCheckedByReader || this.automaticChecks >= 3) return;
+    if (message || this.pendingCheckedByReader || this.automaticChecks >= 3) {this.generationProgress.show('pending',this.checksCompleted);return;}
     const delay = 3000 * 2 ** this.automaticChecks++;
+    this.generationProgress.show('pending',this.checksCompleted,Date.now()+delay);
     this.timer = setTimeout(() => {
       if (this.current() && this.run?.operationId === run.operationId) void this.action(() => this.inspect(run, false));
     }, delay);
@@ -423,7 +436,7 @@ export class ReaderReviewPanel {
 
   private confirm(origin: HTMLElement, kind: 'replace' | 'restore', message: string, label: string, proceed: () => Promise<void>) {
     const previous = Array.from(this.body.children), previousStatus = this.status.textContent || '';
-    const cancel = this.button('cancel-' + kind, '取消', () => this.view(previousStatus, previous, origin));
+    const cancel = this.button('cancel-' + kind, '取消', () => {this.view(previousStatus, previous, origin);if(this.run?.state==='pending')this.generationProgress.show('pending',this.checksCompleted);});
     const confirm = this.button('confirm-' + kind, label, () => void this.action(proceed), true);
     this.view(message, [this.actions(cancel, confirm)], cancel);
   }
@@ -841,6 +854,7 @@ export class ReaderReviewPanel {
     void this.flushStudy().catch(() => {});
     this.disposed = true;
     clearTimeout(this.timer);
+    this.generationProgress.dispose();
     this.overlay.remove();
   }
 }

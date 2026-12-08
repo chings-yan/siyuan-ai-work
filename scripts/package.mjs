@@ -17,6 +17,7 @@ const mapLicenseDigest = '8a19b651678a6a644640524d984ed89d0b9a78c662545715218a05
 const readerLicenses = {
   '@svgdotjs/svg.js': 'LICENSE.txt', deepmerge: 'license.txt', eventemitter3: 'LICENSE',
   'simple-mind-map': 'MIT.txt', uuid: 'LICENSE.md',
+  jszip: 'LICENSE.markdown',
 };
 const bridgeLicenses = {
   '@socket.io/component-emitter': 'LICENSE', debug: 'LICENSE', 'engine.io-client': 'LICENSE',
@@ -149,7 +150,7 @@ export async function prepareDistribution(root, tracked) {
   const pluginJson = await regularFile(join(root, 'plugin.json'));
   const manifest = JSON.parse(pluginJson);
   if (manifest.name !== 'siyuan-ai-collab' || manifest.name !== pkg.name || manifest.version !== pkg.version) throw new Error('Plugin identity and version must match package.json');
-  const official = manifest.version === '0.4.8';
+  const official = ['0.4.8', '0.4.9'].includes(manifest.version);
   const license = await readProjectLicense(root, pkg);
   const lock = official ? JSON.parse(await regularFile(join(root, 'package-lock.json'))) : null;
   if (official && (!license || manifest.icon !== 'icon.png' || manifest.author !== 'chings-yan' ||
@@ -187,7 +188,15 @@ export async function prepareDistribution(root, tracked) {
     if (frontend.outputFiles.length !== 1 || Object.values(frontend.metafile.outputs)[0].imports.some(item => item.path !== 'siyuan')) throw new Error('Unexpected external frontend entry');
     plugin.set('index.js', bytes);
     const dependencies = inspectInputs(frontend.metafile.inputs, tracked);
-    if (pkg.dependencies?.['simple-mind-map']) await addNotices(root, plugin, dependencies, readerLicenses, license, lock, official);
+    // Historical Reader manifests predate EPUB. Require the complete declared
+    // runtime graph, while still rejecting undeclared/unreviewed bundle inputs.
+    const frontendLicenses = {...readerLicenses};
+    if (!pkg.dependencies?.jszip) delete frontendLicenses.jszip;
+    else if (pkg.dependencies.jszip !== '3.10.1') throw new Error('EPUB ZIP runtime must match the reviewed version');
+    if (pkg.dependencies?.['simple-mind-map']) await addNotices(root, plugin, dependencies, frontendLicenses, license, lock, official);
+    if(dependencies.has('jszip')){
+      plugin.set('LICENSES/EPUB-ZIP-transitive.txt',await regularFile(join(root,'licenses/epub-ZIP-notices.txt'),'EPUB ZIP dependency notices'));
+    }
     frontendProof = json({schemaVersion: 1, inputs, sha256: sha256(bytes)});
   } else {
     // Historical pre-Reader package callers run the separate frontend build first.

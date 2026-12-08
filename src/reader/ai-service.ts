@@ -1,3 +1,4 @@
+import {articleQuestionEvidence} from './article-whole.ts';
 import {BridgeError,BridgeRunRejectedError,checkedBridgeUrl,createBridgeClient,type BridgeConfig,type ChatView,type ConnectionView,type HermesHistorySnapshot,type HermesHistorySnapshotMessage} from '../bridge.ts';
 import type {ChatLink,PendingOperation,WorkStore} from '../work/store.ts';
 import {pairedBridgeNamespace} from '../work/reply-sync.ts';
@@ -27,7 +28,7 @@ const same=(a:unknown,b:unknown):boolean=>{
  if(a===b)return true;if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
  const x=a as Record<string,unknown>,y=b as Record<string,unknown>,keys=Object.keys(x);return keys.length===Object.keys(y).length&&keys.every(k=>Object.hasOwn(y,k)&&same(x[k],y[k]));
 };
-const publicScope=(s:ReaderAiScope):ReaderAiScope=>s.kind==='pdf-pages'?pdfQuestionEvidence(s):s.kind==='selection'?
+const publicScope=(s:ReaderAiScope):ReaderAiScope=>s.kind==='article-document'?articleQuestionEvidence(s):(s.kind==='pdf-pages'||s.kind==='pdf-document')?pdfQuestionEvidence(s):s.kind==='selection'?
  {kind:s.kind,documentId:s.documentId,title:s.title,digest:s.digest,blockId:s.blockId}:
  {kind:s.kind,documentId:s.documentId,title:s.title,digest:s.digest};
 async function confirmedPdfSources(messages:readonly HermesHistorySnapshotMessage[],materialUserRows:ReadonlySet<string>){
@@ -220,7 +221,7 @@ export class ReaderAiService {
    config=await this.pairing(c);await this.formal(workId,c);
    if((await this.options.pending.listPending()).some(p=>p.id==='chat-run:'+id))throw fault('Work 中有未决发送，请先核对');
    await beforeCapture?.();if(!isCurrent())throw fault('资料已切换，未提交；草稿保留');
-   const context=await this.options.context.capture(workId,sourceId,scope);this.current(config);if(!isCurrent())throw fault('资料已切换，未提交；草稿保留');
+   const context=await this.options.context.capture(workId,sourceId,scope,question);this.current(config);if(!isCurrent())throw fault('资料已切换，未提交；草稿保留');
    const {chat}=await this.request(workId,config,b=>b.chatForChat(id));this.checkView(workId,c,chat);
    if(chat.state!==c.bindingState||chat.storedSessionId!==c.storedSessionId)throw fault('会话已变化，请先核对历史');
    const messages=c.bindingState==='ready'?await this.history(workId,id):[];

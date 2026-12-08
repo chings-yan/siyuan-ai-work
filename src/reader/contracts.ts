@@ -29,7 +29,7 @@ export interface ReaderNotesHeading { id: string; text: string; sourceHeadingId:
 export type MapReadingRole='topic'|'claim'|'caveat'|'inference';
 export type MapReviewHint='causality'|'numbers'|'thin-evidence';
 export interface MapEvidencePassage {id:string;section:string;sectionIndex:number;context:string;quoteOffset:number}
-export type ReaderPdfMapScope = {kind:'pdf-pages';attachmentDocumentId:string;assetPath:string;fileDigest:string;totalPages:number;fromPage:number;toPage:number};
+export type ReaderPdfMapScope = import('../../scripts/reader-map-passages.mjs').PdfMapScope;
 export type ReaderPdfMapSourceRef = {kind:'pdf-page';documentId:string;digest:string;attachmentDocumentId:string;assetPath:string;fileDigest:string;totalPages:number;page:number;quote:string;passage:MapEvidencePassage;blockId?:never};
 export interface ReaderTreeNode {
   readingRole?:MapReadingRole;reviewHints?:MapReviewHint[];
@@ -42,7 +42,7 @@ export interface ReaderOutlineMap {
   workspaceId: null; title: string; scope: {kind: 'full-document'};
   sourceSnapshotDigest: string; tree: ReaderTreeNode; generatedBy: null;
 }
-export type ReaderMapScope = {kind:'full-document'} |
+export type ReaderMapScope = import('./article-whole.ts').ArticleMapScope | {kind:'full-document'} |
   {kind:'chapter';headingId:string;headingTitle:string} |
   {kind:'selection';blockId:string;offset:number;length:number} | ReaderPdfMapScope;
 export interface ReaderAiMap extends Omit<ReaderOutlineMap,'kind'|'workspaceId'|'generatedBy'|'scope'> {

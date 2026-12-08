@@ -15,8 +15,8 @@ const windowsEntries = ['prepare-bridge.cmd', 'start-bridge.cmd'];
 const runtimeSources = [
   'bridge.mjs', 'bridge-supervisor.mjs', 'pair.mjs', 'bridge-config.mjs', 'bridge-metadata.mjs', 'studio-client.mjs',
   'chat-codex.mjs', 'chat-model-routes.mjs', 'model-api-wire.mjs', 'provider-model-discovery.mjs',
-  'reader-map-a2a.mjs', 'reader-map-a2a-protocol.mjs', 'reader-map-a2a-store.mjs', 'reader-map-passages.mjs',
-  'reader-hermes-studio.mjs', 'reader-hermes-serve.mjs', 'reader-api-identity.mjs', 'reader-api-settings.mjs', 'reader-model-completions.mjs',
+  'reader-map-a2a.mjs', 'reader-map-a2a-protocol.mjs', 'reader-map-a2a-store.mjs', 'reader-map-passages.mjs', 'reader-document-analysis.mjs',
+  'reader-hermes-studio.mjs', 'reader-hermes-serve.mjs', 'reader-api-identity.mjs', 'reader-api-settings.mjs', 'reader-model-completions.mjs', 'reader-reasoning.mjs',
   'ekko-routes.mjs', 'ekko-auth.mjs', 'ekko-private-file.mjs', 'ekko-room-client.mjs', 'ekko-room-roster.mjs',
   'hermes-bot-rooms.mjs', 'hermes-bot-rooms-pending.mjs',
   'hermes-session-runs.mjs', 'hermes-session-run-record.mjs', 'hermes-history-snapshot.mjs', 'hermes-model-settings.mjs',
@@ -54,7 +54,7 @@ test('marketplace manifests identify the complete Windows desktop upgrade', asyn
   const [plugin, pkg, lock] = await Promise.all(['plugin.json', 'package.json', 'package-lock.json'].map(load));
   for (const item of [plugin, pkg, lock, lock.packages['']]) {
     assert.equal(item.name, 'siyuan-ai-collab');
-    assert.equal(item.version, '0.4.8');
+    assert.equal(item.version, '0.4.9');
   }
   assert.equal(plugin.author, 'chings-yan');
   assert.equal(plugin.url, 'https://github.com/chings-yan/siyuan-ai-work');
@@ -86,10 +86,10 @@ async function assertCompanionIdentity(root: string, plugin: JSZip, companion: J
   assert.ok(publicFile, 'Companion must identify its plugin version and release track inside the ZIP');
   const identity = JSON.parse(await publicFile.async('string'));
   assert.deepEqual(identity, { schemaVersion: 1, pluginName: pluginInfo.name, pluginVersion: pluginInfo.version, track });
-  const guideName = pluginInfo.version === '0.4.8' ? 'BRIDGE-SETUP.md' : 'README.md';
+  const guideName = ['0.4.8', '0.4.9'].includes(pluginInfo.version) ? 'BRIDGE-SETUP.md' : 'README.md';
   const guideFile = companion.file(guideName);
   assert.ok(guideFile, 'Companion must preserve its complete setup guide');
-  if (pluginInfo.version === '0.4.8') {
+  if (['0.4.8', '0.4.9'].includes(pluginInfo.version)) {
     const readme = await readFile(join(root, 'README.md'));
     assert.deepEqual(await companion.file('README.md')!.async('nodebuffer'), readme);
     assert.deepEqual(await plugin.file('README.md')!.async('nodebuffer'), readme);
@@ -229,16 +229,35 @@ test('Reader frontend distribution carries actual core dependency licenses witho
     assert.equal(proof.sha256,createHash('sha256').update(await zip.file('index.js')!.async('nodebuffer')).digest('hex'));
   } finally {await cleanup(root);}
 });
+test('EPUB distribution carries the JSZip runtime and the licenses of its embedded browser dependencies',async()=>{
+  const root=await fixture();
+  try{
+    const pkg=JSON.parse(await readFile(join(root,'package.json'),'utf8'));pkg.dependencies={'simple-mind-map':'0.14.0-fix.3',jszip:'3.10.1'};
+    await writeFile(join(root,'package.json'),JSON.stringify(pkg));await mkdir(join(root,'src'));await mkdir(join(root,'licenses'));
+    for(const file of ['simple-mind-map-MIT.txt','epub-ZIP-notices.txt'])await copyFile(join(project,'licenses',file),join(root,'licenses',file));
+    await writeFile(join(root,'src/index.ts'),"import MindMap from 'simple-mind-map/index.js';import JSZip from 'jszip';export const read=(bytes)=>JSZip.loadAsync(bytes);export const render=(options)=>new MindMap(options);");
+    await execute(process.execPath,[join(root,'scripts/package.mjs')],{cwd:root,timeout:20000});
+    const zip=await JSZip.loadAsync(await readFile(join(root,'dist/package.zip')));
+    assert.ok(zip.file('LICENSES/jszip-LICENSE.markdown'));
+    const notices=await zip.file('LICENSES/EPUB-ZIP-transitive.txt')!.async('string');
+    for(const name of ['pako','lie','immediate','setimmediate','zlib'])assert.ok(notices.includes(name));
+    assert.match(await zip.file('THIRD-PARTY-NOTICES.md')!.async('string'),/jszip 3\.10\.1/);
+    delete pkg.dependencies.jszip;
+    await writeFile(join(root,'package.json'),JSON.stringify(pkg));
+    await assert.rejects(execute(process.execPath,[join(root,'scripts/package.mjs')],{cwd:root,timeout:20000}),/Bundled dependency needs a reviewed license file: jszip/);
+  }finally{await cleanup(root);}
+});
 
 test('extracted actual companion imports without side effects and serves controlled health/auth checks without installed dependencies', async () => {
   const root = await fixture();
   try {
     for (const name of ['package.json', 'plugin.json', 'icon.png']) await copyFile(join(project, name), join(root, name));
     await copyFile(join(project, 'package-lock.json'), join(root, 'package-lock.json'));
-    // The fixture must include a frontend entry when its real package manifest enables Reader bundling.
+    // Include every browser runtime declared by the actual package manifest.
     await mkdir(join(root,'src'));await mkdir(join(root,'licenses'));
-    await writeFile(join(root,'src/index.ts'),"import MindMap from 'simple-mind-map/index.js';export const render=(options)=>new MindMap(options);");
+    await writeFile(join(root,'src/index.ts'),"import MindMap from 'simple-mind-map/index.js';import JSZip from 'jszip';export const read=(bytes)=>JSZip.loadAsync(bytes);export const render=(options)=>new MindMap(options);");
     await copyFile(join(project,'licenses/simple-mind-map-MIT.txt'),join(root,'licenses/simple-mind-map-MIT.txt'));
+    await copyFile(join(project,'licenses/epub-ZIP-notices.txt'),join(root,'licenses/epub-ZIP-notices.txt'));
     await copyFile(join(project, 'LICENSE'), join(root, 'LICENSE'));
     for (const name of runtimeSources) await copyFile(join(project, 'scripts', name), join(root, 'scripts', name));
     for (const entry of windowsEntries) await copyFile(join(project, 'scripts', entry), join(root, 'scripts', entry));
@@ -384,7 +403,7 @@ const request = (path, headers = {}) => new Promise((resolve, reject) => {
 try {
   assert.deepEqual(await request('/health'), { status: 200, body: { ok: true, service: 'siyuan-ai-collab-bridge' } });
   const catalog = await request('/reader/map-agents', { 'X-Siyuan-Collab-Token': 'f'.repeat(64), 'X-Siyuan-Document-Root': '20261120083000-abcdefg' });
-  assert.deepEqual(catalog, { status: 200, body: { data: { agents: [], defaultAgentId: null, qualityVersions: [2], mapSourceKinds:['chapter','selection','pdf-pages'], reviewVersions: [1, 2, 3, 4, 5] } } });
+  assert.deepEqual(catalog, { status: 200, body: { data: { agents: [], defaultAgentId: null, qualityVersions: [2], mapSourceKinds:['chapter','selection','pdf-pages'], reviewVersions: [1, 2, 3, 4, 5, 6, 7] } } });
   const modelCatalog = await request('/model-chat/catalog', { 'X-Siyuan-Collab-Token': 'f'.repeat(64) });
   assert.equal(modelCatalog.status, 200);
   assert.deepEqual(modelCatalog.body.data.choices, []);

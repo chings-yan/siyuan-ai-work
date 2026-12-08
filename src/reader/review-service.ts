@@ -1,3 +1,4 @@
+import {checkedWholeContext} from '../../scripts/reader-document-analysis.mjs';
 import {readReadingModelCatalog} from './generation-catalog.ts';
 import {BridgeError,checkedBridgeUrl,createBridgeClient,isValidDocumentRootId,type BridgeConfig,type ReaderReviewRunInput,type ReaderReviewRunKey} from '../bridge.ts';
 import {adoptionDigest as sha256Text} from '../work/answer-adoption.ts';
@@ -23,6 +24,7 @@ export interface ReviewServiceOptions {
   context:ReaderAiContextPort;
   checkWork:(workId:string)=>Promise<void>;
   workspace:(workId:string,sourceId:string,workspaceId:string)=>Promise<ReaderWorkspace>;
+  captureMaterial?:(workId:string,sourceId:string,pdf:boolean,query?:string)=>Promise<{title:string;text:string;documentContext?:string}>;
   captureNotes?:(workspace:ReaderWorkspace)=>Promise<string>;
   client?:(config:BridgeConfig,root:string)=>Client;
   withWriter?:<T>(scopeKey:string,run:()=>Promise<T>)=>Promise<T>;
@@ -56,17 +58,19 @@ function rejectRun(run:StoredReview,issue:string):StoredReview {
 /** The local Work/article reservation is written before the only POST that may start a Hermes task. */
 class ScopedReviews implements ReviewPort {
   private readonly models:ReaderGenerationModelService<Session>;
-  constructor(private readonly options:ReviewServiceOptions,private readonly runtime:ReviewRuntime,private readonly notes?:SelectedNotes){
+  constructor(private readonly options:ReviewServiceOptions,private readonly runtime:ReviewRuntime,private readonly notes?:SelectedNotes,private readonly pdf=false){
     this.models=this.modelSettings(this.newVersion);
   }
+  forMaterial(pdf:boolean):ReviewPort{return new ScopedReviews(this.options,this.runtime,this.notes,pdf);}
+  forReading(workId:string,workspace:ReaderWorkspace,isCurrent?:Current){return this.selectReading(workId,workspace,isCurrent);}
   protected close(){this.runtime.controller.abort();}
   private get newVersion():4|5 {return this.notes?5:4;}
   private get linkedNotes(){return !!this.notes&&this.notes.notesDocumentId!==this.notes.canonicalNotesDocumentId;}
   private key(workId:string,sourceId:string){
     if(!isValidDocumentRootId(workId)||!isValidDocumentRootId(sourceId))throw Error('Work 或原文标识无效');
     if(this.notes&&(workId!==this.notes.workId||sourceId!==this.notes.sourceId))throw wrongNotes();
-    if(this.notes&&this.linkedNotes)return 'reader-work-linked-note-review-v1-'+workId+'-'+sourceId+'-'+this.notes.notesDocumentId;
-    return (this.notes?'reader-work-note-review-v1-':'reader-work-review-v1-')+workId+'-'+sourceId;
+    if(this.notes&&this.linkedNotes)return (this.pdf?'reader-work-pdf-linked-note-review-v1-':'reader-work-linked-note-review-v1-')+workId+'-'+sourceId+'-'+this.notes.notesDocumentId;
+    return (this.pdf?(this.notes?'reader-work-pdf-note-review-v1-':'reader-work-pdf-review-v1-'):(this.notes?'reader-work-note-review-v1-':'reader-work-review-v1-'))+workId+'-'+sourceId;
   }
 
   private current(isCurrent?:Current){
@@ -115,7 +119,7 @@ class ScopedReviews implements ReviewPort {
     const {workspaceId,notesDocumentId:canonicalNotesDocumentId,sourceDocumentId:sourceId}=workspace;
     const notesDocumentId=readerNoteId(workspace);
     if(![workspaceId,canonicalNotesDocumentId,notesDocumentId].every(isValidDocumentRootId))throw wrongNotes();
-    const mixed=new ScopedReviews(this.options,this.runtime,{workId,sourceId,workspaceId,notesDocumentId,canonicalNotesDocumentId});
+    const mixed=new ScopedReviews(this.options,this.runtime,{workId,sourceId,workspaceId,notesDocumentId,canonicalNotesDocumentId},this.pdf);
     const native=await mixed.scope(workId,sourceId,workspaceId,isCurrent);
     const saved=await mixed.entry(workId,sourceId);this.current(isCurrent);
     // Existing mixed cards and pending receipts can open without reading the notes body again.
@@ -222,15 +226,24 @@ class ScopedReviews implements ReviewPort {
     try{check();}catch(error){await this.write(previous.workId,previous.sourceId,previous);throw error;}
     return visible(updated);
   }
-  private async snapshot(workId:string,sourceId:string){
+  private async snapshot(workId:string,sourceId:string,version?:ReviewVersion,query?:string){
+    if(this.options.captureMaterial&&(version===undefined||version===6||version===7)){
+      const material=await this.options.captureMaterial(workId,sourceId,this.pdf,query);
+      if(!label(material.title)||!material.text.trim()||material.text.length>60000)throw Error('复习材料未完整准备');
+      if(material.documentContext!==undefined)checkedWholeContext(material.documentContext);
+      if((version===6||version===7)&&material.documentContext===undefined)throw Error('原全文分析已变化，请重新准备资料');
+      return {...material,digest:await sha256Text(material.documentContext===undefined?material.text:JSON.stringify([material.text,material.documentContext]))};
+    }
     const source=await this.options.context.capture(workId,sourceId,'document');
     if(source.kind!=='document'||source.documentId!==sourceId||!label(source.title)||!hash(source.digest)||typeof source.text!=='string'||
       !source.text.trim()||source.text.length>60000||await sha256Text(source.text)!==source.digest)throw Error('当前原文没有可核验的全文快照');
-    return {...source,digest:source.digest};
+    return {...source,digest:source.digest,documentContext:undefined as string|undefined};
   }
 
   async generate(workId:string,workspace:ReaderWorkspace,agent:WorkMapChoice,options:ReviewCaptureOptions={}){
     const {workspaceId,sourceDocumentId:sourceId}=workspace,{isCurrent,replaceOperationId}=options;
+    const progress=(phase:Parameters<NonNullable<ReviewCaptureOptions['onProgress']>>[0])=>{try{options.onProgress?.(phase);}catch{/* A view cannot interrupt an accepted operation. */}};
+    progress('model');
     if(this.notes&&(workspaceId!==this.notes.workspaceId||workspace.notesDocumentId!==this.notes.canonicalNotesDocumentId||
         readerNoteId(workspace)!==this.notes.notesDocumentId||sourceId!==this.notes.sourceId))throw wrongNotes();
     await this.work(workId,isCurrent);
@@ -244,23 +257,26 @@ class ScopedReviews implements ReviewPort {
         if(previous)throw Error('本篇已有复习记录，请继续复习、核对任务或明确重新生成');
       }else if(!operation(replaceOperationId)||!previous||previous.operationId!==replaceOperationId||previous.workspaceId!==workspaceId)throw staleOperation();
       let native=await this.scope(workId,sourceId,workspaceId,isCurrent);check();
-      await options.beforeCapture?.();check();const source=await this.snapshot(workId,sourceId);check();
+      progress('material');await options.beforeCapture?.();check();let source=await this.snapshot(workId,sourceId);check();
       let notesText:string|undefined;
       let notesFields:Pick<StoredReview,'notesDocumentId'|'notesDigest'>={};
       if(this.notes){
         notesText=await this.notesText(native,isCurrent);
         if(!notesText)throw Error('本篇阅读笔记已清空，请返回后选择仅原文，或写下笔记再生成');
         notesFields={notesDocumentId:this.notes.notesDocumentId,notesDigest:await sha256Text(notesText)};
+        source=await this.snapshot(workId,sourceId,undefined,notesText);check();
         // Recheck the actual Work binding after the snapshots and immediately before reserving.
         native=await this.scope(workId,sourceId,workspaceId,isCurrent);check();
       }
+      const generationVersion:ReviewVersion=source.documentContext?(this.notes?7:6):this.newVersion;
+      await this.confirmAgent(workId,s,choice,generationVersion);check();
       const previousReady=previous&&isStoredReady(previous)?previous:previous?.previousReady;
-      const run:StoredReview={workId,sourceId,workspaceId,sourceTitle:source.title,sourceDigest:source.digest,operationId:crypto.randomUUID(),reviewVersion:this.newVersion,...notesFields,
+      const run:StoredReview={workId,sourceId,workspaceId,sourceTitle:source.title,sourceDigest:source.digest,operationId:crypto.randomUUID(),reviewVersion:generationVersion,...notesFields,
         agent:choice,pairing:s.pairing,state:'pending',cards:[],ratings:[],...(previousReady?{previousReady}:{})};
       await this.write(workId,sourceId,run);
       try{
-        check();await this.confirmAgent(workId,s,choice,this.newVersion);check();
-        const key=runKey(run),article={sourceTitle:source.title,text:source.text};
+        check();await this.confirmAgent(workId,s,choice,generationVersion);check();
+        const key=runKey(run),article={sourceTitle:source.title,text:source.text,...(source.documentContext?{documentContext:source.documentContext}:{})};
         let input:ReaderReviewRunInput;
         if(key.notesDigest!==undefined){
           // The directory lookup and reservation may outlive the selected note.
@@ -268,19 +284,19 @@ class ScopedReviews implements ReviewPort {
           else await this.options.context.revalidate(workId,sourceId);
           check();
           if(notesText===undefined||await this.notesText(native,isCurrent)!==notesText)throw Error('本篇阅读笔记已变化，请重新确认后生成');
-          const articleNow=await this.snapshot(workId,sourceId);check();
+          const articleNow=await this.snapshot(workId,sourceId,generationVersion,notesText);check();
           if(articleNow.digest!==run.sourceDigest)throw Error('读取本篇阅读笔记期间原文已变化，请重新确认后生成');
           input={...key,...article,notesText};
         }else input={...key,...article};
         return await this.models.dispatch(workId,s,agent,async()=>{
           await this.scope(workId,sourceId,workspaceId,isCurrent);
-          check();const response=this.request(workId,s,this.newVersion,210000,c=>c.startReviewRun(input));
+          check();const response=this.request(workId,s,generationVersion,210000,c=>c.startReviewRun(input));progress('request');
           // Keep the reservation after dispatch, even if the HTTP acknowledgement is lost.
           void response.catch(()=>{});return {run,response};
         });
       }catch(error){await this.write(workId,sourceId,previous);throw error;}
     });
-    return this.receive(submission.run,s,submission.response,isCurrent);
+    return this.receive(submission.run,s,submission.response,isCurrent,false,()=>progress('validate'));
   }
   async inspect(workId:string,sourceId:string,id:string,isCurrent?:Current){
     this.current(isCurrent);const run=await this.expected(workId,sourceId,id);
@@ -300,7 +316,7 @@ class ScopedReviews implements ReviewPort {
     });
     return this.receive(run,s,response,isCurrent,true);
   }
-  private async receive(run:StoredReview,s:Session,response:Promise<Record<string,unknown>>,isCurrent:Current,inspecting=false){
+  private async receive(run:StoredReview,s:Session,response:Promise<Record<string,unknown>>,isCurrent:Current,inspecting=false,validating?:()=>void){
     let outcome:Record<string,unknown>|string;
     try{outcome=await response;}
     catch(error){
@@ -313,6 +329,7 @@ class ScopedReviews implements ReviewPort {
       else throw error;
     }
     const check=()=>this.assertSession(s,isCurrent);check();
+    if(typeof outcome!=='string'&&outcome.state==='complete')validating?.();
     return this.change(run.workId,run.sourceId,async()=>{
       check();const latest=await this.expected(run.workId,run.sourceId,run.operationId);
       if(versionOf(latest)!==versionOf(run)||latest.workspaceId!==run.workspaceId||latest.sourceDigest!==run.sourceDigest||
@@ -343,7 +360,7 @@ class ScopedReviews implements ReviewPort {
       notesText=await this.notesText(native,isCurrent);
       if(!notesText||await sha256Text(notesText)!==run.notesDigest)return rejectRun(run,'生成期间本篇阅读笔记已变化，请根据当前笔记重新生成。');
     }
-    const source=await this.snapshot(run.workId,run.sourceId);
+    const source=await this.snapshot(run.workId,run.sourceId,versionOf(run),notesText);
     if(source.digest!==run.sourceDigest)return rejectRun(run,'生成期间原文已变化，请根据当前正文重新生成。');
     let cards;
     try{cards=parseReviewCards(r.output,source.text,versionOf(run),notesText);}

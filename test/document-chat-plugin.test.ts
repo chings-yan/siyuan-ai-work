@@ -101,7 +101,10 @@ test('proposal success cannot clear a replacement pending marker',async()=>{
 const A='20261012120000-aaaaaaa', B='20261012120001-bbbbbbb', W='20261012120002-ccccccc';
 const temp=mkdtempSync(join(tmpdir(),'document-chat-plugin-'));
 const bundle=join(temp,'index.cjs');
-buildSync({entryPoints:['src/index.ts'],bundle:true,platform:'browser',format:'cjs',external:['siyuan'],outfile:bundle});
+// Exercise the same minified browser bundle shape as the installed plugin. This
+// suite loads fresh modules for each host fixture; repeatedly transpiling the
+// unminified vendor bundle through tsx otherwise exhausts V8's test-process heap.
+buildSync({entryPoints:['src/index.ts'],bundle:true,minify:true,platform:'browser',format:'cjs',external:['siyuan'],outfile:bundle});
 process.on('exit',()=>rmSync(temp,{recursive:true,force:true}));
 const tick=()=>new Promise(resolve=>setTimeout(resolve,5));
 async function until(predicate:()=>boolean){for(let i=0;i<100&&!predicate();i++)await tick();assert.ok(predicate(),'expected asynchronous operation to start');}

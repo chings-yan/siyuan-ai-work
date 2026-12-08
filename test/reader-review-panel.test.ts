@@ -41,6 +41,33 @@ function deferred<T>() {
   return {promise, resolve};
 }
 
+test('generation shows real preparation stages and elapsed waiting, then removes the indicator on ready',async t=>{
+  t.mock.timers.enable({apis:['Date','setInterval'],now:100000});
+  const done=deferred<ReviewRun>();let progress:((phase:any)=>void)|undefined;
+  const h=fixture(t,null,{generate:async(_w,_s,_a,options)=>{progress=options?.onProgress;progress?.('material');return done.promise;}});
+  await tick();assert.match(h.q('generation-stage')!.textContent!,/准备资料/);
+  progress?.('request');t.mock.timers.tick(65000);
+  assert.match(h.q('generation-elapsed')!.textContent!,/1:05/);
+  assert.match(h.q('generation-stage')!.textContent!,/等待模型返回/);
+  assert.doesNotMatch(h.q('generation')!.textContent!,/\d+%|预计.*秒|生成完成/);
+  progress?.('validate');assert.match(h.q('generation-stage')!.textContent!,/核对题卡/);
+  done.resolve(deck());await tick();assert.ok(h.q('question'));assert.equal(h.q('generation')?.hidden,true);
+});
+
+test('an uncertain receipt displays bounded automatic checks and preserves the same operation without resubmission',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout','setInterval'],now:100000});
+  const h=fixture(t,pending());await tick();
+  assert.match(h.q('generation-stage')!.textContent!,/尚未确认/);
+  assert.match(h.q('generation-checks')!.textContent!,/已核对 1 次/);
+  assert.match(h.q('generation-checks')!.textContent!,/3 秒后/);
+  for(const ms of [3000,6000,12000]){t.mock.timers.tick(ms);await tick();}
+  assert.deepEqual(h.inspections,[firstOp,firstOp,firstOp,firstOp]);assert.equal(h.requests.length,0);
+  assert.match(h.q('generation-checks')!.textContent!,/已核对 4 次.*自动核对已暂停/);
+  assert.match(h.q('generation-elapsed')!.textContent!,/本次查看/);
+  h.button('close').click();t.mock.timers.tick(60000);await tick();
+  assert.equal(h.q('generation'),null);assert.equal(h.inspections.length,4);
+});
+
 function fixture(t: TestContext, initial: ReviewRun | null, overrides: Partial<ReviewPort> = {}, resolver?: (service: ReviewPort) => ReaderReviewPanelOptions['resolveScope'], openGenerationSettings?: ReaderReviewPanelOptions['openGenerationSettings'] | null, study: Partial<Pick<ReaderReviewPanelOptions,'studyStorage'|'noteWrite'|'noteTitle'|'workspace'|'locateEvidence'|'consentedModel'>> = {}) {
   const dom = new JSDOM('<main class="hermes-reader"><button id="entry">读完，开始复习</button><textarea id="editor">正在编辑</textarea></main>');
   const doc = dom.window.document, host = doc.querySelector('main')!, entry = doc.querySelector<HTMLButtonElement>('#entry')!;

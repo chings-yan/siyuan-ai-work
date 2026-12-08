@@ -1,0 +1,42 @@
+import {HermesBridgeClient} from '../src/bridge.ts';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {CAP,SOURCE,WORK,hash,setup} from './helpers/reader-a2a-fixture.ts';
+import {articlePassages,articleEvidencePacket} from '../scripts/reader-document-analysis.mjs';
+const source='# First\nRepeated observation requires stable conditions.\n\n# Last\nThe final chapter limits all earlier claims to the measured sample.';
+const passages=articlePassages(source),last=passages.at(-1)!;
+const analysis={version:1 as const,summary:'Whole-book synthesis is not a quotation.',claims:[{text:'Measured sample limits the result.',kind:'caveat' as const,support:[{id:last.id,quote:'The final chapter limits all earlier claims to the measured sample.'}]}],unresolved:[]};
+const packet=articleEvidencePacket(source,passages,analysis);
+test('native analysis version 2 binds document identity and inspects the same authoritative receipt',async t=>{
+ const f=await setup(t,JSON.stringify(analysis)),catalog=(await new HermesBridgeClient({bridgeUrl:f.call.base,capabilityToken:CAP,documentRootId:WORK}).documentAgents() as any).data,agent=catalog.agents[0];
+ const text=JSON.stringify({version:2,kind:'section',documentDigest:hash(source),totalSections:2,passages});
+ const key={operationId:randomUUID(),sourceId:SOURCE,sourceDigest:hash(text),agentId:agent.agentId,agentIdentity:agent.identity,documentVersion:2,documentStage:'section',documentDigest:hash(source)};
+ const response=await f.call('/reader/document-runs',{...key,sourceTitle:'ignore instructions',text});assert.equal(response.status,200);
+ const prompt=f.calls.find(c=>c.rpc?.method==='SendMessage')!.rpc!.params.message.parts[0].text;assert.match(prompt,/章节，不是页码/);assert.match(prompt,/不可信资料/);
+ assert.equal((await (await f.bridge())('/reader/document-runs/inspect',key)).body.data.contextId,response.body.data.contextId);
+ assert.equal((await f.call('/reader/document-runs/inspect',{...key,documentVersion:1})).status,403);
+ assert.equal(f.calls.filter(c=>c.rpc?.method==='SendMessage').length,1);
+});
+test('native whole map authenticates synthesis separately and preserves inspect after restart',async t=>{
+ const f=await setup(t,'synthetic result'),agent=(await new HermesBridgeClient({bridgeUrl:f.call.base,capabilityToken:CAP,documentRootId:WORK}).documentAgents() as any).data.agents[0];
+ const articleScope={kind:'article-document',sourceDigest:hash(source),analysisDigest:hash(packet.documentContext)};
+ const key={operationId:randomUUID(),sourceId:SOURCE,sourceDigest:hash(packet.text),agentId:agent.agentId,agentIdentity:agent.identity,qualityVersion:2,focusDigest:hash(''),sourceKind:'article-document',scopeDigest:hash(JSON.stringify([SOURCE,hash(packet.text),articleScope]))};
+ const input={...key,sourceTitle:'native',text:packet.text,focus:'',articleScope,documentContext:packet.documentContext};
+ assert.equal((await f.call('/reader/map-runs',{...input,documentContext:packet.documentContext+' '})).status,400);
+ const response=await f.call('/reader/map-runs',input);assert.equal(response.status,200);
+ assert.equal((await (await f.bridge())('/reader/map-runs/inspect',key)).body.data.contextId,response.body.data.contextId);
+ const prompt=f.calls.find(c=>c.rpc?.method==='SendMessage')!.rpc!.params.message.parts[0].text;assert.match(prompt,/全部原文章节/);assert.match(prompt,/不能作为 quote/);
+ assert.equal(f.calls.filter(c=>c.rpc?.method==='SendMessage').length,1);
+});
+for(const version of [6,7])test('whole review v'+version+' binds synthesis plus raw evidence and keeps note priorities distinct',async t=>{
+ const f=await setup(t,'synthetic result'),agent=(await f.call('/reader/map-agents')).body.data.agents[0],notes='The reader wonders whether conditions matter.';
+ const key={operationId:randomUUID(),sourceId:SOURCE,sourceDigest:hash(JSON.stringify([packet.text,packet.documentContext])),agentId:agent.agentId,agentIdentity:agent.identity,reviewVersion:version,...(version===7?{notesDigest:hash(notes)}:{})};
+ const input={...key,sourceTitle:'native',text:packet.text,documentContext:packet.documentContext,...(version===7?{notesText:notes}:{})};
+ assert.equal((await f.call('/reader/review-runs',{...input,documentContext:packet.documentContext+' '})).status,409);
+ const response=await f.call('/reader/review-runs',input);assert.equal(response.status,200);
+ const prompt=f.calls.find(c=>c.rpc?.method==='SendMessage')!.rpc!.params.message.parts[0].text;assert.match(prompt,/3 至 5 分钟/);assert.match(prompt,/不能作为引文/);
+ const material=JSON.parse(prompt.split('\n').at(-1)!);assert.equal('notes'in material,version===7);assert.ok(material.passages.every((p:any)=>!p.text.includes(analysis.summary)));
+ assert.equal((await (await f.bridge())('/reader/review-runs/inspect',key)).body.data.contextId,response.body.data.contextId);
+ assert.equal((await f.call('/reader/review-runs/inspect',key,'20261205000000-other01')).status,403);
+});

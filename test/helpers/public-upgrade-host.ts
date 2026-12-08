@@ -46,6 +46,9 @@ export function upgradeHost(t: TestContext, respond?: (url: string, init?: Reque
     try {
       const response = respond?.(url, init);
       if (response) return response;
+      // Background preparation checks the Reader host gate during layout startup.
+      // Model the real read-only version API; keep unknown routes and all stored bytes strict.
+      if (url === '/api/system/version') return Response.json({ code: 0, data: '3.8.10' });
     } catch (error) {
       unexpected.push(url);
       throw error;

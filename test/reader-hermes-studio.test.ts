@@ -86,6 +86,18 @@ test('negotiated catalog discovers callable Studio routes with the paired servic
   f.state.userId=19;f.state.token=jwt('19',1951999999);assert.notEqual((await f.selected()).identity,first.identity);
   f.state.userId=18;f.state.deviceId='reinstalled-device';assert.notEqual((await f.selected()).identity,first.identity);
 });
+test('negotiated reading effort is bound to the model choice, sent on the request and recovered without a second generation',async t=>{
+ const f=await lab(t),accept='application/vnd.hermes-workbench.reader-reasoning+json, '+media;
+ const rows=(await f.call(undefined,undefined,WORK,accept)).value.data.agents;
+ const normal=rows.find((a:any)=>a.name==='Hermes Studio · '+model),high=rows.find((a:any)=>a.reasoning?.modelIdentity===normal.identity&&a.reasoning.effort==='high');
+ assert.ok(high,'the reading catalog must offer explicit effort choices');assert.notEqual(high.identity,normal.identity);
+ const keys=f.keys(high),body={...keys,sourceTitle:'Synthetic study',text:article};
+ const result=await f.call('/reader/map-runs',body);
+ assert.equal(result.value.data?.state,'complete');assert.equal(f.calls.find(c=>c.body)?.body.reasoning_effort,'high');
+ const count=f.calls.length;assert.deepEqual((await f.call('/reader/map-runs/inspect',keys)).value,result.value);assert.equal(f.calls.length,count);
+ assert.equal((await f.call('/reader/map-runs',{...body,agentId:normal.agentId,agentIdentity:normal.identity})).status,403);
+ assert.equal(f.calls.filter(c=>c.body).length,1);
+});
 
 test('a Studio map sends only selected material to the advertised model and recovers its signed result offline without replay',async t=>{
   const f=await lab(t),a=await f.selected(),keys={...f.keys(a),qualityVersion:2,focusDigest:hash('')};

@@ -61,6 +61,12 @@ test('lost acknowledgement survives restart and is read back without a second se
  await assert.rejects(service.generate(W,ws,a));const p=await f.make().inspect(W);assert.equal(p.state,'preview');
  assert.deepEqual(calls,['send','inspect']);await f.make().discard(W,p.operationId);assert.equal(await service.current(W),null);
 });
+test('map generation reports real local stages around the single model request and output verification',async()=>{
+ const {service,calls}=fixture();const events:string[]=[];const [agent]=await service.agents(W);
+ const result=await service.generate(W,ws,agent,{onProgress:p=>events.push(p.stage)});
+ assert.equal(result.state,'preview');assert.deepEqual(calls,['send']);
+ assert.deepEqual(events,['checking','source','waiting','validating']);
+});
 
 const api:WorkMapChoice={agentId:'reader-api',name:'模型 API',profile:'example/model',connectionId:'reader-model-api',installId:null,identity:'e'.repeat(64)};
 test('API maps use a source-bound run key, reopen pending without resending, and save the same API proof',async()=>{
@@ -464,4 +470,23 @@ test('only a confirmed native generation failure allows a new map operation',asy
   assert.ok(!draft?.issue?.includes('private'));
   assert.equal(submitted.length,1);
  }
+});
+
+test('pending map finishes in the service with no mounted view and without a second generation',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});const h=fixture();h.f.mode='pending';
+ try{const [offered]=await h.service.agents(W);const run=await h.service.generate(W,ws,offered);assert.equal(run.state,'pending');h.f.mode='ready';
+  t.mock.timers.tick(15000);for(let i=0;i<100&&(await h.service.current(W))?.state!=='preview';i++)await new Promise(r=>setImmediate(r));
+  assert.equal(h.inspected.length,1,'background receipt must be inspected');
+  assert.equal((await h.service.current(W))?.state,'preview');assert.equal(h.submitted.length,1);assert.equal(h.inspected[0].operationId,run.operationId);
+ }finally{h.service.dispose();}
+});
+test('automatic receipt checks are bounded and display reads cannot restart an exhausted monitor',{timeout:15000},async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});const h=fixture();h.f.mode='pending';let settled=()=>{};
+ const inspect=h.service.inspect.bind(h.service);h.service.inspect=async id=>{try{return await inspect(id);}finally{settled();}};
+ try{const [offered]=await h.service.agents(W);const draft=await h.service.generate(W,ws,offered);
+  for(let i=0;i<40;i++){const done=new Promise<void>(r=>settled=r);t.mock.timers.tick(15000);await done;await new Promise(r=>setImmediate(r));await h.service.current(W);}
+  t.mock.timers.tick(15000);for(let i=0;i<20;i++)await new Promise(r=>setImmediate(r));
+  assert.equal(h.inspected.length,40);assert.equal(h.submitted.length,1);assert.equal((await h.service.current(W))?.operationId,draft.operationId);
+  h.f.mode='ready';assert.equal((await h.service.inspect(W)).state,'preview','explicit recovery still checks the original request');assert.equal(h.submitted.length,1);
+ }finally{h.service.dispose();}
 });

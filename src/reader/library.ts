@@ -574,9 +574,10 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
     if(plan.payloadKind){expected[PAYLOAD]=plan.proofId;if(proof[MARKER]!==plan.payloadKind)throw Error('创建载荷证明不符');}
     if(plan.role==='reader-notes'){
       const children=await this.children(plan.id),planned=[...plan.markdown.matchAll(/\{: id="([\w-]+)"/g)].map(m=>m[1]);
-      if(!idsEqual(children.map(b=>b.id),planned)||children.some(b=>b.type!=='h'||b.subType!=='h2'))throw Error('笔记初始化读回与固定标题计划不符，未覆盖内容');
+      if(!same(children.map(b=>b.id),planned)||children.some(b=>b.type!=='h'||b.subType!=='h2'))throw Error('笔记初始化读回与固定标题计划不符，未覆盖内容');
       for(const child of children){const a=await this.attrs(child.id);if(a[A.operation]!==intent.operation||!Object.hasOwn(a,SOURCE_HEADING))throw Error('笔记章节映射未核验');}
       expected[INIT]='ready';expected['custom-hermes-reader-notes-init-op']=intent.operation;
+      if(!Object.hasOwn(existing.attrs,'custom-sy-heading-number'))expected['custom-sy-heading-number']='false';
     }
     if(Object.entries(expected).some(([k,v])=>existing!.attrs[k]!==v))await this.kernel.call('/api/attr/setBlockAttrs',{id:plan.id,attrs:expected});
     const actual=await this.document(plan.id);if(Object.entries(expected).some(([k,v])=>actual.attrs[k]!==v))throw Error('原生根属性待恢复核验');

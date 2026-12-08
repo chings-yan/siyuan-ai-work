@@ -1,3 +1,4 @@
+import {isArticleQuestionMaterial,articleQuestionEvidence,type ArticleQuestionMaterial} from './article-whole.ts';
 import { adoptionDigest } from '../work/answer-adoption.ts';
 import { readerQuestionInstructions, readerQuestionMaterial, type ReaderAiContextSnapshot } from './ai-context.ts';
 import type { ReaderAiRun } from './ai-store.ts';
@@ -12,7 +13,7 @@ interface Material {
   text: string;
   blockId?: string;
 }
-interface QuestionTurn { question: string; format: typeof wireVersion; turnId: string; material: Material|ReaderPdfQuestionMaterial }
+interface QuestionTurn { question: string; format: typeof wireVersion; turnId: string; material: Material|ReaderPdfQuestionMaterial|ArticleQuestionMaterial }
 export function prepareReaderQuestion(question:string, snapshot:ReaderAiContextSnapshot, turnId:string) {
   const instructions=readerQuestionInstructions(snapshot.kind);
   const material=readerQuestionMaterial(snapshot);
@@ -30,13 +31,14 @@ function unpackReaderQuestion(content:string):QuestionTurn|null {
   try { turn=JSON.parse(raw); } catch { return null; }
   if(!turn || turn.format!==wireVersion || typeof turn.question!=='string' || typeof turn.turnId!=='string' ||
     !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(turn.turnId) || !turn.material ||
-    !['document','selection','pdf-pages'].includes(turn.material.kind) || typeof turn.material.text!=='string'||
-    turn.material.kind==='pdf-pages'&&!isReaderPdfQuestionMaterial(turn.material))return null;
+    !['document','selection','pdf-pages','pdf-document','article-document'].includes(turn.material.kind) || typeof turn.material.text!=='string'||
+    turn.material.kind==='article-document'&&!isArticleQuestionMaterial(turn.material)||
+    (turn.material.kind==='pdf-pages'||turn.material.kind==='pdf-document')&&!isReaderPdfQuestionMaterial(turn.material))return null;
   return turn;
 }
 export async function readerPdfEvidenceFromQuestion(content:string){
   const turn=unpackReaderQuestion(content),material=turn?.material;
-  return material?.kind==='pdf-pages'&&await adoptionDigest(material.text)===material.digest?pdfQuestionEvidence(material):null;
+  return (material?.kind==='pdf-pages'||material?.kind==='pdf-document')&&await adoptionDigest(material.text)===material.digest?pdfQuestionEvidence(material):null;
 }
 export function readerDisplayQuestion(content:string, hasMaterialReceipt:boolean, singleField:boolean):string {
   const turn=hasMaterialReceipt ? unpackReaderQuestion(content) : null;
@@ -55,8 +57,9 @@ export async function identifyReaderQuestion(run:ReaderAiRun, content:string):Pr
     if(turn.turnId!==run.attemptId || turn.question!==run.question || m.documentId!==s.documentId ||
       m.title!==s.title || m.kind!==s.kind || (s.kind==='selection' && (!('blockId' in m)||m.blockId!==s.blockId)) ||
       await adoptionDigest(m.text)!==s.digest)return null;
-    if(s.kind==='pdf-pages'&&(m.kind!=='pdf-pages'||JSON.stringify(pdfQuestionEvidence(m))!==JSON.stringify(pdfQuestionEvidence(s))))return null;
-    const {input,instructions}=prepareReaderQuestion(run.question,{...s,text:m.text,...(m.kind==='pdf-pages'?{pages:m.pages}:{})},run.attemptId);
+    if(s.kind==='article-document'&&(m.kind!=='article-document'||await adoptionDigest(m.documentContext)!==s.analysisDigest||JSON.stringify(articleQuestionEvidence(m))!==JSON.stringify(articleQuestionEvidence(s))))return null;
+    if((s.kind==='pdf-pages'||s.kind==='pdf-document')&&((m.kind!=='pdf-pages'&&m.kind!=='pdf-document')||JSON.stringify(pdfQuestionEvidence(m))!==JSON.stringify(pdfQuestionEvidence(s))))return null;
+    const {input,instructions}=prepareReaderQuestion(run.question,{...s,text:m.text,...(m.kind==='article-document'?{documentContext:m.documentContext}:{}),...((m.kind==='pdf-pages'||m.kind==='pdf-document')?{pages:m.pages,...(m.kind==='pdf-document'?{documentContext:m.documentContext}:{})}:{})},run.attemptId);
     if(content===input || content===instructions+serveBoundary+input)return 'material';
   }
   return null;

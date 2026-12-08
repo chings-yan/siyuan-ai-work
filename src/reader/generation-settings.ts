@@ -3,6 +3,7 @@ import {trapDialogKey} from '../work/dialog-focus.ts';
 import type {ReaderApiProvider} from '../bridge.ts';
 import {ReaderProviderEditor, type ReaderModelProvidersPort} from './provider-editor.ts';
 import type {ReadingModelCatalog} from './generation-catalog.ts';
+import {readingConnectionIssue} from './generation-diagnostics.ts';
 import {generationReadIssue,sourceIssueMessage,type GenerationReadIssue,type GenerationSource} from './generation-catalog-status.ts';
 import {sameReviewChoice} from './review-types.ts';
 import type {WorkMapChoice} from './work-map-types.ts';
@@ -58,6 +59,8 @@ interface WorkSelection {
   ticket:number;
   agents:WorkMapChoice[];
   sources?:ReadingModelCatalog['sources'];
+  diagnostics?:ReadingModelCatalog['diagnostics'];
+  reasoning?:ReadingModelCatalog['reasoning'];
   catalogIssue?:GenerationReadIssue;
   catalogReady:boolean;
   preference?:ModelPreference;
@@ -85,9 +88,11 @@ const dialog=`<section class="reader-generation-dialog" role="dialog" aria-modal
             <button type="button" data-reader-provider-manage>管理服务商</button></div>
           <label>模型<select data-reader-generation-model></select></label>
         </div>
+        <label>思考力度<select data-reader-generation-effort><option value="">模型默认</option></select></label>
+        <p data-reader-generation-effort-hint></p>
         <div class="reader-generation-summary">
           <p data-reader-generation-current aria-live="polite"></p>
-          <p>用于本工作区新生成的导图和复习题卡。</p>
+          <p>用于本工作区的全文分析、AI 导图和复习题卡。</p>
           <p data-reader-generation-destination></p>
         </div>
         <p data-reader-generation-status role="status" tabindex="-1"></p>
@@ -145,6 +150,14 @@ export class ReaderGenerationSettings {
     };
     this.select('agent').onchange=()=>this.pick('agent');
     this.select('model').onchange=()=>this.pick('model');
+    this.select('effort').onchange=()=>{
+      if(!this.home()||this.select('effort').disabled)return;
+      const current=this.verified(this.touched?this.draft:this.work?.preference?.agent);
+      if(!current)return;
+      const modelIdentity=this.modelIdentity(current),effort=this.select('effort').value;
+      const identity=effort?this.work?.reasoning?.find(r=>r.modelIdentity===modelIdentity&&r.effort===effort)?.identity:modelIdentity;
+      this.draft=this.work?.agents.find(a=>a.identity===identity)??null;this.touched=true;this.clearMessage();this.render();
+    };
     this.select('provider').onchange=()=>{
       if(!this.home()||this.source!=='api'||this.select('provider').disabled)return;
       this.touched=true;this.draft=null;
@@ -249,6 +262,8 @@ export class ReaderGenerationSettings {
     if(!current())return;
     work.loading=false;work.catalogReady=catalog.status==='fulfilled';work.agents=catalog.status==='fulfilled'?catalog.value.agents:[];
     work.sources=catalog.status==='fulfilled'?catalog.value.sources:undefined;
+    work.diagnostics=catalog.status==='fulfilled'?catalog.value.diagnostics:undefined;
+    work.reasoning=catalog.status==='fulfilled'?catalog.value.reasoning:undefined;
     work.catalogIssue=catalog.status==='rejected'?generationReadIssue(catalog.reason,'未能读取阅读模型目录。请核对连接后刷新。'):undefined;
     work.preference=preference.status==='fulfilled'?preference.value:undefined;
     if(justSaved&&work.preference?.agent&&sameReviewChoice(work.preference.agent,justSaved))work.message='已保存模型选择。';
@@ -273,8 +288,9 @@ export class ReaderGenerationSettings {
     this.clearMessage();this.render();
   }
   private providerFor(agent:WorkMapChoice){
-    return this.editor.snapshot?.providers.find(p=>p.models.some(model=>model.identity===agent.identity&&model.model===agent.profile));
+    return this.editor.snapshot?.providers.find(p=>p.models.some(model=>model.identity===this.modelIdentity(agent)&&model.model===agent.profile));
   }
+  private modelIdentity(agent:WorkMapChoice){return this.work?.reasoning?.find(r=>r.identity===agent.identity)?.modelIdentity??agent.identity;}
   private optionsFor(provider?:ReaderApiProvider){
     return (provider?.models??[]).map(model=>{
       const agent=this.work?.agents.find(item=>generationSource(item)==='api'&&item.identity===model.identity&&item.profile===model.model);
@@ -331,7 +347,7 @@ export class ReaderGenerationSettings {
     const providers=this.editor.snapshot?.providers??[];
     const provider=providers.find(item=>item.id===this.providerId);
     if(this.editor.state==='ready'&&!provider)this.providerId='';
-    const available=work?.agents.filter(agent=>generationSource(agent)==='hermes')??[];
+    const available=work?.agents.filter(agent=>generationSource(agent)==='hermes'&&this.modelIdentity(agent)===agent.identity)??[];
     const targets=this.optionsFor(provider);
     const agentSelect=this.select('agent'),providerSelect=this.select('provider'),modelSelect=this.select('model');
     agentSelect.replaceChildren(this.option('','选择 Hermes Agent 或模型'),...available.map(agent=>{
@@ -341,11 +357,19 @@ export class ReaderGenerationSettings {
     providerSelect.replaceChildren(this.option('','选择 API 服务商'),...providers.map(item=>this.option(item.id,item.name)));
     modelSelect.replaceChildren(this.option('','选择模型'),...targets.map(({model,agent})=>
       this.option(model.identity,model.model+(agent?'':'（当前不可用）'),!agent)));
-    agentSelect.value=!api&&choice?choice.identity:'';providerSelect.value=this.providerId;modelSelect.value=api&&choice?choice.identity:'';
+    agentSelect.value=!api&&choice?this.modelIdentity(choice):'';providerSelect.value=this.providerId;modelSelect.value=api&&choice?this.modelIdentity(choice):'';
     const canChoose=!!work&&!work.loading&&work.catalogReady&&!busy;
     agentSelect.disabled=api||!canChoose||!available.length;
     providerSelect.disabled=!api||!work||busy||!providers.length;
     modelSelect.disabled=!api||!canChoose||!targets.some(item=>item.agent);
+    const effortSelect=this.select('effort'),levels=choice?work?.reasoning?.filter(r=>r.modelIdentity===this.modelIdentity(choice))??[]:[];
+    const labels:Record<string,string>={low:'低 · 更快',medium:'中 · 均衡',high:'高 · 更深入',xhigh:'极高 · 更久'};
+    effortSelect.replaceChildren(this.option('','模型默认'),...levels.map(r=>this.option(r.effort,labels[r.effort]??r.effort)));
+    effortSelect.value=work?.reasoning?.find(r=>r.identity===choice?.identity)?.effort??'';
+    effortSelect.disabled=!canChoose||!choice||!levels.length;
+    this.field('effort-hint').textContent=!choice?'选择模型后可查看思考力度。':levels.length?
+      '更高力度可能增加等待。按所选档位请求，是否生效取决于服务和模型支持；请求被拒绝时不会自动换档重试。':
+      '当前连接未提供可调力度，沿用服务默认。可刷新目录或更新配套 Bridge。';
     this.manage().disabled=busy;
     this.button('save').disabled=!canChoose||!work?.preference||!this.options.models?.setPreferredAgent||!choice||
       !this.touched||!!this.unconfirmed.get(work.id)||!!pref?.agent&&sameReviewChoice(pref.agent,choice);
@@ -354,6 +378,7 @@ export class ReaderGenerationSettings {
     destination.textContent=choice?'生成时将导图所选范围的原文，或题卡所用的原文及选用的阅读笔记，发送至 '+
       modelLabel(choice)+(api&&provider?'（'+provider.baseUrl+'）':'')+'。':'';
     const sourceState=work?.sources?.[this.source],issue=work?.catalogIssue;
+    const connectionIssue=!api&&work?readingConnectionIssue(work,work.preference?.unavailable):undefined;
     const blockedHermes=!!work&&!api&&!busy&&!work.loading&&!available.length&&(!issue||issue.source==='hermes');
     this.field('hermes-actions').hidden=!blockedHermes;
     if(!blockedHermes&&!this.field('help').hidden)this.hideHelp();
@@ -365,6 +390,7 @@ export class ReaderGenerationSettings {
     else if(work?.loading)status.textContent='正在读取模型…';
     else if(issue&&(!issue.source||issue.source===this.source))status.textContent=issue.message;
     else if(api&&this.editor.state!=='ready')status.textContent=this.editor.availabilityMessage;
+    else if(connectionIssue)status.textContent=connectionIssue.message;
     else if(sourceState&&sourceState!=='ready')status.textContent=sourceIssueMessage(this.source,sourceState);
     else if(api&&!providers.length)status.textContent=sourceIssueMessage('api','unconfigured');
     else if(!work)status.textContent='选择工作区后，可为导图和题卡设置模型。';

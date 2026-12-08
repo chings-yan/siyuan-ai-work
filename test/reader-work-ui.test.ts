@@ -535,6 +535,13 @@ test('finishing an article explicitly opens its review in the Work reader and re
   const finish=source.querySelector<HTMLButtonElement>('[data-reader-finish-review]');
   assert.ok(finish,'the current article needs a visible completion action outside the editable content');
   assert.equal(content.contains(finish),false);
+  assert.ok(finish.compareDocumentPosition(content)&h.dom.window.Node.DOCUMENT_POSITION_FOLLOWING,'review entry precedes the editor, independent of its scroll');
+  assert.ok(source.querySelector('[data-reader-saved-review]'));assert.equal(source.querySelector('[data-reader-analyze-book]'),null);
+  const analyze=reader.element.querySelector<HTMLButtonElement>('[data-reader-right] [data-reader-analyze-book]');assert.ok(analyze);
+  assert.equal(reader.element.querySelectorAll('[data-reader-analyze-book]').length,1);
+  h.click(reader.element,'[data-reader-tab=maps]');await tick();assert.equal(analyze.closest<HTMLElement>('[data-reader-analysis-tools]')!.hidden,false);
+  h.click(reader.element,'[data-reader-tab=materials]');await tick();assert.equal(analyze.closest<HTMLElement>('[data-reader-analysis-tools]')!.hidden,true);
+  h.click(reader.element,'[data-reader-tab=ai]');await tick();
   const scope=source.querySelector<HTMLSelectElement>('[data-reader-review-scope]')!;
   assert.equal(scope.value,'combined');
   assert.deepEqual(Array.from(scope.options, option=>option.value),['combined','article']);

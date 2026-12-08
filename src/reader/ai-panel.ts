@@ -127,9 +127,9 @@ export class ReaderAiPanel {
    <p class="reader-ai-binding" data-reader-ai-binding></p><div class="reader-ai-history" data-reader-ai-history tabindex="0" aria-label="聊天消息"></div>
    <div class="reader-ai-notice" data-reader-ai-notice role="status"></div><button class="reader-button reader-ai-recover" data-reader-ai-recover>核对历史 / 恢复</button>
    <div class="reader-ai-composer"><label>本轮资料范围<select data-reader-ai-scope aria-label="本轮资料范围"><option value="document">当前资料全文</option><option value="selection">原文选区</option><option value="none">仅提问</option></select></label><p class="reader-ai-scope" data-reader-ai-source></p><textarea data-reader-ai-draft aria-label="阅读问题" placeholder="针对资料提问…" rows="3" maxlength="12000"></textarea><div class="reader-ai-send-row"><button class="reader-button" data-reader-ai-stop disabled>停止</button><button class="reader-button reader-primary" data-reader-ai-send disabled>发送</button></div></div>
-   <details class="reader-ai-capabilities"><summary>可用范围</summary><p>复用原助手的 Bridge 设置。可只发送原文中选定的一段。阅读问答不会取用中栏笔记。仅提问仍沿用本聊天历史。</p><p>聊天使用所选 Bridge 连接，聊天 Agent 切换尚未验证。生成导图时，可在“导图 → AI 导图”选择生成 Agent。PDF 原页可在左栏阅读；问答范围限于思源原文。</p></details>`;
+   <details class="reader-ai-capabilities"><summary>可用范围</summary><p>复用原助手的 Bridge 设置。可只发送原文中选定的一段。阅读问答不会取用中栏笔记。仅提问仍沿用本聊天历史。</p><p>问答可使用思源文档、导入后的 EPUB 和已准备的 PDF 页。长资料完成全文分析后，可结合整份资料提问。AI 导图与复习题卡共用工作区的阅读模型。Hermes 同会话切换 Agent 的完整历史连续性尚未验证。</p></details>`;
   if(options.pdf){
-   this.q<HTMLSelectElement>('[data-reader-ai-scope]').innerHTML='<option value="pdf-pages">已读取的 PDF 页码范围</option><option value="none">仅提问</option>';
+   this.q<HTMLSelectElement>('[data-reader-ai-scope]').innerHTML='<option value="pdf-pages">PDF 当前分析资料</option><option value="none">仅提问</option>';
    this.q('[data-reader-ai-draft]').setAttribute('placeholder','针对已读取的 PDF 页码提问…');
    const capabilities=this.q('.reader-ai-capabilities');
    capabilities.replaceChildren();const summary=root.ownerDocument.createElement('summary');summary.textContent='可用范围';
@@ -174,7 +174,7 @@ export class ReaderAiPanel {
   }else if(kind==='selection'){
    label.textContent=this.excerpt?.documentId===source.id?'只发送《'+source.title+'》中的选段 · '+this.excerpt.text:
     '在左栏选中一段原文，再点「就选段提问」。';
-  }else label.textContent=kind==='document'?'将发送：'+source.title+' · 原文全文（不含共享笔记）':'本轮不附加文档；保留此聊天之前的讨论。';
+  }else label.textContent=kind==='document'?'将发送：'+source.title+' · 全文范围（长文使用分析及原文引句，不含笔记）':'本轮不附加文档；保留此聊天之前的讨论。';
  }
  private buttons(){if(this.disposed)return;const c=this.current(),activity=c?this.options.service.view(c.id):undefined,busy=this.actionBusy||!!activity?.busy;
   this.q<HTMLButtonElement>('[data-reader-ai-new]').disabled=this.actionBusy||!this.connections.canCreate;

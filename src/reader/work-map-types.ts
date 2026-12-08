@@ -29,8 +29,10 @@ export interface WorkMapDraft {
   state:'pending'|'preview'|'rejected';qualityVersion?:2;focus?:string;issue?:string;operationId:string;workId:string;workspaceId:string;sourceDocumentId:string;
   sourceTitle:string;agent:WorkMapChoice;preview?:WorkMapPreview;savePending?:true;
 }
-export interface WorkMapCaptureOptions {scope?:WorkMapSourceInput;focus?:string;replaceRejectedOperationId?:string;beforeCapture?:()=>Promise<void>;isCurrent?:()=>boolean}
+export interface WorkMapProgress {stage:'checking'|'source'|'waiting'|'validating'}
+export interface WorkMapCaptureOptions {scope?:WorkMapSourceInput;focus?:string;replaceRejectedOperationId?:string;beforeCapture?:()=>Promise<void>;isCurrent?:()=>boolean;onProgress?:(progress:WorkMapProgress)=>void}
 export interface WorkMapPort {
+  subscribe?(workId:string,listener:()=>void):()=>void;
   agents(workId:string):Promise<WorkMapChoice[]>;
   modelCatalog?(workId:string):Promise<ReadingModelCatalog>;
   preferredAgent?(workId:string):Promise<WorkMapChoice|null>;
@@ -72,7 +74,7 @@ export function validateChoice(v:unknown):WorkMapChoice {
 }
 export function readGenerationCatalog(value:unknown):WorkMapChoice[] {
   // Bound the decoded A2A, Studio, Serve and configured API inventories before validating individual rows.
-  if(!Array.isArray(value)||value.length>32+2048+32+16*32)throw Error('阅读生成目录格式无效');
+  if(!Array.isArray(value)||value.length>32+2048*5+32+16*32*5)throw Error('阅读生成目录格式无效');
   const agents=value.map(validateChoice),routes=agents.map(a=>a.connectionId+':'+a.agentId);
   if(new Set(routes).size!==agents.length||new Set(agents.map(a=>a.identity)).size!==agents.length)throw Error('阅读生成目录身份重复');
   return agents;
@@ -143,7 +145,7 @@ export function validateWorkMapPreview(v:unknown):WorkMapPreview {
     seen.add(node.id);
     for(const ref of node.sourceRefs){
       if(!record(ref)||ref.documentId!==v.sourceDocumentId||ref.digest!==v.sourceSnapshotDigest||!quotation(ref.quote))throw invalid();
-      if(scope?.kind==='pdf-pages'){
+      if((scope?.kind==='pdf-pages'||scope?.kind==='pdf-document')){
         if(!withQuality||!only(ref,['kind','documentId','digest','quote','passage','attachmentDocumentId','assetPath','fileDigest','totalPages','page'])||ref.kind!=='pdf-page'||
             ref.attachmentDocumentId!==scope.attachmentDocumentId||ref.assetPath!==scope.assetPath||ref.fileDigest!==scope.fileDigest||ref.totalPages!==scope.totalPages||
             typeof ref.page!=='number'||!Number.isSafeInteger(ref.page)||ref.page<scope.fromPage||ref.page>scope.toPage||!record(ref.passage)||

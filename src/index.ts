@@ -1352,6 +1352,13 @@ export default class HermesWorkbench extends Plugin {
     const sourceId=await reader.importWorkPdf(workId,file,current);
     await openMaterial(workId,sourceId,current,'pdf');
    }:undefined,
+   addEpubMaterial:this.canReadInWorkbench()?async(workId,file,current,navigationCopy)=>{
+    if(this.disposed||!current())return;
+    const reader=this.readerFeature;
+    if(!reader)throw Error('Reader 暂不可用，请重新打开工作区。');
+    const sourceId=await reader.importWorkEpub(workId,file,current,navigationCopy);
+    await openMaterial(workId,sourceId,current,'document');
+   }:undefined,
    startDocument:async(captured,pageCurrent)=>{
     const current=()=>!this.disposed&&pageCurrent();
     await this.workController.openDocumentFromPage(captured.documentId,captured.focusBlockId,current);

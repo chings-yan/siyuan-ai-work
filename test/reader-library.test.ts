@@ -274,3 +274,15 @@ test('malformed map title present before inspection is rejected rather than repa
   await assert.rejects(f.lib.inspectOutlineMap(f.w),/名称|格式/);await assert.rejects(f.lib.refreshOutlineMap(f.w,refreshRequest(before)),/名称|格式/);assert.equal(f.state.updateCalls,0);assert.equal(block.markdown,original);
  }
 });
+
+
+test('new shared notes keep source chapter order without an extra host numbering layer',async()=>{
+ const f=fixture(),lib=f.library(),w=await lib.createWorkspace(source,'合成阅读',operationA);
+ assert.equal(f.docs.get(w.notesDocumentId)!.attrs['custom-sy-heading-number'],'false');
+ const hs=await lib.notesOutline(w);assert.deepEqual(hs.map(h=>h.text),['第一章','子节 <测试>']);
+ assert.deepEqual(hs.map(h=>h.sourceHeadingId),[h1,h2]);
+ assert.equal(f.docs.get(source)!.attrs['custom-sy-heading-number'],undefined,'source numbering remains a user preference');
+ f.docs.get(w.notesDocumentId)!.attrs['custom-sy-heading-number']='true';
+ await lib.loadWorkspace(w.workspaceId);
+ assert.equal(f.docs.get(w.notesDocumentId)!.attrs['custom-sy-heading-number'],'true','never rewrite settings on an existing note');
+});

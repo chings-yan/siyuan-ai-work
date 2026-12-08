@@ -1,3 +1,9 @@
+import {ReaderArticleWhole} from './article-whole.ts';
+import {ReaderPdfWhole} from './pdf-whole.ts';
+import {ReaderPdfJobs} from './pdf-jobs.ts';
+import {ReaderPdfJobsPanel,PDF_JOBS_CSS} from './pdf-jobs-panel.ts';
+import {ReaderPdfHostLifecycle} from './pdf-host-lifecycle.ts';
+import {ReaderDocumentAnalysisService} from './document-analysis-service.ts';
 import type { Plugin, openTab } from 'siyuan';
 import {isValidDocumentRootId} from '../core.ts';
 import type {FocusPort} from '../work/focus-timer.ts';
@@ -12,7 +18,9 @@ import {ReaderSourcePicker} from './source-picker.ts';
 import { registerReaderTab } from './tab-registration.ts';
 import {ReaderWorkReading,type RecentWorkReading} from './work-reading.ts';
 import {ReaderPdfImports} from './pdf-import.ts';
+import {ReaderEpubImports} from './epub-import.ts';
 import {pdfAssetUrl} from './pdf-attachment.ts';
+import {NativeReaderPdfOcr} from './pdf-ocr.ts';
 import {ReaderPdfTextService} from './pdf-text.ts';
 import {ReaderWorkHome} from './work-home.ts';
 import {ReaderWorkView} from './work-view.ts';
@@ -65,20 +73,27 @@ export class ReaderFeature {
   private readonly workMaps?:WorkMapService;private readonly ai?:ReaderAiService;private readonly workReading?:ReaderWorkReading;private readonly homes=new Map<ReaderCustom,ReaderWorkHome>();
   private readonly articleContext?:ReaderAiContextPort;
   private readonly pdfText?:ReaderPdfTextService;
+  private readonly pdfWhole?:ReaderPdfWhole;
+  private readonly articleWhole?:ReaderArticleWhole;
+  private readonly pdfJobs?:ReaderPdfJobs;private pdfJobsPanel?:ReaderPdfJobsPanel;
+  private pdfLifecycle?:ReaderPdfHostLifecycle;
   private readonly reviews?:ReviewService;
   private readonly pdfImports?:ReaderPdfImports;
+  private readonly epubImports?:ReaderEpubImports;
   private generationSettings?:ReaderGenerationSettings;
   constructor(private readonly options:ReaderFeatureOptions){
     this.requests=new ReaderCreationRequests(options.storage);
     if(options.workContext&&options.library.readPdfForAi){
       const context=options.workContext;
-      this.pdfText=new ReaderPdfTextService({library:options.library,verifySource:(workId,sourceId)=>
+      this.pdfText=new ReaderPdfTextService({storage:options.storage,library:options.library,document:options.document,ocr:new NativeReaderPdfOcr({storage:options.storage}),verifySource:(workId,sourceId)=>
         context.assertReviewSource?context.assertReviewSource(workId,sourceId):context.assertSource(workId,sourceId)});
+      this.pdfJobs=new ReaderPdfJobs({pdf:this.pdfText,storage:options.storage,namespace:options.plugin.name});
     }
     if(options.workContext&&(options.ai||options.openModelChat)){
-      this.articleContext=options.ai?.context??new ReaderAiContext(options.workContext,undefined,options.document,this.pdfText);
+      this.articleContext=options.ai?.context??new ReaderAiContext(options.workContext,undefined,options.document,this.pdfText,()=>this.pdfWhole,()=>this.articleWhole);
     }
     if(options.workContext)this.workReading=new ReaderWorkReading({storage:options.storage,context:options.workContext,library:options.library});
+    if(options.workContext)this.epubImports=new ReaderEpubImports({storage:options.storage,context:options.workContext,dom:options.document});
     if(this.workReading && options.workContext && options.library.bindPdfAttachment){
       const reading=this.workReading;
       this.pdfImports=new ReaderPdfImports({storage:options.storage,context:options.workContext,library:options.library,
@@ -100,13 +115,26 @@ export class ReaderFeature {
       };
       const reviewSource=options.workContext.assertReviewSource?.bind(options.workContext);
       const reviewContext=!ai.context&&reviewSource?new ReaderAiContext({assertSource:reviewSource}):context;
-      this.reviews=new ReviewService({...articleAccess,context:reviewContext,captureNotes:workspace=>{
+      this.reviews=new ReviewService({...articleAccess,context:reviewContext,captureMaterial:async(workId,sourceId,pdf,query)=>{
+        if(pdf){const value=await this.pdfWhole?.restore(workId,sourceId);if(!value?.ready)throw Error('请先在「AI 全文分析」准备并分析整份 PDF，再开始复习。');return this.pdfWhole!.captureReview(workId,sourceId,value.ready.questionScope,query);}
+        return context.capture(workId,sourceId,'document',query);
+      },captureNotes:workspace=>{
         if(!options.library.reviewNotes)throw Error('当前宿主缺少共享笔记读取能力，可选择仅原文复习。');
         return options.library.reviewNotes(workspace,this.doc);
       }});
-      if(hasWorkMapArchive(options.library))this.workMaps=new WorkMapService({...articleAccess,archive:options.library,pdfContext:this.pdfText});
+      if(hasWorkMapArchive(options.library))this.workMaps=new WorkMapService({...articleAccess,archive:options.library,pdfContext:this.pdfText,wholePdf:()=>this.pdfWhole});
     }
-    this.doc=options.document??document;this.store=new ReaderUiStore(options.storage);this.style=this.doc.createElement('style');this.style.dataset.readerStyle=options.plugin.name;this.style.textContent=scopePluginStyles(READER_CSS+'\n'+READER_GENERATION_SETTINGS_CSS,options.plugin.name);this.doc.head.append(this.style);
+    if(this.pdfText&&this.workMaps&&options.ai){
+      const analysis=new ReaderDocumentAnalysisService({storage:options.storage,config:options.ai.config,pdf:this.pdfText,preferredAgent:id=>this.workMaps!.preferredAgent(id)});
+      this.pdfWhole=new ReaderPdfWhole(this.pdfText,analysis,this.pdfJobs);
+    }
+    if(this.articleContext instanceof ReaderAiContext&&this.workMaps&&options.ai){
+      const context=this.articleContext;
+      const source={readPreparedDocument:(workId:string,sourceId:string,opts?:{signal?:AbortSignal})=>context.readArticleDocument(workId,sourceId,opts),
+        checkDocumentBinding:async(doc:import('./document-analysis-service.ts').ReaderArticleDocument,opts?:{signal?:AbortSignal})=>{const fresh=await context.readArticleDocument(doc.workId,doc.sourceDocumentId,opts);if(fresh.digest!==doc.digest||fresh.fileName!==doc.fileName)throw Error('原文在分析期间已变化，请重新读取，已有进度保留。');}};
+      this.articleWhole=new ReaderArticleWhole(source,new ReaderDocumentAnalysisService({storage:options.storage,config:options.ai.config,article:source,preferredAgent:id=>this.workMaps!.preferredAgent(id)}));
+    }
+    this.doc=options.document??document;this.store=new ReaderUiStore(options.storage);this.style=this.doc.createElement('style');this.style.dataset.readerStyle=options.plugin.name;this.style.textContent=scopePluginStyles(READER_CSS+'\n'+READER_GENERATION_SETTINGS_CSS+'\n'+PDF_JOBS_CSS,options.plugin.name);this.doc.head.append(this.style);
     const owner=this;
     this.tabId=registerReaderTab(options.plugin,{init:function(this:ReaderCustom){owner.init(this);},destroy:function(this:ReaderCustom){owner.destroy(this);},beforeDestroy:function(this:ReaderCustom){owner.views.get(this)?.dispose();},resize:function(this:ReaderCustom){owner.views.get(this)?.resize();},update:function(this:ReaderCustom){owner.views.get(this)?.resize();}});
     const identity=pluginIdentity(options.plugin.name);
@@ -138,7 +166,18 @@ export class ReaderFeature {
       view.generationPreferenceChanged('review');
     }
   }
-  onLayoutReady():void{if(this.disposed||this.unloading||this.topbarAdded)return;this.topbarAdded=true;const identity=pluginIdentity(this.options.plugin.name);const entry={id:identity.readerToolbarId,icon:'iconBook',title:this.options.workContext?identity.readerTitle+' · 选择阅读工作区':identity.readerTitle,position:'right' as const,callback:()=>{void this.open().catch(error=>this.notice(error));}};this.options.plugin.addTopBar(entry);}
+  onLayoutReady():void{if(this.disposed||this.unloading||this.topbarAdded)return;this.topbarAdded=true;const identity=pluginIdentity(this.options.plugin.name);const entry={id:identity.readerToolbarId,icon:'iconBook',title:this.options.workContext?identity.readerTitle+' · 选择阅读工作区':identity.readerTitle,position:'right' as const,callback:()=>{void this.open().catch(error=>this.notice(error));}};this.options.plugin.addTopBar(entry);
+    if(this.pdfJobs){
+      void this.options.library.version().then(version=>{
+        if(this.disposed||this.unloading||!supportsReaderVersion(version))return;
+        this.pdfLifecycle=new ReaderPdfHostLifecycle(this.pdfJobs!,this.doc);
+        const open=()=>{if(this.disposed||this.unloading)return;if(this.pdfJobsPanel&&!this.pdfJobsPanel.closed){this.pdfJobsPanel.focus();return;}this.pdfJobsPanel=new ReaderPdfJobsPanel(this.pdfJobs!,this.doc,this.options.plugin.name,(w,s)=>this.enterWork(w,{sourceId:s,material:'pdf'}));};
+        const entry={id:identity.readerToolbarId+'-pdf-jobs',icon:'iconHistory',title:'资料处理 · PDF 后台准备',position:'right' as const,callback:open};this.options.plugin.addTopBar(entry);
+        this.options.plugin.addCommand({langKey:identity.readerCommand+'-pdf-jobs',langText:'打开资料处理 · PDF 后台准备',callback:open});
+        return this.pdfJobs!.start();
+      }).catch(error=>this.notice(error));
+    }
+  }
   open():Promise<void>{if(this.disposed||this.unloading)return Promise.resolve();for(const custom of this.pickers){const ticket=this.pending.get(custom);if(ticket)void this.renderPicker(custom,ticket);}return this.openTab(null,this.options.workContext?'Reader · 选择阅读工作区':'Reader · 阅读首页');}
   openWorkspace(workspaceId:string):Promise<void>{if(!/^\d{14}-[a-z0-9]{7}$/.test(workspaceId))return Promise.reject(new Error('Reader Workspace ID 无效'));return this.openTab(workspaceId,'Reader');}
   openWork(workId:string):Promise<void>{return this.enterWork(workId);}
@@ -152,6 +191,10 @@ export class ReaderFeature {
   async importWorkPdf(workId:string,file:File,isCurrent:()=>boolean):Promise<string>{
     if(!this.pdfImports)throw Error('当前宿主无法添加 PDF。');
     return this.pdfImports.add(workId,file,()=>!this.disposed&&!this.unloading&&isCurrent());
+  }
+  async importWorkEpub(workId:string,file:File,isCurrent:()=>boolean,navigationCopy=false):Promise<string>{
+    if(!this.epubImports)throw Error('当前宿主无法添加 EPUB。');
+    return this.epubImports.add(workId,file,()=>!this.disposed&&!this.unloading&&isCurrent(),{navigationCopy});
   }
   private readonly openNativePdf=async(assetPath:string,page?:number):Promise<void>=>{
     pdfAssetUrl(assetPath);
@@ -250,7 +293,7 @@ export class ReaderFeature {
     ticket.ready=this.options.library.version().then(version=>{if(!this.current(custom,ticket))return;if(!supportsReaderVersion(version))throw Error(`Reader 需要思源 3.8.10 或更新版本；当前 ${version}。Work、Dock 和 Bridge 可继续使用。`);if(typeof this.options.sdk.createProtyle!=='function')throw Error('宿主缺少原生 Protyle 能力，Reader 暂不可用。');
       if(custom.data?.workId!==undefined){
         const workId=custom.data.workId;if(!/^\d{14}-[a-z0-9]{7}$/.test(workId)||custom.data.workspaceId!==null||!this.options.workContext||!this.workReading)throw Error('Work 阅读页签身份无效或入口不可用');
-        const view=new ReaderWorkView({pdfText:this.pdfText,openModelChat:this.options.openModelChat,readModelAnswer:this.options.readModelAnswer,articleContext:this.articleContext,focusTimer:this.options.focusTimer,studyStorage:this.options.storage,pluginName:this.options.plugin.name,openNativePdf:this.openNativePdf,pdfSources:this.options.pdfSources,openGenerationSettings:this.options.listGenerationWorks?(kind,source)=>{
+        const view=new ReaderWorkView({articleWhole:this.articleWhole,pdfWhole:this.pdfWhole,pdfText:this.pdfText,openModelChat:this.options.openModelChat,readModelAnswer:this.options.readModelAnswer,articleContext:this.articleContext,focusTimer:this.options.focusTimer,studyStorage:this.options.storage,pluginName:this.options.plugin.name,openNativePdf:this.openNativePdf,pdfSources:this.options.pdfSources,openGenerationSettings:this.options.listGenerationWorks?(kind,source)=>{
           if(this.current(custom,ticket))this.openGenerationSettings(source,workId,kind);
         }:undefined,openWorkChat:this.options.openWorkChat,openWorkDetail:this.options.openWorkDetail,openWorkTasks:this.options.openWorkTasks,workMaps:this.workMaps,reviews:this.reviews,ai:this.ai,openConnectionSettings:this.options.openConnectionSettings,custom,workId,context:this.options.workContext,reading:this.workReading,library:this.options.library,store:this.store,createProtyle:this.options.sdk.createProtyle,openPicker:()=>{void this.open().catch(e=>this.notice(e));},createWorkspace:(id,title)=>this.createForSource(id,title),pendingCreation:id=>this.requests.pending(id),resumeCreation:(id,op)=>this.createForSource(id,'',op),openWorkspace:id=>this.openWorkspace(id),openWork:id=>this.openWork(id),onError:e=>this.notice(e),onTitle:title=>{if(this.current(custom,ticket))custom.tab?.updateTitle(title);}});this.views.set(custom,view);
         // A native open may initialize multiple restored splits. Only its returned tab receives the explicit entry.
@@ -347,9 +390,10 @@ export class ReaderFeature {
     return this.unloading;
   }
   dispose():void {
-    this.pdfText?.dispose();
+    this.articleWhole?.analysis.dispose();this.pdfWhole?.analysis.dispose();this.pdfText?.dispose();
     if(this.disposed)return;
     this.disposed=true;
+    this.pdfLifecycle?.dispose();const pdfDrain=this.pdfJobs?.dispose();this.pdfJobsPanel?.dispose();
     this.generationSettings?.dispose(false);
     for(const custom of this.pending.keys()){
       this.destroy(custom);
@@ -358,7 +402,7 @@ export class ReaderFeature {
     }
     this.ai?.dispose();this.workMaps?.dispose();this.reviews?.dispose();
     this.style.remove();
-    this.storageDrain=Promise.all([this.store.flush(),this.workReading?.flush(),flushStudyWrites(this.options.storage)]).then(()=>{});
+    this.storageDrain=Promise.all([pdfDrain,this.store.flush(),this.workReading?.flush(),flushStudyWrites(this.options.storage)]).then(()=>{});
     void this.storageDrain.catch(error=>this.notice(error));
   }
 }

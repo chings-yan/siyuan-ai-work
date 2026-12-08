@@ -1,5 +1,6 @@
 import {generationSource,generationTarget} from './generation-settings.ts';
 import {generationReadIssue,sourceIssueMessage} from './generation-catalog-status.ts';
+import {readingConnectionIssue} from './generation-diagnostics.ts';
 import type {ReadingModelCatalog} from './generation-catalog.ts';
 import {sameReviewChoice, type ReviewAgentPreference, type ReviewPort} from './review-types.ts';
 import type {WorkMapChoice} from './work-map-types.ts';
@@ -11,6 +12,7 @@ export interface ReadingModelResolution {
   inherited: boolean;
   issue: string;
   unconfigured: boolean;
+  retryable?: boolean;
 }
 
 async function preference(service: ModelPort, workId: string): Promise<ReviewAgentPreference> {
@@ -26,7 +28,7 @@ export async function resolveReadingModel(service: ModelPort, workId: string, us
       service.modelCatalog(workId):{agents:await service.agents(workId)}),
     preference(service,workId),
   ]);
-  if(catalog.status==='rejected')throw Error(generationReadIssue(catalog.reason,'未能读取可用阅读模型。请在阅读模型设置中刷新。').message);
+  if(catalog.status==='rejected')throw Error(generationReadIssue(catalog.reason,'未能读取可用阅读模型。请在阅读模型设置中刷新。').message,{cause:catalog.reason});
   if(selection.status==='rejected')throw selection.reason;
   const {agents,sources}=catalog.value,saved=selection.value;
   const result: ReadingModelResolution = {agents, agent:null, inherited:saved.inherited, issue:'', unconfigured:false};
@@ -37,12 +39,14 @@ export async function resolveReadingModel(service: ModelPort, workId: string, us
     result.agent = !saved.unavailable && agents.find(choice => sameReviewChoice(choice,previous)) || null;
     if (!result.agent) {
       const source=generationSource(previous),state=sources?.[source];
-      const reason=state?sourceIssueMessage(source,state,true):'';
-      result.issue=generationTarget(previous)+' 当前无法生成'+use+'。'+reason+'请打开「阅读模型」核对。';
+      const connectionIssue=source==='hermes'?readingConnectionIssue(catalog.value,previous):undefined;
+      const reason=connectionIssue?.message??(state?sourceIssueMessage(source,state,true):'');
+      result.issue=generationTarget(previous)+' 当前无法生成'+use+'。'+reason+(connectionIssue?'':'请打开「阅读模型」核对。');
+      result.retryable=connectionIssue?.retryable??state==='unreachable';
     }
   } else {
     result.unconfigured = true;
-    const empty=sources?sourceIssueMessage('hermes',sources.hermes,true)+sourceIssueMessage('api',sources.api,true):'尚无可用的阅读模型。';
+    const empty=sources?(readingConnectionIssue(catalog.value)?.message??sourceIssueMessage('hermes',sources.hermes,true))+sourceIssueMessage('api',sources.api,true):'尚无可用的阅读模型。';
     result.issue=agents.length?'请选择此工作区的阅读模型。':empty+'请打开「阅读模型」检查接入方式。';
   }
   return result;

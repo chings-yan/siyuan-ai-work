@@ -502,7 +502,7 @@ export class ModelChatPanel {
     this.error='';this.submitting.add(chat.id);this.controls();
     try{
       await this.flushDraft();if(!current())return;
-      const prepare=share==='none'?undefined:()=>this.options.prepare!(share);
+      const prepare=share==='none'?undefined:()=>this.options.prepare!(share,draft);
       await this.options.service.send(this.options.scope,chat.id,draft,prepare,current);
     }catch(error){if(this.live()&&this.selected===chat.id)this.error=error instanceof Error&&error.name==='AbortError'?'':this.message(error,'本轮请求未获确认，请核对状态。');}
     finally{this.submitting.delete(chat.id);if(this.live())await this.read();}

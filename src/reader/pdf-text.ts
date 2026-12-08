@@ -1,7 +1,12 @@
+import {renderPdfOcrPage} from './pdf-raster.ts';
+import {TESSERACT_IMAGE_BUDGET,type ReaderPdfOcrPort} from './pdf-ocr.ts';
+import type {StoragePort} from '../work/store.ts';
+import {assembleDocument,readDocumentPage,saveDocumentPage,type ReaderPdfDocument,type ReaderPdfDocumentPage} from './pdf-document.ts';
 import {isValidDocumentRootId} from '../core.ts';
 import type {ReaderLibraryPort} from './contracts.ts';
 import {isPdfFileName,pdfAssetUrl,type StoredPdf} from './pdf-attachment.ts';
 
+export const MAX_PDF_OCR_PAGES=20;
 export const MAX_PDF_AI_TEXT=60000;
 export const MAX_PDF_AI_PAGES=1000;
 export const MAX_PDF_AI_BYTES=128*1024*1024;
@@ -23,26 +28,44 @@ export interface ReaderPdfTextInfo {
 /** start/end are UTF-16 indexes into snapshot.text, excluding the physical-page marker. */
 export interface ReaderPdfTextPage {page:number;start:number;end:number;text:string}
 export interface ReaderPdfTextSnapshot extends ReaderPdfTextInfo {
-  fromPage:number;toPage:number;text:string;textDigest:string;pages:readonly ReaderPdfTextPage[];emptyPages:readonly number[];
+  fromPage:number;toPage:number;text:string;textDigest:string;pages:readonly ReaderPdfTextPage[];emptyPages:readonly number[];ocrPages?:readonly number[];
+}
+/** Coverage detects missing text layers; it is not an OCR or semantic accuracy score. */
+export function checkedPdfTextCoverage(pages:readonly ReaderPdfTextPage[]){
+  const emptyPages=pages.filter(page=>!page.text.trim()).map(page=>page.page);
+  const textPages=pages.length-emptyPages.length;
+  if(!textPages)throw Error('所选 PDF 页面没有可提取文字，可能是扫描件或图片；可点击「OCR 识别所选页」。');
+  if(emptyPages.length>textPages)throw Error('所选 '+pages.length+' 页中，'+emptyPages.length+' 页没有可提取文字，仅 '+textPages+
+    ' 页有文字，无法代表所选内容。请缩小到有文字的正文页；扫描件请点击「OCR 识别所选页」。');
+  return {emptyPages,textPages,characters:pages.reduce((sum,page)=>sum+page.text.length,0)};
 }
 export interface ReaderPdfJsPage {
   getTextContent(options?:Record<string,unknown>):Promise<{items:unknown[]}>;
+  getOperatorList?():Promise<{fnArray:ArrayLike<number>}>;
+  getViewport?(options:{scale:number}):{width:number;height:number};
+  render?(options:Record<string,unknown>):{promise:Promise<unknown>;cancel():void};
   cleanup?():unknown;
 }
 export interface ReaderPdfJsDocument {
   numPages:number;getPage(page:number):Promise<ReaderPdfJsPage>;getPermissions():Promise<number[]|null>;
 }
 export interface ReaderPdfJsLoadingTask {promise:Promise<ReaderPdfJsDocument>;destroy():Promise<void>}
-export interface ReaderPdfJsModule {getDocument(options:Record<string,unknown>):ReaderPdfJsLoadingTask;GlobalWorkerOptions:{workerSrc:string}}
+export interface ReaderPdfJsModule {getDocument(options:Record<string,unknown>):ReaderPdfJsLoadingTask;GlobalWorkerOptions:{workerSrc:string};OPS?:Record<string,number>}
 export interface ReaderPdfTextOptions {
   library:Pick<ReaderLibraryPort,'readPdfForAi'>;
+  storage?:StoragePort;
   /** Reader Work accepts both descendants and explicit references; its existing authority decides membership. */
   verifySource:(workId:string,sourceId:string)=>Promise<unknown>;
   request?:typeof fetch;
+  ocr?:ReaderPdfOcrPort;
+  document?:Document;
+  renderPage?:typeof renderPdfOcrPage;
   loadPdfJs?:()=>Promise<ReaderPdfJsModule>;
 }
 type Cancellation={signal?:AbortSignal};
 type PageRange={fromPage:number;toPage:number};
+export interface ReaderPdfOcrProgress {page:number;completed:number;total:number;cached:boolean;stage?:'cache'|'text'|'render'|'ocr'|'save'|'ready'}
+export type ReaderPdfRecognizeOptions=PageRange&Cancellation&{onProgress?:(progress:ReaderPdfOcrProgress)=>void};
 
 async function hostPdfJs():Promise<ReaderPdfJsModule>{
   // A variable import keeps the host's official PDF.js out of the plugin bundle.
@@ -86,7 +109,7 @@ function pageText(value:{items:unknown[]}):string{
   return text.trim()?text:'';
 }
 
-/** Read-only PDF text layer. Each operation checks the registered raw bytes; no OCR or persistent text cache. */
+/** Verified PDF material. Reads never start OCR; explicit recognition writes only derived page assets/cache. */
 export class ReaderPdfTextService {
   private readonly request:typeof fetch;
   private readonly loadPdfJs:()=>Promise<ReaderPdfJsModule>;
@@ -96,15 +119,16 @@ export class ReaderPdfTextService {
     if(typeof options.verifySource!=='function')throw Error('PDF AI 阅读缺少 Work 资料归属核验。');
     this.request=options.request??((input,init)=>globalThis.fetch(input,init));this.loadPdfJs=options.loadPdfJs??hostPdfJs;
   }
+  get localOcr():ReaderPdfOcrPort|undefined{return this.options.ocr;}
   dispose():void{this.disposed=true;for(const controller of this.active)controller.abort();this.active.clear();}
   private check(signal:AbortSignal):void{if(this.disposed||signal.aborted)throw cancelled();}
-  private async operation<T>(external:AbortSignal|undefined,run:(signal:AbortSignal)=>Promise<T>):Promise<T>{
+  private async operation<T>(external:AbortSignal|undefined,run:(signal:AbortSignal)=>Promise<T>,timeout=120000):Promise<T>{
     if(this.disposed||external?.aborted)throw cancelled();
     const controller=new AbortController(),signal=controller.signal;this.active.add(controller);
     const abort=()=>controller.abort();external?.addEventListener('abort',abort,{once:true});
     let rejectAbort!:()=>void;
     const interrupted=new Promise<never>((_resolve,reject)=>{rejectAbort=()=>reject(cancelled());signal.addEventListener('abort',rejectAbort,{once:true});});
-    const timer=setTimeout(abort,120000);
+    const timer=setTimeout(abort,timeout);
     try{return await Promise.race([run(signal),interrupted]);}
     finally{clearTimeout(timer);external?.removeEventListener('abort',abort);signal.removeEventListener('abort',rejectAbort);this.active.delete(controller);controller.abort();}
   }
@@ -135,7 +159,7 @@ export class ReaderPdfTextService {
     if(!/^%PDF-[12]\.\d$/.test(String.fromCharCode(...bytes.slice(0,8))))throw Error('PDF 原件格式损坏，无法解析文字。');
     return bytes;
   }
-  private async document<T>(bytes:Uint8Array,signal:AbortSignal,run:(doc:ReaderPdfJsDocument)=>Promise<T>):Promise<T>{
+  private async document<T>(bytes:Uint8Array,signal:AbortSignal,run:(doc:ReaderPdfJsDocument,ops?:Record<string,number>)=>Promise<T>):Promise<T>{
     const pdfjs=await this.loadPdfJs();this.check(signal);
     let task:ReaderPdfJsLoadingTask;
     try{task=pdfjs.getDocument({data:bytes,isEvalSupported:false,disableFontFace:true,useSystemFonts:false,
@@ -154,17 +178,122 @@ export class ReaderPdfTextService {
       this.check(signal);
       if(!Number.isSafeInteger(doc.numPages)||doc.numPages<1)throw Error('PDF 的物理页数无法完整核验。');
       if(await doc.getPermissions()!==null)throw encrypted();
-      this.check(signal);return await run(doc);
+      this.check(signal);return await run(doc,pdfjs.OPS);
     }finally{signal.removeEventListener('abort',abort);await destroy();}
   }
-  private async read<T>(workId:string,sourceId:string,signal:AbortSignal,run:(info:ReaderPdfTextInfo,doc:ReaderPdfJsDocument)=>Promise<T>):Promise<T>{
+  private async read<T>(workId:string,sourceId:string,signal:AbortSignal,run:(info:ReaderPdfTextInfo,doc:ReaderPdfJsDocument,ops?:Record<string,number>)=>Promise<T>):Promise<T>{
     const before=await this.stored(workId,sourceId,signal),bytes=await this.bytes(before,signal);
-    const result=await this.document(bytes,signal,doc=>run({...before.attachment,workId,sha256:before.sha256,bytes:before.bytes,pageCount:doc.numPages},doc));
+    const result=await this.document(bytes,signal,(doc,ops)=>run({...before.attachment,workId,sha256:before.sha256,bytes:before.bytes,pageCount:doc.numPages},doc,ops));
     const after=await this.stored(workId,sourceId,signal);
     if(!sameMetadata(before,after))throw changed();this.check(signal);return result;
   }
   inspect(workId:string,sourceId:string,options:Cancellation={}):Promise<ReaderPdfTextInfo>{
     return this.operation(options.signal,signal=>this.read(workId,sourceId,signal,async info=>Object.freeze(info)));
+  }
+  /** Whole-file preparation. Per-call resource bounds do not become a user-selected page boundary. */
+  prepareDocument(workId:string,sourceId:string,options:Cancellation&{expected?:ReaderPdfTextInfo;onProgress?:(p:ReaderPdfOcrProgress)=>void}={}):Promise<ReaderPdfDocument>{
+    return this.operation(options.signal,signal=>this.read(workId,sourceId,signal,async(info,doc,ops)=>{
+      if(options.expected&&(['workId','sourceDocumentId','attachmentDocumentId','assetPath','fileName','primary','sha256','bytes','pageCount'] as const).some(k=>info[k]!==options.expected![k]))throw changed();
+      const storage=this.options.storage;if(!storage)throw Error('当前宿主尚未提供全文准备存储。');
+      const pages:ReaderPdfDocumentPage[]=[];let characters=0,consuming=1;
+      type Prepared={cached?:ReaderPdfDocumentPage;plain?:string;method?:ReaderPdfDocumentPage['method'];image?:Blob;reused:boolean};
+      // Only the current page and its successor may be decoded/rasterized. OCR
+      // itself stays serial: native providers can already use every CPU core.
+      // Prefetch never writes an asset or cache, so cancellation cannot publish a late page.
+      const prepare=async(number:number):Promise<Prepared>=>{
+        this.check(signal);
+        const progress=(stage:NonNullable<ReaderPdfOcrProgress['stage']>,cached=false)=>{
+          if(number===consuming)options.onProgress?.({page:number,completed:number-1,total:info.pageCount,cached,stage});this.check(signal);
+        };
+        progress('cache');
+        const cached=await readDocumentPage(storage,info.sha256,number);this.check(signal);
+        if(cached)return {cached,reused:true};
+          let page:ReaderPdfJsPage|undefined;
+          try{
+            // The selected-page path already has verified OCR. Do not decode an image
+            // or walk the entire Work again before consulting the same immutable cache.
+            const known=await this.options.ocr?.read({sha256:info.sha256,page:number},{signal});this.check(signal);
+            let plain='';
+            let method:ReaderPdfDocumentPage['method']='text';
+            if(known?.text.trim()){plain=known.text;method='ocr';progress('cache',true);return {plain,method,reused:true};}
+            else{
+              // Decode only the already verified, in-memory original here. Prefetch is
+              // read-only; its fresh authority check belongs at the commit boundary,
+              // not both before rasterization and again before writing the same page.
+              progress('text');
+              page=await doc.getPage(number);this.check(signal);
+              plain=pageText(await page.getTextContent({includeMarkedContent:false,disableNormalization:false}));this.check(signal);
+              let raster=false;
+              if(plain.trim().length<120&&page.getOperatorList&&ops){
+                const operations=await page.getOperatorList();this.check(signal);
+                const images=new Set(['paintImageXObject','paintInlineImageXObject','paintImageMaskXObject','paintImageXObjectRepeat'].map(n=>ops[n]).filter(n=>n!==undefined));
+                raster=Array.from(operations.fnArray).some(n=>images.has(n));
+              }
+              if(!plain.trim()||raster||plain.includes('\ufffd')){
+                const ocr=this.options.ocr;if(!ocr)throw Error('扫描页需要本地 OCR，请先在思源设置中启用。');
+                const status=await ocr.status({signal});this.check(signal);if(!status.available)throw Error(status.message);
+                progress('render');
+                const image=await (this.options.renderPage??renderPdfOcrPage)(page,signal,this.options.document,status.provider==='tesseract'?{maxBytes:TESSERACT_IMAGE_BUDGET}:{});
+                this.check(signal);return {image,reused:false};
+              }
+            }
+            return {plain,method,reused:false};
+          }catch(error){this.check(signal);throw Error('PDF 第 '+number+' 页未完成：'+(error instanceof Error?error.message:'本地读取失败。'),{cause:error});}
+          finally{page?.cleanup?.();}
+      };
+      // Attach rejection handlers immediately: a future page may fail before
+      // the current OCR returns. Consume errors in physical-page order.
+      const pending=new Map<number,Promise<{value:Prepared}|{error:unknown}>>();
+      const schedule=(page:number)=>{if(page<=info.pageCount)pending.set(page,prepare(page).then(value=>({value}),error=>({error})));};
+      schedule(1);schedule(2);
+      for(let number=1;number<=info.pageCount;number++){
+        consuming=number;this.check(signal);
+        const prepared=await pending.get(number)!;this.check(signal);
+        if('error' in prepared)throw prepared.error;
+        const {value}=prepared;let cached=value.cached;
+        if(!cached){
+          try{
+            // Validate every newly extracted page immediately before the first write:
+            // the OCR image for scans, or the page checkpoint for native text. A
+            // prefetched page must not retain authority from before the previous OCR.
+            if(!value.reused){await this.checkDocumentBinding(info,{signal});this.check(signal);}
+            let plain=value.plain??'',method=value.method??'text';
+            if(value.image){
+              options.onProgress?.({page:number,completed:number-1,total:info.pageCount,cached:false,stage:'ocr'});this.check(signal);
+              const result=await this.options.ocr!.recognize({sha256:info.sha256,page:number},value.image,{signal});this.check(signal);
+              plain=result.text;method=plain.trim()?'ocr':'no-text';
+            }
+            cached={page:number,text:plain,textDigest:await digest(plain),method};this.check(signal);
+            options.onProgress?.({page:number,completed:number-1,total:info.pageCount,cached:value.reused,stage:'save'});this.check(signal);
+            await saveDocumentPage(storage,info.sha256,cached);this.check(signal);
+          }catch(error){this.check(signal);throw Error('PDF 第 '+number+' 页未完成：'+(error instanceof Error?error.message:'本地读取失败。'),{cause:error});}
+        }
+        pages.push(cached);characters+=cached.text.length;
+        if(characters>10000000)throw Error('资料文字规模超过本地处理预算，已完成页已保留；没有截断后继续分析。');
+        options.onProgress?.({page:number,completed:number,total:info.pageCount,cached:value.reused,stage:'ready'});this.check(signal);
+        pending.delete(number);schedule(number+2);
+      }
+      const assembled=await assembleDocument(info,pages);this.check(signal);return assembled;
+    }),24*60*60*1000);
+  }
+  readPreparedDocument(workId:string,sourceId:string,options:Cancellation={}):Promise<ReaderPdfDocument|null>{
+    return this.operation(options.signal,signal=>this.read(workId,sourceId,signal,async info=>{
+      const storage=this.options.storage;if(!storage)return null;
+      const pages:ReaderPdfDocumentPage[]=[];
+      for(let number=1;number<=info.pageCount;number+=8){
+        this.check(signal);
+        const batch=await Promise.all(Array.from({length:Math.min(8,info.pageCount-number+1)},(_,i)=>readDocumentPage(storage,info.sha256,number+i)));
+        this.check(signal);if(batch.some(p=>!p))return null;pages.push(...batch as ReaderPdfDocumentPage[]);
+      }
+      return assembleDocument(info,pages);
+    }));
+  }
+  async checkDocumentBinding(info:ReaderPdfTextInfo,options:Cancellation={}):Promise<void>{
+    return this.operation(options.signal,async signal=>{
+      const current=await this.stored(info.workId,info.sourceDocumentId,signal);
+      if(current.sha256!==info.sha256||current.bytes!==info.bytes||current.attachment.attachmentDocumentId!==info.attachmentDocumentId||
+        current.attachment.assetPath!==info.assetPath||current.attachment.fileName!==info.fileName)throw changed();
+    });
   }
   capture(workId:string,sourceId:string,options:PageRange&Cancellation):Promise<ReaderPdfTextSnapshot>{
     const {fromPage,toPage,signal}=options;
@@ -172,11 +301,15 @@ export class ReaderPdfTextService {
       checkRange({fromPage,toPage});
       return this.read(workId,sourceId,current,async(info,doc)=>{
         checkRange({fromPage,toPage},info.pageCount);
-        const pages:ReaderPdfTextPage[]=[],emptyPages:number[]=[];let text='';
+        const pages:ReaderPdfTextPage[]=[],emptyPages:number[]=[],ocrPages:number[]=[];let text='';
         for(let number=fromPage;number<=toPage;number++){
           this.check(current);let page:ReaderPdfJsPage|undefined,plain:string;
-          try{page=await doc.getPage(number);plain=pageText(await page.getTextContent({includeMarkedContent:false,disableNormalization:false}));}
-          catch(cause){this.check(current);if(cause instanceof Error&&cause.message.includes('60000'))throw cause;
+          try{
+            const cached=await this.options.ocr?.read({sha256:info.sha256,page:number},{signal:current});this.check(current);
+            if(cached?.text.trim()){plain=cached.text;ocrPages.push(number);}
+            else{page=await doc.getPage(number);plain=pageText(await page.getTextContent({includeMarkedContent:false,disableNormalization:false}));}
+          }
+          catch(cause){this.check(current);if(cause instanceof Error&&(cause.message.includes('60000')||cause.message.includes('缓存')))throw cause;
             throw Error('PDF 第 '+number+' 页文字无法完整解析，请检查原件或更换页码范围。',{cause});}
           finally{page?.cleanup?.();}
           this.check(current);
@@ -184,11 +317,54 @@ export class ReaderPdfTextService {
           text+=plain;if(text.length>MAX_PDF_AI_TEXT)throw budget();
           pages.push(Object.freeze({page:number,start,end:text.length,text:plain}));if(!plain.trim())emptyPages.push(number);
         }
-        if(emptyPages.length===pages.length)throw Error('所选 PDF 页面没有可提取文字，可能是扫描件或图片；当前不支持 OCR。');
+        checkedPdfTextCoverage(pages);
         const textDigest=await digest(text);this.check(current);
-        return Object.freeze({...info,fromPage,toPage,text,textDigest,pages:Object.freeze(pages),emptyPages:Object.freeze(emptyPages)});
+        return Object.freeze({...info,fromPage,toPage,text,textDigest,pages:Object.freeze(pages),emptyPages:Object.freeze(emptyPages),...(ocrPages.length?{ocrPages:Object.freeze(ocrPages)}:{})});
       });
     });
+  }
+  ocrStatus(options:Cancellation={}){
+    return this.operation(options.signal,signal=>this.options.ocr?.status({signal})??Promise.resolve({available:false,message:'当前宿主未提供本地 OCR。'}));
+  }
+  recognize(workId:string,sourceId:string,options:ReaderPdfRecognizeOptions):Promise<ReaderPdfTextSnapshot>{
+    const {fromPage,toPage}=options;
+    return this.operation(options.signal,async signal=>{
+      checkRange(options);
+      const total=toPage-fromPage+1;
+      if(total>MAX_PDF_OCR_PAGES)throw Error('每批 OCR 最多 20 页，请选择当前章节的一小段；已完成页会保留，不会截断所选范围。');
+      const ocr=this.options.ocr;if(!ocr)throw Error('当前宿主未提供本地 OCR。');
+      const recognized=await this.read(workId,sourceId,signal,async(info,doc)=>{
+        checkRange(options,info.pageCount);
+        for(let number=fromPage;number<=toPage;number++){
+          this.check(signal);const key={sha256:info.sha256,page:number};
+          const cached=await ocr.read(key,{signal});this.check(signal);
+          options.onProgress?.({page:number,completed:number-fromPage,total,cached:!!cached});this.check(signal);
+          if(!cached){
+            // A long OCR batch must not outlive its Work authority or attachment binding.
+            const live=await this.stored(workId,sourceId,signal);
+            if(live.sha256!==info.sha256||live.attachment.attachmentDocumentId!==info.attachmentDocumentId||live.attachment.assetPath!==info.assetPath)throw changed();
+            let page:ReaderPdfJsPage|undefined;
+            try{
+              page=await doc.getPage(number);this.check(signal);
+              const engine=await ocr.status({signal});this.check(signal);if(!engine.available)throw Error(engine.message);
+              const image=await (this.options.renderPage??renderPdfOcrPage)(page,signal,this.options.document,
+                engine.provider==='tesseract'?{maxBytes:TESSERACT_IMAGE_BUDGET}:{});this.check(signal);
+              await this.options.verifySource(workId,sourceId);this.check(signal);
+              await ocr.recognize(key,image,{signal});this.check(signal);
+            }catch(error){this.check(signal);throw Error('PDF 第 '+number+' 页识别未完成：'+(error instanceof Error?error.message:'本地 OCR 执行失败。'),{cause:error});}
+            finally{page?.cleanup?.();}
+          }
+          options.onProgress?.({page:number,completed:number-fromPage+1,total,cached:!!cached});this.check(signal);
+        }
+        return info;
+      });
+      this.check(signal);
+      // The ordinary read path validates bytes/ownership and coverage again before granting send authority.
+      const captured=await this.capture(workId,sourceId,{fromPage,toPage,signal});
+      const fields:(keyof ReaderPdfTextInfo)[]=['workId','sourceDocumentId','attachmentDocumentId','assetPath','fileName','sha256','bytes','pageCount','primary'];
+      if(fields.some(key=>captured[key]!==recognized[key]))throw changed();
+      return captured;
+    },(MAX_PDF_OCR_PAGES+2)*120000);
   }
   async revalidate(snapshot:ReaderPdfTextSnapshot,options:Cancellation={}):Promise<void>{
     // Re-extraction also protects callers which reconstructed or copied the snapshot before saving.
@@ -198,7 +374,7 @@ export class ReaderPdfTextService {
     const fields:(keyof ReaderPdfTextSnapshot)[]=['workId','sourceDocumentId','attachmentDocumentId','assetPath','fileName','primary','sha256','bytes','pageCount',
       'fromPage','toPage','text','textDigest'];
     if(fields.some(key=>snapshot[key]!==live[key])||JSON.stringify(snapshot.pages)!==JSON.stringify(live.pages)||
-      JSON.stringify(snapshot.emptyPages)!==JSON.stringify(live.emptyPages))throw changed();
+      JSON.stringify(snapshot.emptyPages)!==JSON.stringify(live.emptyPages)||JSON.stringify(snapshot.ocrPages??[])!==JSON.stringify(live.ocrPages??[]))throw changed();
   }
 }
-export type ReaderPdfTextPort=Pick<ReaderPdfTextService,'inspect'|'capture'|'revalidate'>;
+export type ReaderPdfTextPort=Pick<ReaderPdfTextService,'inspect'|'capture'|'revalidate'>&Partial<Pick<ReaderPdfTextService,'recognize'|'ocrStatus'>>;

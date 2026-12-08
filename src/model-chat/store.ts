@@ -1,3 +1,4 @@
+import {isArticleQuestionMaterial,type ArticleQuestionMaterial} from '../reader/article-whole.ts';
 import { isValidDocumentRootId } from '../core.ts';
 import { adoptionDigest as sha256Text } from '../work/answer-adoption.ts';
 import type { StoragePort } from '../work/store.ts';
@@ -11,14 +12,14 @@ export interface ModelChatMessage {
   content: string;
   sourceDocumentId: string | null;
   sources?: ModelChatMaterial[];
-  pdf?:ReaderPdfQuestionMaterial;
+  pdf?:ReaderPdfQuestionMaterial;article?:ArticleQuestionMaterial;
 }
 export interface ModelChatPending {
   id: string;
   question: string;
   sourceDocumentId: string | null;
   state: 'sending' | 'unknown' | 'failed' | 'cancelled';
-  pdf?:ReaderPdfQuestionMaterial;
+  pdf?:ReaderPdfQuestionMaterial;article?:ArticleQuestionMaterial;
 }
 export interface ModelChat {
   id: string;
@@ -73,8 +74,10 @@ function materials(value: unknown): value is ModelChatMaterial[] {
 function validPending(value: unknown): value is ModelChatPending {
   const keys=['id','question','sourceDocumentId','state'];
   if(value&&typeof value==='object'&&Object.hasOwn(value,'pdf'))keys.push('pdf');
+  if(value&&typeof value==='object'&&Object.hasOwn(value,'article'))keys.push('article');
   return fields(value, keys) && uuid(value.id)
     && content(value.question, MAX_PROMPT) && sourceId(value.sourceDocumentId)
+    && (!Object.hasOwn(value,'article')||!Object.hasOwn(value,'pdf')&&isArticleQuestionMaterial(value.article)&&value.article.documentId===value.sourceDocumentId)
     && (!Object.hasOwn(value,'pdf')||isReaderPdfQuestionMaterial(value.pdf)&&value.pdf.documentId===value.sourceDocumentId)
     && (value.state === 'sending' || value.state === 'unknown' || value.state === 'failed' || value.state === 'cancelled');
 }
@@ -82,8 +85,10 @@ function validMessage(value: unknown, role: ModelChatMessage['role']): value is 
   const keys = ['id', 'role', 'content', 'sourceDocumentId'];
   if (role === 'assistant' && value && typeof value === 'object' && Object.hasOwn(value, 'sources')) keys.push('sources');
   if(role==='user'&&value&&typeof value==='object'&&Object.hasOwn(value,'pdf'))keys.push('pdf');
+  if(role==='user'&&value&&typeof value==='object'&&Object.hasOwn(value,'article'))keys.push('article');
   return fields(value, keys) && value.role === role && typeof value.id === 'string'
     && content(value.content, role === 'user' ? MAX_PROMPT : MAX_ANSWER) && sourceId(value.sourceDocumentId)
+    && (!Object.hasOwn(value,'article')||!Object.hasOwn(value,'pdf')&&isArticleQuestionMaterial(value.article)&&value.article.documentId===value.sourceDocumentId)
     && (!Object.hasOwn(value,'pdf')||isReaderPdfQuestionMaterial(value.pdf)&&value.pdf.documentId===value.sourceDocumentId)
     && (!Object.hasOwn(value, 'sources') || (materials(value.sources) && value.sources.length > 0));
 }
@@ -281,10 +286,11 @@ export class ModelChatStore {
     }
   }
   async begin(scope: ModelChatScope, chatId: string, question: string, sourceDocumentId: string | null = null,
-              expectedDraft?: string,pdf?:ReaderPdfQuestionMaterial): Promise<ModelChatAttempt> {
+              expectedDraft?: string,pdf?:ReaderPdfQuestionMaterial,article?:ArticleQuestionMaterial): Promise<ModelChatAttempt> {
     const location = checkedScope(scope);
     if (!content(question, MAX_PROMPT) || !sourceId(sourceDocumentId)) throw new Error('问题或原文标识无效，请核对后再发送');
-    const prepared=pdf===undefined?undefined:structuredClone(pdf);
+    const prepared=pdf===undefined?undefined:structuredClone(pdf),book=article===undefined?undefined:structuredClone(article);
+    if(book&&(!isArticleQuestionMaterial(book)||book.documentId!==sourceDocumentId||prepared||await sha256Text(book.text)!==book.digest||await sha256Text(book.documentContext)!==book.analysisDigest))throw Error('整本问答资料无法核验');
     if(prepared&&(!isReaderPdfQuestionMaterial(prepared)||prepared.documentId!==sourceDocumentId||await sha256Text(prepared.text)!==prepared.digest))throw Error('PDF 问答的文字或物理页范围无法核验。');
     const id = crypto.randomUUID();
     await this.hold(this.leaseName(location, chatId), id);
@@ -294,7 +300,7 @@ export class ModelChatStore {
         checkDraft(chat, expectedDraft);
         if (chat.messages.length >= MAX_TURNS * 2) throw new Error('此对话已有 40 轮已保存的问答，请新建对话继续');
         chat.draft = question;
-        chat.pending = { id, question, sourceDocumentId, state: 'sending',...(prepared?{pdf:prepared}:{}) };
+        chat.pending = { id, question, sourceDocumentId, state: 'sending',...(prepared?{pdf:prepared}:{}),...(book?{article:book}:{}) };
       });
       if (this.disposed) throw changed();
       const chat = findChat(next, chatId);
@@ -322,7 +328,7 @@ export class ModelChatStore {
     const confirmedSources = sources.map(({ id, title }) => ({ id, title }));
     await this.settle(scope, chatId, id, (chat, intent) => {
       const sourceDocumentId = intent.sourceDocumentId;
-      chat.messages.push({ id: id + '-user', role: 'user', content: intent.question, sourceDocumentId,...(intent.pdf?{pdf:intent.pdf}:{}) },
+      chat.messages.push({ id: id + '-user', role: 'user', content: intent.question, sourceDocumentId,...(intent.pdf?{pdf:intent.pdf}:{}),...(intent.article?{article:intent.article}:{}) },
         { id: id + '-assistant', role: 'assistant', content: answer, sourceDocumentId,
           ...(confirmedSources.length ? { sources: confirmedSources } : {}) });
       chat.draft = '';

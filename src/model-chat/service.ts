@@ -51,9 +51,9 @@ export class ModelChatService {
   const check=()=>{signal.throwIfAborted();this.connected(origin);if(!current())throw changed();};
   const verify=async()=>{check();await this.options.verifyScope?.(scope);check();};
   try{
-   await verify();const prepared=await prepare?.(),context=prepared?.pdf?{...prepared,pdf:structuredClone(prepared.pdf)}:prepared;
+   await verify();const prepared=await prepare?.(),context=prepared?.article?{...prepared,article:structuredClone(prepared.article)}:prepared?.pdf?{...prepared,pdf:structuredClone(prepared.pdf)}:prepared;
    await verify();await context?.revalidate?.();await verify();
-   const attempt=await this.store.begin(scope,chatId,question,context?.sourceDocumentId??null,question,context?.pdf);
+   const attempt=await this.store.begin(scope,chatId,question,context?.sourceDocumentId??null,question,context?.pdf,context?.article);
    operation=attempt.id;this.changed();
    const client=this.client(origin,scope.id);
    const answer=await runModelConversation({history:attempt.messages,question:attempt.question,context,signal,verify,

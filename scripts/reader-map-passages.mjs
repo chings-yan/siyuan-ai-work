@@ -2,10 +2,10 @@
 export const readerAnswerAttribution = '摘自 Hermes 阅读问答';
 export const modelAnswerAttribution = '摘自模型阅读问答';
 // Versions 3 and 5 address the selected note with N passages, alongside the article's P passages.
-export const reviewVersions = Object.freeze([1, 2, 3, 4, 5]);
+export const reviewVersions = Object.freeze([1, 2, 3, 4, 5, 6, 7]);
 export const isReviewVersion = value => reviewVersions.includes(value);
-export const reviewUsesNotes = version => version === 3 || version === 5;
-export const isShortReview = version => version === 4 || version === 5;
+export const reviewUsesNotes = version => version === 3 || version === 5 || version === 7;
+export const isShortReview = version => version === 4 || version === 5 || version === 6 || version === 7;
 export const shortReviewTextLimits = Object.freeze({question: 160, choice: 96, answer: 280, takeaway: 160});
 const WINDOW = 1200;
 const MAX_PASSAGES = 400;
@@ -30,11 +30,12 @@ function appendRange(out, source, start, end, section, sectionIndex) {
 /** Section index zero denotes unheaded text. Offsets are UTF-16 positions in the source snapshot. */
 export function checkedPdfMapScope(value, sourceId) {
   const invalid = () => Error('PDF 页码范围或文件身份无效，请重新选择。');
-  const fields = ['kind','attachmentDocumentId','assetPath','fileDigest','totalPages','fromPage','toPage'];
+  const fields = ['kind','attachmentDocumentId','assetPath','fileDigest','totalPages','fromPage','toPage',...(value?.kind==='pdf-document'?['analysisDigest']:[])];
+  if(value?.kind==='pdf-document'&&(!/^[a-f0-9]{64}$/.test(value.analysisDigest??'')||value.fromPage!==1||value.toPage!==value.totalPages))throw invalid();
   const docId = v => typeof v === 'string' && /^\d{14}-[a-z0-9]{7}$/.test(v);
   const positive = v => Number.isSafeInteger(v) && v > 0;
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== fields.length ||
-      !fields.every(k => Object.hasOwn(value,k)) || value.kind !== 'pdf-pages' || !docId(sourceId) || !docId(value.attachmentDocumentId) ||
+      !fields.every(k => Object.hasOwn(value,k)) || !['pdf-pages','pdf-document'].includes(value.kind) || !docId(sourceId) || !docId(value.attachmentDocumentId) ||
       value.attachmentDocumentId === sourceId || typeof value.fileDigest !== 'string' || !/^[a-f0-9]{64}$/.test(value.fileDigest) ||
       !positive(value.totalPages) || !positive(value.fromPage) || !positive(value.toPage) || value.fromPage > value.toPage || value.toPage > value.totalPages) throw invalid();
   const path = value.assetPath;
@@ -47,7 +48,7 @@ export function checkedPdfMapScope(value, sourceId) {
 /** The page markers and separators are transport metadata; they can never supply quotation evidence. */
 export function checkedPdfPageSpans(source, pages, scope) {
   const invalid = () => Error('PDF 物理页与文本片段不符，请重新读取所选页。');
-  if (typeof source !== 'string' || source.length > 60000 || !source.isWellFormed() || !Array.isArray(pages) || !pages.length || pages.length > 1000) throw invalid();
+  if (typeof source !== 'string' || source.length > 60000 || !source.isWellFormed() || !Array.isArray(pages) || !pages.length || pages.length > 100000) throw invalid();
   let cursor = 0;
   const checked = pages.map((p,index) => {
     if (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).length !== 3 || !['page','start','end'].every(k => Object.hasOwn(p,k)) ||

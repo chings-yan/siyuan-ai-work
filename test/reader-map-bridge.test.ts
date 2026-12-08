@@ -93,7 +93,7 @@ test('only allowed health slugs with matching scoped canonical interfaces are of
   const original = f.calls.length;
   for (const [allowed, url] of [['', f.upstream], ['reader', '']]) {
     const call = await f.bridge(allowed, url);
-    assert.deepEqual((await call(agentsPath)).body, { data: { agents: [], defaultAgentId: null, qualityVersions: [2], mapSourceKinds:['chapter','selection','pdf-pages'], reviewVersions: [1, 2, 3, 4, 5] } });
+    assert.deepEqual((await call(agentsPath)).body, { data: { agents: [], defaultAgentId: null, qualityVersions: [2], mapSourceKinds:['chapter','selection','pdf-pages'], reviewVersions: [1, 2, 3, 4, 5, 6, 7] } });
   }
   for (const url of [f.upstream + '/sub', 'https://127.0.0.1', 'http://user@127.0.0.1', f.upstream + '?remote=yes', 'http://localhost.example']) {
     const call = await f.bridge('reader', url);

@@ -1,3 +1,4 @@
+import {isArticleQuestionEvidence,type ArticleQuestionEvidence} from './article-whole.ts';
 import {ReaderAnswerSources} from './answer-sources.ts';
 import {checkedBridgeUrl,type ConnectionView} from '../bridge.ts';
 import type {StoragePort} from '../work/store.ts';
@@ -6,7 +7,7 @@ import {isReaderPdfQuestionEvidence,type ReaderPdfQuestionEvidence} from './pdf-
 export type ReaderAiScope =
  | {kind:'none'|'document';documentId:string|null;title:string;digest:string|null}
  | {kind:'selection';documentId:string;title:string;digest:string;blockId:string}
- | ReaderPdfQuestionEvidence;
+ | ReaderPdfQuestionEvidence | ArticleQuestionEvidence;
 export interface ReaderAiRun {terminalReplyDigest?:string;attemptId:string;question:string;scope:ReaderAiScope;beforeId:string|null;acceptedUserId:string|null;state:'unknown'|'queued'|'interrupted'|'failed';intentAt:string}
 export interface ReaderAiChat {
  id:string;title:string;origin:string;pairingNamespace:string;connection:ConnectionView;storedSessionId:string|null;
@@ -22,7 +23,8 @@ const text=(v:unknown,max=512):v is string=>typeof v==='string'&&v.length>0&&v.l
 const invalid=()=>Error('Reader AI 索引无效或损坏；已停止覆盖');
 function scope(v:unknown):boolean {
  if(!object(v)||!text(v.title))return false;
- if(v.kind==='pdf-pages')return isReaderPdfQuestionEvidence(v);
+ if(v.kind==='article-document')return isArticleQuestionEvidence(v);
+ if((v.kind==='pdf-pages'||v.kind==='pdf-document'))return isReaderPdfQuestionEvidence(v);
  const fields=['kind','documentId','title','digest'];
  if(v.kind==='selection')fields.push('blockId');
  if(!exact(v,fields))return false;

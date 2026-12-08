@@ -3,12 +3,56 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { ReaderMindMap, readerMapData, type ReaderMapFactory, type ReaderMapInstance } from '../src/reader/mindmap.ts';
 import type { ReaderOutlineMap, ReaderTreeNode } from '../src/reader/contracts.ts';
+import {MapReadingView} from '../src/reader/map-reading-view.ts';
+import {readerMapsMarkup} from '../src/reader/maps-panel.ts';
+import {markPluginRoot,scopePluginStyles} from '../src/plugin-identity.ts';
+import {READER_MAP_APPEARANCE_CSS} from '../src/reader/map-appearance.ts';
 const map:ReaderOutlineMap={schemaVersion:1,mapDocumentId:'20261115090000-map0001',kind:'outline',sourceDocumentId:'20261115090000-source1',workspaceId:null,title:'原文大纲',scope:{kind:'full-document'},sourceSnapshotDigest:'digest',generatedBy:null,tree:{id:'root',text:'<script>plain label</script>',sourceRefs:[{kind:'document',documentId:'20261115090000-source1',digest:'digest'}],children:[{id:'child',text:'第一章',sourceRefs:[{kind:'block',documentId:'20261115090000-source1',blockId:'20261115090000-head001',digest:'digest'}],children:[]}]}};
 const tick=async()=>{for(let i=0;i<4;i++)await new Promise<void>(r=>setImmediate(r));};
+
+for(const name of ['siyuan-ai-collab','siyuan-hermes-workbench'])test('scoped map palette follows the host theme without styling another plugin: '+name,()=>{
+ const dom=new JSDOM('<html data-theme-mode="light"><head></head><body><main class="hermes-reader"></main><aside class="hermes-reader"></aside></body></html>');
+ const doc=dom.window.document,root=doc.querySelector<HTMLElement>('main')!,other=doc.querySelector<HTMLElement>('aside')!;
+ markPluginRoot(root,name);markPluginRoot(other,'another-plugin');const style=doc.createElement('style');style.textContent=scopePluginStyles(READER_MAP_APPEARANCE_CSS,name);doc.head.append(style);
+ try{const color=()=>dom.window.getComputedStyle(root).getPropertyValue('--reader-map-claim'),light=color();assert.ok(light);
+  doc.documentElement.dataset.themeMode='dark';const dark=color();assert.ok(dark);assert.notEqual(dark,light);
+  doc.documentElement.dataset.themeMode='1';assert.equal(color(),dark);
+  doc.documentElement.dataset.themeMode='light';assert.equal(color(),light);
+  assert.equal(dom.window.getComputedStyle(other).getPropertyValue('--reader-map-claim'),'');
+ }finally{dom.window.close();}
+});
+
+test('map colors distinguish real roles and depth without classifying old untyped nodes or mutating saved trees',async()=>{
+ const c=canvas();c.show();let options:Record<string,unknown>|undefined;
+ const tree:ReaderTreeNode={id:'book',text:'核心问题',readingRole:'topic',sourceRefs:[],children:['claim','caveat','inference'].map((r,i)=>({id:'n'+i,text:'合成观点 '+i,readingRole:r as ReaderTreeNode['readingRole'],sourceRefs:[],children:[]}))};
+ tree.children.push({id:'legacy',text:'旧图正文',sourceRefs:[],children:[]});const before=JSON.stringify(tree);
+ const instance:ReaderMapInstance={on:()=>{},off:()=>{},resize:()=>{},destroy:()=>{},setThemeConfig:()=>{},view:{fit:()=>{},enlarge:()=>{},narrow:()=>{}}};
+ const adapter=new ReaderMindMap(c.element,{tree},()=>{},e=>assert.fail(String(e)),async()=>o=>{options=o;return instance;});
+ try{await tick();const data=options!.data as any,render=options!.customCreateNodeContent as any;
+  const labels=[data,...data.children].map(n=>render({getData:(k:string)=>n.data[k]}) as HTMLElement);
+  assert.equal(new Set(labels.slice(0,4).map(n=>n.style.getPropertyValue('--reader-node-accent'))).size,4);
+  assert.deepEqual(labels.slice(0,4).map(n=>n.dataset.readerMapNodeRole),['topic','claim','caveat','inference']);
+  assert.match(labels[1].textContent!,/原文主张/);assert.match(labels[2].textContent!,/条件与局限/);assert.match(labels[3].textContent!,/AI 推论/);
+  assert.equal(labels[4].dataset.readerMapNodeRole,undefined);assert.doesNotMatch(labels[4].textContent!,/原文主张/);
+  assert.equal(labels[0].dataset.readerMapDepth,'0');assert.equal(labels[4].dataset.readerMapDepth,'1');
+  assert.equal(JSON.stringify(tree),before);
+ }finally{adapter.dispose();c.dom.window.close();}
+});
+test('legacy unlabeled topics have no inactive evidence button while their sourced children still locate',()=>{
+ const dom=new JSDOM('<div id="panel">'+readerMapsMarkup()+'</div>'),el=dom.window.document.getElementById('panel')!;
+ const selected:string[]=[],view=new MapReadingView(el,()=>{},()=>{});
+ try{
+  const tree={...map.tree,sourceRefs:[]};view.show(tree,node=>selected.push(node.id));
+  el.querySelector<HTMLButtonElement>('[data-reader-map-view="reading"]')!.click();
+  assert.equal(el.querySelector('[data-reader-map-node-evidence="root"]'),null);
+  el.querySelector<HTMLButtonElement>('[data-reader-map-node-evidence="child"]')!.click();
+  assert.deepEqual(selected,['child']);
+ }finally{view.dispose();dom.window.close();}
+});
 function canvas(){const dom=new JSDOM('<html><body><div id="map"></div></body></html>');const element=dom.window.document.getElementById('map')!;let visible=false;Object.defineProperties(element,{clientWidth:{get:()=>visible?640:0},clientHeight:{get:()=>visible?400:0}});return {dom,element,show:()=>{visible=true;}};}
 test('map waits for usable geometry, uses readonly plain labels, and clicks stored source references',async()=>{
   const c=canvas(),refs:unknown[]=[];let options:Record<string,unknown>|undefined;let click:(...args:any[])=>void=()=>{};let destroyed=0;
-  const instance:ReaderMapInstance={on:(_event,callback)=>{click=callback;},off:()=>{},resize:()=>{},destroy:()=>{destroyed++;},setThemeConfig:()=>{},view:{fit:()=>{},enlarge:()=>{},narrow:()=>{}}};
+  const instance:ReaderMapInstance={on:(event,callback)=>{if(event==='node_click')click=callback;},off:()=>{},resize:()=>{},destroy:()=>{destroyed++;},setThemeConfig:()=>{},view:{fit:()=>{},enlarge:()=>{},narrow:()=>{}}};
   const adapter=new ReaderMindMap(c.element,map,ref=>{refs.push(ref);},error=>assert.fail(String(error)),async()=>arg=>{options=arg;return instance;});await tick();assert.equal(options,undefined);c.show();adapter.resize();await tick();
   assert.equal((options as Record<string,unknown>|undefined)?.readonly,true);assert.equal((readerMapData(map.tree) as any).data.richText,false);assert.equal((readerMapData(map.tree) as any).data.text,'<script>plain label</script>');
   click({getData:()=> 'child'});assert.deepEqual(refs,[map.tree.children[0].sourceRefs[0]]);adapter.dispose();adapter.dispose();click({getData:()=> 'child'});assert.equal(refs.length,1);assert.equal(destroyed,1);c.dom.window.close();
@@ -60,7 +104,7 @@ test('caveat and inference labels name their role on the graph and clicks preser
     {id:'c',text:'样本量 <b>有限</b>',readingRole:'caveat',sourceRefs:map.tree.sourceRefs,children:[]},
     {id:'i',text:'可能需要更多数据',readingRole:'inference',sourceRefs:[],children:[]}
   ]};
-  const instance:ReaderMapInstance={on:(_,fn)=>{click=fn;},off:()=>{},resize:()=>{},destroy:()=>{},setThemeConfig:()=>{},view:{fit:()=>{},enlarge:()=>{},narrow:()=>{}}};
+  const instance:ReaderMapInstance={on:(event,fn)=>{if(event==='node_click')click=fn;},off:()=>{},resize:()=>{},destroy:()=>{},setThemeConfig:()=>{},view:{fit:()=>{},enlarge:()=>{},narrow:()=>{}}};
   const adapter=new ReaderMindMap(c.element,{tree},(ref,node)=>{assert.equal(ref,map.tree.sourceRefs[0]);selected.push(node.id);},
     error=>assert.fail(String(error)),async()=>arg=>{options=arg;return instance;},node=>{selected.push(node.id);});
   try {
@@ -87,4 +131,22 @@ test('renderer data keeps its own copy of nested passage evidence',()=>{
   const rendered=readerMapData(original) as {data:{sourceRefs:(typeof ref)[]}};
   rendered.data.sourceRefs[0].passage.context='显示层修改';
   assert.equal(original.sourceRefs[0].passage.context,'原句在这里。');
+});
+
+test('large maps start at readable scale and expose an explicit reset after full-map overview',async()=>{
+ const c=canvas();c.show();let options:Record<string,unknown>|undefined;let reset=0;
+ const instance:ReaderMapInstance={on:()=>{},off:()=>{},resize:()=>{},destroy:()=>{},setThemeConfig:()=>{},view:{fit:()=>{},enlarge:()=>{},narrow:()=>{}},
+  renderer:{root:{},moveNodeToCenter:(_node:unknown,scale?:boolean)=>{assert.equal(scale,true);reset++;}}} as ReaderMapInstance;
+ const adapter=new ReaderMindMap(c.element,map,()=>{},error=>assert.fail(String(error)),async()=>arg=>{options=arg;return instance;});
+ try{await tick();assert.equal(options?.fit,false,'fitting every node into a short canvas makes all text unreadable');
+  (adapter as any).readable();assert.equal(reset,1);
+ }finally{adapter.dispose();c.dom.window.close();}
+});
+
+test('branch navigation focuses a known node at reading scale without changing source data',async()=>{
+ const c=canvas();c.show();const child={},moves:unknown[]=[];
+ const instance:ReaderMapInstance={on:()=>{},off:()=>{},resize:()=>{},destroy:()=>{},setThemeConfig:()=>{},view:{fit:()=>{},enlarge:()=>{},narrow:()=>{}},
+  renderer:{root:{},findNodeByUid:(id:string)=>id==='child'?child:null,moveNodeToCenter:(node:unknown,reset?:boolean)=>{moves.push(node);assert.equal(reset,true);}}} as ReaderMapInstance;
+ const adapter=new ReaderMindMap(c.element,map,()=>{},error=>assert.fail(String(error)),async()=>()=>instance);
+ try{await tick();(adapter as any).focus('child');(adapter as any).focus('unknown');assert.deepEqual(moves,[child]);}finally{adapter.dispose();c.dom.window.close();}
 });

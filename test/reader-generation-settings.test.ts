@@ -24,6 +24,34 @@ const directory:ReaderApiProviders = {revision:7,providers:[
   {id:lakeId,name:'平湖',baseUrl:'http://127.0.0.1:9100/v1',keyPresent:false,models:[{model:'small',identity:second.identity}]},
 ]};
 const blank:ReaderApiProviders = {revision:0,providers:[]};
+test('reading settings show the failed Studio stage and keep the saved model without a new selection',async()=>{
+ const id='f'.repeat(64),saved={...alpha,connectionId:'reader-hermes',agentId:'hermes-studio-'+id.slice(0,32),identity:id,name:'Studio example/model'};
+ let writes=0;
+ const f=fixture({workId:A,models:{agents:async()=>[],modelCatalog:async()=>({agents:[],sources:{hermes:'unreachable',api:'unconfigured'},
+   diagnostics:{version:1,hermes:[{kind:'studio',state:'unreachable',timeoutMs:10000,checks:[
+     {stage:'models',code:'ok',elapsedMs:3,httpStatus:200},{stage:'device',code:'http_error',elapsedMs:4,httpStatus:503}]}]}} as any),
+   agentPreference:async()=>({agent:null,inherited:false,unavailable:saved}),setPreferredAgent:async()=>{writes++;}}});
+ try{
+   for(let i=0;i<8;i++)await tick();
+   assert.match(f.control('status').textContent!,/Studio.*设备.*503/);
+   assert.match(f.control('current').textContent!,/Studio example\/model/);
+   assert.ok(f.button('save').disabled);assert.equal(writes,0);
+ }finally{f.dispose();}
+});
+test('reading model effort is selected once for Work and survives settings reopening',async()=>{
+ const high={...first,name:first.name+' · 思考 high',identity:'f'.repeat(64),agentId:'reader-api-'+ 'f'.repeat(32)};
+ let chosen:WorkMapChoice=first;
+ const f=fixture({workId:A,workTitle:'合成工作区',models:{agents:async()=>[first,high],modelCatalog:async()=>({agents:[first,high],reasoning:[{identity:high.identity,modelIdentity:first.identity,effort:'high'}]}),
+   agentPreference:async()=>({agent:chosen,inherited:false}),setPreferredAgent:async(_id,a)=>{chosen=a;}}});
+ try{
+  for(let i=0;i<8;i++)await tick();
+  assert.equal(f.select('model').value,first.identity);
+  f.change('effort','high');f.button('save').click();for(let i=0;i<8;i++)await tick();
+  assert.equal(chosen.identity,high.identity);assert.equal(f.select('effort').value,'high');
+  assert.equal(f.select('model').value,first.identity);assert.equal(f.select('model').options.length,3);
+  f.change('effort','');f.button('save').click();for(let i=0;i<8;i++)await tick();assert.equal(chosen.identity,first.identity);
+ }finally{f.dispose();}
+});
 const tick = () => new Promise<void>(resolve=>setImmediate(resolve));
 function gate<T>() {
   let resolve!:(value:T)=>void, reject!:(reason:Error)=>void;

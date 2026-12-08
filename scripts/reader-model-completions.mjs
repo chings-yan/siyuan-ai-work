@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import { digest, isObject, MapFault, readingGenerationPrompt, taskKey } from './reader-map-a2a-protocol.mjs';
 import { apiConnectionId, apiModelTarget, defaultApiProtocol } from './reader-api-identity.mjs';
 import { postModelText, readModelText, restrictedModelApiBase } from './model-api-wire.mjs';
+import {readerReasoningChoices} from './reader-reasoning.mjs';
 
 const responseLimit = 524288;
 const outputLimit = 131072;
@@ -45,7 +46,7 @@ function apiAgent(profile, model) {
   return { descriptor, identity, config };
 }
 
-export async function readApiCatalog(settings, privateCredentials) {
+export async function readApiCatalog(settings, privateCredentials, withReasoning = false) {
   try {
     const profiles = settings ? await settings.readProfiles() : [];
     const secrets = [...new Set([...privateCredentials, ...profiles.map(p => p.apiKey)].filter(Boolean))];
@@ -55,7 +56,10 @@ export async function readApiCatalog(settings, privateCredentials) {
           [profile.baseUrl, profile.name, ...profile.models].some(field => secrets.some(secret => field.includes(secret)))) {
         throw new ReaderApiFault('reader_api_config');
       }
-      for (const model of profile.models) agents.push(apiAgent(profile, model));
+      for (const model of profile.models) {
+        const base=apiAgent(profile,model);
+        agents.push(...(withReasoning?readerReasoningChoices(base):[base]));
+      }
     }
     return { profiles, agents, secrets };
   } catch {
@@ -63,13 +67,14 @@ export async function readApiCatalog(settings, privateCredentials) {
   }
 }
 
-export function apiCatalogChoices(catalog, allProviders) {
+export function apiCatalogChoices(catalog, allProviders, withReasoning = false) {
   const choices = catalog.agents.filter(agent => !restrictedModelApiBase(agent.config.origin) &&
+    (withReasoning || !agent.reasoning) &&
     (allProviders || agent.descriptor.agentId === 'reader-api'));
-  return choices.map(({ descriptor, identity, config }) => {
+  return choices.map(({ descriptor, identity, config, reasoning }) => {
     const name = allProviders ? descriptor.name : 'API · ' + new URL(config.origin).host;
     if (catalog.secrets.some(secret => name.includes(secret))) throw new ReaderApiFault('reader_api_config');
-    return { ...descriptor, name, identity };
+    return { ...descriptor, name, identity, ...(reasoning?{reasoning}:{}) };
   });
 }
 
@@ -82,9 +87,13 @@ export function selectApiAgent(catalog, body, intent) {
   if (intent?.connectionId === apiConnectionId && intent.agentId === body.agentId && intent.agentIdentity === body.agentIdentity &&
       typeof intent.profile === 'string' && !catalog.secrets.some(secret => intent.profile.includes(secret))) {
     for (const profile of catalog.profiles) {
-      const original = { ...profile, legacyModel: body.agentId === 'reader-api' ? intent.profile : undefined };
-      const candidate = apiAgent(original, intent.profile);
-      if (matches(candidate)) return candidate;
+      // Explicit effort IDs no longer carry the legacy 'reader-api' spelling.
+      // Reconstruct both historical identity domains; only the exact signed
+      // intent identity can match, and the caller still verifies credentials.
+      const originals = [{...profile, legacyModel: undefined},
+        ...(profile.id === 'legacy' ? [{...profile, legacyModel: intent.profile}] : [])];
+      const candidate = originals.flatMap(original=>readerReasoningChoices(apiAgent(original, intent.profile))).find(matches);
+      if (candidate) return candidate;
     }
   }
   throw new ReaderApiFault('reader_api_target_unavailable');

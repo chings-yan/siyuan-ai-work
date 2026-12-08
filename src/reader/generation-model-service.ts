@@ -68,6 +68,7 @@ const unavailableError = (target: WorkMapChoice) => Error('已选阅读模型“
 export class ReaderGenerationModelService<S extends {pairing: string}> {
   private readonly offers = new Map<string,Offer>();
   private readonly baselines = new WeakMap<WorkMapChoice,{workId:string;offer:Offer}>();
+  private readonly catalogReads = new Map<string,Promise<ReadingModelCatalog>>();
 
   constructor(private readonly options: Options<S>) {}
 
@@ -91,9 +92,23 @@ export class ReaderGenerationModelService<S extends {pairing: string}> {
     if (isCurrent && !isCurrent()) throw Error('阅读模型设置已关闭或页面已切换，请重新选择。');
   }
 
-  private async catalog(workId: string, session: S): Promise<ReadingModelCatalog> {
-    const value=await this.options.catalog(workId,session);
-    return Array.isArray(value)?{agents:value}:value;
+  private async catalog(workId: string, session: S, fresh = false): Promise<ReadingModelCatalog> {
+    const key = workId + '/' + session.pairing;
+    let request = fresh ? undefined : this.catalogReads.get(key);
+    if (!request) {
+      request = Promise.resolve().then(async () => {
+        const value = await this.options.catalog(workId,session);
+        return Array.isArray(value) ? {agents:value} : value;
+      });
+      if (!fresh) this.catalogReads.set(key,request);
+    }
+    try {
+      const catalog = await request;
+      this.check(session);
+      return structuredClone(catalog);
+    } finally {
+      if (this.catalogReads.get(key) === request) this.catalogReads.delete(key);
+    }
   }
 
   async agents(workId: string): Promise<WorkMapChoice[]> {
@@ -157,7 +172,7 @@ export class ReaderGenerationModelService<S extends {pairing: string}> {
     const session = await this.options.session(), offer = this.offered(workId,session,agent);
     await this.locked(workId,'exclusive',async () => {
       this.check(session,isCurrent);
-      const {agents:catalog} = await this.catalog(workId,session);
+      const {agents:catalog} = await this.catalog(workId,session,true);
       const live = catalog.find(item => sameGenerationChoice(item,choice));
       if (!live) throw staleCatalog();
       await this.options.work(workId);

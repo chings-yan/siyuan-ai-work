@@ -1,3 +1,5 @@
+import {adoptionDigest as sha256Text} from '../work/answer-adoption.ts';
+import {isArticleQuestionMaterial,type ArticleQuestionMaterial} from '../reader/article-whole.ts';
 import {isValidDocumentRootId} from '../core.ts';
 import type {ModelChatContext} from './contracts.ts';
 import {isReaderPdfQuestionMaterial,type ReaderPdfQuestionMaterial} from '../reader/pdf-question.ts';
@@ -8,7 +10,7 @@ export interface ModelStep {
   messages:{role:'user'|'assistant';content:string}[];
 }
 export interface ModelConversation {
-  history:readonly {role:'user'|'assistant';content:string;pdf?:ReaderPdfQuestionMaterial}[];
+  history:readonly {role:'user'|'assistant';content:string;pdf?:ReaderPdfQuestionMaterial;article?:ArticleQuestionMaterial}[];
   question:string;
   context?:ModelChatContext;
   signal:AbortSignal;
@@ -62,19 +64,24 @@ export async function runModelConversation(options:ModelConversation):Promise<{t
   };
   const pdf=context?.pdf;
   if(pdf&&(!isReaderPdfQuestionMaterial(pdf)||pdf.text!==context?.text||pdf.title!==context?.title||pdf.documentId!==context?.sourceDocumentId||context?.tools))throw Error('PDF 问答的范围或资料身份已变化，请重新读取所选页。');
-  const material=pdf??(context?.text?{title:context.title,text:context.text}:undefined);
+  const article=context?.article;
+  if(article&&(!isArticleQuestionMaterial(article)||article.text!==context?.text||article.title!==context?.title||article.documentId!==context?.sourceDocumentId||context?.tools||pdf))throw Error('整本问答的原文身份已变化');
+  for(const value of [article,...history.map(row=>row.article)].filter((v):v is ArticleQuestionMaterial=>!!v)){if(!isArticleQuestionMaterial(value)||await sha256Text(value.text)!==value.digest||await sha256Text(value.documentContext)!==value.analysisDigest)throw Error('整本问答的文字或分析摘要无法核验');}
+  const material=article??pdf??(context?.text?{title:context.title,text:context.text}:undefined);
   if(material&&(!titleOK(material.title)||material.text.length>materialLimit))throw overflow();
   if(!question.trim()||question.length>12000||history.length>=80)throw overflow();
   const hasPdf=!!pdf||history.some(row=>row.pdf);
-  const system=(context?.tools?instructions+'\n'+toolInstructions:instructions)+(hasPdf?'\n'+readerQuestionInstructions('pdf-pages'):'');
+  const bookInstructions=article||history.some(row=>row.article)?'\n'+readerQuestionInstructions('article-document'):'';
+  const system=bookInstructions+(context?.tools?instructions+'\n'+toolInstructions:instructions)+(hasPdf?'\n'+readerQuestionInstructions(pdf?.kind??(history.some(row=>row.pdf?.kind==='pdf-document')?'pdf-document':'pdf-pages')):'');
   for(;;){
     await verify();
     const content=material||context?.tools
       ?JSON.stringify({question,...(material?{material}:{}),...(results.length?{toolResults:results}:{})})
       :question;
-    const messages=[...history.map(({role,content,pdf})=>{
+    const messages=[...history.map(({role,content,pdf,article})=>{
       if(pdf&&(!isReaderPdfQuestionMaterial(pdf)||role!=='user'))throw Error('原 PDF 对话资料无法核验，请保留原聊天并重新读取。');
-      return {role,content:pdf?JSON.stringify({question:content,material:pdf}):content};
+      if(article&&(!isArticleQuestionMaterial(article)||role!=='user'||pdf))throw Error('原整本问答材料无法核验');
+      return {role,content:article?JSON.stringify({question:content,material:article}):pdf?JSON.stringify({question:content,material:pdf}):content};
     }),{role:'user' as const,content}];
     if(content.length>131072||messages.reduce((size,m)=>size+m.content.length,system.length)>196608)throw overflow();
     const reply=await options.step({system,messages});
