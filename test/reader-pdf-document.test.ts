@@ -7,8 +7,9 @@ const hash=(s:string)=>createHash('sha256').update(s).digest('hex');
 function fixture(){
  const body='%PDF-1.7\nsynthetic whole document',sha=hash(body),data=new Map<string,unknown>(),ocrData=new Map<number,any>();
  let signalOcrStarted!:()=>void;const ocrStarted=new Promise<void>(resolve=>signalOcrStarted=resolve);
+ let signalCacheReadStarted!:()=>void;const cacheReadStarted=new Promise<void>(resolve=>signalCacheReadStarted=resolve);
  const state={allowed:true,downloads:0,opened:0,ocr:[] as number[],fail:0,watermark:false,textPages:false,onPage:undefined as ((page:number)=>void)|undefined,pageCount:451,pageReads:0,bindingChecks:0,parseFails:false,parseFailPage:0,ocrWait:undefined as Promise<void>|undefined,cacheWait:undefined as Promise<void>|undefined,cacheActive:0,cacheMax:0};
- const storage={loadData:async(k:string)=>{state.cacheActive++;state.cacheMax=Math.max(state.cacheMax,state.cacheActive);try{await state.cacheWait;return structuredClone(data.get(k));}finally{state.cacheActive--;}},saveData:(k:string,v:unknown)=>{data.set(k,structuredClone(v));}};
+ const storage={loadData:async(k:string)=>{state.cacheActive++;state.cacheMax=Math.max(state.cacheMax,state.cacheActive);if(state.cacheWait)signalCacheReadStarted();try{await state.cacheWait;return structuredClone(data.get(k));}finally{state.cacheActive--;}},saveData:(k:string,v:unknown)=>{data.set(k,structuredClone(v));}};
  const service=new ReaderPdfTextService({storage,verifySource:async()=>{state.bindingChecks++;if(!state.allowed)throw Error('revoked');},
   library:{readPdfForAi:async()=>({sha256:sha,bytes:body.length,attachment:{sourceDocumentId:source,attachmentDocumentId:'20261204000000-pdf0001',assetPath:'assets/synthetic.pdf',fileName:'synthetic.pdf'}})},
   request:async()=>{state.downloads++;return new Response(body);},renderPage:async(p:any)=>new Blob([String(p.number)]),
@@ -17,7 +18,7 @@ function fixture(){
    const text='第 '+k.page+' 页正文。'+'研究证据与条件。'.repeat(80),r={schema:1,renderer:1,...k,provider:'paddleocr',model:'tiny',text,textDigest:hash(text),imageSHA256:'c'.repeat(64)};ocrData.set(k.page,r);return r;
   }},
   loadPdfJs:async()=>({OPS:{paintImageXObject:85},GlobalWorkerOptions:{workerSrc:''},getDocument:()=>{state.opened++;return {promise:Promise.resolve({numPages:state.pageCount,getPermissions:async()=>null,getPage:async(number:number)=>{state.pageReads++;state.onPage?.(number);if(state.parseFails||state.parseFailPage===number)throw Error('synthetic raster parsing unavailable');return {number,getOperatorList:async()=>({fnArray:[85]}),getTextContent:async()=>({items:state.textPages?[{str:'研究证据与条件。'.repeat(80)}]:state.watermark?[{str:'仅有页脚水印'}]:[]})};}}),destroy:async()=>{}};}})});
- return {service,state,data,sha,ocrData,ocrStarted};
+ return {service,state,data,sha,ocrData,ocrStarted,cacheReadStarted};
 }
 test('cold scanned preparation uses at most one fresh binding traversal per written page',async()=>{
  const h=fixture();h.state.pageCount=12;
@@ -152,7 +153,8 @@ test('restoring a whole document reads a bounded batch of checkpoints and retain
   h.state.cacheWait=new Promise<void>(r=>release=r);
   const restoring=h.service.readPreparedDocument(work,source);
   try{
-   for(let i=0;i<30;i++)await new Promise<void>(r=>setImmediate(r));
+   // Source verification can still be awaiting I/O after any fixed number of event-loop turns.
+   await Promise.race([h.cacheReadStarted,restoring]);
    assert.equal(h.state.cacheActive,8);release();
    assert.deepEqual(await restoring,prepared);assert.equal(h.state.cacheMax,8);
   }finally{release();await restoring.catch(()=>{});}
