@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, readFile, mkdir, lstat, unlink } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveBridgeConfig, loadBridgeEnvironment } from './bridge-config.mjs';
 import { verifyPrivatePath, restrictPrivatePath } from './ekko-private-file.mjs';
@@ -45,7 +45,7 @@ export async function setupBridgeToken({ tokenFile = resolveBridgeConfig().token
   return {created:true,tokenFile};
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && basename(fileURLToPath(import.meta.url)) === 'pair.mjs' && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const config = loadBridgeEnvironment();
     const result = await setupBridgeToken({tokenFile:config.tokenFile});

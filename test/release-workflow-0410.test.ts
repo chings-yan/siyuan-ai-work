@@ -1,0 +1,361 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import JSZip from 'jszip';
+
+const repository = new URL('../', import.meta.url);
+const source = readFileSync(new URL('.github/workflows/publish-0.4.10.yml', repository), 'utf8').replaceAll('\r\n', '\n');
+const sha256 = (value: Buffer | string) => createHash('sha256').update(value).digest('hex');
+const payload = ['package.zip', 'bridge-companion.zip', 'siyuan-ai-collab-0.4.10-source.zip', 'package-manifest.json', 'source-manifest.json'];
+
+function temporaryRoot(t: TestContext, purpose: string) {
+  const root = mkdtempSync(join(tmpdir(), 'release-0410-' + purpose + '-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+// Run the actual embedded Node gates, with the trusted job outputs supplied separately from downloaded files.
+function runCheck(marker: string, cwd: string, env: Record<string, string>, ...args: string[]) {
+  const block = new RegExp(`<<'${marker}'\\n([\\s\\S]*?)^ +${marker}$`, 'm').exec(source);
+  assert.ok(block, `missing v0.4.10 workflow check ${marker}`);
+  return spawnSync(process.execPath, ['--input-type=module', '-', ...args], {
+    cwd, env: { ...process.env, ...env }, encoding: 'utf8', input: block[1],
+  });
+}
+
+function requireRejected(result: ReturnType<typeof runCheck>, reason: string) {
+  assert.equal(result.error, undefined, reason);
+  assert.notEqual(result.status, 0, reason);
+}
+
+function transferFixture(t: TestContext) {
+  const root = temporaryRoot(t, 'transfer');
+  const release = join(root, 'release');
+  const dist = join(release, 'dist');
+  const notes = Buffer.from('Hermes Workbench 0.4.10\n阅读与模型设置。\n');
+  const commit = 'a'.repeat(40);
+  const tree = 'b'.repeat(40);
+  const originals: Record<string, string> = {
+    'package.zip': 'frontend',
+    'bridge-companion.zip': 'companion',
+    'siyuan-ai-collab-0.4.10-source.zip': 'source',
+    'package-manifest.json': JSON.stringify({
+      name: 'siyuan-ai-collab', version: '0.4.10', track: 'shared-service',
+      plugin: { file: 'package.zip', sha256: sha256('frontend') },
+      companion: { file: 'bridge-companion.zip', sha256: sha256('companion') },
+    }),
+    'source-manifest.json': JSON.stringify({
+      repository: 'https://github.com/chings-yan/siyuan-ai-work', commit, tree, version: '0.4.10', license: 'AGPL-3.0-only',
+    }),
+  };
+  const sumsFor = (files: Record<string, string>) => payload.map(name => sha256(files[name]) + '  ' + name + '\n').join('');
+  const sums = sumsFor(originals);
+  const trusted = {
+    EXPECTED_SHA: commit, EXPECTED_TREE: tree, REVIEWED_COPY_SHA256: sha256(notes), VERIFIED_SUMS_SHA256: sha256(sums),
+  };
+  function reset() {
+    rmSync(release, { recursive: true, force: true });
+    mkdirSync(dist, { recursive: true });
+    writeFileSync(join(release, 'RELEASE.md'), notes);
+    for (const [name, bytes] of Object.entries(originals)) writeFileSync(join(dist, name), bytes);
+    writeFileSync(join(dist, 'SHA256SUMS'), sums);
+  }
+  function check(overrides: Record<string, string> = {}) {
+    return runCheck('VERIFY_TRANSFER', root, { ...trusted, ...overrides });
+  }
+  function replaceChecksummed(name: string, bytes: string) {
+    writeFileSync(join(dist, name), bytes);
+    const changedSums = sumsFor({ ...originals, [name]: bytes });
+    writeFileSync(join(dist, 'SHA256SUMS'), changedSums);
+    return { VERIFIED_SUMS_SHA256: sha256(changedSums) };
+  }
+  reset();
+  return { root, release, dist, notes, commit, tree, originals, sums, trusted, reset, check, replaceChecksummed };
+}
+
+test('0.4.10 publishing uses pinned actions, least privilege and the verified immutable artifact', () => {
+  const [verify, publish] = source.split('\n  publish:\n');
+  assert.ok(publish);
+  assert.match(verify, /push:\n    branches: \[main\]\n    paths: \[\.github\/workflows\/publish-0\.4\.10\.yml\]\n  workflow_dispatch:/);
+  assert.match(verify, /\npermissions:\n  contents: read\n/);
+  assert.match(verify, /concurrency:\n  group: publish-0\.4\.10\n  cancel-in-progress: false/);
+  assert.match(verify, /EXPECTED_SHA: \$\{\{ github\.sha \}\}/);
+  assert.match(verify, /if: github\.repository == 'chings-yan\/siyuan-ai-work' && github\.ref == 'refs\/heads\/main'/);
+  assert.match(verify, /ref: \$\{\{ github\.sha \}\}\n          clean: true\n          fetch-depth: 2\n          persist-credentials: false/);
+  assert.equal((source.match(/contents: write/g) || []).length, 1);
+  assert.match(publish, /needs: verify/);
+  assert.match(publish, /permissions:\n      contents: write\n      actions: read/);
+  assert.deepEqual([...source.matchAll(/uses: (\S+)/g)].map(match => match[1]), [
+    'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+    'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1',
+    'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
+    'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333',
+    'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1',
+  ]);
+  assert.equal((source.match(/node-version: '24'\n          package-manager-cache: false/g) || []).length, 2);
+  assert.match(verify, /npm ci --no-audit --no-fund/);
+  assert.match(verify, /for phase in before after; do/);
+  assert.match(verify, /if \[\[ "\$phase" == after \]\]; then npm run package; fi/);
+  assert.match(verify, /NODE_OPTIONS=--test-reporter=tap npm test \| tee "\$log"/);
+  assert.match(verify, /artifact-id: \$\{\{ steps\.upload\.outputs\.artifact-id \}\}/);
+  assert.match(verify, /source-tree: \$\{\{ steps\.commit\.outputs\.tree \}\}/);
+  assert.match(verify, /sums-sha256: \$\{\{ steps\.assets\.outputs\.sums-sha256 \}\}/);
+  assert.match(verify, /sums_sha256=\$\(sha256sum dist\/SHA256SUMS \| cut -d' ' -f1\)/);
+  const uploadPaths = verify.split('          path: |\n')[1].trim().split('\n').map(line => line.trim());
+  assert.deepEqual(uploadPaths, [...payload.map(name => 'dist/' + name), 'dist/SHA256SUMS', 'RELEASE.md']);
+  assert.match(publish, /run: '\[\[ "\$ARTIFACT_ID" =~ \^\[1-9\]\[0-9\]\*\$ \]\]'/);
+  assert.match(publish, /artifact-ids: \$\{\{ needs\.verify\.outputs\.artifact-id \}\}\n          merge-multiple: true\n          path: release\n          digest-mismatch: error/);
+  assert.match(publish, /EXPECTED_TREE: \$\{\{ needs\.verify\.outputs\.source-tree \}\}/);
+  assert.match(publish, /VERIFIED_SUMS_SHA256: \$\{\{ needs\.verify\.outputs\.sums-sha256 \}\}/);
+
+  // Public mutations are ordered after absence checks and verification; the tag acquisition is atomic.
+  let previous = -1;
+  for (const stage of [
+    '          require_main\n          existing=',
+    '[[ -z "$existing" ]]',
+    '[[ "$tag_status" == 404 ]]',
+    'release_id=$(gh api --method POST "$api/releases"',
+    '          verify_release true\n',
+    '          require_main\n          # Creating a new ref fails atomically',
+    'gh api --method POST "$api/git/refs" -f ref=refs/tags/v0.4.10 -f sha="$EXPECTED_SHA"',
+    'gh api --method PATCH "$api/releases/$release_id" -F draft=false -f make_latest=true',
+    '          verify_release false\n',
+    'gh api "$api/git/ref/tags/v0.4.10"',
+  ]) {
+    const position = publish.indexOf(stage);
+    assert.ok(position > previous, `missing or reordered release safety stage: ${stage}`);
+    previous = position;
+  }
+  assert.match(publish, /\[\[ "\$main_sha" == "\$EXPECTED_SHA" \]\]/);
+  assert.match(publish, /--rawfile notes release\/RELEASE\.md --slurpfile assets "\$RUNNER_TEMP\/verified-release-assets\.json"/);
+  assert.match(publish, /\.draft == \$draft and \.prerelease == false and \.body == \$notes/);
+  assert.match(publish, /sort_by\(\.name\)\) == \$assets\[0\]/);
+  assert.match(publish, /-f target_commitish="\$EXPECTED_SHA"/);
+  assert.match(publish, /\.object\.type == "commit" and \.object\.sha == \$sha/);
+});
+
+test('0.4.10 starts at the single reviewed parent and preserves historical release files byte for byte', () => {
+  assert.match(source, /\[\[ "\$GITHUB_WORKFLOW_REF" == "chings-yan\/siyuan-ai-work\/\$workflow@refs\/heads\/main" \]\]/);
+  assert.match(source, /\[\[ "\$GITHUB_WORKFLOW_SHA" == "\$EXPECTED_SHA" && "\$\(git rev-parse HEAD\)" == "\$EXPECTED_SHA" \]\]/);
+  assert.match(source, /parents=\$\(git show --no-patch --format=%P HEAD\)/);
+  assert.match(source, /\[\[ "\$parents" == 'b381211f7d05597a042c39054c8b48b7c3c1a2c2' \]\]/);
+  assert.match(source, /git -c core\.filemode=true status --porcelain=v1 --untracked-files=all --ignored/);
+  assert.match(source, /\[\[ -z "\$checkout_status" \]\]/);
+  assert.match(source, /changed=\$\(git diff --name-only HEAD\^1 HEAD -- "\$workflow"\)/);
+  assert.match(source, /\[\[ "\$changed" == "\$workflow" \]\]/);
+  assert.match(source, /git diff --quiet HEAD\^1 HEAD -- \.github\/workflows ':\(exclude\)\.github\/workflows\/publish-0\.4\.10\.yml'/);
+  const historical: Record<string, string> = {
+    '.github/workflows/publish-0.4.9.yml': 'b7db79906ce6d5b495779f818840962f0e7570b4a989be2d7e5473ddf2783915',
+    'test/release-workflow-049.test.ts': '66af6846987aa45737b5f21eace8b1b2f2fbaa36b1cdf0267c4015fdf0a02c3a',
+    '.github/workflows/publish-0.4.8.yml': '3a0c59cc8ef9c902e2a2c83dd61d27247b309e60f77ab9999ae104e1905848bc',
+    'test/release-workflow-048.test.ts': 'c0b4990656898370ea6dab05bc7a75a68883049de826d17206d5c957b4b05a67',
+    '.github/workflows/publish-0.3.25.yml': '40e337d1ae25733c15ff5c21a12271a7c3cfcfecc4b1bdce3a46773a947eefea',
+    '.github/workflows/publish-0.3.26.yml': 'd4dd82e42305b47c76d3755b2d25f079ad7e3d2ebc288f81b006b0eca26d76e8',
+    '.github/workflows/publish-0.3.27.yml': '2f05a387139e41b2307756a1ae817116934179006fb9171b479cecb7f9b965ee',
+    '.github/workflows/publish-0.3.28.yml': '80cf7581e3aaf6cb83d5fe68a6722359e75fa092ef891e8b967eb163d8dd7275',
+    '.github/workflows/publish-0.3.29.yml': '916183a80402ecac9303e5f20bed55299bb2a2d3850384b5467c64095376e513',
+    '.github/workflows/publish-0.4.0.yml': '3a5e03db7e285065cad90454199832c3788026b2bea1a0fe2dfdd609266b8bcd',
+    '.github/workflows/refresh-release-copy-0.3.27.yml': '1d7365a8203f188f9e0ba2f14a141524d78ed995fbc42536eb2b0cd7072005fb',
+    'test/release-workflow.test.ts': '283a4c576c7c067758d7f587e17edb6e5f1c1e792a3a786c282e83054f680e65',
+  };
+  for (const [path, digest] of Object.entries(historical)) assert.equal(sha256(readFileSync(new URL(path, repository))), digest, path);
+});
+
+test('0.4.10 requires the exact complete default TAP result with no skipped or incomplete tests', t => {
+  const root = temporaryRoot(t, 'tap');
+  const log = join(root, 'test.log');
+  const good = 'TAP version 13\n1..4\n# tests 4\n# suites 0\n# pass 4\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 10.2\n';
+  function check(summary: string, expected = '4') {
+    writeFileSync(log, summary);
+    return runCheck('VERIFY_TESTS', root, { REVIEWED_TEST_COUNT: expected }, log);
+  }
+  const pass = check(good);
+  assert.equal(pass.status, 0, pass.stderr);
+  for (const key of ['tests', 'pass']) requireRejected(check(good.replace(`# ${key} 4`, `# ${key} 3`)), `incomplete ${key}`);
+  for (const key of ['fail', 'cancelled', 'skipped', 'todo']) requireRejected(check(good.replace(`# ${key} 0`, `# ${key} 1`)), `nonzero ${key}`);
+  for (const bad of [good.replace('# skipped 0\n', ''), good + good, good.replace('# pass 4', '# pass 4 extra')]) {
+    requireRejected(check(bad), 'malformed or repeated TAP totals');
+  }
+  for (const expected of ['', '0', '04', '-4', '4.0', 'PENDING_REVIEWED_TEST_COUNT']) {
+    requireRejected(check(good, expected), `unreviewed test count ${expected}`);
+  }
+});
+
+test('0.4.10 checks formal manifest identity and the exact reviewed UTF-8 release copy', t => {
+  const root = temporaryRoot(t, 'identity');
+  const notes = Buffer.from('Hermes Workbench 0.4.10\n阅读与模型设置。\n');
+  const json = (path: string, value: unknown) => writeFileSync(join(root, path), JSON.stringify(value));
+  function reset() {
+    const identity = { name: 'siyuan-ai-collab', version: '0.4.10', license: 'AGPL-3.0-only' };
+    json('package.json', { ...identity, scripts: {
+      test: 'node --import tsx --test test/*.test.ts', pretest: 'node scripts/prepare-pdf-test-runtime.mjs',
+    } });
+    json('package-lock.json', { ...identity, packages: { '': identity } });
+    json('plugin.json', {
+      ...identity, displayName: { default: 'Hermes Workbench', 'zh-CN': 'Hermes Workbench' },
+      author: 'chings-yan', url: 'https://github.com/chings-yan/siyuan-ai-work', minAppVersion: '3.8.4',
+      backends: ['windows'], frontends: ['desktop'], readme: { default: 'README.md', 'zh-CN': 'README.md' }, icon: 'icon.png',
+    });
+    writeFileSync(join(root, 'README.md'), notes);
+    writeFileSync(join(root, 'RELEASE.md'), notes);
+  }
+  function check(overrides: Record<string, string> = {}) {
+    return runCheck('VERIFY_IDENTITY', root, {
+      REVIEWED_COPY_SHA256: sha256(notes), REVIEWED_COPY_BYTES: String(notes.length), ...overrides,
+    });
+  }
+  reset();
+  const pass = check();
+  assert.equal(pass.status, 0, pass.stderr);
+  for (const [path, field, value] of [
+    ['package.json', 'version', '0.4.10-private'], ['package-lock.json', 'version', '0.4.0'],
+    ['plugin.json', 'name', 'hermes-private'], ['plugin.json', 'author', 'other'],
+    ['plugin.json', 'url', 'https://example.invalid'], ['plugin.json', 'backends', ['linux']],
+    ['package.json', 'license', 'MIT'], ['package.json', 'scripts', { test: 'node --test test/selected.test.ts' }],
+    ['package.json', 'scripts', { test: 'node --import tsx --test test/*.test.ts' }],
+  ] as [string, string, unknown][]) {
+    reset();
+    const manifest = JSON.parse(readFileSync(join(root, path), 'utf8'));
+    manifest[field] = value;
+    json(path, manifest);
+    requireRejected(check(), `${path} ${field}`);
+  }
+  reset();
+  requireRejected(check({ REVIEWED_COPY_SHA256: 'c'.repeat(64) }), 'copy digest mismatch');
+  requireRejected(check({ REVIEWED_COPY_BYTES: String(notes.length + 1) }), 'copy byte count mismatch');
+  writeFileSync(join(root, 'RELEASE.md'), 'different body');
+  requireRejected(check(), 'README and release copy diverge');
+  const invalid = Buffer.from([0xc3, 0x28]);
+  writeFileSync(join(root, 'README.md'), invalid);
+  writeFileSync(join(root, 'RELEASE.md'), invalid);
+  requireRejected(check({ REVIEWED_COPY_BYTES: String(invalid.length), REVIEWED_COPY_SHA256: sha256(invalid) }), 'non-UTF-8 copy even with a matching digest');
+});
+
+test('0.4.10 transfer accepts exactly six verified assets and rejects checksum or artifact substitution', t => {
+  const fixture = transferFixture(t);
+  const { dist, originals, sums, check, reset, replaceChecksummed } = fixture;
+  const pass = check();
+  assert.equal(pass.status, 0, pass.stderr);
+  assert.deepEqual(JSON.parse(pass.stdout), Object.entries({ ...originals, SHA256SUMS: sums })
+    .sort(([a], [b]) => a < b ? -1 : 1)
+    .map(([name, bytes]) => ({ name, size: Buffer.byteLength(bytes), digest: 'sha256:' + sha256(bytes), state: 'uploaded' })));
+  for (const corrupted of [
+    sums.replace('  package.zip', '  ../RELEASE.md'), sums + sums.split('\n')[0] + '\n',
+    sums.slice(0, -1), sums.replaceAll('\n', '\r\n'), sums.replace('  package.zip', ' package.zip'),
+  ]) {
+    reset();
+    writeFileSync(join(dist, 'SHA256SUMS'), corrupted);
+    requireRejected(check({ VERIFIED_SUMS_SHA256: sha256(corrupted) }), 'malformed checksums despite a trusted sums digest');
+  }
+  for (const name of payload) {
+    reset();
+    writeFileSync(join(dist, name), 'substituted artifact');
+    requireRejected(check(), `changed ${name} bytes`);
+  }
+  reset();
+  replaceChecksummed('siyuan-ai-collab-0.4.10-source.zip', 'replacement source with matching downloaded checksums');
+  requireRejected(check(), 'attacker recomputed downloaded checksums without the trusted job output');
+  reset();
+  requireRejected(check({ VERIFIED_SUMS_SHA256: 'c'.repeat(64) }), 'wrong trusted checksum digest');
+  writeFileSync(join(dist, 'unexpected.txt'), 'extra');
+  requireRejected(check(), 'extra attachment');
+  reset();
+  rmSync(join(dist, 'source-manifest.json'));
+  requireRejected(check(), 'missing attachment');
+});
+
+test('0.4.10 transfer independently verifies package identity and the verified commit and tree provenance', t => {
+  const { dist, originals, reset, check, replaceChecksummed } = transferFixture(t);
+  for (const [field, value] of [
+    ['repository', 'https://example.invalid'], ['commit', 'c'.repeat(40)], ['tree', 'd'.repeat(40)],
+    ['version', '0.4.0'], ['license', 'MIT'],
+  ]) {
+    reset();
+    const manifest = { ...JSON.parse(originals['source-manifest.json']), [field]: value };
+    const reviewed = replaceChecksummed('source-manifest.json', JSON.stringify(manifest));
+    requireRejected(check(reviewed), `source ${field} mismatch with valid checksums`);
+  }
+  for (const [field, value] of [['name', 'private-plugin'], ['version', '0.4.10-private'], ['track', 'private']]) {
+    reset();
+    const manifest = { ...JSON.parse(originals['package-manifest.json']), [field]: value };
+    requireRejected(check(replaceChecksummed('package-manifest.json', JSON.stringify(manifest))), `package ${field}`);
+  }
+  for (const part of ['plugin', 'companion']) {
+    for (const [field, value] of [['file', '../package.zip'], ['sha256', 'c'.repeat(64)]]) {
+      reset();
+      const manifest = JSON.parse(originals['package-manifest.json']);
+      manifest[part][field] = value;
+      requireRejected(check(replaceChecksummed('package-manifest.json', JSON.stringify(manifest))), `${part} ${field}`);
+    }
+  }
+  reset();
+  for (const field of ['EXPECTED_SHA', 'EXPECTED_TREE']) {
+    requireRejected(check({ [field]: '' }), `missing trusted ${field}`);
+    requireRejected(check({ [field]: 'not-a-git-object' }), `invalid trusted ${field}`);
+  }
+  assert.equal(readFileSync(join(dist, 'source-manifest.json'), 'utf8'), originals['source-manifest.json']);
+});
+
+test('0.4.10 transfer rejects non-files, empty assets, extra paths and non-UTF-8 release notes', t => {
+  const { release, dist, notes, reset, check, replaceChecksummed } = transferFixture(t);
+  for (const path of [join(release, 'RELEASE.md'), ...[...payload, 'SHA256SUMS'].map(name => join(dist, name))]) {
+    reset();
+    rmSync(path);
+    mkdirSync(path);
+    requireRejected(check(), `directory in place of regular file: ${path}`);
+  }
+  reset();
+  requireRejected(check(replaceChecksummed('package.zip', '')), 'empty archive with valid checksums');
+  reset();
+  writeFileSync(join(release, 'unreviewed-notes.md'), notes);
+  requireRejected(check(), 'extra artifact root entry');
+  reset();
+  writeFileSync(join(release, 'RELEASE.md'), 'changed notes');
+  requireRejected(check(), 'release copy substitution');
+  const invalid = Buffer.from([0xc3, 0x28]);
+  writeFileSync(join(release, 'RELEASE.md'), invalid);
+  requireRejected(check({ REVIEWED_COPY_SHA256: sha256(invalid) }), 'invalid UTF-8 body even with matching digest');
+});
+
+test('0.4.10 pins the approved public copy and retains the complete regression count', () => {
+  const notes = readFileSync(new URL('README.md', repository));
+  assert.equal(notes.length, 2360);
+  assert.equal(sha256(notes), '6da5da74e84894df0ec286aa7ae18a071d289fea294f054538494a7f59d3ace5');
+  assert.deepEqual(notes, readFileSync(new URL('RELEASE.md', repository)));
+  assert.match(source, /REVIEWED_COPY_SHA256: 6da5da74e84894df0ec286aa7ae18a071d289fea294f054538494a7f59d3ace5/);
+  assert.match(source, /REVIEWED_COPY_BYTES: '2360'/);
+  // 4505 frozen default cases plus the nine release checks in this file.
+  assert.match(source, /REVIEWED_TEST_COUNT: '4514'/);
+  assert.match(source, /assert\.deepEqual\(await zip\.file\('bridge\/README\.md'\)\.async\('nodebuffer'\), readFileSync\('README\.md'\)\)/);
+});
+
+test('0.4.10 package readback rejects a missing bootstrap or divergent embedded companion copy', async t => {
+  const root = temporaryRoot(t, 'package-copy');
+  mkdirSync(join(root, 'dist'));
+  symlinkSync(fileURLToPath(new URL('node_modules', repository)), join(root, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+  const originals: Record<string, string> = {'README.md': '# Approved synthetic copy\n', 'plugin.json': '{"name":"siyuan-ai-collab","version":"0.4.10"}', 'LICENSE': 'synthetic license'};
+  for (const [name, bytes] of Object.entries(originals)) writeFileSync(join(root, name), bytes);
+  async function archives(change?: string) {
+    const plugin = new JSZip();
+    for (const [name, bytes] of Object.entries(originals)) plugin.file(name, change === name ? 'substitution' : bytes);
+    if (change !== 'missing-copy') plugin.file('bridge/README.md', change === 'embedded-copy' ? 'other copy' : originals['README.md']);
+    if (change !== 'missing-bootstrap') plugin.file('bridge/scripts/desktop-bridge.mjs', '/* synthetic entry */');
+    const bridge = new JSZip();
+    bridge.file('README.md', change === 'companion-copy' ? 'other copy' : originals['README.md']);
+    if (change !== 'missing-guide') bridge.file('BRIDGE-SETUP.md', '# Separate installation guide');
+    writeFileSync(join(root, 'dist/package.zip'), await plugin.generateAsync({type: 'nodebuffer'}));
+    writeFileSync(join(root, 'dist/bridge-companion.zip'), await bridge.generateAsync({type: 'nodebuffer'}));
+  }
+  await archives();
+  const pass = runCheck('VERIFY_PACKAGE', root, {});
+  assert.equal(pass.status, 0, pass.stderr);
+  for (const change of ['README.md', 'plugin.json', 'LICENSE', 'missing-copy', 'embedded-copy', 'missing-bootstrap', 'companion-copy', 'missing-guide']) {
+    await archives(change);
+    requireRejected(runCheck('VERIFY_PACKAGE', root, {}), change);
+  }
+});

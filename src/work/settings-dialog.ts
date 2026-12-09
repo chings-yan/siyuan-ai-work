@@ -1,4 +1,5 @@
 import {pluginIdentity,markPluginRoot} from '../plugin-identity.ts';
+import {DesktopBridgeError} from './desktop-bridge.ts';
 import {renderConnectionChoices} from '../ui.ts';
 import type {ConnectionView} from '../bridge.ts';
 import {trapDialogKey} from './dialog-focus.ts';
@@ -33,6 +34,7 @@ type SettingsActions={
   bridgeUrl():string;bridgeStatus():string;pairingPresent?():boolean;save(url:string):Promise<void>;
   inspectBridge?(input:BridgeSettingsInput,isCurrent:()=>boolean):Promise<BridgeInspection>;
   connectBridge?(input:BridgeSettingsInput,isCurrent:()=>boolean):Promise<BridgeInspection>;
+  autoConnectBridge?(input:BridgeSettingsInput,isCurrent:()=>boolean,progress:(message:string)=>void):Promise<BridgeInspection>;
   checkBridge?(url:string):Promise<string>;detectBridge?():Promise<{url:string;message:string}>;
   checkEkko?():Promise<EkkoConnection|null>;pairEkko?(input:{baseUrl:string;username:string;password:string}):Promise<EkkoConnection>;
   pairingUnknown?():boolean;clearPairingUnknown?():void;
@@ -71,6 +73,7 @@ export class SettingsDialog {
       <section data-settings-pane="hermes" hidden><h3>连接 Hermes</h3>
         <div class="sac-connection-card" data-connection-card aria-label="当前 Hermes 连接">
           <p class="sac-settings-status" data-bridge-status role="status"></p><p data-current-service></p><p data-connection-next hidden></p><p class="sac-settings-secondary" data-session-notice hidden></p>
+          ${this.actions.autoConnectBridge?'<p class="sac-settings-secondary">自动准备并启动这台电脑的连接组件，完成本机配对。请先打开 Hermes；已有连接和会话会保留。</p><button type="button" class="sac-settings-primary" data-settings-action="auto-connect">自动连接</button><p data-auto-connect-status role="status" aria-live="polite" hidden></p>':''}
           <details data-connection-step="pairing"><summary>配对本机 Bridge</summary>
             <p data-pairing-instruction></p>
             <label>Bridge 配对凭证<input data-setting="bridgeToken" aria-label="Bridge 配对凭证" type="password" autocomplete="new-password" maxlength="4096" placeholder="粘贴本机 Bridge 配对凭证"></label>
@@ -201,10 +204,10 @@ export class SettingsDialog {
     if(!companion?.capabilities.includes('hermes-shared-session-v1'))overlay.querySelector<HTMLElement>('[data-companion-info]')!.textContent+=' 多文档共享需要更新本机配套；现有单入口按原能力使用。';
     const messages:Record<string,string>={
       invalid_address:'Bridge 地址无效。请在「地址与配对」中填写本机 Bridge 地址。',
-      health_unreachable:`本机连接组件未响应。请启动原有 Bridge。使用配套包时，在配套目录${bridgeCommand(this.doc,'start')}并保持窗口打开。`,
+      health_unreachable:this.actions.autoConnectBridge?'本机连接组件尚未启动。点击「自动连接」，将为你准备并启动。':`本机连接组件未响应。请启动原有 Bridge。使用配套包时，在配套目录${bridgeCommand(this.doc,'start')}并保持窗口打开。`,
       health_invalid:'此地址未找到思源 AI Work Bridge。请在「地址与配对」中核对地址。',
-      pairing_required:'已找到本机 Bridge。请在下方粘贴配对凭证。',
-      pairing_rejected:'Bridge 配对凭据被拒绝。请重新粘贴这台电脑的 Bridge 配对凭证。',
+      pairing_required:this.actions.autoConnectBridge?'已找到本机组件，点击「自动连接」完成配对。':'已找到本机 Bridge。请在下方粘贴配对凭证。',
+      pairing_rejected:this.actions.autoConnectBridge?'配对不匹配，点击「自动连接」核对这台电脑的本机配对。':'Bridge 配对凭据被拒绝。请重新粘贴这台电脑的 Bridge 配对凭证。',
       connections_http_error:'本机 Bridge 未能读取服务。请核对 Bridge 的运行状态后重新检查。',
       connections_invalid:'本机 Bridge 返回的服务列表无法读取。请核对 Bridge 地址后重新检查。',
       read_incomplete:'本次未能读完服务列表，请重新检查。'
@@ -235,7 +238,7 @@ export class SettingsDialog {
     if(this.inspection&&!sameScope&&currentId)status='已保存的连接尚未核对；下方是候选配置（候选地址或配对）的检测结果。';
     else if(report.code&&report.code!=='ok')status=messages[report.code];
     else if(!currentId){
-      if(!report.completed)status='尚未连接，尚未检测。请检查本机 Hermes。';
+      if(!report.completed)status=this.actions.autoConnectBridge?'尚未连接。点击「自动连接」开始。':'尚未连接，尚未检测。请检查本机 Hermes。';
       else if(!ready.length&&relevant)status=`${historical?'上次结果 · ':''}${connectionLabel(relevant)} · ${instruction?(relevant.state==='auth_failed'?'授权被拒绝':'缺少服务授权凭证'):connectionAdvice(relevant)}`;
       else if(!views.length)status='Bridge 已配对，尚未找到 Hermes 服务。请启动要使用的服务后重新检查。';
       else if(!modern.length&&hasSelectable)status='当前只有旧会话服务，可以选择它来关联已有会话。';
@@ -249,7 +252,10 @@ export class SettingsDialog {
     if(this.saveUncertain)status='保存结果未知，请先核对已保存设置，不要重复提交。';
     else if(report.saveOutcome==='failed')status+=' 尚未保存，请核对后重试。';
     else if(report.saveOutcome==='stale')status+=' 页面或候选已变化，请重新检测。';
-    else if(report.saveOutcome==='bridge-only')status+=' 仅保存 Bridge 地址与配对；保留原目标，未确认新的服务目标。';
+    else if(report.saveOutcome==='bridge-only'&&!this.actions.autoConnectBridge)status+=' 仅保存 Bridge 地址与配对；保留原目标，未确认新的服务目标。';
+    if(this.actions.autoConnectBridge&&report.completed&&!this.saveUncertain&&sameScope&&!currentId&&!ready.length){
+      status=views.length?'本机连接已就绪。请打开 Hermes，再点击「重新检查」。如 Hermes 提示应用授权，请先在其中完成授权。':'本机连接已就绪，尚未找到 Hermes。请打开 Hermes 后重新检查。';
+    }
     overlay.querySelector<HTMLElement>('[data-bridge-status]')!.textContent=status;
     overlay.querySelector<HTMLElement>('[data-last-check]')!.textContent=report.checkedAt?`最近检查：${report.checkedAt}${historical?' · 上次检测，非实时':''}`:'最近检查：尚未检查或时间未知';
     const candidatePanel=overlay.querySelector<HTMLElement>('[data-connection-candidate]')!;
@@ -286,6 +292,8 @@ export class SettingsDialog {
     const retry=Boolean(report.code&&report.code!=='ok'||report.completed&&(!ready.length||relevant&&relevant.state!=='ready'));
     detect.textContent=retry?'重新检查':currentId||report.completed?'检查连接':'检查本机 Hermes';
     detect.classList.toggle('sac-settings-primary',!confirmPrimary);
+    const automatic=overlay.querySelector<HTMLButtonElement>('[data-settings-action="auto-connect"]');
+    if(automatic){automatic.hidden=report.bridgeAuthenticated===true&&sameScope;detect.classList.toggle('sac-settings-primary',automatic.hidden&&!confirmPrimary);}
     const pairing=overlay.querySelector<HTMLDetailsElement>('[data-connection-step="pairing"]')!;
     const firstPairing=!this.inspection&&!this.actions.pairingPresent?.()&&!currentId;
     const needsPairing=report.code==='pairing_required'||report.code==='pairing_rejected'||firstPairing;
@@ -294,7 +302,7 @@ export class SettingsDialog {
       `首次使用请安装 Node.js 24。在 Bridge 配套目录${prepare}，复制它提示的文件中的凭证。再${bridgeCommand(this.doc,'start')}，保持窗口打开。`:
       `在原 Bridge 配套目录${prepare}可查看配对文件的位置。打开该文件，将凭证粘贴到下方。`;
     // Credential preparation opens only on first use or a pairing failure; service authorization is separate.
-    if(collapse||needsPairing){pairing.open=needsPairing;pairing.hidden=!needsPairing;}
+    if(collapse||needsPairing){pairing.open=needsPairing&&!this.actions.autoConnectBridge;pairing.hidden=!needsPairing||Boolean(this.actions.autoConnectBridge);}
   }
 
   private showEkko(overlay:HTMLElement,connection:EkkoConnection|null):void{
@@ -313,15 +321,15 @@ export class SettingsDialog {
     const errorLine=overlay.querySelector<HTMLElement>('[data-settings-error]')!;errorLine.hidden=true;errorLine.textContent='';
     if(action==='confirm-bridge'||action==='detect-bridge'||action==='check-bridge'){this.freshness=this.inspection?'previous':'unconfirmed';this.showInspection(overlay);}
     const idleLabel=button.textContent;
-    const pendingLabel=action==='confirm-bridge'?'正在核对并保存…':action==='detect-bridge'||action==='check-bridge'?'正在检查…':null;
+    const pendingLabel=action==='auto-connect'?'正在自动连接…':action==='confirm-bridge'?'正在核对并保存…':action==='detect-bridge'||action==='check-bridge'?'正在检查…':null;
     if(pendingLabel)button.textContent=pendingLabel;
     this.busyOwner=owner;this.busy=true;this.syncControls(overlay);overlay.setAttribute('aria-busy','true');
     try{
-      if((action==='confirm-bridge'||action==='detect-bridge'||action==='check-bridge')&&(this.actions.inspectBridge||this.actions.connectBridge)){
-        const confirming=action==='confirm-bridge';
-        const run=confirming?this.actions.connectBridge:this.actions.inspectBridge;
+      if((action==='auto-connect'||action==='confirm-bridge'||action==='detect-bridge'||action==='check-bridge')&&(this.actions.autoConnectBridge||this.actions.inspectBridge||this.actions.connectBridge)){
+        const confirming=action==='confirm-bridge'||action==='auto-connect';
+        const run=action==='auto-connect'?this.actions.autoConnectBridge:confirming?this.actions.connectBridge:this.actions.inspectBridge;
         if(!run)throw Error(confirming?'连接确认暂不可用':'只读连接检测暂不可用');
-        const result=await run(snapshot,current);
+        const result=await run(snapshot,current,message=>{if(current()){const progress=overlay.querySelector<HTMLElement>('[data-auto-connect-status]');if(progress){progress.hidden=false;progress.textContent=message;}}});
         if(current()){
           overlay.querySelector<HTMLInputElement>('[data-setting="baseUrl"]')!.value=result.url;
           this.inspection=result;this.inspectionMatchesSaved=this.actions.inspectionMatchesSaved?.(result)??(!snapshot.token&&result.url===this.actions.bridgeUrl());
@@ -363,10 +371,10 @@ export class SettingsDialog {
         if(this.doc.defaultView?.confirm('请先在 EKKO 的应用连接中核对上次配对结果。确认允许重新输入账号和密码配对？')){this.actions.clearPairingUnknown?.();this.pairingUnknown=false;this.showPairingState(overlay);}
       }
     }catch(error){if(current()){
-      if(['confirm-bridge','detect-bridge','check-bridge'].includes(action||'')){
+      if(['auto-connect','confirm-bridge','detect-bridge','check-bridge'].includes(action||'')){
         const outcome=this.saveUncertain||this.actions.lastSaveOutcome?.()==='unknown'?'unknown':(error as {saveOutcome?:SaveOutcome})?.saveOutcome;
         this.inspection=error instanceof BridgeInspectionError?{url:'',message:'',hermesReady:false,bridgeAuthenticated:false,evidence:error.evidence,saveOutcome:outcome||'not-requested'}:null;
-        this.saveOutcome=outcome||(error instanceof BridgeInspectionError?'not-requested':'unknown');this.saveUncertain=this.saveOutcome==='unknown'&&(this.saveUncertain||this.actions.lastSaveOutcome?.()==='unknown'||action==='confirm-bridge');
+        this.saveOutcome=outcome||(error instanceof BridgeInspectionError?'not-requested':action==='auto-connect'?'failed':'unknown');this.saveUncertain=this.saveOutcome==='unknown'&&(this.saveUncertain||this.actions.lastSaveOutcome?.()==='unknown'||action==='confirm-bridge'||action==='auto-connect');
         this.freshness=error instanceof BridgeInspectionError?'current':'unconfirmed';this.inspectionMatchesSaved=!snapshot.token&&snapshot.url===this.actions.bridgeUrl();
         overlay.querySelector('[data-hermes-results]')!.replaceChildren();this.showInspection(overlay);
       }
@@ -375,7 +383,8 @@ export class SettingsDialog {
         overlay.querySelector<HTMLElement>('[data-ekko-authorization]')!.hidden=true;
       }
       errorLine.textContent=this.saveOutcome==='unknown'&&(action==='confirm-bridge')?'设置保存结果未确认；请先核对已保存设置，不要重复提交。':action==='check-ekko'?'EKKO 暂不可用，请核对原应用连接后重试。':action==='pair-ekko'?'EKKO 配对未完成，请核对账号、应用连接与上次配对结果后继续。':action==='save-location'?'默认位置未能保存，请核对后重试。':'连接操作未完成，请核对连接或已保存设置后重试。';errorLine.hidden=false;
+      if(action==='auto-connect')errorLine.textContent=error instanceof DesktopBridgeError?error.message:this.saveUncertain?'连接设置保存结果未确认，请先检查已保存设置。':'本机组件准备后未能完成服务连接，请检查下方状态后重试。';
     }}
-    finally{if(this.overlay===overlay&&this.busyOwner===owner){if(pendingLabel&&button.textContent===pendingLabel)button.textContent=idleLabel;this.busyOwner=undefined;this.busy=false;overlay.removeAttribute('aria-busy');this.syncControls(overlay);if(restoreCheckFocus)overlay.querySelector<HTMLElement>('[data-settings-action="detect-bridge"]')?.focus();}}
+    finally{if(this.overlay===overlay&&this.busyOwner===owner){const progress=overlay.querySelector<HTMLElement>('[data-auto-connect-status]');if(progress&&action==='auto-connect'){progress.hidden=true;progress.textContent='';}if(pendingLabel&&button.textContent===pendingLabel)button.textContent=idleLabel;this.busyOwner=undefined;this.busy=false;overlay.removeAttribute('aria-busy');this.syncControls(overlay);if(restoreCheckFocus)overlay.querySelector<HTMLElement>('[data-settings-action="detect-bridge"]')?.focus();}}
   }
 }

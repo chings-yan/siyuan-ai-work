@@ -2,7 +2,7 @@ import { request } from 'node:http';
 import { open, readFile, unlink } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { createWriteStream, mkdirSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveBridgeConfig, loadBridgeEnvironment, bridgeChildEnvironment } from './bridge-config.mjs';
 import process from 'node:process';
@@ -81,7 +81,7 @@ export async function runSupervisor({
   return { restarts };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && basename(fileURLToPath(import.meta.url)) === 'bridge-supervisor.mjs' && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const config = loadBridgeEnvironment();
   const logPath = config.logPath;
   mkdirSync(dirname(logPath), { recursive: true });

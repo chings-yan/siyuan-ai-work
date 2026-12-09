@@ -1,4 +1,5 @@
 import pluginManifest from '../plugin.json';
+import {DesktopBridge,DesktopBridgeError} from './work/desktop-bridge.ts';
 import {pluginIdentity, markPluginRoot, scopePluginStyles} from './plugin-identity.ts';
 import {ModelChatStore} from './model-chat/store.ts';
 import {ModelChatService} from './model-chat/service.ts';
@@ -210,6 +211,7 @@ export default class HermesWorkbench extends Plugin {
  private workTab?: WorkNativeTab;
  private readerFeature?: ReaderFeature;
  private settingsDialog?: SettingsDialog;
+ private readonly desktopBridge=new DesktopBridge(this.name);
  private settingsSaving=false;
  private lastSettingsInspection:BridgeInspection|null=null;
  // Local-only scope evidence; credentials never enter inspection reports or presentation.
@@ -1723,6 +1725,12 @@ export default class HermesWorkbench extends Plugin {
   this.bridgeUrl=resolveBridgeUrl(settings);this.bridgeToken=typeof settings.bridgeToken==='string'?settings.bridgeToken:'';
   this.confirmedConnectionId=settings.hermesConnectionId as string|undefined;this.selectedConnectionId=this.confirmedConnectionId||'serve-local';
   if(!this.bridgeToken){this.updateConnectionUI(false);return;}
+  if(this.desktopBridge.available()){
+   const resumeUrl=this.bridgeUrl,resumeToken=this.bridgeToken;
+   // A local ownership receipt is required; copied settings alone never launch a service.
+   try{await this.desktopBridge.ensure(resumeUrl,'resume',resumeToken);}catch{/* Existing manual connections still use the normal read below. */}
+   if(this.disposed||this.settingsSaving||this.bridgeUrl!==resumeUrl||this.bridgeToken!==resumeToken)return;
+  }
   await this.refreshConnection();
  }
  private async readPluginSettings():Promise<Record<string,unknown>> {
@@ -1831,6 +1839,36 @@ export default class HermesWorkbench extends Plugin {
   }
  }
  openSetting():void {if(!this.disposed)this.openSettings(document.activeElement as HTMLElement||document.body);}
+ private async autoConnectDesktop(input:BridgeSettingsInput,isCurrent:()=>boolean,progress:(message:string)=>void):Promise<BridgeInspection>{
+  const guard=this.settingsGuard(),current=()=>guard()&&isCurrent();
+  if(!current()||this.settingsSaving)throw Object.assign(Error('请先完成当前操作'),{saveOutcome:'stale'});
+  let inspected:BridgeInspection|undefined,local:{url:string;token:string}|null=null;
+  // Existing external deployments may use an environment credential or another
+  // private path. Valid saved authentication is sufficient; do not bootstrap them.
+  if(this.bridgeToken&&(!input.url||input.url===this.bridgeUrl)){
+   progress('正在核对已有连接…');
+   try{
+    const prior=await this.inspectSettingsCandidate({url:this.bridgeUrl,token:this.bridgeToken,detect:false},current);
+    if(prior.bridgeAuthenticated){inspected=prior;local={url:this.bridgeUrl,token:this.bridgeToken};}
+   }catch{/* The guarded local preparation below will distinguish absence from conflict. */}
+  }
+  if(!current())throw Object.assign(Error('页面已变化，请重新检查连接'),{saveOutcome:'stale'});
+  if(!local)local=await this.desktopBridge.ensure(input.url||this.bridgeUrl,'connect','',message=>{if(current())progress(message);});
+  if(!current())throw Object.assign(Error('页面已变化，请重新检查连接'),{saveOutcome:'stale'});
+  if(!local)throw new DesktopBridgeError('setup_failed');
+  progress('本机组件已就绪，正在检查 Hermes…');
+  const candidate={url:local.url,token:local.token,detect:false};
+  inspected=inspected||await this.inspectSettingsCandidate(candidate,current);
+  if(!current())throw Object.assign(Error('连接已变化，请重新检查'),{saveOutcome:'stale'});
+  const ready=inspected.connections?.filter(view=>view.kind!=='legacy-api'&&view.state==='ready')||[];
+  // Never silently switch an existing service or choose between multiple accounts.
+  const connectionId=this.confirmedConnectionId|| (ready.length===1?ready[0].id:undefined);
+  const next={...candidate,connectionId,bridgeOnly:!connectionId||!ready.some(view=>view.id===connectionId)};
+  progress('正在保存并核对连接…');
+  // connectSettingsBridge guards the old scope until commit and the new scope
+  // after verified readback. The dialog guard must not freeze the old token.
+  return this.rememberSettingsInspection(()=>this.connectSettingsBridge(next,isCurrent),isCurrent,true,next);
+ }
  private openSettings(root:HTMLElement,pane:'work'|'hermes'|'ekko'='work',onReturn?:()=>void):void {
   if(this.disposed||this.settingsDialog?.isBusy){onReturn?.();return;}
   this.settingsDialog?.dispose();
@@ -1845,6 +1883,7 @@ export default class HermesWorkbench extends Plugin {
    save:async()=>{throw Error('请点击“使用此连接”保存设置');},
    inspectBridge:(input,current)=>this.rememberSettingsInspection(()=>this.inspectSettingsCandidate(input,current),current,false,input),
    connectBridge:(input,current)=>this.rememberSettingsInspection(()=>this.connectSettingsBridge(input,current),current,true,input),
+   autoConnectBridge:this.desktopBridge.available()?(input,current,progress)=>this.autoConnectDesktop(input,current,progress):undefined,
    defaultNotebookId:()=>this.defaultWorkNotebookId,
    listNotebooks:async()=>{await this.readWorkNotebookSetting();return this.workHost.listNotebooks();},
    saveDefaultNotebook:async id=>{

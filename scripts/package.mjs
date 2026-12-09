@@ -150,7 +150,7 @@ export async function prepareDistribution(root, tracked) {
   const pluginJson = await regularFile(join(root, 'plugin.json'));
   const manifest = JSON.parse(pluginJson);
   if (manifest.name !== 'siyuan-ai-collab' || manifest.name !== pkg.name || manifest.version !== pkg.version) throw new Error('Plugin identity and version must match package.json');
-  const official = ['0.4.8', '0.4.9'].includes(manifest.version);
+  const official = ['0.4.8', '0.4.9', '0.4.10'].includes(manifest.version);
   const license = await readProjectLicense(root, pkg);
   const lock = official ? JSON.parse(await regularFile(join(root, 'package-lock.json'))) : null;
   if (official && (!license || manifest.icon !== 'icon.png' || manifest.author !== 'chings-yan' ||
@@ -204,6 +204,11 @@ export async function prepareDistribution(root, tracked) {
   }
 
   const entries = [...companionEntries];
+  const desktopBootstrap = await optionalStat(join(root, 'scripts/desktop-bridge.mjs'));
+  if (desktopBootstrap) {
+    if (!desktopBootstrap.isFile()) throw new Error('Desktop bootstrap must be a regular source file');
+    entries.push('desktop-bridge.mjs');
+  }
   const launcher = await optionalStat(join(root, 'scripts', serveLauncher));
   if (launcher) {
     if (!launcher.isFile()) throw new Error('Serve launcher must be a regular public source file');
@@ -234,6 +239,9 @@ export async function prepareDistribution(root, tracked) {
     companion.set('README.md', plugin.get('README.md'));
     companion.set('BRIDGE-SETUP.md', guide);
   } else companion.set('README.md', guide);
+  // Ship the same reviewed runtime, notices and license in the plugin itself.
+  // Fresh desktop installs do not need a second download or a terminal window.
+  if (desktopBootstrap) for (const [name, bytes] of companion) plugin.set('bridge/' + name, bytes);
   return {name: manifest.name, version: manifest.version, track, plugin, companion, frontendProof};
 }
 
