@@ -323,10 +323,11 @@ test('0.4.10 transfer rejects non-files, empty assets, extra paths and non-UTF-8
 });
 
 test('0.4.10 pins the approved public copy and retains the complete regression count', () => {
-  const notes = readFileSync(new URL('README.md', repository));
+  // Keep the approved historical release snapshot when the current README advances.
+  const notes = readFileSync(new URL('test/fixtures/release-copy-0410.md', repository));
   assert.equal(notes.length, 2360);
   assert.equal(sha256(notes), '6da5da74e84894df0ec286aa7ae18a071d289fea294f054538494a7f59d3ace5');
-  assert.deepEqual(notes, readFileSync(new URL('RELEASE.md', repository)));
+  assert.match(source, /assert\.deepEqual\(readme, readFileSync\('RELEASE\.md'\)\)/);
   assert.match(source, /REVIEWED_COPY_SHA256: 6da5da74e84894df0ec286aa7ae18a071d289fea294f054538494a7f59d3ace5/);
   assert.match(source, /REVIEWED_COPY_BYTES: '2360'/);
   // 4505 frozen default cases plus the nine release checks in this file.

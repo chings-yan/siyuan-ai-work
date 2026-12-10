@@ -39,7 +39,7 @@ Windows 两入口先检查当前可用的 `node.exe` 主版本是否为 24，再
 
 默认用户目录：Windows 的 LOCALAPPDATA/siyuan-ai-collab；macOS 的用户 Library/Application Support/siyuan-ai-collab；Linux 的 XDG_DATA_HOME/siyuan-ai-collab（未设置时为用户 .local/share/siyuan-ai-collab）。代码目录按当前配套脚本定位，不依赖原开发机目录。
 
-公开 scripts/.env.example 仅给地址和空路径示例。可复制到自己的私有配置文件，并在启动进程设置 SIYUAN_BRIDGE_ENV_FILE 指向它；兼容既有 SIYUAN_HERMES_ENV。默认不扫描或读取其他产品的环境文件。优先顺序：进程已设置环境变量、显式环境文件、可选 bridge.local.json 路径映射、用户目录默认。指定的环境文件不可读时明确失败。空路径使用通用默认。先由进程或所选环境文件确定最终代码根，再读取该代码根的本地映射，避免混入另一部署的状态。本地映射用于保留路径默认，不负责切换代码根。
+公开 scripts/bridge.env.example 仅给地址和空路径示例。可复制到自己的私有配置文件，并在启动进程设置 SIYUAN_BRIDGE_ENV_FILE 指向它；兼容既有 SIYUAN_HERMES_ENV。默认不扫描或读取其他产品的环境文件。优先顺序：进程已设置环境变量、显式环境文件、可选 bridge.local.json 路径映射、用户目录默认。指定的环境文件不可读时明确失败。空路径使用通用默认。先由进程或所选环境文件确定最终代码根，再读取该代码根的本地映射，避免混入另一部署的状态。本地映射用于保留路径默认，不负责切换代码根。
 
 相对路径规则：进程变量和所选环境文件中的路径都以最初启动命令的工作目录为基准；bridge.local.json 中的相对路径以它所在的代码根为基准。环境文件路径、状态文件和子进程路径在配置加载时转为绝对路径，再交给 Bridge 子进程，因此从其他目录调用入口仍保持一致。只读取一个所选环境文件，不递归读取文件中指向的其他环境文件。
 

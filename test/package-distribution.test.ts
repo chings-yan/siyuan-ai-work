@@ -36,7 +36,7 @@ async function fixture() {
   for (const entry of windowsEntries) {
     await writeFile(join(root, 'scripts', entry), `@echo off\r\nrem Public ${entry} fixture\r\nexit /b 0\r\n`);
   }
-  await writeFile(join(root, 'scripts/.env.example'), 'SIYUAN_BRIDGE_PORT=8782\n');
+  await writeFile(join(root, 'scripts/bridge.env.example'), 'SIYUAN_BRIDGE_PORT=8782\n');
   await writeFile(join(root, 'docs/BRIDGE-SETUP.md'), '# Optional AI connection');
   for (const path of ['.env', 'bridge.local.json', 'private/bridge-token', 'backups/settings']) {
     await writeFile(join(root, path), 'PRIVATE_FIXTURE_MUST_NEVER_SHIP');
@@ -54,7 +54,7 @@ test('marketplace manifests identify the complete Windows desktop upgrade', asyn
   const [plugin, pkg, lock] = await Promise.all(['plugin.json', 'package.json', 'package-lock.json'].map(load));
   for (const item of [plugin, pkg, lock, lock.packages['']]) {
     assert.equal(item.name, 'siyuan-ai-collab');
-    assert.equal(item.version, '0.4.10');
+    assert.equal(item.version, '0.4.11');
   }
   assert.equal(plugin.author, 'chings-yan');
   assert.equal(plugin.url, 'https://github.com/chings-yan/siyuan-ai-work');
@@ -86,10 +86,10 @@ async function assertCompanionIdentity(root: string, plugin: JSZip, companion: J
   assert.ok(publicFile, 'Companion must identify its plugin version and release track inside the ZIP');
   const identity = JSON.parse(await publicFile.async('string'));
   assert.deepEqual(identity, { schemaVersion: 1, pluginName: pluginInfo.name, pluginVersion: pluginInfo.version, track });
-  const guideName = ['0.4.8', '0.4.9', '0.4.10'].includes(pluginInfo.version) ? 'BRIDGE-SETUP.md' : 'README.md';
+  const guideName = ['0.4.8', '0.4.9', '0.4.10', '0.4.11'].includes(pluginInfo.version) ? 'BRIDGE-SETUP.md' : 'README.md';
   const guideFile = companion.file(guideName);
   assert.ok(guideFile, 'Companion must preserve its complete setup guide');
-  if (['0.4.8', '0.4.9', '0.4.10'].includes(pluginInfo.version)) {
+  if (['0.4.8', '0.4.9', '0.4.10', '0.4.11'].includes(pluginInfo.version)) {
     const readme = await readFile(join(root, 'README.md'));
     assert.deepEqual(await companion.file('README.md')!.async('nodebuffer'), readme);
     assert.deepEqual(await plugin.file('README.md')!.async('nodebuffer'), readme);
@@ -163,11 +163,11 @@ test('distribution contains standard front-end ZIP and runnable companion, witho
     const companion = await JSZip.loadAsync(await readFile(join(root, 'dist/bridge-companion.zip')));
     assert.deepEqual(Object.keys(companion.files).sort(), [
       'README.md', 'THIRD-PARTY-NOTICES.md', 'companion-manifest.json',
-      'prepare-bridge.cmd', 'start-bridge.cmd', 'scripts/.env.example',
+      'prepare-bridge.cmd', 'start-bridge.cmd', 'scripts/bridge.env.example',
       'scripts/bridge.mjs', 'scripts/bridge-supervisor.mjs', 'scripts/pair.mjs',
     ].sort());
     await assertCompanionIdentity(root, plugin, companion, 'studio-compatible');
-    for (const name of ['README.md', 'scripts/.env.example', 'scripts/bridge.mjs', 'scripts/bridge-supervisor.mjs', 'scripts/pair.mjs']) {
+    for (const name of ['README.md', 'scripts/bridge.env.example', 'scripts/bridge.mjs', 'scripts/bridge-supervisor.mjs', 'scripts/pair.mjs']) {
       assert.ok(companion.file(name), `Missing companion entry ${name}`);
     }
     for (const zip of [plugin, companion]) for (const entry of Object.values(zip.files)) {

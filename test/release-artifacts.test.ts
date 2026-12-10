@@ -19,7 +19,7 @@ function git(root: string, args: string[], input?: string) {
 async function fixture() {
   await mkdir(cache, { recursive: true });
   const root = await mkdtemp(join(cache, 'release-fixture-'));
-  const pkg = {name: 'siyuan-ai-collab', version: '0.4.10', license: 'AGPL-3.0-only', dependencies: {'simple-mind-map': '0.14.0-fix.3', 'socket.io-client': '^4.8.3'}};
+  const pkg = {name: 'siyuan-ai-collab', version: '0.4.11', license: 'AGPL-3.0-only', dependencies: {'simple-mind-map': '0.14.0-fix.3', 'socket.io-client': '^4.8.3'}};
   const plugin = {name: pkg.name, version: pkg.version, icon: 'icon.png', author: 'chings-yan', url: 'https://github.com/chings-yan/siyuan-ai-work',
     minAppVersion: '3.8.4', backends: ['windows'], frontends: ['desktop']};
   const lock = JSON.parse(await readFile(join(project, 'package-lock.json'), 'utf8'));
@@ -46,12 +46,12 @@ async function fixture() {
     'scripts/model-api-wire.mjs': "export const complete = 'synthetic-wire-fixture';",
     'scripts/provider-model-discovery.mjs': "export const discover = 'synthetic-discovery-fixture';",
     'scripts/pair.mjs': 'export const pair = true;', 'scripts/bridge-supervisor.mjs': 'export const supervisor = true;',
-    'scripts/hermes-serve-launcher.mjs': 'export const launcher = true;', 'scripts/.env.example': '# Public defaults\n',
+    'scripts/hermes-serve-launcher.mjs': 'export const launcher = true;', 'scripts/bridge.env.example': '# Public defaults\n',
     'scripts/hermes-serve.env.example': '# Optional server defaults\n',
     'scripts/prepare-bridge.cmd': '@echo off\r\n', 'scripts/start-bridge.cmd': '@echo off\r\n',
     'docs/BRIDGE-SETUP.md': '# Public companion\n', 'docs/WORKBENCH-GUIDE.md': '# Public Workbench PDF guide\n',
     ...Object.fromEntries(['publish-0.3.25', 'publish-0.3.26', 'publish-0.3.27', 'refresh-release-copy-0.3.27',
-      'publish-0.3.28', 'publish-0.3.29', 'publish-0.4.0', 'publish-0.4.8', 'publish-0.4.9', 'publish-0.4.10'].map(name => ['.github/workflows/' + name + '.yml', 'name: fixture\n'])),
+      'publish-0.3.28', 'publish-0.3.29', 'publish-0.4.0', 'publish-0.4.8', 'publish-0.4.9', 'publish-0.4.10', 'publish-0.4.11'].map(name => ['.github/workflows/' + name + '.yml', 'name: fixture\n'])),
     'scripts/package.mjs': await readFile(join(project, 'scripts/package.mjs')),
     'scripts/release-artifacts.mjs': await readFile(command),
   };
@@ -83,7 +83,7 @@ async function rejects(root: string, expected: RegExp) {
   const result = run(root);
   assert.notEqual(result.status, 0, 'Unsafe inputs must stop source release generation');
   assert.match(result.stderr, expected);
-  await assert.rejects(readFile(join(root, 'dist/siyuan-ai-collab-0.4.10-source.zip')), { code: 'ENOENT' });
+  await assert.rejects(readFile(join(root, 'dist/siyuan-ai-collab-0.4.11-source.zip')), { code: 'ENOENT' });
   await assert.rejects(readFile(join(root, 'dist/source-manifest.json')), { code: 'ENOENT' });
   await assert.rejects(readFile(join(root, 'dist/SHA256SUMS')), { code: 'ENOENT' });
 }
@@ -93,7 +93,7 @@ test('release artifacts contain only exact tracked source and six verifiable rel
   try {
     const result = run(root);
     assert.equal(result.status, 0, result.stderr || String(result.error));
-    const zip = await JSZip.loadAsync(await readFile(join(root, 'dist/siyuan-ai-collab-0.4.10-source.zip')), { checkCRC32: true });
+    const zip = await JSZip.loadAsync(await readFile(join(root, 'dist/siyuan-ai-collab-0.4.11-source.zip')), { checkCRC32: true });
     assert.deepEqual(Object.keys(zip.files).sort(), Object.keys(sources).sort());
     for (const [path, bytes] of Object.entries(sources)) assert.deepEqual(await zip.file(path)!.async('nodebuffer'), Buffer.from(bytes));
     const manifest = JSON.parse(await readFile(join(root, 'dist/source-manifest.json'), 'utf8'));
@@ -105,7 +105,7 @@ test('release artifacts contain only exact tracked source and six verifiable rel
       assert.equal(zip.file(entry.path)!.unixPermissions, Number.parseInt(mode, 8));
       assert.equal(zip.file(entry.path)!.date.toISOString(), '1980-01-01T00:00:00.000Z');
     }
-    assert.equal(manifest.version, '0.4.10');
+    assert.equal(manifest.version, '0.4.11');
     assert.equal(manifest.license, 'AGPL-3.0-only');
     assert.deepEqual(manifest.files.map((entry: any) => entry.path).sort(), Object.keys(sources).sort());
     for (const entry of manifest.files) { assert.equal(entry.sha256, hash(sources[entry.path])); assert.equal(entry.bytes, Buffer.byteLength(sources[entry.path])); }
@@ -113,7 +113,7 @@ test('release artifacts contain only exact tracked source and six verifiable rel
     assert.equal(sums.length, 5);
     const names = [];
     for (const line of sums) { const match = /^([a-f0-9]{64})  ([a-zA-Z0-9.-]+)$/.exec(line); assert.ok(match); names.push(match[2]); assert.equal(match[1], hash(await readFile(join(root, 'dist', match[2])))); }
-    assert.deepEqual(names.sort(), ['bridge-companion.zip', 'package-manifest.json', 'package.zip', 'siyuan-ai-collab-0.4.10-source.zip', 'source-manifest.json'].sort());
+    assert.deepEqual(names.sort(), ['bridge-companion.zip', 'package-manifest.json', 'package.zip', 'siyuan-ai-collab-0.4.11-source.zip', 'source-manifest.json'].sort());
     const pluginArchive = await JSZip.loadAsync(await readFile(join(root, 'dist/package.zip')));
     const companionArchive = await JSZip.loadAsync(await readFile(join(root, 'dist/bridge-companion.zip')));
     assert.deepEqual(await pluginArchive.file('README.md')!.async('nodebuffer'), await zip.file('README.md')!.async('nodebuffer'));
@@ -124,7 +124,7 @@ test('release artifacts contain only exact tracked source and six verifiable rel
     const setup = await setupFile.async('nodebuffer');
     const sourceSetup = await zip.file('docs/BRIDGE-SETUP.md')!.async('nodebuffer');
     assert.deepEqual(setup.subarray(setup.length - sourceSetup.length), sourceSetup);
-    assert.match(setup.toString('utf8'), /^# Bridge Companion\n\n插件：siyuan-ai-collab  \n版本：0\.4\.10  \n发布轨道：shared-service/);
+    assert.match(setup.toString('utf8'), /^# Bridge Companion\n\n插件：siyuan-ai-collab  \n版本：0\.4\.11  \n发布轨道：shared-service/);
   } finally { await cleanup(root); }
 });
 test('two clean Git checkouts in different time zones produce six byte-identical release assets', async () => {
@@ -141,7 +141,7 @@ test('two clean Git checkouts in different time zones produce six byte-identical
       const result = run(checkout, timezone);
       assert.equal(result.status, 0, result.stderr);
       const inventory = JSON.parse(result.stdout).assets;
-      assert.deepEqual(inventory, ['package.zip', 'bridge-companion.zip', 'siyuan-ai-collab-0.4.10-source.zip', 'package-manifest.json', 'source-manifest.json', 'SHA256SUMS']);
+      assert.deepEqual(inventory, ['package.zip', 'bridge-companion.zip', 'siyuan-ai-collab-0.4.11-source.zip', 'package-manifest.json', 'source-manifest.json', 'SHA256SUMS']);
       if (checkouts.length === 2) {
         for (const name of inventory) assert.deepEqual(await readFile(join(checkout, 'dist', name)), await readFile(join(checkouts[0], 'dist', name)), name);
       }
@@ -185,9 +185,9 @@ test('release artifacts reject a tracked link mode before reading its target', a
 test('release artifacts require the current publish workflow in tracked source', async () => {
   const {root} = await fixture();
   try {
-    git(root, ['rm', '--', '.github/workflows/publish-0.4.10.yml']);
+    git(root, ['rm', '--', '.github/workflows/publish-0.4.11.yml']);
     git(root, ['commit', '-m', 'Omit current synthetic publish workflow']);
-    await rejects(root, /required public source is not tracked: \.github\/workflows\/publish-0\.4\.10\.yml/i);
+    await rejects(root, /required public source is not tracked: \.github\/workflows\/publish-0\.4\.11\.yml/i);
   } finally { await cleanup(root); }
 });
 
@@ -227,7 +227,7 @@ for (const [path, contents] of [
   ['scripts/package-private.mjs', 'export const privatePackage = true;'],
   ['scripts/unknown-helper.mjs', 'export const unknown = true;'],
   ['docs/unknown-guide.md', '# Unreviewed public source path\n'],
-  ['.github/workflows/publish-0.4.11.yml', 'name: unreviewed\n'],
+  ['.github/workflows/publish-0.4.12.yml', 'name: unreviewed\n'],
 ] as const) {
   test(`release rejects tracked non-public source at ${path}`, async () => {
     const {root} = await fixture();

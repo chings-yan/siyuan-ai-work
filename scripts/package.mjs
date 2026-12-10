@@ -59,6 +59,17 @@ export function safeArchivePath(path) {
     path.split('/').every(part => part && part !== '.' && part !== '..' && !/[. ]$/.test(part) &&
       !/^(?:aux|con|nul|prn|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part));
 }
+/** Program packages must survive SiYuan sync; source archives keep their reviewed dotfiles. */
+export async function verifyProgramZipPaths(bytes) {
+  const archive = await JSZip.loadAsync(bytes, {checkCRC32: true});
+  for (const entry of Object.values(archive.files)) {
+    const original = entry.unsafeOriginalName ?? entry.name;
+    const path = entry.dir && original.endsWith('/') ? original.slice(0, -1) : original;
+    if (!safeArchivePath(path) || path.split('/').some(part => part.startsWith('.'))) {
+      throw new Error('Invalid distributed program path: ' + original);
+    }
+  }
+}
 export async function zipFiles(entries, modes = new Map()) {
   const zip = new JSZip();
   for (const name of [...entries.keys()].sort(comparePaths)) {
@@ -150,7 +161,7 @@ export async function prepareDistribution(root, tracked) {
   const pluginJson = await regularFile(join(root, 'plugin.json'));
   const manifest = JSON.parse(pluginJson);
   if (manifest.name !== 'siyuan-ai-collab' || manifest.name !== pkg.name || manifest.version !== pkg.version) throw new Error('Plugin identity and version must match package.json');
-  const official = ['0.4.8', '0.4.9', '0.4.10'].includes(manifest.version);
+  const official = ['0.4.8', '0.4.9', '0.4.10', '0.4.11'].includes(manifest.version);
   const license = await readProjectLicense(root, pkg);
   const lock = official ? JSON.parse(await regularFile(join(root, 'package-lock.json'))) : null;
   if (official && (!license || manifest.icon !== 'icon.png' || manifest.author !== 'chings-yan' ||
@@ -228,7 +239,7 @@ export async function prepareDistribution(root, tracked) {
   }
   const dependencies = inspectInputs(bundled.metafile.inputs, tracked);
   await addNotices(root, companion, dependencies, bridgeLicenses, license, lock, official);
-  companion.set('scripts/.env.example', await regularFile(join(root, 'scripts/.env.example')));
+  companion.set('scripts/bridge.env.example', await regularFile(join(root, 'scripts/bridge.env.example')));
   const track = launcher ? 'shared-service' : 'studio-compatible';
   const identity = {schemaVersion: 1, pluginName: manifest.name, pluginVersion: manifest.version, track};
   companion.set('companion-manifest.json', json(identity));
@@ -272,6 +283,7 @@ export async function buildPackages(root = scriptRoot) {
       await writeFile(join(directory, path), bytes);
     }
     const bytes = await zipFiles(entries);
+    await verifyProgramZipPaths(bytes);
     await writeArtifact(join(dist, file), bytes);
     const published = await regularFile(join(dist, file));
     if (!published.equals(bytes)) throw new Error('Archive write verification failed');
