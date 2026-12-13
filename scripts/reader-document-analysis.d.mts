@@ -4,7 +4,7 @@ export interface ReadingQuestion {question:string;answer:string;support:{id:stri
 export interface ReadingGuide {unit:number;questions:ReadingQuestion[]}
 export interface AnalysisResult {guides?:ReadingGuide[];version:1;summary:string;claims:{text:string;kind:'claim'|'caveat';support:{id:string;quote:string}[]}[];unresolved:string[]}
 export interface AnalysisBatch<T extends DocumentPassage=DocumentPassage> {passages:T[];before?:T;after?:T}
-export type AnalysisPlan = 'balanced-v2'|'guided-v3';
+export type AnalysisPlan = 'balanced-v2'|'guided-v3'|'learning-v4';
 export type SectionInput = AnalysisBatch & {plan?:AnalysisPlan}& {kind:'section';documentDigest:string}&({version:1;totalPages:number}|{version:2;totalSections:number});
 export type MergeInput = {plan?:AnalysisPlan;kind:'merge';documentDigest:string;children:AnalysisResult[]}&({version:1;totalPages:number}|{version:2;totalSections:number});
 export function documentPassages(pages:readonly DocumentPage[]):({id:string;page:number;text:string})[];

@@ -375,6 +375,14 @@ export class WorkMapService implements WorkMapPort {
   }
   async list(workId:string){await this.work(workId);return this.options.archive.listWorkMaps(workId);}
   async load(workId:string,id:string){await this.work(workId);return this.options.archive.loadWorkMap(workId,id);}
+  async loadNotes(workId:string,id:string){
+    await this.work(workId);const read=this.options.archive.loadWorkMapNotes;
+    if(!read)throw Error('当前版本尚不支持导图笔记。');return read.call(this.options.archive,workId,id);
+  }
+  async saveNote(workId:string,id:string,change:import('./map-annotations.ts').MapNoteChange){
+    await this.work(workId);const save=this.options.archive.saveWorkMapNote;
+    if(!save)throw Error('当前版本尚不支持导图笔记。');return save.call(this.options.archive,workId,id,change);
+  }
 }
 
 export { decode as parseWorkMapDraft };

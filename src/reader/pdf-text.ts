@@ -41,7 +41,7 @@ export function checkedPdfTextCoverage(pages:readonly ReaderPdfTextPage[]){
 }
 export interface ReaderPdfJsPage {
   getTextContent(options?:Record<string,unknown>):Promise<{items:unknown[]}>;
-  getOperatorList?():Promise<{fnArray:ArrayLike<number>}>;
+  getOperatorList?():Promise<{fnArray:ArrayLike<number>;argsArray?:ArrayLike<unknown>}>;
   getViewport?(options:{scale:number}):{width:number;height:number};
   render?(options:Record<string,unknown>):{promise:Promise<unknown>;cancel():void};
   cleanup?():unknown;
@@ -197,6 +197,16 @@ export class ReaderPdfTextService {
       const storage=this.options.storage;if(!storage)throw Error('当前宿主尚未提供全文准备存储。');
       const pages:ReaderPdfDocumentPage[]=[];let characters=0,consuming=1;
       type Prepared={cached?:ReaderPdfDocumentPage;plain?:string;method?:ReaderPdfDocumentPage['method'];image?:Blob;reused:boolean};
+      // Small, read-only checkpoints have their own window. They must never
+      // increase the number of decoded pages or issue speculative OCR writes.
+      const windowSize=8;
+      type Checkpoint={value:ReaderPdfDocumentPage|null}|{error:unknown};
+      const checkpoints=new Map<number,Promise<Checkpoint>>();
+      const preload=(number:number)=>{
+        if(number<=info.pageCount)checkpoints.set(number,readDocumentPage(storage,info.sha256,number)
+          .then(value=>({value}),error=>({error})));
+      };
+      for(let i=1;i<=windowSize;i++)preload(i);
       // Only the current page and its successor may be decoded/rasterized. OCR
       // itself stays serial: native providers can already use every CPU core.
       // Prefetch never writes an asset or cache, so cancellation cannot publish a late page.
@@ -206,8 +216,9 @@ export class ReaderPdfTextService {
           if(number===consuming)options.onProgress?.({page:number,completed:number-1,total:info.pageCount,cached,stage});this.check(signal);
         };
         progress('cache');
-        const cached=await readDocumentPage(storage,info.sha256,number);this.check(signal);
-        if(cached)return {cached,reused:true};
+        const entry=await checkpoints.get(number)!;this.check(signal);
+        if('error' in entry)throw entry.error;
+        if(entry.value)return {cached:entry.value,reused:true};
           let page:ReaderPdfJsPage|undefined;
           try{
             // The selected-page path already has verified OCR. Do not decode an image
@@ -223,9 +234,10 @@ export class ReaderPdfTextService {
               progress('text');
               page=await doc.getPage(number);this.check(signal);
               plain=pageText(await page.getTextContent({includeMarkedContent:false,disableNormalization:false}));this.check(signal);
-              let raster=false;
+              let raster=false;let scan;
               if(plain.trim().length<120&&page.getOperatorList&&ops){
                 const operations=await page.getOperatorList();this.check(signal);
+                if(!plain.trim())scan={ops,list:operations};
                 const images=new Set(['paintImageXObject','paintInlineImageXObject','paintImageMaskXObject','paintImageXObjectRepeat'].map(n=>ops[n]).filter(n=>n!==undefined));
                 raster=Array.from(operations.fnArray).some(n=>images.has(n));
               }
@@ -233,7 +245,7 @@ export class ReaderPdfTextService {
                 const ocr=this.options.ocr;if(!ocr)throw Error('扫描页需要本地 OCR，请先在思源设置中启用。');
                 const status=await ocr.status({signal});this.check(signal);if(!status.available)throw Error(status.message);
                 progress('render');
-                const image=await (this.options.renderPage??renderPdfOcrPage)(page,signal,this.options.document,status.provider==='tesseract'?{maxBytes:TESSERACT_IMAGE_BUDGET}:{});
+                const image=await (this.options.renderPage??renderPdfOcrPage)(page,signal,this.options.document,status.provider==='tesseract'?{maxBytes:TESSERACT_IMAGE_BUDGET,scan}:{});
                 this.check(signal);return {image,reused:false};
               }
             }
@@ -271,6 +283,8 @@ export class ReaderPdfTextService {
         pages.push(cached);characters+=cached.text.length;
         if(characters>10000000)throw Error('资料文字规模超过本地处理预算，已完成页已保留；没有截断后继续分析。');
         options.onProgress?.({page:number,completed:number,total:info.pageCount,cached:value.reused,stage:'ready'});this.check(signal);
+        this.check(signal);
+        checkpoints.delete(number);preload(number+windowSize);
         pending.delete(number);schedule(number+2);
       }
       const assembled=await assembleDocument(info,pages);this.check(signal);return assembled;
@@ -333,7 +347,7 @@ export class ReaderPdfTextService {
       const total=toPage-fromPage+1;
       if(total>MAX_PDF_OCR_PAGES)throw Error('每批 OCR 最多 20 页，请选择当前章节的一小段；已完成页会保留，不会截断所选范围。');
       const ocr=this.options.ocr;if(!ocr)throw Error('当前宿主未提供本地 OCR。');
-      const recognized=await this.read(workId,sourceId,signal,async(info,doc)=>{
+      const recognized=await this.read(workId,sourceId,signal,async(info,doc,ops)=>{
         checkRange(options,info.pageCount);
         for(let number=fromPage;number<=toPage;number++){
           this.check(signal);const key={sha256:info.sha256,page:number};
@@ -347,8 +361,13 @@ export class ReaderPdfTextService {
             try{
               page=await doc.getPage(number);this.check(signal);
               const engine=await ocr.status({signal});this.check(signal);if(!engine.available)throw Error(engine.message);
+              let scan;
+              if(engine.provider==='tesseract'&&ops&&page.getOperatorList){
+                try{scan={ops,list:await page.getOperatorList()};}catch{this.check(signal);}
+              }
+              this.check(signal);
               const image=await (this.options.renderPage??renderPdfOcrPage)(page,signal,this.options.document,
-                engine.provider==='tesseract'?{maxBytes:TESSERACT_IMAGE_BUDGET}:{});this.check(signal);
+                engine.provider==='tesseract'?{maxBytes:TESSERACT_IMAGE_BUDGET,scan}:{});this.check(signal);
               await this.options.verifySource(workId,sourceId);this.check(signal);
               await ocr.recognize(key,image,{signal});this.check(signal);
             }catch(error){this.check(signal);throw Error('PDF 第 '+number+' 页识别未完成：'+(error instanceof Error?error.message:'本地 OCR 执行失败。'),{cause:error});}

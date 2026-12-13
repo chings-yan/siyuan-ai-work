@@ -325,10 +325,11 @@ test('0.4.11 transfer rejects non-files, empty assets, extra paths and non-UTF-8
 });
 
 test('0.4.11 pins the approved public copy and retains the complete regression count', () => {
-  const notes = readFileSync(new URL('README.md', repository));
+  // Use the immutable 0.4.11 copy after the marketplace README advances.
+  const notes = readFileSync(new URL('test/fixtures/release-copy-0411.md', repository));
   assert.equal(notes.length, 2038);
   assert.equal(sha256(notes), '948b99672cb42c2d033c345f5f049750f98bf3e892bd2b87677fe2d494111fed');
-  assert.deepEqual(notes, readFileSync(new URL('RELEASE.md', repository)));
+  assert.match(source, /assert\.deepEqual\(readme, readFileSync\('RELEASE\.md'\)\)/);
   assert.match(source, /REVIEWED_COPY_SHA256: 948b99672cb42c2d033c345f5f049750f98bf3e892bd2b87677fe2d494111fed/);
   assert.match(source, /REVIEWED_COPY_BYTES: '2038'/);
   // 4514 prior cases plus nine release checks and four program ZIP path checks.

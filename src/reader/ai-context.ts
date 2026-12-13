@@ -95,7 +95,7 @@ export class ReaderAiContext implements ReaderAiContextPort {
     if(!text.trim()||text.length>4_000_000)throw Error('原文为空或超过整本分析预算（400 万字符），未发送截断内容。');
     if(await read()!==raw)throw Error('原文仍在保存或已变化，请稍后重新分析。');
     await this.original(sourceId);await this.material(workId,sourceId,title);options?.signal?.throwIfAborted();
-    const digest=await sha256Text(text);return {analysisVersion:2,workId,sourceDocumentId:sourceId,sha256:digest,digest,fileName:title,text};
+    const digest=await sha256Text(text);return Object.freeze({analysisVersion:2 as const,workId,sourceDocumentId:sourceId,sha256:digest,digest,fileName:title,text});
   }
   private async blockRoot(source: ReaderNativeDocument, blockId: string) {
     const info = await this.kernel.call('/api/block/getBlockInfo', {id: blockId, notebook: source.notebookId});

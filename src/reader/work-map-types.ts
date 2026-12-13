@@ -4,6 +4,7 @@ import {validateQualitySnapshot,type WorkMapQuality} from './map-quality.ts';
 import {isValidDocumentRootId} from '../core.ts';
 import type {ReaderAiMap, ReaderMapScope, ReaderTreeNode, ReaderWorkspace} from './contracts.ts';
 import {checkedMapScope,type WorkMapSourceInput} from './map-scope.ts';
+import type {MapNoteChange,MapNoteSnapshot} from './map-annotations.ts';
 
 export type WorkMapAgent = ReaderAiMap['generatedBy']['agent'];
 export interface GenerationReceipt {contextId:string;taskId:string|null}
@@ -18,6 +19,8 @@ export interface WorkMapPreview {
 export interface SavedWorkMap extends ReaderAiMap {quality?:WorkMapQuality;workId:string;sourceTitle:string;operationId:string;agentIdentity:string}
 export interface WorkMapSummary {mapDocumentId:string;title:string;sourceDocumentId:string;sourceTitle:string;workspaceId:string}
 export interface WorkMapArchive {
+  loadWorkMapNotes?(workId:string,mapId:string):Promise<MapNoteSnapshot>;
+  saveWorkMapNote?(workId:string,mapId:string,change:MapNoteChange):Promise<MapNoteSnapshot>;
   workMapSaveStarted?(workId:string,operationId:string):Promise<boolean>;
   listWorkMaps(workId:string):Promise<WorkMapSummary[]>;
   loadWorkMap(workId:string,mapDocumentId:string):Promise<SavedWorkMap>;
@@ -32,6 +35,8 @@ export interface WorkMapDraft {
 export interface WorkMapProgress {stage:'checking'|'source'|'waiting'|'validating'}
 export interface WorkMapCaptureOptions {scope?:WorkMapSourceInput;focus?:string;replaceRejectedOperationId?:string;beforeCapture?:()=>Promise<void>;isCurrent?:()=>boolean;onProgress?:(progress:WorkMapProgress)=>void}
 export interface WorkMapPort {
+  loadNotes?(workId:string,mapId:string):Promise<MapNoteSnapshot>;
+  saveNote?(workId:string,mapId:string,change:MapNoteChange):Promise<MapNoteSnapshot>;
   subscribe?(workId:string,listener:()=>void):()=>void;
   agents(workId:string):Promise<WorkMapChoice[]>;
   modelCatalog?(workId:string):Promise<ReadingModelCatalog>;

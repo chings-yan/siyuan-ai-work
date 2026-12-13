@@ -74,6 +74,8 @@ export class ReaderWorkMapsPanel {
   private rows: WorkMapSummary[] = [];
   private rowsReady = false;
   private prefersSaved = false;
+  private compareSavedId?:string;
+  private comparePreviewId?:string;
   private savedId: string | null;
   private choiceRevision = 0;
   private inputRevision = 0;
@@ -159,7 +161,7 @@ export class ReaderWorkMapsPanel {
       }else void this.action('generate');
     };
     for(const kind of ['save','discard'] as const)this.field<HTMLButtonElement>('new-'+kind).onclick=()=>{
-      if(this.preparingNew&&this.draft?.state==='preview')void this.action(kind,true);
+      if(this.preparingNew&&this.visiblePreview())void this.action(kind,true);
     };
     this.field<HTMLButtonElement>('new-cancel').onclick=()=>{
       if(this.busy)return;this.preparingNew=false;this.buttons();this.generateButton.focus();
@@ -171,6 +173,7 @@ export class ReaderWorkMapsPanel {
       if (!this.active() || !this.draft?.preview) return;
       ++this.choiceRevision;
       this.prefersSaved = false;
+      this.comparePreviewId=this.draft.operationId;
       this.display();
     };
     const peers = listeners.get(options.service) ?? new Set<WorkMapListener>();
@@ -321,7 +324,7 @@ export class ReaderWorkMapsPanel {
       this.say('draft-status', '无法读取本 Work 的待保存预览：' + reason(error) + '。请刷新后核对。');
     }
   }
-  private sameOrigin(draft:WorkMapDraft) {
+  private sameOrigin(draft:Pick<WorkMapDraft,'workspaceId'|'sourceDocumentId'>) {
     const {workspace} = this.options;
     return draft.workspaceId === workspace.workspaceId && draft.sourceDocumentId === workspace.sourceDocumentId;
   }
@@ -354,26 +357,44 @@ export class ReaderWorkMapsPanel {
   }
   private renderRows() {
     this.savedSelect.replaceChildren(this.option(this.rows.length ? '选择本 Work 的已保存导图' : this.rowsReady ? '本 Work 暂无已保存图' : '正在读取已保存导图…', ''),
-      ...this.rows.map(row => this.option(row.title + ' · ' + row.sourceTitle, row.mapDocumentId)));
+      ...this.rows.filter(row=>this.sameOrigin(row)).map(row=>this.option(row.title+' · '+row.sourceTitle,row.mapDocumentId)),
+      ...this.rows.filter(row=>!this.sameOrigin(row)).map(row=>this.option('其他资料 · '+row.title+' · '+row.sourceTitle,row.mapDocumentId)));
     this.savedSelect.disabled = !this.rows.length;
   }
   selectSaved(id: string) {
     if (!this.active()) return;
     ++this.choiceRevision;
+    this.preparingNew=false;
     this.prefersSaved = !!id;
-    if (id && this.rows.some(row => row.mapDocumentId === id)) {
-      this.savedId = id;
+    this.comparePreviewId=undefined;
+    const row=this.rows.find(item=>item.mapDocumentId===id);
+    this.compareSavedId=row&&!this.sameOrigin(row)?id:undefined;
+    if(row&&this.sameOrigin(row)){
+      this.savedId=id;
       this.options.remember(id);
     }
     this.display();
   }
 
+  private selectedRow(){
+    // Cross-material comparison lasts only until this panel closes. Do not
+    // restore an old foreign ID or turn another material into today's default.
+    const same=(row:WorkMapSummary)=>this.sameOrigin(row);
+    return this.rows.find(row=>row.mapDocumentId===this.compareSavedId)??
+      this.rows.find(row=>row.mapDocumentId===this.savedId&&same(row))??this.rows.find(same);
+  }
+  private visiblePreview(row=this.selectedRow()){
+    const draft=this.draft;
+    return draft?.state==='preview'&&!!draft.preview&&
+      (this.sameOrigin(draft)||this.comparePreviewId===draft.operationId)&&(!this.prefersSaved||!row);
+  }
+
   /** A draft and an archive entry can both exist. Saving always targets the visible preview. */
   private display(saved?: SavedWorkMap) {
     if (!this.active()) return;
-    const row = this.rows.find(item => item.mapDocumentId === this.savedId) ?? this.rows[0];
+    const row = this.selectedRow();
     const preview = this.draft?.state === 'preview' ? this.draft.preview : undefined;
-    const showPreview = !!preview && (!this.prefersSaved || !row);
+    const showPreview = !!preview && this.visiblePreview(row);
     this.savedSelect.value = showPreview ? '' : row?.mapDocumentId ?? '';
     this.buttons(showPreview);
     const key = showPreview ? 'preview/' + preview.operationId : row ? 'saved/' + row.mapDocumentId : '';
@@ -394,7 +415,7 @@ export class ReaderWorkMapsPanel {
       this.options.empty(this.draft?.previewUnavailable ? '原文范围暂时无法核验。可刷新重试或放弃此预览。' :
         this.draft?.state === 'pending' ? (usesBridgeReceipt(this.draft.agent) ? '等待核对本机 Bridge 的生成回执。' : '等待核对 Hermes 的生成结果。') :
         this.draft?.state === 'rejected' ? '此次生成未产生可保存的导图。' :
-        this.rowsReady ? '本 Work 暂无已保存的 AI 导图。' : '正在读取本 Work 的导图…');
+        this.rowsReady ? (this.rows.length?'本篇暂无已保存的 AI 导图。可生成新图，或从上方选择其他资料的导图对照。':'本 Work 暂无已保存的 AI 导图。') : '正在读取本 Work 的导图…');
     }
   }
   private async openSaved(row: WorkMapSummary, current: () => boolean) {
@@ -416,7 +437,7 @@ export class ReaderWorkMapsPanel {
     this.options.draw(map,preview,select,unreferenced);
   }
 
-  private buttons(showPreview = this.draft?.state === 'preview' && !!this.draft.preview && (!this.prefersSaved || !this.rows.length)) {
+  private buttons(showPreview = this.visiblePreview()) {
     const draft = this.draft, pending = draft?.state === 'pending', rejected = draft?.state === 'rejected';
     this.root.dataset.draftState=draft?.state??'none';
     const preview = draft?.state === 'preview' && !!draft.preview, savePending = !!draft?.savePending;
@@ -440,10 +461,11 @@ export class ReaderWorkMapsPanel {
     if (this.standaloneSelect) this.standaloneSelect.disabled = lockedInputs || this.standaloneSelect.options.length < 2;
     this.field('generation-settings').textContent = this.modelLoading || selected || draft && !canReplace ? '阅读模型' : '选择阅读模型';
     const canGenerate = unlocked && !!selected && !!scope;
-    this.generateButton.hidden = !!rejected;
+    const hiddenPreview=preview&&!showPreview;
+    this.generateButton.hidden = !!rejected||hiddenPreview;
     this.generateButton.textContent=preview?'生成新图':'生成 AI 导图';
     this.generateButton.disabled = preview ? !unlocked||savePending||!selected : !canGenerate || !!draft;
-    this.field('new').hidden=!this.preparingNew||!preview||savePending;
+    this.field('new').hidden=!this.preparingNew||!showPreview||savePending;
     for(const kind of ['save','discard','cancel'])this.field<HTMLButtonElement>('new-'+kind).disabled=!unlocked;
     const regenerate = this.field<HTMLButtonElement>('regenerate');
     regenerate.hidden = !canReplace;
@@ -527,7 +549,10 @@ export class ReaderWorkMapsPanel {
             result.workspaceId !== draft!.workspaceId || result.sourceDocumentId !== draft!.sourceDocumentId || !sameReviewChoice(result.agent,draft!.agent))) ||
             (generating && (!this.sameOrigin(result) || !sameReviewChoice(result.agent,agent!)))) throw Error('生成结果归属不符');
         this.acceptDraft(result);
-        if (choice === this.choiceRevision && result.preview) this.prefersSaved = false;
+        if (choice === this.choiceRevision && result.preview) {
+          this.prefersSaved=false;
+          this.comparePreviewId=this.sameOrigin(result)?undefined:result.operationId;
+        }
         this.say('notice');
         this.display();
       } else if (kind === 'save') {
@@ -539,8 +564,12 @@ export class ReaderWorkMapsPanel {
         this.rowsReady = true;
         this.renderRows();
         if (choice === this.choiceRevision) {
-          this.savedId = map.mapDocumentId; this.prefersSaved = true;
-          this.options.remember(map.mapDocumentId);
+          this.prefersSaved=true;
+          this.compareSavedId=this.sameOrigin(map)?undefined:map.mapDocumentId;
+          if(this.sameOrigin(map)){
+            this.savedId=map.mapDocumentId;
+            this.options.remember(map.mapDocumentId);
+          }
         }
         this.say('notice', '已保存到本 Work。');
         this.display(map);

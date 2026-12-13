@@ -45,3 +45,11 @@ test('notes guide bounds the visible questions, escapes model text and keeps its
   assert.match(h.q('status').textContent!,/3.*10/);
  }finally{h.dispose();}
 });
+test('guide note entry is explicit, uses the selected ready chapter and does not generate another AI request',()=>{
+ const dom=new JSDOM('<main></main>'),host=dom.window.document.querySelector('main')!,calls:string[]=[];
+ const guide=new ReaderNotesGuide({host,open:()=>{},refresh:()=>{},writeNote:id=>calls.push(id)});
+ try{const write=host.querySelector<HTMLButtonElement>('[data-notes-guide-write]')!;
+  assert.ok(write.disabled);guide.update(snapshot(),'第1章');write.click();assert.deepEqual(calls,['c1']);
+  guide.follow('第2章');assert.ok(write.disabled);write.click();assert.deepEqual(calls,['c1']);
+ }finally{guide.dispose();dom.window.close();}
+});

@@ -1,4 +1,5 @@
-import {documentEvidencePacket,documentPassages} from '../../scripts/reader-document-analysis.mjs';
+import {analysisIndex} from './analysis-index.ts';
+import {documentEvidencePacket} from '../../scripts/reader-document-analysis.mjs';
 import {adoptionDigest as hash} from '../work/answer-adoption.ts';
 import type {ReaderPdfTextService} from './pdf-text.ts';
 import type {ReaderPdfDocument} from './pdf-document.ts';
@@ -13,7 +14,7 @@ export class ReaderPdfWhole {
   constructor(readonly pdf:ReaderPdfTextService,readonly analysis:ReaderDocumentAnalysisService,readonly jobs?:ReaderPdfJobs){}
   async ready(doc:ReaderPdfDocument):Promise<WholePdfReady|null>{
     const job=await this.analysis.current(doc);if(!job?.result)return null;
-    const packet=documentEvidencePacket(doc.pages,documentPassages(doc.pages),job.result);
+    const packet=documentEvidencePacket(doc.pages,analysisIndex(doc).passages,job.result);
     const analysisDigest=await hash(packet.documentContext);
     return {document:doc,context:packet.documentContext,scope:{kind:'pdf-document',attachmentDocumentId:doc.attachmentDocumentId,
       assetPath:doc.assetPath,fileDigest:doc.sha256,totalPages:doc.pageCount,fromPage:1,toPage:doc.pageCount,analysisDigest},
@@ -25,7 +26,7 @@ export class ReaderPdfWhole {
   private async packet(workId:string,sourceId:string,analysisDigest:string,query=''){
     const doc=await this.pdf.readPreparedDocument(workId,sourceId);if(!doc)throw Error('请先准备整份 PDF。');
     const job=await this.analysis.current(doc);if(!job?.result)throw Error('请先完成全文分析。');
-    const packet=documentEvidencePacket(doc.pages,documentPassages(doc.pages),job.result,query);
+    const packet=documentEvidencePacket(doc.pages,analysisIndex(doc).passages,job.result,query);
     if(await hash(packet.documentContext)!==analysisDigest)throw Error('全文分析结果已变化，请刷新后重新发送。');
     return {doc,packet};
   }

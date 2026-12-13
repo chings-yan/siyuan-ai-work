@@ -1,4 +1,4 @@
-import JSZip from 'jszip';
+import type JSZip from 'jszip';
 
 /** EPUB is structured text, not PDF pages. Nothing in a publication is executed or fetched. */
 export interface EpubChapter {path:string;title:string;navigationLevel?:number;parts:({kind:'text';text:string;level:number}|{kind:'image';path:string;alt:string})[]}
@@ -93,7 +93,9 @@ function navigation(doc:Document,path:string,ncx:boolean):Navigation[]{
 export async function readEpub(file:File,dom:Document=globalThis.document):Promise<EpubBook> {
   if(!file||!isEpubName(file.name)||!Number.isSafeInteger(file.size)||file.size<22||file.size>64*MiB)throw bad('请选择 64 MiB 以内的 EPUB 文件');
   const bytes=new Uint8Array(await file.arrayBuffer());if(bytes.length!==file.size)throw bad('文件未完整读回');
-  const index=archiveIndex(bytes),zip=await JSZip.loadAsync(bytes),decoder=new TextDecoder('utf-8',{fatal:true});
+  const index=archiveIndex(bytes);
+  const {default:Archive}=await import('jszip');
+  const zip=await Archive.loadAsync(bytes),decoder=new TextDecoder('utf-8',{fatal:true});
   const read=async(path:string)=>decoder.decode(await entry(zip,index,path));
   if(await read('mimetype')!=='application/epub+zip')throw bad('缺少 EPUB 文件标识');
   if(index.has('META-INF/encryption.xml'))throw bad('暂不支持加密或含加密资源的电子书');

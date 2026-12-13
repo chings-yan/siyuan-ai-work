@@ -79,6 +79,7 @@ export interface ReaderLibraryPort {
   setNoteSelection?(workspace:ReaderWorkspace,targetId:string|null,isCurrent?:()=>boolean):Promise<ReaderWorkspace>;
   saveAnswerToChapter?(workspace:ReaderWorkspace, headingId:string, answer:ReaderChapterAnswer, isCurrent:()=>boolean, verifyOrigin?:()=>Promise<void>):Promise<void>;
   saveReviewResponse?(workspace:ReaderWorkspace, headingId:string, response:ReaderReviewResponse, isCurrent:()=>boolean, verifyOrigin?:()=>Promise<void>):Promise<void>;
+  saveGuideNote?(workspace:ReaderWorkspace, headingId:string, response:ReaderReviewResponse, isCurrent:()=>boolean, verifyOrigin:()=>Promise<void>):Promise<void>;
   reviewNotes?(workspace: ReaderWorkspace, document: Document): Promise<string>;
   locateReviewQuote?(workspace:ReaderWorkspace,side:'source'|'notes',quote:string,document:Document):Promise<string>;
   insertTemplate(workspace: ReaderWorkspace, headingId: string, isCurrent?:()=>boolean): Promise<void>;

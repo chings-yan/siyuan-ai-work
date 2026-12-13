@@ -1,3 +1,4 @@
+import {PdfJobWatch} from './pdf-job-watch.ts';
 import type {StoragePort} from '../work/store.ts';
 import {isValidDocumentRootId} from '../core.ts';
 import {pdfAssetUrl,isPdfFileName} from './pdf-attachment.ts';
@@ -47,9 +48,10 @@ export class ReaderPdfJobs {
   private readonly listeners=new Set<(jobs:readonly PdfJob[])=>void>();
   private readonly lifetime=new AbortController();
   private readonly locks:LockManager|undefined;
-  private startup?:Promise<void>;private worker?:Promise<void>;private timer?:ReturnType<typeof setInterval>;
+  private startup?:Promise<void>;private worker?:Promise<void>;private watch?:PdfJobWatch;
+  private paint?:ReturnType<typeof setTimeout>;
   private active?:{job:PdfJob;controller:AbortController;started:number;baseElapsed:number;cached:Set<number>;ocr:Set<number>};
-  private closed=false;private failure?:Error;private writes:Promise<unknown>=Promise.resolve();private refreshing=false;
+  private closed=false;private failure?:Error;private readonly writes=new Set<Promise<void>>();private refreshing=false;
   private hostExiting=false;private workerCancel?:AbortController;
   constructor(private readonly options:Options){this.locks=options.locks??globalThis.navigator?.locks;}
   get error(){return this.failure?.message;}
@@ -59,29 +61,50 @@ export class ReaderPdfJobs {
     if(exiting){this.workerCancel?.abort();this.active?.controller.abort();this.emit();}
     else void this.refresh().then(()=>{if(!this.closed){this.failure=undefined;this.kick();}}).catch(e=>this.fail(e));
   }
-  get(workId:string,sourceId:string){return this.list().find(j=>id(j)===key(workId,sourceId));}
+  get(workId:string,sourceId:string){
+    const row=this.state.jobs.find(j=>id(j)===key(workId,sourceId));
+    return row?this.snapshot(row):undefined;
+  }
+  private snapshot(j:PdfJob){
+    const a=this.active;
+    return structuredClone(a&&id(j)===id(a.job)&&j.runId===a.job.runId&&j.state==='running'?{...a.job,elapsedMs:this.elapsed(a)}:j);
+  }
+  private hasWork(){return this.state.jobs.some(j=>j.state==='queued'||j.state==='running');}
   list():readonly PdfJob[]{
-    return this.state.jobs.map(j=>{const a=this.active;return structuredClone(a&&id(j)===id(a.job)&&j.runId===a.job.runId&&j.state==='running'?{...a.job,elapsedMs:this.elapsed(a)}:j);});
+    return this.state.jobs.map(j=>this.snapshot(j));
   }
   subscribe(listener:(jobs:readonly PdfJob[])=>void){this.listeners.add(listener);listener(this.list());return ()=>{this.listeners.delete(listener);};}
-  private emit(){for(const fn of this.listeners){try{fn(this.list());}catch{/* A detached view must not kill the worker. */}}}
+  private progress(){
+    // The worker updates its snapshot synchronously. Only the UI is sampled.
+    if(!this.listeners.size||this.closed||this.paint!==undefined)return;
+    this.paint=setTimeout(()=>this.emit(),120);this.paint.unref?.();
+  }
+  private emit(){
+    clearTimeout(this.paint);this.paint=undefined;
+    for(const fn of this.listeners){try{fn(this.list());}catch{/* A detached view must not kill the worker. */}}}
   private elapsed(a:NonNullable<ReaderPdfJobs['active']>){return a.baseElapsed+Math.max(0,Date.now()-a.started);}
   private fail(e:unknown){this.failure=e instanceof Error?e:Error(String(e));this.active?.controller.abort();this.emit();}
   private async read(){return ledger(await this.options.storage.loadData(PDF_JOBS_KEY));}
   private mutate(fn:(state:Ledger)=>void){
     if(!this.locks)return Promise.reject(Error('当前宿主缺少资料处理写入锁。'));
-    const run=this.locks.request('hermes-pdf-jobs-store:'+this.options.namespace,async()=>{
+    const run=Promise.resolve(this.locks.request('hermes-pdf-jobs-store:'+this.options.namespace,async()=>{
       const state=await this.read();const before=JSON.stringify(state);fn(state);ledger(state);
-      if(JSON.stringify(state)!==before){try{await this.options.storage.saveData(PDF_JOBS_KEY,state);if(JSON.stringify(await this.read())!==JSON.stringify(state))throw Error('资料处理记录保存后核验失败。');}catch(e){this.fail(e);throw e;}}
-      this.state=state;this.emit();
-    });
+      const changed=JSON.stringify(state)!==before;
+      if(changed){try{await this.options.storage.saveData(PDF_JOBS_KEY,state);if(JSON.stringify(await this.read())!==JSON.stringify(state))throw Error('资料处理记录保存后核验失败。');}catch(e){this.fail(e);throw e;}}
+      this.state=state;
+      if(changed)this.watch?.published(this.hasWork());
+      this.emit();
+    }));
     // Drain operations on unload; a caller's rejected validation is not an outstanding write.
-    this.writes=Promise.all([this.writes,run.catch(()=>{})]);return run;
+    this.writes.add(run);
+    const done=()=>{this.writes.delete(run);};
+    void run.then(done,done);return run;
   }
   start():Promise<void>{
     return this.startup??=this.refresh().then(()=>{
       if(this.closed)return;
-      this.timer=setInterval(()=>{void this.refresh().catch(e=>this.fail(e));},2000);this.timer.unref?.();this.kick();
+      this.watch=new PdfJobWatch(this.options.namespace,()=>this.refresh().catch(e=>this.fail(e)));
+      this.watch.start(this.hasWork());this.kick();
     }).catch(e=>{this.fail(e);throw e;});
   }
   async refresh(){
@@ -90,7 +113,7 @@ export class ReaderPdfJobs {
       if(!this.locks)throw Error('当前宿主缺少资料处理写入锁。');
       // Read under the same lock as writes so a slow read cannot roll back local state.
       await this.locks.request('hermes-pdf-jobs-store:'+this.options.namespace,async()=>{
-        this.state=await this.read();const a=this.active;
+        this.state=await this.read();this.watch?.reschedule(this.hasWork());const a=this.active;
         if(a){const row=this.state.jobs.find(j=>id(j)===id(a.job));if(!row||row.runId!==a.job.runId||row.state!=='running')a.controller.abort();}
         this.emit();
       });
@@ -116,7 +139,7 @@ export class ReaderPdfJobs {
     if(this.active&&id(this.active.job)===key(workId,sourceId))this.active.controller.abort();
   }
   private kick(){
-    if(this.closed||this.hostExiting||this.failure||this.worker||!this.locks||!this.state.jobs.some(j=>j.state==='queued'||j.state==='running'))return;
+    if(this.closed||this.hostExiting||this.failure||this.worker||!this.locks||!this.hasWork())return;
     const cancel=this.workerCancel=new AbortController();
     const promise=this.locks.request('hermes-pdf-jobs-worker:'+this.options.namespace,{signal:cancel.signal},async()=>{
       while(!this.closed&&!this.hostExiting&&!this.failure&&!cancel.signal.aborted){
@@ -138,7 +161,7 @@ export class ReaderPdfJobs {
           if(a.controller.signal.aborted||this.closed)return;
           if(p.total!==job.info.pageCount)throw Error('PDF 页数已变化。');
           if(p.stage==='ready'&&p.cached)a.cached.add(p.page);if(p.stage==='ocr')a.ocr.add(p.page);
-          Object.assign(a.job,{page:p.page,completed:p.completed,stage:p.stage??'text',cached:a.cached.size,ocr:a.ocr.size});this.emit();
+          Object.assign(a.job,{page:p.page,completed:p.completed,stage:p.stage??'text',cached:a.cached.size,ocr:a.ocr.size});this.progress();
           // Page caches are the recovery authority. Only checkpoint small progress metadata periodically.
           if(p.stage==='ready'&&Date.now()-lastSave>=5000){lastSave=Date.now();void persist().catch(e=>this.fail(e));}
         }});
@@ -151,9 +174,9 @@ export class ReaderPdfJobs {
     }finally{if(this.active===a)this.active=undefined;this.emit();}
   }
   async dispose(){
-    if(this.closed){await this.worker;await this.writes;return;}
-    this.closed=true;if(this.timer)clearInterval(this.timer);this.lifetime.abort();this.workerCancel?.abort();this.active?.controller.abort();this.listeners.clear();
+    if(this.closed){await this.worker;await Promise.allSettled(this.writes);return;}
+    this.closed=true;this.watch?.dispose();clearTimeout(this.paint);this.lifetime.abort();this.workerCancel?.abort();this.active?.controller.abort();this.listeners.clear();
     // Keep running/queued intent. Native cache writes already completed remain the resume checkpoints.
-    await this.worker;await this.writes;
+    await this.worker;await Promise.allSettled(this.writes);
   }
 }

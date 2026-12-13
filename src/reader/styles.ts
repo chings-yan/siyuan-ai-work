@@ -1,3 +1,5 @@
+import {MAP_ANNOTATIONS_CSS} from './map-annotations-panel.ts';
+import {MAP_CANVAS_CSS} from './map-canvas-styles.ts';
 import {READER_AI_CSS} from './ai-styles.ts';
 import {READER_WORK_MAP_CSS} from './work-maps-styles.ts';
 import {REVIEW_CSS} from './review-styles.ts';
@@ -5,7 +7,7 @@ import {READER_NOTE_PICKER_CSS} from './note-picker-styles.ts';
 import {READER_TEMPLATE_CSS} from './template-styles.ts';
 import {READER_MAP_APPEARANCE_CSS} from './map-appearance.ts';
 import {READER_NOTES_GUIDE_CSS} from './notes-guide.ts';
-export const READER_CSS = String.raw`
+const READER_BASE_CSS = String.raw`
 .hermes-reader {
   height: 100%;
   width: 100%;
@@ -74,6 +76,15 @@ export const READER_CSS = String.raw`
   flex-shrink: 0;
 }
 .hermes-reader .reader-toolbar > .reader-button { flex-shrink: 0; }
+.hermes-reader .reader-view-modes { display:flex; gap:2px; padding:3px; border-radius:9px; background:var(--b3-theme-surface); flex:none; }
+.hermes-reader .reader-view-modes button { border:0; border-radius:6px; padding:5px 9px; color:var(--b3-theme-on-surface); background:transparent; font:inherit; cursor:pointer; white-space:nowrap; }
+.hermes-reader .reader-view-modes button[aria-pressed=true] { background:var(--b3-theme-background); color:var(--b3-theme-on-background); box-shadow:0 1px 3px #0002; }
+.hermes-reader .reader-view-modes button:focus-visible { outline:2px solid var(--b3-theme-primary); outline-offset:1px; }
+.hermes-reader[data-reader-view=source-map] .reader-right { min-width:0; }
+.hermes-reader[data-reader-view=source-map] .reader-tabs { display:none; }
+.hermes-reader[data-reader-view=source-map] .reader-notes,
+.hermes-reader[data-reader-view=source-map] [data-reader-divider=reading] { display:none; }
+.hermes-reader .reader-toolbar:has(.reader-view-modes) { flex-wrap:wrap; }
 .hermes-reader .reader-toolbar:has(> .reader-focus-timer) { flex-wrap: wrap; row-gap: 4px; }
 .hermes-reader .reader-focus-timer { min-width: 0; max-width: 100%; }
 .hermes-reader .reader-toolbar > .reader-back {
@@ -886,4 +897,23 @@ export const READER_CSS = String.raw`
 .hermes-reader .reader-pdf-whole [data-whole-budget],.hermes-reader .reader-pdf-whole [data-whole-coverage] {overflow-wrap:anywhere;}
 .hermes-reader .reader-pdf-whole-modes [aria-pressed=true] {background:var(--b3-theme-primary-lightest);color:var(--b3-theme-primary);}
 .hermes-reader .reader-pdf-whole [hidden] {display:none;}
-`+READER_AI_CSS+READER_WORK_MAP_CSS+REVIEW_CSS+READER_NOTE_PICKER_CSS+READER_TEMPLATE_CSS+READER_MAP_APPEARANCE_CSS+READER_NOTES_GUIDE_CSS;
+`+READER_AI_CSS+READER_WORK_MAP_CSS+REVIEW_CSS+READER_NOTE_PICKER_CSS+READER_TEMPLATE_CSS+READER_MAP_APPEARANCE_CSS+READER_NOTES_GUIDE_CSS+MAP_ANNOTATIONS_CSS;
+
+export const READER_COMPACT_MAP_CSS=`
+.hermes-reader .reader-map-panel > .reader-map-bar:first-child {gap:5px;padding:5px 10px;flex-wrap:wrap;}
+.hermes-reader .reader-map-modes {padding:2px;border:0;}
+.hermes-reader .reader-map-modes [role=tab] {min-height:28px;}
+.hermes-reader .reader-map-panel > [data-reader-ai-map-picker] {padding-block:3px;}
+.hermes-reader .reader-map-view-menu {position:absolute;z-index:4;bottom:10px;right:10px;border:1px solid var(--b3-border-color);border-radius:9px;background:var(--b3-theme-background);box-shadow:0 2px 12px #0001;max-width:calc(100% - 20px);}
+.hermes-reader .reader-map-view-menu summary {cursor:pointer;font-size:12px;padding:7px 10px;}
+.hermes-reader .reader-map-view-menu[open] {width:320px;}
+.hermes-reader .reader-map-view-menu .reader-map-reading-controls {padding:6px 10px;}
+.hermes-reader .reader-analysis-entry > summary {cursor:pointer;font-size:12px;color:var(--b3-theme-on-surface);padding:3px 0;}
+.hermes-reader .reader-analysis-entry > .reader-analysis-bar {padding-top:5px;}
+.hermes-reader [data-reader-map-zoom-controls] [data-reader-map-status] {display:none;}
+.hermes-reader .reader-map-hint {display:none;}
+.hermes-reader {--reader-map-note:#a65d18;}
+.hermes-reader:is([data-theme-mode="dark"] *,[data-theme-mode="1"] *) {--reader-map-note:#edb46d;}
+`;
+
+export const READER_CSS=READER_BASE_CSS+READER_COMPACT_MAP_CSS+MAP_CANVAS_CSS;

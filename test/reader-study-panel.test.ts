@@ -35,3 +35,54 @@ test('a guide opened from notes uses the exact chapter id even when titles repea
  try{await tick();assert.equal(f.host.querySelector('[data-study-question]')?.textContent,'另一章的核心问题？');assert.equal(f.calls(),0);}
  finally{p.dispose();f.dom.window.close();}
 });
+test('a completed older guide offers explicit update; an older Bridge does not silently report regeneration',async()=>{
+ const f=fixture();f.service.study=async()=>({jobId:'job',learningVersion:'guided-v3',complete:true,readyBatches:1,totalBatches:1,chapters:[chapter]});
+ const p=new ReaderStudyGuidePanel({host:f.host,analysis:f.service as any,document:{} as any,close:()=>{}});
+ try{await tick();const button=f.host.querySelector<HTMLButtonElement>('[data-study-prepare]')!;
+  assert.equal(button.hidden,false);assert.equal(button.textContent,'更新导读');assert.equal(f.calls(),0);
+  assert.match(f.host.querySelector('[data-study-budget]')!.textContent!,/重新调用.*旧结果保留/);
+  button.click();await tick();assert.equal(f.calls(),0);assert.match(f.host.querySelector('[data-study-status]')!.textContent!,/更新配套 Bridge/);
+  f.service.describe=async()=>({sections:2,total:3,concurrency:1,plan:'learning-v4'});button.click();await tick();assert.equal(f.calls(),1);
+ }finally{p.dispose();f.dom.window.close();}
+});
+
+test('questions already on screen are immediately readable, writes and new generation wait for verification',async()=>{
+ const f=fixture();let finish!:()=>void,writes=0;
+ const initial=await f.service.study();
+ const p=new ReaderStudyGuidePanel({host:f.host,analysis:f.service as any,document:{} as any,review:true,close:()=>{},
+   initial:initial as any,beforeRecheck:()=>new Promise(resolve=>finish=resolve),writeNote:()=>{writes++;}});
+ try{
+  const button=(key:string)=>f.host.querySelector<HTMLButtonElement>('[data-study-'+key+']')!;
+  assert.match(f.host.querySelector('[data-study-question]')!.textContent!,/条件为何必要/);
+  assert.equal(button('write-note').disabled,true);assert.equal(button('prepare').disabled,true);
+  button('write-note').click();button('prepare').click();
+  assert.equal(writes,0);assert.equal(f.calls(),0);
+  button('reveal').click();finish();await tick();
+  assert.equal(button('write-note').disabled,false);
+  assert.equal(f.host.querySelector<HTMLElement>('[data-study-answer]')!.hidden,false);
+  button('write-note').click();assert.equal(writes,1);assert.equal(f.calls(),0);
+ }finally{p.dispose();f.dom.window.close();}
+});
+test('failed verification removes the preview and disables writing',async()=>{
+ const f=fixture();let invalidated=0;
+ const initial=await f.service.study();
+ const p=new ReaderStudyGuidePanel({host:f.host,analysis:f.service as any,document:{} as any,review:true,close:()=>{},
+   initial:initial as any,beforeRecheck:async()=>{throw Error('原文已更改');},invalidated:()=>{invalidated++;}});
+ try{await tick();assert.equal(invalidated,1);assert.equal(f.host.querySelector('[data-study-question]'),null);
+  assert.ok(f.host.querySelector<HTMLButtonElement>('[data-study-write-note]')!.disabled);
+  assert.match(f.host.textContent!,/原文已更改/);assert.equal(f.calls(),0);
+ }finally{p.dispose();f.dom.window.close();}
+});
+test('ambiguous or missing titles request an explicit chapter rather than opening the first prepared answer',async()=>{
+ for(const title of [chapter.title,'文档已改名']){
+  const f=fixture();
+  f.service.study=async()=>({jobId:'job',complete:true,readyBatches:1,totalBatches:1,chapters:[chapter,{...chapter,id:'other'}]});
+  const p=new ReaderStudyGuidePanel({host:f.host,analysis:f.service as any,document:{} as any,review:true,chapterTitle:title,close:()=>{}});
+  try{
+   await tick();assert.equal(f.host.querySelector('[data-study-question]'),null);
+   const select=f.host.querySelector<HTMLSelectElement>('[data-study-chapter]')!;
+   assert.equal(select.value,'');select.value='other';select.dispatchEvent(new f.dom.window.Event('change'));
+   assert.ok(f.host.querySelector('[data-study-question]'));assert.equal(f.calls(),0);
+  }finally{p.dispose();f.dom.window.close();}
+ }
+});

@@ -331,3 +331,38 @@ test('a native PDF map preserves immutable page evidence through save, lost rece
  block.markdown=original;assert.deepEqual(await h.library().loadWorkMap(workA,saved.mapDocumentId),saved);
  assert.equal(h.state.createCalls,creates);assert.equal(h.state.updateCalls,0);
 });
+
+test('personal branches persist on the exact native AI map without changing its payload or shared notes',async()=>{
+ const h=setup(),w=await h.open(workA,source),p=preview(workA,w),map=await h.lib.saveWorkMap(workA,w,p);
+ const before=JSON.stringify(await h.lib.loadWorkMap(workA,map.mapDocumentId));
+ const note={id:'note-10000000-0000-4000-8000-000000000001',parentId:map.tree.id,text:'我的理解\n合成生活例子',revision:1};
+ let saved=await h.lib.saveWorkMapNote(workA,map.mapDocumentId,{note,previous:null});
+ assert.deepEqual(saved.notes,[note]);assert.equal(JSON.stringify(await h.lib.loadWorkMap(workA,map.mapDocumentId)),before);
+ assert.deepEqual(await h.library().loadWorkMapNotes(workA,map.mapDocumentId),saved);
+ const child={...note,id:'note-10000000-0000-4000-8000-000000000002',parentId:note.id,text:'继续追问'};
+ await h.lib.saveWorkMapNote(workA,map.mapDocumentId,{note:child,previous:null});
+ const edited={...note,text:'修改后的理解',revision:2};
+ await h.lib.saveWorkMapNote(workA,map.mapDocumentId,{note:edited,previous:note});
+ await assert.rejects(h.lib.saveWorkMapNote(workA,map.mapDocumentId,{note:{...edited,text:'过期覆盖'},previous:note}),/其他窗口/);
+ await assert.rejects(h.lib.loadWorkMapNotes(workB,map.mapDocumentId));
+ await assert.rejects(h.lib.saveWorkMapNote(workA,map.mapDocumentId,{note:{...child,id:'note-10000000-0000-4000-8000-000000000003',parentId:'foreign-node'},previous:null}));
+ assert.equal(JSON.stringify(await h.lib.loadWorkMap(workA,map.mapDocumentId)),before);
+ assert.equal(Object.keys(h.docs.get(w.notesDocumentId)!.attrs).some(k=>k.startsWith('custom-hermes-reader-map-note-')),false);
+});
+
+test('lost native annotation receipt retries the same node and unknown annotation records remain untouched',async()=>{
+ const h=setup(),w=await h.open(workA,source),map=await h.lib.saveWorkMap(workA,w,preview(workA,w));
+ const note={id:'note-20000000-0000-4000-8000-000000000001',parentId:map.tree.id,text:'回执丢失的想法',revision:1};
+ h.state.loseAttrs=true;
+ await assert.rejects(h.lib.saveWorkMapNote(workA,map.mapDocumentId,{note,previous:null}),/receipt/);
+ const call=h.options.kernel.call;let lost=false;
+ h.options.kernel.call=async(path,body)=>{const result=await call(path,body);if(path==='/api/attr/setBlockAttrs'&&!lost){lost=true;throw Error('receipt lost after commit');}return result;};
+ await h.lib.saveWorkMapNote(workA,map.mapDocumentId,{note,previous:null});
+ const again=await h.library().saveWorkMapNote(workA,map.mapDocumentId,{note,previous:null});
+ assert.equal(again.notes.length,1);
+ const attrs=h.docs.get(map.mapDocumentId)!.attrs;
+ attrs['custom-hermes-reader-map-note-unknown']='{"schemaVersion":99}';
+ const before=JSON.stringify(attrs);
+ await assert.rejects(h.lib.saveWorkMapNote(workA,map.mapDocumentId,{note:{...note,text:'不会覆盖',revision:2},previous:note}));
+ assert.equal(JSON.stringify(attrs),before);
+});

@@ -3,11 +3,30 @@ import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import {fixture, h1, notebook, operationA, operationB, source, type Block} from './helpers/reader-native-fixture.ts';
 import {answerChapter,prepareAnswerSave} from '../src/reader/answer-note.ts';
+import {guideNote} from '../src/reader/guide-note.ts';
 
 const origin = {workId:'20261130000000-work001', chatId:'10000000-0000-4000-8000-000000000001', sessionId:'synthetic-session', messageId:'42'};
 const answer = {...origin, content:'  ## 结论\n\n```html\n<img src=x onerror="test()">\n```\n{: id="20261130000000-foreign" custom-test="1"}\n**原话** [链接](https://example.invalid) &lt; ((20261130000000-foreign))  \n'};
 const marker = 'custom-hermes-reader-answer';
 const current = () => true;
+
+test('AI guide appends an editable scaffold once, reconciles a lost receipt and preserves subsequent user writing',async()=>{
+ const f=await setup(),job='a'.repeat(64),chapter={id:job+'-2',unit:2,title:'第2章',ready:true,questions:[{id:'q',question:'间隔练习是什么？',answer:'间隔练习把回忆分散到不同时间。',support:[{id:'D1',quote:'把回忆分散在不同日子。'}]}]};
+ const response=await guideNote(origin.workId,job,'合成学习文章',chapter),before=structuredClone(f.notes());
+ assert.match(response.content,/概念与核心问题/);assert.match(response.content,/我的理解/);assert.match(response.content,/闭卷回忆/);
+ await assert.rejects(f.library.saveGuideNote(f.workspace,f.first.id,response,current,async()=>{throw Error('导读已变化');}),/导读已变化/);assert.equal(f.writes.length,0);
+ f.state.write='after';await assert.rejects(f.library.saveGuideNote(f.workspace,f.first.id,response,current,async()=>{}));
+ await f.reopen().saveGuideNote(f.workspace,f.first.id,response,current,async()=>{});
+ assert.equal(f.writes.length,1);const block=f.blocks.get(f.writes[0].id)!;
+ assert.equal(block.content,response.content);assert.ok(block.attrs['custom-hermes-reader-guide-note']);assert.equal(block.attrs['custom-hermes-reader-review-answer'],undefined);
+ assert.deepEqual(f.notes().filter(b=>b.id!==block.id),before);
+ block.content='我已经用自己的话写下了理解';await f.reopen().saveGuideNote(f.workspace,f.first.id,response,current,async()=>{});
+ assert.equal(block.content,'我已经用自己的话写下了理解');assert.equal(f.writes.length,1);
+ await assert.rejects(f.library.saveGuideNote(f.workspace,f.second.id,response,current,async()=>{}));
+ f.disk.delete([...f.disk.keys()].find(k=>k.startsWith('reader-guide-note-v1-'))!);
+ await assert.rejects(f.reopen().saveGuideNote(f.workspace,f.first.id,response,current,async()=>{}),/未能完整核验/);assert.equal(f.writes.length,1);assert.equal(block.content,'我已经用自己的话写下了理解');
+ const invalid={...chapter,id:'another-job-2'};await assert.rejects(guideNote(origin.workId,job,'合成',invalid));
+});
 
 async function setup() {
   const f = fixture(), library = f.library(), workspace = await library.createWorkspace(source, '阅读测试', operationA);
@@ -20,7 +39,7 @@ async function setup() {
   const state = {write:'normal' as 'normal'|'before'|'after'|'partial'};
   f.options.kernel.call = async (path, body = {}) => {
     if (path === '/api/block/checkBlockExist') return f.blocks.has(String(body.id)) || f.docs.has(String(body.id));
-    const queriedMarker = [marker, 'custom-hermes-reader-review-answer','custom-hermes-reader-model-answer'].find(name => String(body.stmt).includes(name));
+    const queriedMarker = [marker, 'custom-hermes-reader-review-answer','custom-hermes-reader-model-answer','custom-hermes-reader-guide-note'].find(name => String(body.stmt).includes(name));
     if (path === '/api/query/sql' && queriedMarker) {
       return [...f.blocks.values()].filter(b => b.attrs[queriedMarker] && String(body.stmt).includes(b.attrs[queriedMarker])).map(b => ({id:b.id, root_id:b.root}));
     }

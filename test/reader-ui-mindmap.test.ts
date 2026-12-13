@@ -150,3 +150,29 @@ test('branch navigation focuses a known node at reading scale without changing s
  const adapter=new ReaderMindMap(c.element,map,()=>{},error=>assert.fail(String(error)),async()=>()=>instance);
  try{await tick();(adapter as any).focus('child');(adapter as any).focus('unknown');assert.deepEqual(moves,[child]);}finally{adapter.dispose();c.dom.window.close();}
 });
+test('reading list mounts on demand and reviews a personal idea from a single branch without touching the source',async()=>{
+ const dom=new JSDOM('<main>'+readerMapsMarkup()+'</main>'),el=dom.window.document.querySelector('main')!;
+ const view=new MapReadingView(el,()=>{},()=>{}),marked=new Set<string>();
+ const button=(selector:string)=>el.querySelector<HTMLButtonElement>(selector)!;
+ try{
+  const note={id:'n',text:'我的理解',sourceRefs:[],children:[]};
+  const personal={...note,children:[{...note,id:'continuation',text:'补充观察'}]};
+  const tree={...map.tree,children:[{...note,id:'q',text:'问题',children:[personal]},{...note,id:'b',text:'另一支'}]};
+  const before=JSON.stringify(tree);
+  view.show(tree,()=>{},{ids:new Set(['n']),marked:id=>marked.has(id),toggle:async id=>{marked.add(id);}});
+  const list=el.querySelector('[data-reader-map-reading-list]')!;
+  assert.equal(list.childElementCount,0);
+  button('[data-reader-map-view="reading"]').click();
+  assert.match(list.textContent!,/另一支/);
+  button('[data-focus-branch=q]').click();
+  assert.doesNotMatch(list.textContent!,/另一支/);
+  assert.equal(list.querySelectorAll('[data-branch-review]').length,1);
+  assert.equal(button('[data-branch-review=n]').closest('details:not([open])'),null);
+  button('[data-branch-review=n]').click();await tick();
+  assert.equal(button('[data-branch-review=n]').getAttribute('aria-pressed'),'true');
+  button('[data-reader-map-view="graph"]').click();assert.equal(list.childElementCount,0);
+  button('[data-reader-map-view="reading"]').click();
+  assert.equal(button('[data-branch-review=n]').textContent,'移出复习');
+  assert.equal(JSON.stringify(tree),before);
+ }finally{view.dispose();dom.window.close();}
+});

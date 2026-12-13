@@ -148,3 +148,27 @@ for(const scenario of ['temporary source transition','explicit pause'] as const)
   assert.equal((dom.window.document.querySelector('[data-whole-analyze]') as HTMLButtonElement).disabled,false);assert.equal(models,0);
  }finally{release(doc);panel.dispose();dom.window.close();await jobs.dispose();}
 });
+test('an empty queue stays quiet and eventually detects a missed remote update',async t=>{
+ t.mock.timers.enable({apis:['setTimeout','setInterval']});
+ const f=fixture(),jobs=f.make();let reads=0;
+ const original=f.storage.loadData;
+ f.storage.loadData=k=>{reads++;return original(k);};
+ try{
+  await jobs.start();const initial=reads;assert.ok(initial>=1);
+  for(let i=0;i<10;i++){t.mock.timers.tick(2000);await tick();}
+  assert.equal(reads,initial,'idle polling should sleep');
+  t.mock.timers.tick(12000);await tick();assert.ok(reads>initial,'a missed signal must not hide the queue forever');
+ }finally{await jobs.dispose();}
+});
+test('progress bursts do not repaint every cached page or lose the terminal state',async()=>{
+ const f=fixture(),jobs=f.make();const draws:string[]=[];
+ try{
+  await jobs.enqueue(WORK,SOURCE);await until(()=>f.calls===1);
+  jobs.subscribe(rows=>draws.push(rows[0].state));
+  for(let page=1;page<=405;page++)f.runs[0].progress({stage:'ready',completed:page,page,total:405,cached:true});
+  assert.equal(jobs.get(WORK,SOURCE)?.completed,405);
+  assert.ok(draws.length<12,'paint rate is independent of cached page count');
+  f.runs[0].finish();await until(()=>draws.at(-1)==='completed');
+  assert.equal(jobs.get(WORK,SOURCE)?.cached,405);
+ }finally{await jobs.dispose();}
+});

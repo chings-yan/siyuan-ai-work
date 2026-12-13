@@ -211,7 +211,11 @@ function qualityMap(unheaded = false): SavedWorkMap {
   const sourceText = unheaded ? surroundingText.replace(/^# [^\n]+\n/gm,'') : surroundingText;
   return {...first,...readQualityTree(output,workspace.sourceDocumentId,digest,sourceText,focusText)};
 }
-const mapView = (panel: ReaderMapsPanel) => (panel as unknown as {map:{click(node:{getData:()=>string}):void}}).map;
+// Exercise the rendered card, rather than SimpleMindMap's former private callback.
+const mapView = (panel: ReaderMapsPanel) => {
+  const world=(panel as unknown as {options:{element:HTMLElement}}).options.element.querySelector('.reader-canvas-world')!;
+  return {click(node:{getData:()=>string}){const id=node.getData();const card=[...world.querySelectorAll<HTMLElement>('[data-reader-canvas-card]')].find(el=>el.dataset.readerCanvasCard===id);assert.ok(card,'canvas card '+id);card.click();}};
+};
 
 test('map evidence starts closed, opens on a node and can be closed without replacing the map',async()=>{
  const h=fixture({current:async()=>draft()});
@@ -283,11 +287,17 @@ test('scope selector requires a current source chapter or excerpt and binds the 
  }finally{h.close();}
 });
 
-test('a saved map from another document shows its original scope and immutable status',async()=>{
+test('a saved map from another document requires deliberate selection and shows its original immutable scope',async()=>{
  const map={...second,scope:{kind:'chapter' as const,headingId:'20261120000000-head001',headingTitle:'重复测量'}};
- const h=fixture({list:async()=>[map],load:async()=>map});
+ let reads=0;
+ const h=fixture({list:async()=>[map],load:async()=>{reads++;return map;}});
  try{
   await settled();
+  assert.equal(reads,0);
+  assert.equal(h.q<HTMLSelectElement>('[data-reader-ai-map-select]').value,'');
+  assert.match(h.q('[data-reader-map-empty]').textContent!,/本篇暂无/);
+  h.select('ai-map-select',map.mapDocumentId);await settled();
+  assert.equal(reads,1);
   assert.match(h.q('[data-reader-work-map-source]').textContent!,/其他资料.*另一篇原文.*重复测量/);
   assert.match(h.q('[data-reader-map-status]').textContent!,/已保存.*只读/);
  }finally{h.close();}
@@ -521,8 +531,10 @@ test('selecting an inference clears the previous node quotation and foreign map 
   const h = fixture({list: async () => [second,first], load: async (_, id) => id === first.mapDocumentId ? first : second});
   try {
     await settled();
+    assert.equal(h.q('[data-reader-map-canvas]').dataset.mapDocumentId,first.mapDocumentId);
+    h.select('ai-map-select',second.mapDocumentId); await settled();
     // JSDOM has no SVG geometry. Send the same node payload the real renderer emits on a node click.
-    const click = (id: string) => (h.panel as unknown as {map:{click(node:{getData:()=>string}):void}}).map.click({getData:()=>id});
+    const click = (id: string) => mapView(h.panel).click({getData:()=>id});
     click('root');
     assert.match(h.q('[data-reader-work-map-quote]').textContent!, /本篇合成引文/);
     assert.match(h.q('[data-reader-work-map-quote]').textContent!, /另一篇原文/);
@@ -571,7 +583,7 @@ test('an uncertain native save explains the pending write and reuses its origina
   } finally {h.close();}
 });
 
-test('a generation finishing after a material swap restores the original preview in the new view', async () => {
+test('a generation finishing after a material swap retains the preview for explicit comparison', async () => {
   const finished = deferred<void>();
   let current: WorkMapDraft | null = null, oldViewCurrent: (() => boolean) | undefined, generated = 0;
   const a = fixture({current:async () => current, generate:async (_, source, _agent, options) => {
@@ -590,6 +602,10 @@ test('a generation finishing after a material swap restores the original preview
       assert.equal(b.button('work-map-inspect').hidden,false);
       finished.resolve();await settled();
       assert.equal(generated,1);
+      assert.equal(b.q('[data-reader-map-canvas]').dataset.previewOperationId,undefined);
+      assert.equal(b.button('work-map-save').hidden,true);
+      assert.equal(b.button('work-map-preview').hidden,false);
+      b.button('work-map-preview').click();await settled();
       assert.equal(b.q('[data-reader-map-canvas]').dataset.previewOperationId,first.operationId);
       assert.match(b.q('[data-reader-work-map-source]').textContent!, /其他资料.*当前原文/);
       assert.match(b.q('[data-reader-work-map-scope]').textContent!, /另一篇原文/);

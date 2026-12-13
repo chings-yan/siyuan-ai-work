@@ -4,6 +4,7 @@ import { trapDialogKey } from '../work/dialog-focus.ts';
 interface Options {
   document:Document; title:string; noteTitle?:string; headings:ReaderNotesHeading[]; selected:string|null;
   content:string; save:(headingId:string)=>Promise<void>; close:()=>void;
+  purpose?:'guide';
 }
 export function readerAnswerDialog(options:Options):HTMLElement {
   const doc=options.document,overlay=doc.createElement('div');
@@ -13,6 +14,11 @@ export function readerAnswerDialog(options:Options):HTMLElement {
    <div data-reader-adopt-preview tabindex="0" aria-label="将保存的回答"></div><p data-reader-adopt-status role="status"></p>
    <div class="reader-dialog-actions"><button type="button" class="reader-button" data-reader-adopt-cancel>取消</button>
    <button type="button" class="reader-button reader-primary" data-reader-adopt-confirm>存入此章节</button></div></section>`;
+  if(options.purpose==='guide'){
+    overlay.querySelector('section')!.setAttribute('aria-label','插入导读底稿');overlay.querySelector('h3')!.textContent='插入导读底稿';
+    overlay.querySelector('[data-reader-adopt-preview]')!.setAttribute('aria-label','将追加的导读与写作空间');
+    overlay.querySelector('[data-reader-adopt-confirm]')!.textContent='追加到此章节';
+  }
   overlay.querySelector('.reader-answer-target')!.textContent=options.noteTitle
     ? '写入笔记《'+options.noteTitle+'》' : '《'+options.title+'》的共享阅读笔记';
   overlay.querySelector('[data-reader-adopt-preview]')!.textContent=options.content;
@@ -26,7 +32,7 @@ export function readerAnswerDialog(options:Options):HTMLElement {
   controls();chooser.onchange=controls;cancel.onclick=options.close;
   confirm.onclick=async()=>{
     if(busy || !chooser.value)return;
-    const id=chooser.value;busy=true;controls();status.textContent='正在核对回答和目标章节…';
+    const id=chooser.value;busy=true;controls();status.textContent=options.purpose==='guide'?'正在核对导读与目标笔记…':'正在核对回答和目标章节…';
     try{await options.save(id);}catch(e){status.textContent=e instanceof Error?e.message:'保存结果待核对，请重试同一条回答。';}
     finally{busy=false;controls();}
   };

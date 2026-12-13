@@ -59,6 +59,25 @@ export class NativeReaderPdfOcr implements ReaderPdfOcrPort {
     finally{void reader.cancel().catch(()=>{});reader.releaseLock();}
     const all=new Uint8Array(length);let offset=0;for(const chunk of chunks){all.set(chunk,offset);offset+=chunk.length;}return all;
   }
+  // Do not retain the response chunks plus a second full PNG just to hash it.
+  // Compare against the already hashed upload and require an exact end-of-file.
+  private async verifyImage(response:Response,expected:Uint8Array,signal:AbortSignal){
+    if(!response.body)throw Error('OCR 接口未返回数据。');
+    const reader=response.body.getReader();
+    const mismatch=()=>Error('OCR 图片写入后核对失败。');
+    let offset=0;
+    try{
+      for(;;){
+        const chunk=await reader.read();check(signal);
+        if(chunk.done)break;
+        const bytes=chunk.value;
+        if(bytes.length>expected.length-offset)throw mismatch();
+        for(let i=0;i<bytes.length;i++)if(bytes[i]!==expected[offset+i])throw mismatch();
+        offset+=bytes.length;
+      }
+      if(offset!==expected.length)throw mismatch();
+    }finally{void reader.cancel().catch(()=>{});reader.releaseLock();}
+  }
   private async call(path:string,body:Record<string,unknown>|FormData,signal?:AbortSignal):Promise<unknown>{
     const raw=await this.bytes(await this.response(path,body,signal),2*1024*1024,signal);let result:unknown;
     try{result=JSON.parse(new TextDecoder().decode(raw));}catch{throw Error('OCR 接口响应格式无效。');}
@@ -134,8 +153,7 @@ export class NativeReaderPdfOcr implements ReaderPdfOcrPort {
       const imageSHA256=await hash(imageBytes),asset='assets/hermes-reader-ocr/v1/'+key.sha256+'/'+key.page+'-'+imageSHA256+'.png';
       const form=new FormData();form.set('path','data/'+asset);form.set('isDir','false');form.set('file',image,'page.png');
       await this.call('/api/file/putFile',form,signal);
-      const saved=await this.bytes(await this.response('/api/file/getFile',{path:'data/'+asset},signal),8*1024*1024,signal);
-      if(await hash(saved)!==imageSHA256)throw Error('OCR 图片写入后核对失败。');
+      await this.verifyImage(await this.response('/api/file/getFile',{path:'data/'+asset},signal),imageBytes,signal);
       // The host owns a global provider; this API has no atomic provider override.
       // Check changes before/after, but this is not an offline sandbox if another client changes host settings.
       const ready=await this.status({signal});if(!ready.available||ready.fingerprint!==before.fingerprint)throw Error('思源 OCR 设置已变化，请重试。');

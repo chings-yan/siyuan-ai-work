@@ -520,3 +520,52 @@ test('disable removes Reader home actions while retaining the native tab identit
     assert.equal(custom.type,id);assert.deepEqual(custom.data,{workspaceId:null});
   } finally {h.feature.dispose();h.dom.window.close();}
 });
+
+test('source plus map layout preserves three-column widths and native notes while restoring its own ratio',async()=>{
+ const h=harness();try{
+  await h.feature.openWorkspace(workspace().workspaceId);await tick();let root=h.customs[0].element;
+  const old={schemaVersion:1,leftRatio:58,rightWidth:390,rightCollapsed:false,notesOutlineCollapsed:true,mapExpanded:false};
+  h.data.set('reader-v1-layout',old);
+  root.querySelector<HTMLButtonElement>('[data-reader-view=source-map]')!.click();await tick();
+  assert.equal(root.dataset.readerView,'source-map');assert.equal(root.querySelector<HTMLElement>('.reader-notes')!.hidden,true);
+  const splitter=root.querySelector<HTMLElement>('[data-reader-divider=right]')!;splitter.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));await tick();
+  assert.equal((h.data.get('reader-v1-view') as any).sourceMapRatio,43);assert.deepEqual(h.data.get('reader-v1-layout'),old);
+  root.querySelector<HTMLButtonElement>('[data-reader-view=three-column]')!.click();await tick();assert.equal(root.querySelector<HTMLElement>('.reader-notes')!.hidden,false);
+  assert.deepEqual(h.editors.map(e=>e.destroyed),[0,0]);assert.deepEqual(h.data.get('reader-v1-layout'),old);
+ }finally{h.feature.dispose();h.dom.window.close();}
+});
+
+test('scroll bursts defer geometry until rest, follow only a verified visible chapter and save both anchors',async()=>{
+ const headings=['一','二'].map((text,i)=>({id:'20261115090000-head00'+(i+1),text,parentId:null,level:1}));
+ const h=harness({sourceOutline:async()=>headings});
+ try{
+  await h.feature.openWorkspace(workspace().workspaceId);await tick();
+  h.editors.forEach(row=>row.options.after?.(row.editor as any));await tick();
+  const scroll=h.editors[0].editor.protyle.contentElement!;
+  let reads=0;Object.defineProperty(scroll,'clientHeight',{value:600});
+  scroll.innerHTML='';
+  for(const [i,id] of [headings[0].id,headings[1].id,'20261115090000-foreign'].entries()){
+   const node=h.dom.window.document.createElement('div');node.dataset.nodeId=id;node.dataset.type='NodeHeading';
+   node.getBoundingClientRect=()=>{reads++;return {top:[-710,10,14][i],bottom:[-675,46,50][i],height:36} as DOMRect;};
+   scroll.append(node);
+  }
+  for(let i=1;i<=30;i++){scroll.scrollTop=i*24;scroll.dispatchEvent(new h.dom.window.Event('scroll'));}
+  assert.equal(reads,0);
+  await new Promise(r=>setTimeout(r,220));await tick();
+  assert.ok(reads>0&&reads<=6);
+  const saved=h.data.get('reader-v1-ui-'+workspace().workspaceId) as any;
+  assert.equal(saved.sourceChapterId,headings[1].id);assert.equal(saved.sourcePosition.scrollTop,720);
+  assert.equal(saved.notesChapterId,null);assert.equal(saved.notesPosition.scrollTop,0);
+  assert.equal(h.customs[0].element.querySelector<HTMLSelectElement>('[data-reader-source-outline]')!.value,headings[1].id);
+ }finally{h.feature.dispose();h.dom.window.close();}
+});
+test('reader-specific styles activate once on first native mount and leave on unload',async()=>{
+ const h=harness(),sheets=()=>h.dom.window.document.querySelectorAll<HTMLStyleElement>('style[data-reader-style]');
+ try{
+  assert.equal(sheets().length,0);
+  await h.feature.openWorkspace(workspace().workspaceId);await tick();
+  assert.equal(sheets().length,1);
+  assert.ok(sheets()[0].sheet?.cssRules.length);
+  await h.feature.open();await tick();assert.equal(sheets().length,1);
+ }finally{h.feature.dispose();assert.equal(sheets().length,0);h.dom.window.close();}
+});

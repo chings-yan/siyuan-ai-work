@@ -90,3 +90,28 @@ test('native timeout and runtime failure have actionable messages while arbitrar
   await assert.rejects(h.ocr.recognize(key,png()),error=>{assert.match((error as Error).message,expected);assert.doesNotMatch((error as Error).message,/private|secret-token|script/);return true;});
  }
 });
+
+test('OCR checks all streamed PNG bytes and stops at the first discrepancy, even before EOF',async()=>{
+ for(const mode of ['valid','changed','extra','truncated']){
+  const h=fixture(),bytes=new Uint8Array(await png().arrayBuffer());let drained=false;
+  const request:typeof fetch=async(url,opts)=>{
+   if(String(url)!=='/api/file/getFile')return h.request(url,opts);
+   let index=0;
+   return new Response(new ReadableStream({
+     pull(c){
+       switch(index++){
+        case 0:c.enqueue(bytes.slice(0,5));break;
+        case 1:c.enqueue(mode==='changed'?new Uint8Array([44]):bytes.slice(5,6));break;
+        case 2:c.enqueue(bytes.slice(6,mode==='truncated'?-1:undefined));break;
+        default:if(mode==='extra')c.enqueue(new Uint8Array([0]));c.close();drained=true;
+       }
+     }
+   },{highWaterMark:0}));
+  };
+  const adapter=new NativeReaderPdfOcr({storage:h.storage,request});
+  if(mode==='valid'){assert.equal((await adapter.recognize(key,png())).imageSHA256,hash(bytes));continue;}
+  await assert.rejects(adapter.recognize(key,png()),/核对失败/);
+  if(mode==='changed')assert.equal(drained,false);
+  assert.equal(h.state.ocrCalls,0);assert.equal(h.files.size,0);
+ }
+});

@@ -1,6 +1,6 @@
 import type {ReaderArticleWhole} from './article-whole.ts';
 import type {ReaderArticleDocument,AnalysisActivity} from './document-analysis-service.ts';
-interface Options {host:HTMLElement;service:ReaderArticleWhole;workId:string;sourceId:string;current:()=>boolean;before:()=>Promise<void>;openModel?:(button:HTMLElement)=>void;close:()=>void;changed?:()=>void}
+interface Options {host:HTMLElement;service:ReaderArticleWhole;workId:string;sourceId:string;chapterTitle?:()=>string|undefined;current:()=>boolean;before:()=>Promise<void>;openModel?:(button:HTMLElement)=>void;close:()=>void;changed?:()=>void}
 export class ReaderArticleAnalysisPanel {
  private overlay:HTMLElement;private controller=new AbortController();private doc?:ReaderArticleDocument;private disposed=false;private busy=false;private planRevision=0;private timer?:ReturnType<typeof setInterval>;private unsubscribe?:()=>void;
  constructor(private readonly options:Options){
@@ -28,13 +28,13 @@ export class ReaderArticleAnalysisPanel {
  }
  private jobChanged(activity:AnalysisActivity){
   if(!this.live())return;this.controls(activity.state==='running');clearInterval(this.timer);this.timer=undefined;
-  const show=()=>{const p=activity.progress;const line=activity.state==='running'?(p?(p.phase==='section'?'逐段分析':'跨章节整合')+' · 完成 '+p.completed+'/'+p.total+' · '+p.active+' 批处理中':'正在核对模型及已完成步骤'):activity.state==='complete'?'全文分析完成，可继续问答、导图和复习。':activity.error??'已暂停，进度保留';
+  const show=()=>{const p=activity.progress;const line=activity.state==='running'?(p?(p.phase==='section'?(p.priority??'逐段分析'):'跨章节整合')+' · 完成 '+p.completed+'/'+p.total+' · '+p.active+' 批处理中':'正在核对模型及已完成步骤'):activity.state==='complete'?'全文分析完成，可继续问答、导图和复习。':activity.error??'已暂停，进度保留';
    this.notice(line+(activity.state==='running'?' · 后台继续 · 已用时 '+Math.floor((Date.now()-activity.startedAt)/60000)+':'+String(Math.floor((Date.now()-activity.startedAt)/1000)%60).padStart(2,'0'):''));};
   show();if(activity.state==='running')this.timer=setInterval(show,1000);
   if(activity.state==='complete'){this.options.changed?.();void this.options.service.restore(this.options.workId,this.options.sourceId).then(value=>{if(this.live()&&value.job?.result){this.q('result').hidden=false;this.q('summary').textContent=value.job.result.summary;}}).catch(e=>this.notice(String(e)));}
  }
  private async start(){if(!this.live()||this.busy||!this.doc)return;this.controls(true);
-  try{await this.options.before();if(!this.live())return;await this.options.service.analysis.start(this.doc);}
+  try{await this.options.before();if(!this.live())return;await this.options.service.analysis.start(this.doc,false,{chapterTitle:this.options.chapterTitle?.()});}
   catch(e){this.notice(e instanceof Error?e.message:String(e));}
   finally{if(this.live())this.controls(this.options.service.analysis.activity(this.doc)?.state==='running');}
  }

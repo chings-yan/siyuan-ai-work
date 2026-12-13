@@ -2,7 +2,7 @@ import type {ReaderPdfWhole,WholePdfReady} from './pdf-whole.ts';
 import type {AnalysisActivity} from './document-analysis-service.ts';
 import type {ReaderPdfDocument} from './pdf-document.ts';
 import {ReaderPdfOcrSettings} from './pdf-ocr-settings.ts';
-interface Options {element:HTMLElement;service:ReaderPdfWhole;workId:string;sourceId:string;current:()=>boolean;changed:()=>void;openModel?:(source:HTMLElement)=>void}
+interface Options {element:HTMLElement;service:ReaderPdfWhole;workId:string;sourceId:string;savedPage?:()=>number|undefined;current:()=>boolean;changed:()=>void;openModel?:(source:HTMLElement)=>void}
 /** Whole-file UI never exposes the internal OCR or model batch size as the reading boundary. */
 export class ReaderPdfWholePanel {
   private document?:ReaderPdfDocument;
@@ -138,13 +138,13 @@ export class ReaderPdfWholePanel {
     if(this.disposed||!this.document)return;
     this.analyzing=activity.state==='running';this.controls(this.analyzing);this.stopTimer();
     const show=()=>{if(this.disposed)return;const p=activity.progress,seconds=Math.floor((Date.now()-activity.startedAt)/1000);
-      this.status(activity.state==='running'?(p?(p.phase==='section'?'连续阅读':'跨段整合')+' · 完成 '+p.completed+'/'+p.total:'正在核对阅读模型')+' · 后台继续 · '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0'):activity.state==='complete'?'全文分析完成，可使用导读、问答和导图。':activity.error??'已暂停，进度保留。',activity.state==='error');};
+      this.status(activity.state==='running'?(p?(p.phase==='section'?(p.priority??'连续阅读'):'跨段整合')+' · 完成 '+p.completed+'/'+p.total:'正在核对阅读模型')+' · 后台继续 · '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0'):activity.state==='complete'?'全文分析完成，可使用导读、问答和导图。':activity.error??'已暂停，进度保留。',activity.state==='error');};
     show();if(this.analyzing)this.statusTimer=setInterval(show,1000);
     if(activity.state==='complete'){const doc=this.document;void this.options.service.ready(doc).then(value=>{if(!this.disposed&&this.document===doc){this.value=value??undefined;this.options.changed();}}).catch(e=>{if(!this.disposed)this.status(String(e),true);});}
   }
   private async analyze(){
     if(!this.document||this.disposed||!this.options.current()||this.analyzing)return;
-    try{await this.options.service.analysis.start(this.document);}catch(e){if(!this.disposed)this.status(e instanceof Error?e.message:String(e),true);}
+    try{await this.options.service.analysis.start(this.document,false,{page:this.options.savedPage?.()});}catch(e){if(!this.disposed)this.status(e instanceof Error?e.message:String(e),true);}
   }
   pause(){
     if(this.document&&this.options.service.analysis.activity(this.document)?.state==='running'){this.options.service.analysis.pause(this.document);return;}

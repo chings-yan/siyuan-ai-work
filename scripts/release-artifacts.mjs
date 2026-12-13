@@ -12,10 +12,10 @@ const publicFiles = new Set([
   '.gitignore', 'README.md', 'LICENSE', 'CHANGELOG.md', 'RELEASE.md', 'package.json', 'package-lock.json',
   'plugin.json', 'tsconfig.json', 'icon.png', 'assets/icon.svg', 'docs/BRIDGE-SETUP.md', 'docs/WORKBENCH-GUIDE.md',
   'licenses/simple-mind-map-MIT.txt', 'licenses/epub-ZIP-notices.txt', 'test/fixtures/reader-map-quality-samples.json', 'test/fixtures/reader-map-quality-holdout.json',
-  'test/fixtures/release-copy-0410.md', 'test/shared-ui-fixture.ts', 'test/studio-projection-fixture.ts', 'test/helpers/public-upgrade-host.ts',
+  'test/fixtures/release-copy-0410.md', 'test/fixtures/release-copy-0411.md', 'test/shared-ui-fixture.ts', 'test/studio-projection-fixture.ts', 'test/helpers/public-upgrade-host.ts',
   'test/helpers/reader-a2a-fixture.ts', 'test/helpers/reader-ai-fixture.ts', 'test/helpers/reader-native-fixture.ts', 'test/helpers/reader-pdf-fixture.ts', 'test/helpers/reader-epub-fixture.ts',
   ...['publish-0.3.25', 'publish-0.3.26', 'publish-0.3.27', 'refresh-release-copy-0.3.27',
-    'publish-0.3.28', 'publish-0.3.29', 'publish-0.4.0', 'publish-0.4.8', 'publish-0.4.9', 'publish-0.4.10', 'publish-0.4.11'].map(name => '.github/workflows/' + name + '.yml'),
+    'publish-0.3.28', 'publish-0.3.29', 'publish-0.4.0', 'publish-0.4.8', 'publish-0.4.9', 'publish-0.4.10', 'publish-0.4.11', 'publish-0.4.12'].map(name => '.github/workflows/' + name + '.yml'),
   ...['bridge.env.example', 'hermes-serve.env.example', 'prepare-bridge.cmd', 'start-bridge.cmd', 'reader-map-eval.ts',
     'bridge-supervisor.mjs.d.mts', 'bridge-supervisor.mjs.d.ts', 'bridge.mjs.d.mts', 'bridge.mjs.d.ts',
     'diagnose-task-read.d.mts', 'ekko-room-roster.d.mts', 'reader-document-analysis.d.mts', 'reader-map-a2a-protocol.d.mts', 'reader-map-passages.d.mts',
@@ -25,7 +25,7 @@ const publicFiles = new Set([
     'hermes-bot-rooms', 'hermes-bot-rooms-pending', 'hermes-connections', 'hermes-gateway-client',
     'hermes-history-snapshot', 'hermes-model-settings', 'hermes-serve-launcher', 'hermes-session-run-record', 'hermes-session-runs',
     'model-api-wire', 'package', 'pair', 'prepare-pdf-test-runtime', 'provider-model-discovery', 'reader-api-identity', 'reader-api-settings', 'reader-hermes-studio', 'reader-hermes-serve', 'reader-map-a2a', 'reader-map-a2a-protocol', 'reader-map-a2a-store',
-    'reader-map-passages', 'reader-model-completions', 'reader-document-analysis', 'reader-reasoning', 'release-artifacts', 'studio-client'].map(name => 'scripts/' + name + '.mjs'),
+    'reader-map-passages', 'reader-model-completions', 'reader-document-analysis', 'reader-learning-contract', 'reader-reasoning', 'release-artifacts', 'studio-client'].map(name => 'scripts/' + name + '.mjs'),
 ]);
 function publicSource(path) {
   if (!safeArchivePath(path)) return false;
@@ -115,7 +115,7 @@ export async function createReleaseArtifacts(root = scriptRoot) {
   const {commit, tree, entries, modes, files} = await sourceSnapshot(root);
   const buildScripts = ['scripts/package.mjs', 'scripts/release-artifacts.mjs'];
   for (const name of [...buildScripts, 'tsconfig.json', 'package.json', 'package-lock.json', 'plugin.json', 'README.md', 'RELEASE.md', 'LICENSE', 'icon.png', 'src/index.ts',
-    'docs/BRIDGE-SETUP.md', 'docs/WORKBENCH-GUIDE.md', 'licenses/simple-mind-map-MIT.txt', '.github/workflows/publish-0.4.11.yml']) {
+    'docs/BRIDGE-SETUP.md', 'docs/WORKBENCH-GUIDE.md', 'licenses/simple-mind-map-MIT.txt', '.github/workflows/publish-0.4.12.yml']) {
     if (!entries.has(name)) throw new Error('Required public source is not tracked: ' + name);
   }
   for (const name of buildScripts) {
@@ -124,7 +124,7 @@ export async function createReleaseArtifacts(root = scriptRoot) {
   if (!entries.get('README.md').equals(entries.get('RELEASE.md'))) throw new Error('README.md and RELEASE.md must be byte-identical');
   const pkg = JSON.parse(entries.get('package.json'));
   const plugin = JSON.parse(entries.get('plugin.json'));
-  if (pkg.name !== 'siyuan-ai-collab' || pkg.version !== '0.4.11' || plugin.name !== pkg.name || plugin.version !== pkg.version ||
+  if (pkg.name !== 'siyuan-ai-collab' || pkg.version !== '0.4.12' || plugin.name !== pkg.name || plugin.version !== pkg.version ||
       plugin.author !== 'chings-yan' || plugin.url !== 'https://github.com/chings-yan/siyuan-ai-work' || pkg.license !== 'AGPL-3.0-only') {
     throw new Error('Official release identity, version or license differs from public source');
   }

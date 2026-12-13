@@ -60,7 +60,7 @@ function hasWorkMapArchive(library:ReaderLibraryPort):library is ReaderLibraryPo
 }
 /** One synchronous registration, immutable Custom.data identity, and one view per host Custom. */
 export class ReaderFeature {
-  private readonly store:ReaderUiStore;private readonly doc:Document;private readonly style:HTMLStyleElement;
+  private readonly store:ReaderUiStore;private readonly doc:Document;private style?:HTMLStyleElement;
   private readonly views=new Map<ReaderCustom,ReaderWorkspaceView|ReaderWorkView>();private readonly pending=new Map<ReaderCustom,TabMount>();
   private readonly pickerRenders=new Map<ReaderCustom,object>();private creating=false;private readonly sourcePickers=new Map<ReaderCustom,ReaderSourcePicker>();
   private readonly pickers=new Set<ReaderCustom>();private readonly opening=new Map<string,Promise<unknown>>();
@@ -134,16 +134,24 @@ export class ReaderFeature {
         checkDocumentBinding:async(doc:import('./document-analysis-service.ts').ReaderArticleDocument,opts?:{signal?:AbortSignal})=>{const fresh=await context.readArticleDocument(doc.workId,doc.sourceDocumentId,opts);if(fresh.digest!==doc.digest||fresh.fileName!==doc.fileName)throw Error('原文在分析期间已变化，请重新读取，已有进度保留。');}};
       this.articleWhole=new ReaderArticleWhole(source,new ReaderDocumentAnalysisService({storage:options.storage,config:options.ai.config,article:source,preferredAgent:id=>this.workMaps!.preferredAgent(id)}));
     }
-    this.doc=options.document??document;this.store=new ReaderUiStore(options.storage);this.style=this.doc.createElement('style');this.style.dataset.readerStyle=options.plugin.name;this.style.textContent=scopePluginStyles(READER_CSS+'\n'+READER_GENERATION_SETTINGS_CSS+'\n'+PDF_JOBS_CSS,options.plugin.name);this.doc.head.append(this.style);
+    this.doc=options.document??document;this.store=new ReaderUiStore(options.storage);
     const owner=this;
     this.tabId=registerReaderTab(options.plugin,{init:function(this:ReaderCustom){owner.init(this);},destroy:function(this:ReaderCustom){owner.destroy(this);},beforeDestroy:function(this:ReaderCustom){owner.views.get(this)?.dispose();},resize:function(this:ReaderCustom){owner.views.get(this)?.resize();},update:function(this:ReaderCustom){owner.views.get(this)?.resize();}});
     const identity=pluginIdentity(options.plugin.name);
     options.plugin.addCommand({langKey:identity.readerCommand,langText:options.workContext?identity.readerTitle+' · 选择阅读工作区':'打开 '+identity.readerTitle+' 阅读工作区',callback:()=>{void owner.open().catch(error=>owner.notice(error));}});
   }
+  private mountStyles(){
+    if(this.style||this.disposed)return;
+    const style=this.doc.createElement('style'),name=this.options.plugin.name;
+    style.dataset.readerStyle=name;
+    style.textContent=scopePluginStyles(READER_CSS+'\n'+READER_GENERATION_SETTINGS_CSS+'\n'+PDF_JOBS_CSS,name);
+    this.doc.head.append(style);this.style=style;
+  }
   openGenerationSettings(source:HTMLElement,workId?:string,initialPurpose?:'map'|'review'):void {
     const listWorks=this.options.listGenerationWorks;
     if(this.disposed||this.unloading||!listWorks)return;
     if(this.generationSettings){this.generationSettings.focus();return;}
+    this.mountStyles();
     const modelApi=this.options.ai?new ReaderModelApiSettingsSession(this.options.ai.config):undefined;
     this.generationSettings=new ReaderGenerationSettings({
       modelProviders:modelApi,
@@ -171,7 +179,7 @@ export class ReaderFeature {
       void this.options.library.version().then(version=>{
         if(this.disposed||this.unloading||!supportsReaderVersion(version))return;
         this.pdfLifecycle=new ReaderPdfHostLifecycle(this.pdfJobs!,this.doc);
-        const open=()=>{if(this.disposed||this.unloading)return;if(this.pdfJobsPanel&&!this.pdfJobsPanel.closed){this.pdfJobsPanel.focus();return;}this.pdfJobsPanel=new ReaderPdfJobsPanel(this.pdfJobs!,this.doc,this.options.plugin.name,(w,s)=>this.enterWork(w,{sourceId:s,material:'pdf'}));};
+        const open=()=>{if(this.disposed||this.unloading)return;if(this.pdfJobsPanel&&!this.pdfJobsPanel.closed){this.pdfJobsPanel.focus();return;}this.mountStyles();this.pdfJobsPanel=new ReaderPdfJobsPanel(this.pdfJobs!,this.doc,this.options.plugin.name,(w,s)=>this.enterWork(w,{sourceId:s,material:'pdf'}));};
         const entry={id:identity.readerToolbarId+'-pdf-jobs',icon:'iconHistory',title:'资料处理 · PDF 后台准备',position:'right' as const,callback:open};this.options.plugin.addTopBar(entry);
         this.options.plugin.addCommand({langKey:identity.readerCommand+'-pdf-jobs',langText:'打开资料处理 · PDF 后台准备',callback:open});
         return this.pdfJobs!.start();
@@ -288,7 +296,7 @@ export class ReaderFeature {
       return this.options.sdk.openTab({app:this.options.plugin.app,custom:{id:this.tabId,icon:'iconBook',title,data:workId?{workspaceId:null,workId}:{workspaceId}},openNewTab:false});
     }).finally(()=>{this.opening.delete(key);});this.opening.set(key,opening);return opening;
   }
-  private init(custom:ReaderCustom):void{if(this.disposed||this.unloading)return;custom[finishPreviousUnload]?.();custom.editors??=[];this.destroy(custom);const ticket:TabMount={};this.pending.set(custom,ticket);markPluginRoot(custom.element,this.options.plugin.name);custom.element.classList.add('hermes-reader');custom.element.textContent='正在检查 Reader 宿主能力…';
+  private init(custom:ReaderCustom):void{if(this.disposed||this.unloading)return;this.mountStyles();custom[finishPreviousUnload]?.();custom.editors??=[];this.destroy(custom);const ticket:TabMount={};this.pending.set(custom,ticket);markPluginRoot(custom.element,this.options.plugin.name);custom.element.classList.add('hermes-reader');custom.element.textContent='正在检查 Reader 宿主能力…';
     const opening=this.opening.get('work:'+custom.data?.workId);
     ticket.ready=this.options.library.version().then(version=>{if(!this.current(custom,ticket))return;if(!supportsReaderVersion(version))throw Error(`Reader 需要思源 3.8.10 或更新版本；当前 ${version}。Work、Dock 和 Bridge 可继续使用。`);if(typeof this.options.sdk.createProtyle!=='function')throw Error('宿主缺少原生 Protyle 能力，Reader 暂不可用。');
       if(custom.data?.workId!==undefined){
@@ -360,7 +368,7 @@ export class ReaderFeature {
   }
   private workspaceList(element:HTMLElement,workspaces:ReaderWorkspace[],empty:string){element.replaceChildren();if(!workspaces.length){element.textContent=empty;return;}for(const workspace of workspaces){const button=this.doc.createElement('button');button.className='reader-button reader-workspace-card';const name=this.doc.createElement('strong'),source=this.doc.createElement('span'),action=this.doc.createElement('span');name.textContent=workspace.title;source.className='reader-card-caption';source.textContent='资料 · '+workspace.sourceTitle;action.className='reader-card-action';action.textContent='继续阅读 →';button.append(name,source,action);button.dataset.readerOpenWorkspace=workspace.workspaceId;button.onclick=()=>{void this.openWorkspace(workspace.workspaceId).catch(error=>this.notice(error));};element.append(button);}}
   private destroy(custom:ReaderCustom):void{this.homes.get(custom)?.dispose();this.homes.delete(custom);this.sourcePickers.get(custom)?.dispose();this.sourcePickers.delete(custom);this.pending.delete(custom);this.pickerRenders.delete(custom);this.pickers.delete(custom);this.views.get(custom)?.dispose();this.views.delete(custom);}
-  private notice(error:unknown):void{const message=this.doc.createElement('div');markPluginRoot(message,this.options.plugin.name);message.className='hermes-reader reader-notice';message.setAttribute('role','alert');message.textContent='Reader：'+reason(error);message.onclick=()=>message.remove();this.doc.body.append(message);setTimeout(()=>message.remove(),15000).unref?.();}
+  private notice(error:unknown):void{this.mountStyles();const message=this.doc.createElement('div');markPluginRoot(message,this.options.plugin.name);message.className='hermes-reader reader-notice';message.setAttribute('role','alert');message.textContent='Reader：'+reason(error);message.onclick=()=>message.remove();this.doc.body.append(message);setTimeout(()=>message.remove(),15000).unref?.();}
   /** SiYuan waits for onunload before it expires the old instance's storage access. */
   unload(): Promise<void> {
     if (this.unloading) return this.unloading;
@@ -401,7 +409,7 @@ export class ReaderFeature {
       custom.element.textContent=pluginIdentity(this.options.plugin.name).readerTitle+' 已停用，重新启用插件后可继续阅读。';
     }
     this.ai?.dispose();this.workMaps?.dispose();this.reviews?.dispose();
-    this.style.remove();
+    this.style?.remove();this.style=undefined;
     this.storageDrain=Promise.all([pdfDrain,this.store.flush(),this.workReading?.flush(),flushStudyWrites(this.options.storage)]).then(()=>{});
     void this.storageDrain.catch(error=>this.notice(error));
   }

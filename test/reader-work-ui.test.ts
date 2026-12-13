@@ -974,11 +974,12 @@ test('a task Reader keeps its return, named Work and More in the toolbar and ope
   await h.feature.openWorkSource(W,A,{label:'返回待办「核对资料」',open:async()=>{exits.push('origin');}});await tick();
   const root=h.active(W).element,toolbar=root.querySelector('.reader-toolbar')!;
   const primary=()=>Array.from(toolbar.querySelectorAll('button,summary')).filter(b=>!b.closest('.reader-toolbar-menu'));
-  assert.equal(primary().length,3,'only return, switch and More are visible at entry');
+  assert.equal(primary().length,5,'return, Work, two layout choices and More are visible at entry');
+  assert.equal(toolbar.querySelectorAll('[data-reader-view]').length,2);
   assert.equal(primary()[0].textContent,'返回待办「核对资料」');
   assert.ok(primary()[1].textContent?.includes('合成工作甲'));
   const more=toolbar.querySelector('details')!;
-  assert.equal(primary()[2],more.querySelector('summary'));
+  assert.equal(primary()[4],more.querySelector('summary'));
   for(const selector of ['[data-reader-open-work-chat]','[data-reader-open-work-tasks]','[data-reader-open-work-detail]']){
    h.click(root,'.reader-toolbar-more > summary');
    assert.ok(more.open && more.querySelector(selector));
@@ -990,7 +991,7 @@ test('a task Reader keeps its return, named Work and More in the toolbar and ope
   assert.ok(root.querySelector('[role="dialog"] [data-reader-work-task]'));
   h.click(root,'[data-reader-material-close]');await tick();
   await h.feature.openWork(W);await tick();
-  assert.equal(primary().length,3);
+  assert.equal(primary().length,5);
   assert.equal(primary()[0],toolbar.querySelector('[data-reader-open-work-detail]'),'a restored Work returns to its own detail');
  }finally{h.dispose();}
 });

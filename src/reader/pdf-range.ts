@@ -62,7 +62,7 @@ export class ReaderPdfRangePanel {
     if(options.whole){
       const doc=element.ownerDocument,selected=doc.createElement('div'),whole=doc.createElement('div'),modes=doc.createElement('div');
       selected.append(...Array.from(element.childNodes));element.append(modes,whole,selected);selected.hidden=true;this.mode='whole';modes.className='reader-pdf-whole-modes';
-      this.wholePanel=new ReaderPdfWholePanel({element:whole,service:options.whole,workId:options.workId,sourceId:options.sourceId,current:()=>this.current()&&this.mode==='whole',changed:options.changed,openModel:options.openModel});
+      this.wholePanel=new ReaderPdfWholePanel({element:whole,savedPage:options.savedPage,service:options.whole,workId:options.workId,sourceId:options.sourceId,current:()=>this.current()&&this.mode==='whole',changed:options.changed,openModel:options.openModel});
       for(const [mode,label] of [['whole','整份资料'],['pages','指定页码']] as const){
         const button=doc.createElement('button');button.type='button';button.className='reader-button';button.textContent=label;button.dataset.pdfMode=mode;button.setAttribute('aria-pressed',String(mode==='whole'));modes.append(button);
         button.onclick=()=>{if(this.mode===mode)return;this.wholePanel?.pause();this.invalidate();this.mode=mode;selected.hidden=mode!=='pages';whole.hidden=mode!=='whole';

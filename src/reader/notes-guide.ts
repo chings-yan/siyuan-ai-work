@@ -1,6 +1,7 @@
+import {renderExplanation} from './learning-answer.ts';
 import type {GuideSnapshot} from './document-analysis-service.ts';
 
-interface Options {host:HTMLElement;open:(review:boolean,chapterId?:string)=>void;refresh:()=>void}
+interface Options {host:HTMLElement;open:(review:boolean,chapterId?:string)=>void;refresh:()=>void;writeNote?:(chapterId:string)=>void}
 /** Beside the native note, using verified analysis results. This view has no AI or note-write port. */
 export class ReaderNotesGuide {
   private readonly root:HTMLDetailsElement;
@@ -12,6 +13,8 @@ export class ReaderNotesGuide {
     this.root=options.host.ownerDocument.createElement('details');this.root.className='reader-notes-guide';this.root.dataset.notesGuidePanel='';this.root.open=true;
     this.root.innerHTML='<summary><strong>核心问题带读</strong><span data-notes-guide-count></span></summary><div class="reader-notes-guide-body"><label class="reader-notes-guide-choice">带读章节<select class="reader-map-choice" data-notes-guide-chapter aria-label="带读章节"></select></label><p data-notes-guide-status role="status"></p><ol data-notes-guide-questions></ol><div class="reader-notes-guide-actions"><button type="button" class="reader-button" data-notes-guide-open>准备 / 查看导读</button><button type="button" class="reader-button" data-notes-guide-review>本章自测</button><button type="button" class="reader-button" data-notes-guide-refresh>刷新</button></div></div>';
     options.host.append(this.root);options.host.hidden=false;
+    const write=this.el('button','插入导读底稿') as HTMLButtonElement;write.type='button';write.className='reader-button';write.dataset.notesGuideWrite='';write.hidden=!options.writeNote;
+    write.onclick=()=>{if(!write.disabled&&this.selected)options.writeNote?.(this.selected);};this.root.querySelector('.reader-notes-guide-actions')!.prepend(write);
     this.q<HTMLSelectElement>('chapter').onchange=()=>{this.selected=this.q<HTMLSelectElement>('chapter').value;this.render();};
     this.q<HTMLButtonElement>('open').onclick=()=>options.open(false,this.selected||undefined);
     this.q<HTMLButtonElement>('review').onclick=()=>{if(!this.q<HTMLButtonElement>('review').disabled)options.open(true,this.selected);};
@@ -48,13 +51,15 @@ export class ReaderNotesGuide {
   private render(message?:string){
     const chapter=this.snapshot?.chapters.find(c=>c.id===this.selected),list=this.q('questions');list.replaceChildren();
     const ready=this.snapshot?.chapters.filter(c=>c.ready&&c.questions.length).length??0;
+    this.root.classList.toggle('reader-guide-empty',!this.snapshot?.chapters.length);
     this.q('count').textContent=ready?'已备 '+ready+' 节':'尚未准备';
     const questions=chapter?.ready?chapter.questions:[];
     this.q<HTMLButtonElement>('review').disabled=!questions.length;
-    this.q('status').textContent=message??(!chapter?'请选择当前要读的章节。':!chapter.ready?'本章仍在准备，已备章节可以先读。':!questions.length?'本节没有已备核心问题，可以直接记下你的疑问。':questions.length>3?'先带着这 3 个问题阅读 · 共 '+questions.length+' 个，完整导读中可继续查看。':'先试着用自己的话回答，再展开原文论点核对。');
+    this.q<HTMLButtonElement>('write').disabled=!questions.length;
+    this.q('status').textContent=message??(!this.snapshot?.chapters.length?'准备好导读，边读边核对概念和依据。':!chapter?'请选择当前要读的章节。':!chapter.ready?'本章仍在准备，已备章节可以先读。':!questions.length?'本节没有已备核心问题，可以直接记下你的疑问。':questions.length>3?'先带着这 3 个问题阅读 · 共 '+questions.length+' 个，完整导读中可继续查看。':'先试着用自己的话回答，再展开原文论点核对。');
     for(const question of questions.slice(0,3)){
       const item=this.el('li',''),title=this.el('p',question.question);title.dataset.notesGuideQuestion='';
-      const answer=this.el('details','') as HTMLDetailsElement;answer.dataset.notesGuideAnswer='';answer.append(this.el('summary','原文论点与依据'),this.el('p',question.answer));
+      const answer=this.el('details','') as HTMLDetailsElement;answer.dataset.notesGuideAnswer='';answer.append(this.el('summary','原文论点与依据'));renderExplanation(answer,question.answer,false);
       for(const support of question.support)answer.append(this.el('blockquote',support.quote));
       item.append(title,answer);list.append(item);
     }
@@ -63,6 +68,12 @@ export class ReaderNotesGuide {
 }
 
 export const READER_NOTES_GUIDE_CSS=`
+.hermes-reader .reader-explanation {display:grid;grid-template-columns:max-content 1fr;gap:12px;align-items:start;margin:14px 0;font-size:14px;line-height:1.7;}
+.hermes-reader .reader-explanation dt {font-weight:600;font-size:11px;line-height:1.7;padding:2px 7px;border-radius:7px;color:var(--reader-map-topic);background:color-mix(in srgb,currentColor 8%,transparent);}
+.hermes-reader .reader-explanation [data-kind="论证"] {color:var(--reader-map-claim);}
+.hermes-reader .reader-explanation :is([data-kind="边界"],[data-kind="反例"]) {color:var(--reader-map-caveat);}
+.hermes-reader .reader-explanation dd {margin:0;overflow-wrap:anywhere;}
+
 .hermes-reader [data-reader-notes-guide] { flex:none; min-width:0; border-bottom:1px solid var(--b3-border-color); background:var(--b3-theme-background); }
 .hermes-reader .reader-notes-guide > summary { display:flex; align-items:center; flex-wrap:wrap; gap:5px 10px; cursor:pointer; padding:9px 16px; font-size:12px; }
 .hermes-reader .reader-notes-guide > summary::before { content:'›'; font-size:16px; transition:transform 120ms; }

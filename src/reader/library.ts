@@ -13,8 +13,10 @@ import {fingerprintPdf, MissingPdfAsset, parsePdfBinding, pdfAssetUrl, pdfMetada
 import {verifyPrimaryPdfSource} from './pdf-primary-source.ts';
 import {answerBlockDom, answerChapter, parseReaderAnswerSave, parseReviewAnswerSave, prepareAnswerSave, prepareReviewAnswerSave, READER_ANSWER_AFTER, READER_ANSWER_ATTR, READER_MODEL_ANSWER_ATTR, READER_REVIEW_ANSWER_ATTR, type ReaderAnswerSave, type ReaderReviewAnswerSave} from './answer-note.ts';
 import type {ReaderReviewResponse} from './contracts.ts';
+import {READER_GUIDE_NOTE_ATTR} from './answer-note.ts';
 import { READER_ATTRS as A, type ReaderNativeDocument, type ReaderSourceIdentity } from './types.ts';
 import { hasWorkMapPayload, NativeWorkMapArchive, workMapOwner } from './work-map-archive.ts';
+import {NativeMapAnnotations,type MapNoteChange} from './map-annotations.ts';
 import { validateWorkMapPreview, type SavedWorkMap, type WorkMapArchive, type WorkMapPreview, type WorkMapSummary } from './work-map-types.ts';
 import {readerNoteId, type ReaderChapterAnswer, type ReaderAiMap, type ReaderAiMapSummary, type ReaderSourceCandidate, type ReaderHeading, type ReaderLibraryPort, type ReaderNoteSelection, type ReaderNotesHeading, type ReaderOutlineMap, type ReaderOutlineRefreshRequest, type ReaderOutlineStatus, type ReaderTreeNode, type ReaderWorkspace} from './contracts.ts';
 
@@ -531,7 +533,8 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
     walk(outline,null,0);if(!heads.length)return [];if(new Set(heads.map(h=>h.id)).size!==heads.length)throw Error('原生大纲重复 ID');
     await this.kernel.call('/api/sqlite/flushTransaction');const rows=await this.kernel.call('/api/query/sql',{stmt:`select id, root_id, type, subtype, content from blocks where id in (${heads.map(h=>`'${h.id}'`).join(',')}) limit 501`});
     if(!Array.isArray(rows)||rows.length!==heads.length||rows.some(r=>!object(r)||r.root_id!==sourceId||r.type!=='h'||typeof r.content!=='string'||r.content.length>4096)||!idsEqual(rows.map(r=>r.id),heads.map(h=>h.id)))throw Error('原生大纲来源未能完整核实');
-    return heads.map(h=>({...h,text:rows.find(r=>r.id===h.id)!.content}));
+    const titles=new Map(rows.map(row=>[row.id,row.content]));
+    return heads.map(h=>({...h,text:titles.get(h.id)!}));
   }
   private async tree(sourceId:string,mapId:string,heads:ReaderHeading[]):Promise<ReaderOutlineMap>{
     const hash=await digest(heads),root:ReaderTreeNode={id:sourceId,text:'原文大纲',sourceRefs:[{kind:'document',documentId:sourceId,digest:hash}],children:[]},nodes=new Map<string,ReaderTreeNode>();
@@ -683,6 +686,13 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
   async loadWorkMap(workId:string,mapDocumentId:string):Promise<SavedWorkMap>{
     await this.supported();return this.workMaps.load(workId,mapDocumentId);
   }
+  async loadWorkMapNotes(workId:string,mapId:string){
+    return new NativeMapAnnotations(this.kernel,(work,id)=>this.loadWorkMap(work,id)).load(workId,mapId);
+  }
+  async saveWorkMapNote(workId:string,mapId:string,change:MapNoteChange){
+    const frozen=structuredClone(change);
+    return this.manage(()=>new NativeMapAnnotations(this.kernel,(work,id)=>this.loadWorkMap(work,id)).save(workId,mapId,frozen));
+  }
   async saveWorkMap(workId:string,workspace:ReaderWorkspace,preview:WorkMapPreview,verifyScope?:()=>Promise<void>):Promise<SavedWorkMap>{
     const target={...workspace},frozen=validateWorkMapPreview(preview);
     return this.manage(()=>this.workMaps.save(workId,target,frozen,verifyScope));
@@ -759,7 +769,10 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
   saveReviewResponse(workspace:ReaderWorkspace, headingId:string, response:ReaderReviewResponse, isCurrent:()=>boolean, verifyOrigin?:()=>Promise<void>):Promise<void> {
     return this.saveChapterAnswer(workspace,headingId,response,isCurrent,verifyOrigin);
   }
-  private saveChapterAnswer(workspace:ReaderWorkspace, headingId:string, answer:ReaderChapterAnswer|ReaderReviewResponse, isCurrent:()=>boolean, verifyOrigin?:()=>Promise<void>):Promise<void> {
+  saveGuideNote(workspace:ReaderWorkspace, headingId:string, response:ReaderReviewResponse, isCurrent:()=>boolean, verifyOrigin:()=>Promise<void>):Promise<void> {
+    return this.saveChapterAnswer(workspace,headingId,response,isCurrent,verifyOrigin,true);
+  }
+  private saveChapterAnswer(workspace:ReaderWorkspace, headingId:string, answer:ReaderChapterAnswer|ReaderReviewResponse, isCurrent:()=>boolean, verifyOrigin?:()=>Promise<void>,guide=false):Promise<void> {
     // The queue may outlive a mounted chat or a mutable caller-owned view model.
     const selected = {...workspace}, sourceAnswer = {...answer};
     return this.manage(async () => {
@@ -772,8 +785,8 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
         ? await prepareReviewAnswerSave(selected,headingId,sourceAnswer)
         : await prepareAnswerSave(selected,headingId,sourceAnswer);
       const origin = study ? undefined : sourceAnswer.origin;
-      const marker = study ? READER_REVIEW_ANSWER_ATTR : origin==='model' ? READER_MODEL_ANSWER_ATTR : READER_ANSWER_ATTR;
-      const key = (study ? 'reader-review-response-v1-' : origin==='model' ? 'reader-v1-model-answer-' : 'reader-v1-answer-') + keyDigest;
+      const marker = guide ? READER_GUIDE_NOTE_ATTR : study ? READER_REVIEW_ANSWER_ATTR : origin==='model' ? READER_MODEL_ANSWER_ATTR : READER_ANSWER_ATTR;
+      const key = (guide ? 'reader-guide-note-v1-' : study ? 'reader-review-response-v1-' : origin==='model' ? 'reader-v1-model-answer-' : 'reader-v1-answer-') + keyDigest;
       const wholeNote = study && linked && headingId===notesId;
       const chapter = (blocks:NativeBlock[]) => {
         if (!wholeNote) return answerChapter(blocks,headingId,linked);

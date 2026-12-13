@@ -1,4 +1,5 @@
 import type { StoragePort } from '../work/store.ts';
+import {defaultReaderViewPreferences,parseReaderViewPreferences,type ReaderViewPreferences} from './view-mode.ts';
 export type ReaderRightTab = 'ai' | 'maps' | 'materials';
 export interface ReaderLayout {schemaVersion:1;leftRatio:number;rightWidth:number;rightCollapsed:boolean;notesOutlineCollapsed:boolean;mapExpanded:boolean}
 export interface ReaderScrollAnchor {blockId:string|null;offset:number;scrollTop:number}
@@ -61,6 +62,7 @@ function workspaceValue(value:unknown,workspaceId:string):ReaderWorkspaceUi{
 /** Shared by every Reader tab; ordered physical writes prevent older snapshots winning. */
 export class ReaderUiStore {
   layout=defaultReaderLayout();
+  view=defaultReaderViewPreferences();
   private loading?:Promise<void>;
   private readonly workspaces=new Map<string,ReaderWorkspaceUi>();
   private readonly workspaceLoads=new Map<string,Promise<ReaderWorkspaceUi>>();
@@ -68,7 +70,10 @@ export class ReaderUiStore {
   private readonly updates=new Set<Promise<void>>();
   private readonly listeners=new Set<()=>void>();
   constructor(private readonly storage:StoragePort){}
-  ready():Promise<void>{return this.loading??=Promise.resolve().then(()=>this.storage.loadData('reader-v1-layout')).then(value=>{this.layout=layoutValue(value);});}
+  ready():Promise<void>{return this.loading??=Promise.all([
+    Promise.resolve().then(()=>this.storage.loadData('reader-v1-layout')),
+    Promise.resolve().then(()=>this.storage.loadData('reader-v1-view'))
+  ]).then(([layout,view])=>{this.layout=layoutValue(layout);this.view=parseReaderViewPreferences(view);});}
   subscribe(listener:()=>void):()=>void{this.listeners.add(listener);return()=>this.listeners.delete(listener);}
   private write(key:string,value:unknown):Promise<void>{
     const snapshot=structuredClone(value);
@@ -86,6 +91,13 @@ export class ReaderUiStore {
     return this.track(this.ready().then(()=>{
       this.layout=layoutValue({...this.layout,...patch});this.listeners.forEach(fn=>fn());
       return this.write('reader-v1-layout',this.layout);
+    }));
+  }
+  /** Separate from the v1 geometry so an older plugin can still restore its three-column layout. */
+  updateView(patch:Partial<ReaderViewPreferences>):Promise<void>{
+    return this.track(this.ready().then(()=>{
+      this.view=parseReaderViewPreferences({...this.view,...patch});this.listeners.forEach(fn=>fn());
+      return this.write('reader-v1-view',this.view);
     }));
   }
   loadWorkspace(workspaceId:string):Promise<ReaderWorkspaceUi>{

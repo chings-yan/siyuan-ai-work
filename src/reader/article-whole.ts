@@ -1,4 +1,5 @@
-import {articlePassages,articleEvidencePacket,checkedWholeContext} from '../../scripts/reader-document-analysis.mjs';
+import {analysisIndex} from './analysis-index.ts';
+import {articleEvidencePacket,checkedWholeContext} from '../../scripts/reader-document-analysis.mjs';
 import {adoptionDigest as hash} from '../work/answer-adoption.ts';
 import {isValidDocumentRootId} from '../core.ts';
 import type {ReaderDocumentAnalysisService,ReaderArticleDocument} from './document-analysis-service.ts';
@@ -30,14 +31,14 @@ export class ReaderArticleWhole {
  async capture(workId:string,sourceId:string,query='') {
   const {document:doc,job}=await this.restore(workId,sourceId);
   if(!job?.result){if(doc.text.length>60000)throw Error('这份资料需要整本分析。请点击右侧「AI 全文分析」，完成后再生成导图、问答或题卡。');return {kind:'document' as const,documentId:sourceId,title:doc.fileName,text:doc.text,digest:doc.digest};}
-  const packet=articleEvidencePacket(doc.text,articlePassages(doc.text),job.result,query);
+  const packet=articleEvidencePacket(doc.text,analysisIndex(doc).passages,job.result,query);
   return {kind:'article-document' as const,sourceDigest:doc.digest,analysisDigest:await hash(packet.documentContext),documentId:sourceId,title:doc.fileName,digest:await hash(packet.text),...packet};
  }
  async revalidate(workId:string,sourceId:string,value:ArticleQuestionMaterial){
   if(!isArticleQuestionMaterial(value)||value.documentId!==sourceId||await hash(value.text)!==value.digest||await hash(value.documentContext)!==value.analysisDigest)throw Error('全文问答证据无法核验。');
   const {document:doc,job}=await this.restore(workId,sourceId);
   if(doc.digest!==value.sourceDigest||doc.fileName!==value.title||!job?.result)throw Error('原文或分析已变化，请重新分析当前资料。');
-  const passages=articlePassages(doc.text),packet=articleEvidencePacket(doc.text,passages,job.result);
+  const passages=analysisIndex(doc).passages,packet=articleEvidencePacket(doc.text,passages,job.result);
   if(packet.documentContext!==value.documentContext)throw Error('全文分析已变化。');
   let remaining=value.text;let last=0;
   for(const p of passages){const block='### '+('section'in p?p.section:'')+' · 原文段 '+p.id+'\n'+p.text;

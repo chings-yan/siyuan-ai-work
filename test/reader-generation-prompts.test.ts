@@ -35,6 +35,7 @@ for (const sourceKind of [undefined,'chapter','selection'] as const) {
     assert.deepEqual(hermes.data,{title,passages});
     assert.deepEqual(JSON.parse(api.material),{title,passages});
     assert.equal(hermes.instructions,api.instructions);
+    for(const part of ['概念｜','论证｜','反例｜','边界｜','不能为了补齐类型而捏造证据'])assert.ok(api.instructions.includes(part));
     assert.doesNotMatch(api.instructions,/\bfocus\b|无关的个人笔记/);
     for (const guidance of [/自行提炼|自动提炼/,/要点.{0,20}(中心节点|分支)/,/证据/,/因果/,/条件|例外/,/原话/,/未决|不确定/]) {
       assert.match(api.instructions,guidance);

@@ -32,3 +32,28 @@ test('a page that cannot fit the provider budget at readable resolution gives a 
  const h=harness(595,842);h.canvas.toBlob=fn=>fn(new Blob([new Uint8Array(2400000)],{type:'image/png'}));
  await assert.rejects(renderPdfOcrPage(h.page,new AbortController().signal,h.document,{maxBytes:1900000}),/PaddleOCR/);assert.equal(h.canvas.width,0);
 });
+
+test('one full-page Tesseract scan uses actual embedded pixels and keeps every margin',async()=>{
+ const h=harness(600,840);
+ const scan={ops:{save:1,restore:2,dependency:3,transform:4,paintImageXObject:5},list:{fnArray:[1,4,3,5,2],argsArray:[null,[600,0,0,840,0,0],['img'],['img',1200,1680],null]}};
+ await renderPdfOcrPage(h.page,new AbortController().signal,h.document,{maxBytes:1900000,scan});
+ assert.deepEqual([h.rendered.width,h.rendered.height],[1200,1680]);
+});
+test('mixed, shifted, rotated, small and malformed scans retain the standard full-resolution renderer',async()=>{
+ for(const op of ['extra','offset','rotate','small','invalid','half','unknown','noargs','highres']){
+  const h=harness(600,840);
+  const list:any={fnArray:[1,4,3,5,2],argsArray:[null,[600,0,0,840,0,0],['img'],['img',1200,1680],null]};
+  if(op==='extra'){list.fnArray.push(5);list.argsArray.push(['img',1200,1680]);}
+  if(op==='offset')list.argsArray[1][4]=72;
+  if(op==='rotate')list.argsArray[1]=[0,600,840,0,0,0];
+  if(op==='small')list.argsArray[3]=['img',600,840];
+  if(op==='invalid')list.argsArray[3][1]=NaN;
+  if(op==='half')list.argsArray[1][0]=300;
+  if(op==='unknown')list.fnArray[0]=99;
+  if(op==='noargs')delete list.argsArray;
+  if(op==='highres')list.argsArray[3]=['img',2400,3360];
+  const scan={ops:{save:1,restore:2,dependency:3,transform:4,paintImageXObject:5},list};
+  await renderPdfOcrPage(h.page,new AbortController().signal,h.document,{maxBytes:1900000,scan});
+  assert.deepEqual([h.rendered.width,h.rendered.height],[1800,2520],op);
+ }
+});

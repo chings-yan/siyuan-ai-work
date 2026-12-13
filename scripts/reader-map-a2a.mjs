@@ -370,7 +370,7 @@ export function createReaderRunRoutes({ directory, capability, fetchImpl, timeou
         }
         agents.push(...apiChoices);
         data = { agents, defaultAgentId: agents.some(a => a.agentId === 'default') ? 'default' : null, qualityVersions: [2], mapSourceKinds:withDocument?[...mapSourceKinds,'pdf-document','article-document']:mapSourceKinds, reviewVersions,
-          ...(withDocument?{documentVersions:[1,2],analysisPlans:['balanced-v2','guided-v3']}:{}),
+          ...(withDocument?{documentVersions:[1,2],analysisPlans:['balanced-v2','guided-v3','learning-v4']}:{}),
           ...(sources ? { sources } : {}), ...(diagnostics ? { diagnostics } : {}) };
       } else if (body.connectionId === apiConnectionId) {
         if (apiFailure) throw apiFailure;

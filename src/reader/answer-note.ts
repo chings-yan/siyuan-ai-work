@@ -9,6 +9,7 @@ export const READER_ANSWER_ATTR = 'custom-hermes-reader-answer';
 export const READER_MODEL_ANSWER_ATTR = 'custom-hermes-reader-model-answer';
 export const READER_ANSWER_AFTER = 'custom-hermes-reader-answer-after';
 export const READER_REVIEW_ANSWER_ATTR = 'custom-hermes-reader-review-answer';
+export const READER_GUIDE_NOTE_ATTR = 'custom-hermes-reader-guide-note';
 const hash = (x:unknown):x is string => typeof x === 'string' && /^[a-f0-9]{64}$/.test(x);
 const chat = (x:unknown):x is string => typeof x === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(x);
 const message = (x:unknown):x is string => typeof x === 'string' && /^[1-9]\d*$/.test(x) && Number.isSafeInteger(Number(x));
@@ -110,7 +111,7 @@ export async function parseReviewAnswerSave(value:unknown,keyDigest:string):Prom
   return entry;
 }
 
-export function answerBlockDom(blockId:string, keyDigest:string, after:string, text:string, children:readonly unknown[], marker:typeof READER_ANSWER_ATTR|typeof READER_MODEL_ANSWER_ATTR|typeof READER_REVIEW_ANSWER_ATTR = READER_ANSWER_ATTR):string {
+export function answerBlockDom(blockId:string, keyDigest:string, after:string, text:string, children:readonly unknown[], marker:typeof READER_ANSWER_ATTR|typeof READER_MODEL_ANSWER_ATTR|typeof READER_REVIEW_ANSWER_ATTR|typeof READER_GUIDE_NOTE_ATTR = READER_ANSWER_ATTR):string {
   if (children.length >= 5000) throw Error('笔记已达到 5000 个直接子块的完整读回上限。');
   const data = `<div data-type="NodeParagraph" data-node-id="${blockId}" class="p" ${marker}="${keyDigest}" ${READER_ANSWER_AFTER}="${after}"><div contenteditable="true" spellcheck="false">${escapeMessage(text)}</div><div class="protyle-attr" contenteditable="false"></div></div>`;
   // The native receipt includes the DOM, and getChildBlocks includes both plain text and Markdown for each sibling.

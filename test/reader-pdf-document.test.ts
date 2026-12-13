@@ -160,3 +160,19 @@ test('restoring a whole document reads a bounded batch of checkpoints and retain
   }finally{release();await restoring.catch(()=>{});}
  }finally{h.service.dispose();}
 });
+
+test('restarting preparation pipelines eight small checkpoint reads, no extra raster or OCR',async()=>{
+ const h=fixture();h.state.pageCount=21;
+ let release!:()=>void;
+ try{
+  const first=await h.service.prepareDocument(work,source);h.state.cacheMax=0;h.state.pageReads=0;
+  h.state.cacheWait=new Promise<void>(r=>release=r);
+  const second=h.service.prepareDocument(work,source);
+  try{
+   await Promise.race([h.cacheReadStarted,second]);
+   assert.equal(h.state.cacheActive,8);release();
+   assert.deepEqual(await second,first);
+   assert.equal(h.state.cacheMax,8);assert.equal(h.state.pageReads,0);assert.equal(h.state.ocr.length,21);
+  }finally{release();await second.catch(()=>{});}
+ }finally{h.service.dispose();}
+});
