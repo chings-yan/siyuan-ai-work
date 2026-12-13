@@ -15,8 +15,8 @@
     "zh-CN": "Hermes Workbench"
   },
   "description": {
-    "default": "Read SiYuan documents, PDFs and EPUBs, ask AI questions, and turn your notes on mind maps into flashcards.",
-    "zh-CN": "在思源里读文档、PDF 和 EPUB，边读边问 AI，把自己的想法写在导图上，再用这些想法做复习卡。"
+    "default": "One workspace to read documents, PDFs, and EPUBs, ask AI as you read, take notes, and review.",
+    "zh-CN": "把读（文档、PDF 和 EPUB），导（边读边问 AI)，记（做笔记和复习）融合在同一个工作区。"
   },
   "readme": {
     "default": "README.md",

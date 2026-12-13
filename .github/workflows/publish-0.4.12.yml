@@ -15,8 +15,8 @@ concurrency:
 
 env:
   EXPECTED_SHA: ${{ github.sha }}
-  REVIEWED_COPY_SHA256: 266719bd39ef86488007e0fbbb8b3afd5ec82fa02c3100fa127b65444086955f
-  REVIEWED_COPY_BYTES: '2888'
+  REVIEWED_COPY_SHA256: c789d669212cf5d00f58d04d9d0fc75f94b6b3d147078230b89a9f7b77905750
+  REVIEWED_COPY_BYTES: '2880'
 
 jobs:
   verify:
@@ -46,12 +46,12 @@ jobs:
           [[ "$GITHUB_WORKFLOW_REF" == "chings-yan/siyuan-ai-work/$workflow@refs/heads/main" ]]
           [[ "$GITHUB_WORKFLOW_SHA" == "$EXPECTED_SHA" && "$(git rev-parse HEAD)" == "$EXPECTED_SHA" ]]
           parents=$(git show --no-patch --format=%P HEAD)
-          [[ "$parents" == '80c3eb1aa16896bfebb589fce5b7bef30a09572c' ]] || { echo 'Expected one parent at the reviewed 0.4.11 base commit.' >&2; exit 1; }
+          [[ "$parents" == 'c5aa5bb8e0069e590cc6b9046e50c5e05b6e64da' ]] || { echo 'Expected one parent at the reviewed 0.4.12 source commit.' >&2; exit 1; }
           checkout_status=$(git -c core.filemode=true status --porcelain=v1 --untracked-files=all --ignored)
           [[ -z "$checkout_status" ]] || { echo 'Checkout files or executable modes differ from the commit.' >&2; exit 1; }
           changed=$(git diff --name-only HEAD^1 HEAD -- "$workflow")
           [[ "$changed" == "$workflow" ]] || { echo 'This main commit did not change the release workflow.' >&2; exit 1; }
-          git diff --quiet HEAD^1 HEAD -- .github/workflows ':(exclude).github/workflows/publish-0.4.12.yml' || { echo 'A historical release workflow changed.' >&2; exit 1; }
+          git diff --quiet 80c3eb1aa16896bfebb589fce5b7bef30a09572c HEAD -- .github/workflows ':(exclude).github/workflows/publish-0.4.12.yml' || { echo 'A historical release workflow changed.' >&2; exit 1; }
           tree=$(git rev-parse 'HEAD^{tree}')
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
       - name: Prepare Node.js 24
@@ -87,6 +87,7 @@ jobs:
           assert.deepEqual(plugin.frontends, ['desktop']);
           assert.deepEqual(plugin.readme, { default: 'README.md', 'zh-CN': 'README.md' });
           assert.equal(plugin.icon, 'icon.png');
+          assert.equal(plugin.description['zh-CN'], "把读（文档、PDF 和 EPUB），导（边读边问 AI)，记（做笔记和复习）融合在同一个工作区。");
           const readme = readFileSync('README.md');
           assert.match(process.env.REVIEWED_COPY_BYTES, /^[1-9]\d*$/);
           assert.equal(readme.length, Number(process.env.REVIEWED_COPY_BYTES));
