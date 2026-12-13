@@ -86,7 +86,7 @@ test('0.4.12 publishing uses pinned actions, least privilege and the verified im
   assert.match(verify, /concurrency:\n  group: publish-0\.4\.12\n  cancel-in-progress: false/);
   assert.match(verify, /EXPECTED_SHA: \$\{\{ github\.sha \}\}/);
   assert.match(verify, /if: github\.repository == 'chings-yan\/siyuan-ai-work' && github\.ref == 'refs\/heads\/main'/);
-  assert.match(verify, /ref: \$\{\{ github\.sha \}\}\n          clean: true\n          fetch-depth: 2\n          persist-credentials: false/);
+  assert.match(verify, /ref: \$\{\{ github\.sha \}\}\n          clean: true\n          fetch-depth: 5\n          persist-credentials: false/);
   assert.equal((source.match(/contents: write/g) || []).length, 1);
   assert.match(publish, /needs: verify/);
   assert.match(publish, /permissions:\n      contents: write\n      actions: read/);
@@ -143,12 +143,12 @@ test('0.4.12 starts at the single reviewed parent and preserves historical relea
   assert.match(source, /\[\[ "\$GITHUB_WORKFLOW_REF" == "chings-yan\/siyuan-ai-work\/\$workflow@refs\/heads\/main" \]\]/);
   assert.match(source, /\[\[ "\$GITHUB_WORKFLOW_SHA" == "\$EXPECTED_SHA" && "\$\(git rev-parse HEAD\)" == "\$EXPECTED_SHA" \]\]/);
   assert.match(source, /parents=\$\(git show --no-patch --format=%P HEAD\)/);
-  assert.match(source, /\[\[ "\$parents" == '80c3eb1aa16896bfebb589fce5b7bef30a09572c' \]\]/);
+  assert.match(source, /\[\[ "\$parents" == 'a224ff65baacd2f8a30f8d1d766a8428191e563c' \]\]/);
   assert.match(source, /git -c core\.filemode=true status --porcelain=v1 --untracked-files=all --ignored/);
   assert.match(source, /\[\[ -z "\$checkout_status" \]\]/);
   assert.match(source, /changed=\$\(git diff --name-only HEAD\^1 HEAD -- "\$workflow"\)/);
   assert.match(source, /\[\[ "\$changed" == "\$workflow" \]\]/);
-  assert.match(source, /git diff --quiet HEAD\^1 HEAD -- \.github\/workflows ':\(exclude\)\.github\/workflows\/publish-0\.4\.12\.yml'/);
+  assert.match(source, /git diff --quiet 80c3eb1aa16896bfebb589fce5b7bef30a09572c HEAD -- \.github\/workflows ':\(exclude\)\.github\/workflows\/publish-0\.4\.12\.yml'/);
   const historical: Record<string, string> = {
     '.github/workflows/publish-0.4.11.yml': 'dc47c2be40b0bdf2f94e5cdcfb1f4abb429c49e3c82598bc08d8a0bd44f8b5fd',
     'test/release-workflow-0411.test.ts': 'aaba56ef8240ddb9b5c5e007660ebede6a78c2a8364ed8c095e10d6f28074251',
@@ -204,6 +204,7 @@ test('0.4.12 checks formal manifest identity and the exact reviewed UTF-8 releas
       ...identity, displayName: { default: 'Hermes Workbench', 'zh-CN': 'Hermes Workbench' },
       author: 'chings-yan', url: 'https://github.com/chings-yan/siyuan-ai-work', minAppVersion: '3.8.4',
       backends: ['windows'], frontends: ['desktop'], readme: { default: 'README.md', 'zh-CN': 'README.md' }, icon: 'icon.png',
+      description: { 'zh-CN': '把读（文档、PDF 和 EPUB），导（边读边问 AI)，记（做笔记和复习）融合在同一个工作区。' },
     });
     writeFileSync(join(root, 'README.md'), notes);
     writeFileSync(join(root, 'RELEASE.md'), notes);
@@ -220,6 +221,7 @@ test('0.4.12 checks formal manifest identity and the exact reviewed UTF-8 releas
     ['package.json', 'version', '0.4.12-private'], ['package-lock.json', 'version', '0.4.0'],
     ['plugin.json', 'name', 'hermes-private'], ['plugin.json', 'author', 'other'],
     ['plugin.json', 'url', 'https://example.invalid'], ['plugin.json', 'backends', ['linux']],
+    ['plugin.json', 'description', { 'zh-CN': '旧版简介' }],
     ['package.json', 'license', 'MIT'], ['package.json', 'scripts', { test: 'node --test test/selected.test.ts' }],
     ['package.json', 'scripts', { test: 'node --import tsx --test test/*.test.ts' }],
   ] as [string, string, unknown][]) {
@@ -328,17 +330,17 @@ test('0.4.12 transfer rejects non-files, empty assets, extra paths and non-UTF-8
 
 test('0.4.12 pins the approved public copy and retains the complete regression count', () => {
   const notes = readFileSync(new URL('README.md', repository));
-  assert.equal(notes.length, 2888);
+  assert.equal(notes.length, 2880);
   const plugin = JSON.parse(readFileSync(new URL('plugin.json', repository), 'utf8'));
   assert.deepEqual(plugin.description, {
-    "default": "Read SiYuan documents, PDFs and EPUBs, ask AI questions, and turn your notes on mind maps into flashcards.",
-    "zh-CN": "在思源里读文档、PDF 和 EPUB，边读边问 AI，把自己的想法写在导图上，再用这些想法做复习卡。"
+    "default": "One workspace to read documents, PDFs, and EPUBs, ask AI as you read, take notes, and review.",
+    "zh-CN": "把读（文档、PDF 和 EPUB），导（边读边问 AI)，记（做笔记和复习）融合在同一个工作区。"
   });
   assert.ok(notes.toString('utf8').includes(plugin.description['zh-CN']));
-  assert.equal(sha256(notes), '266719bd39ef86488007e0fbbb8b3afd5ec82fa02c3100fa127b65444086955f');
+  assert.equal(sha256(notes), 'c789d669212cf5d00f58d04d9d0fc75f94b6b3d147078230b89a9f7b77905750');
   assert.deepEqual(notes, readFileSync(new URL('RELEASE.md', repository)));
-  assert.match(source, /REVIEWED_COPY_SHA256: 266719bd39ef86488007e0fbbb8b3afd5ec82fa02c3100fa127b65444086955f/);
-  assert.match(source, /REVIEWED_COPY_BYTES: '2888'/);
+  assert.match(source, /REVIEWED_COPY_SHA256: c789d669212cf5d00f58d04d9d0fc75f94b6b3d147078230b89a9f7b77905750/);
+  assert.match(source, /REVIEWED_COPY_BYTES: '2880'/);
   // 4554 application cases, 63 existing release checks and nine for this release.
   assert.match(source, /REVIEWED_TEST_COUNT: '4626'/);
   assert.match(source, /assert\.deepEqual\(await zip\.file\('bridge\/README\.md'\)\.async\('nodebuffer'\), readFileSync\('README\.md'\)\)/);
