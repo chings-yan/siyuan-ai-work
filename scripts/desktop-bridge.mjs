@@ -72,6 +72,8 @@ async function start(input){
  let started=false,stopped=false;
  const supervisor=runSupervisor({config,logger:{},spawnChild:()=>{
   const launch=supervisorLaunch(config);started=true;
+  if(typeof input.ownerOrigin==='string'&&/^https?:\/\/(?:127\.0\.0\.1|localhost):[1-9]\d{3,4}$/.test(input.ownerOrigin))
+   launch.args.push('--desktop-owner',input.ownerOrigin);
   const child=spawn(process.execPath,launch.args,{...launch.options,stdio:'ignore'});
   child.on('error',()=>process.emit('SIGTERM'));
   return child;

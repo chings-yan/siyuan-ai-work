@@ -36,7 +36,14 @@ function statusOf(error) {
   return Number(error?.status ?? error?.statusCode ?? error?.code);
 }
 
-const probeFailure = state => Object.assign(new Error('Connection inspection failed'), { probeState: state });
+const probeFailure = (state, issue) => Object.assign(new Error('Connection inspection failed'), { probeState:state, issue });
+function transportIssue(error) {
+  for (let i=0;error && i<4;i++, error=error.cause) {
+    if (error.code === 'ECONNREFUSED') return 'connection_refused';
+    if (['ETIMEDOUT','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT'].includes(error.code)) return 'timeout';
+  }
+  return 'network';
+}
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const validSessions = rows => Array.isArray(rows) && rows.every(row => isRecord(row) && typeof row.id === 'string' && Boolean(row.id.trim()));
 
@@ -48,7 +55,7 @@ function probeBudget(timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   return () => {
     const remaining = deadline - Date.now();
-    if (remaining <= 0) throw probeFailure('offline');
+    if (remaining <= 0) throw probeFailure('offline','timeout');
     return remaining;
   };
 }
@@ -59,7 +66,7 @@ async function boundedRead(read, timeoutMs) {
   const controller = new AbortController();
   let timer;
   const deadline = new Promise((_, reject) => {
-    timer = setTimeout(() => { controller.abort(); reject(probeFailure('offline')); }, timeoutMs);
+    timer = setTimeout(() => { controller.abort(); reject(probeFailure('offline','timeout')); }, timeoutMs);
   });
   try { return await Promise.race([Promise.resolve().then(() => read(controller.signal)), deadline]); }
   finally { clearTimeout(timer); controller.abort(); }
@@ -73,11 +80,11 @@ async function probeJson(baseUrl, path, { fetchImpl, token, timeoutMs }) {
         method: 'GET', redirect: 'manual', signal,
         ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
       });
-    } catch { throw probeFailure('offline'); }
+    } catch (error) { throw probeFailure('offline',signal.aborted?'timeout':transportIssue(error)); }
     if (response.redirected || (response.status >= 300 && response.status < 400)) throw probeFailure('incompatible');
     if (response.status === 401 || response.status === 403) throw probeFailure('auth_failed');
     if (response.status === 404 || response.status === 405) throw probeFailure('incompatible');
-    if (!response.ok) throw probeFailure('offline');
+    if (!response.ok) throw probeFailure('offline','http_error');
     try { return await response.json(); }
     catch (error) { throw probeFailure(error instanceof SyntaxError ? 'incompatible' : 'offline'); }
   }, timeoutMs);
@@ -129,7 +136,11 @@ async function probeAuthenticatedReads(base, tokenProvider, reads, { fetchImpl =
       if (!valid(body)) return result('incompatible');
     }
     return result('ready');
-  } catch (error) { return result(error.probeState || 'incompatible'); }
+  } catch (error) {
+    if (reads[0].path === '/api/studio/sessions' && error.probeState === 'offline')
+      return {...result('offline'),studioIssue:error.issue || 'network'};
+    return result(error.probeState || 'incompatible');
+  }
 }
 
 export async function probeStudio(baseUrl, options = {}) {

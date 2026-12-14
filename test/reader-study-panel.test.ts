@@ -86,3 +86,58 @@ test('ambiguous or missing titles request an explicit chapter rather than openin
   }finally{p.dispose();f.dom.window.close();}
  }
 });
+
+test('even with every chapter ready, an interrupted cross-chapter merge still has a safe resume action',async()=>{
+ const f=fixture();
+ f.service.study=async()=>({jobId:'job',complete:false,readyBatches:2,totalBatches:2,chapters:[chapter]});
+ f.service.activity=()=>({state:'error',error:'Failed to fetch',startedAt:1}) as any;
+ f.service.subscribe=((_:unknown,cb:Function)=>{cb(f.service.activity());return ()=>{};}) as any;
+ const p=new ReaderStudyGuidePanel({host:f.host,analysis:f.service as any,document:{} as any,close:()=>{}});
+ try{await tick();
+  assert.doesNotMatch(f.host.textContent!,/Failed to fetch/);
+  const prepare=f.host.querySelector<HTMLButtonElement>('[data-study-prepare]')!;
+  assert.equal(prepare.hidden,false);assert.equal(prepare.disabled,false);assert.match(prepare.textContent!,/继续/);
+  prepare.click();await tick();assert.equal(f.calls(),1);
+ }finally{p.dispose();f.dom.window.close();}
+});
+
+test('an empty chapter offers a named destination, never an empty quiz or a misleading answer',async()=>{
+ const f=fixture();f.service.study=async()=>({jobId:'job',complete:true,readyBatches:1,totalBatches:1,chapters:[{id:'front',unit:1,title:'书前资料',ready:true,questions:[]},chapter]});
+ const panel=new ReaderStudyGuidePanel({host:f.host,analysis:f.service as any,document:{} as any,inline:true,review:true,chapterId:'front',close:()=>{}});
+ try{
+  await tick();const q=(k:string)=>f.host.querySelector<HTMLButtonElement>('[data-study-'+k+']')!;
+  assert.equal(q('question'),null);assert.ok(q('review').hidden&&q('read').hidden);
+  assert.match(q('ready').textContent!,/第一章 条件/);q('ready').click();
+  assert.match(q('question').textContent!,/条件为何必要/);assert.equal(q('answer').hidden,true);
+  assert.ok(q('review').hidden&&q('read').hidden);q('reveal').click();
+  assert.equal(q('answer').hidden,false);assert.equal(f.calls(),0);
+ }finally{panel.dispose();f.dom.window.close();}
+});
+
+test('a paired chapter quiz stays on that chapter, reveals evidence in one action and keeps the next keyboard action focused',async()=>{
+ const f=fixture();let closed=0;
+ const panel=new ReaderStudyGuidePanel({host:f.host,analysis:f.service as any,document:{} as any,inline:true,review:true,chapterId:'job-1',close:()=>closed++});
+ try{
+  await tick();const q=(k:string)=>f.host.querySelector<HTMLButtonElement>('[data-study-'+k+']')!;
+  assert.ok(q('chapter').closest('label')!.hidden);
+  assert.match(f.host.querySelector('header')!.textContent!,/第一章 条件/);
+  assert.ok(q('prepare').parentElement!.hidden);assert.ok(q('status').hidden);
+  q('reveal').focus();q('reveal').click();assert.equal(q('answer').querySelector('details'),null);
+  assert.equal(f.dom.window.document.activeElement,q('next'));
+  assert.equal(q('answer').querySelector('blockquote')!.textContent,chapter.questions[0].support[0].quote);
+  q('next').click();assert.equal(q('close').hidden,true);q('done').click();
+  assert.equal(closed,1);assert.equal(f.calls(),0);
+ }finally{panel.dispose();f.dom.window.close();}
+});
+
+test('a stale quiz dismisses its old answer and leaves one exit to the guide, without another set of recovery controls',async()=>{
+ const f=fixture(),initial=await f.service.study();
+ const panel=new ReaderStudyGuidePanel({host:f.host,analysis:f.service as any,document:{} as any,inline:true,review:true,chapterId:'job-1',
+  initial:initial as any,beforeRecheck:async()=>{throw Error('原文已变更');},close:()=>{}});
+ try{
+  await tick();const q=(k:string)=>f.host.querySelector<HTMLElement>('[data-study-'+k+']')!;
+  assert.equal(q('question'),null);assert.ok(!q('close').hidden);
+  assert.equal(q('status').textContent,'原文已变更');assert.ok(!q('status').hidden);
+  assert.ok(q('prepare').parentElement!.hidden);assert.equal(f.calls(),0);
+ }finally{panel.dispose();f.dom.window.close();}
+});

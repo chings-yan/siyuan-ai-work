@@ -251,13 +251,16 @@ export class ReaderPdfView {
     this.q('[data-reader-resource-switch]').hidden=(!enabled&&this.mode==='document')||(this.primaryOnly&&this.mode==='pdf');
     const doc=this.mode==='document',pdf=this.mode==='pdf';
     for(const selector of ['[data-reader-show-document]','[data-reader-material-current]']){
-      const button=this.q(selector);button.setAttribute('aria-pressed',String(doc));button.hidden=this.primaryOnly;
+      const button=this.q(selector);button.setAttribute('aria-pressed',String(doc));button.hidden=this.primaryOnly||(selector==='[data-reader-show-document]'&&doc&&!this.attachment);
     }
     this.q('[data-reader-document-card-state]').textContent=doc?'思源原文 · 正在左侧阅读':'思源原文 · 在左侧打开';
     const action=this.q<HTMLButtonElement>('[data-reader-pdf-action]'),card=this.q<HTMLButtonElement>('[data-reader-pdf-card]');
     card.hidden=!enabled;
     const text=this.binding?'正在绑定 PDF…':this.readError?'重试读取 PDF':!this.hasRead?'正在读取 PDF…':this.attachment?'查看 PDF 原页':'绑定 PDF';
     action.textContent=text;
+    action.title=this.attachment?text:'把 PDF 附在这篇原文上，共用阅读笔记';
+    this.q('[data-reader-resource-switch]').dataset.paired=String(!!this.attachment&&!this.primaryOnly);
+
     for(const button of [action,card]){
       button.disabled=!enabled||this.binding||(!this.hasRead&&!this.readError)||(!this.attachment&&!library.bindPdfAttachment&&!this.readError);
       if(this.attachment)button.setAttribute('aria-pressed',String(pdf));else button.removeAttribute('aria-pressed');

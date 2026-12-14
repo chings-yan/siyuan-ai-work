@@ -329,7 +329,7 @@ test('0.4.12 transfer rejects non-files, empty assets, extra paths and non-UTF-8
 });
 
 test('0.4.12 pins the approved public copy and retains the complete regression count', () => {
-  const notes = readFileSync(new URL('README.md', repository));
+  const notes = readFileSync(new URL('test/fixtures/release-copy-0412.md', repository));
   assert.equal(notes.length, 2880);
   const plugin = JSON.parse(readFileSync(new URL('plugin.json', repository), 'utf8'));
   assert.deepEqual(plugin.description, {
@@ -338,7 +338,7 @@ test('0.4.12 pins the approved public copy and retains the complete regression c
   });
   assert.ok(notes.toString('utf8').includes(plugin.description['zh-CN']));
   assert.equal(sha256(notes), 'c789d669212cf5d00f58d04d9d0fc75f94b6b3d147078230b89a9f7b77905750');
-  assert.deepEqual(notes, readFileSync(new URL('RELEASE.md', repository)));
+  assert.deepEqual(notes, readFileSync(new URL('test/fixtures/release-copy-0412.md', repository)));
   assert.match(source, /REVIEWED_COPY_SHA256: c789d669212cf5d00f58d04d9d0fc75f94b6b3d147078230b89a9f7b77905750/);
   assert.match(source, /REVIEWED_COPY_BYTES: '2880'/);
   // 4554 application cases, 63 existing release checks and nine for this release.

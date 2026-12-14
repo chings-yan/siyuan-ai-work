@@ -1,5 +1,5 @@
 import type { StoragePort } from '../work/store.ts';
-import {defaultReaderViewPreferences,parseReaderViewPreferences,type ReaderViewPreferences} from './view-mode.ts';
+import {parseNotesView,type ReaderViewMode,defaultReaderViewPreferences,parseReaderViewPreferences,type ReaderViewPreferences} from './view-mode.ts';
 export type ReaderRightTab = 'ai' | 'maps' | 'materials';
 export interface ReaderLayout {schemaVersion:1;leftRatio:number;rightWidth:number;rightCollapsed:boolean;notesOutlineCollapsed:boolean;mapExpanded:boolean}
 export interface ReaderScrollAnchor {blockId:string|null;offset:number;scrollTop:number}
@@ -63,6 +63,8 @@ function workspaceValue(value:unknown,workspaceId:string):ReaderWorkspaceUi{
 export class ReaderUiStore {
   layout=defaultReaderLayout();
   view=defaultReaderViewPreferences();
+  notesView=parseNotesView(undefined);
+  get mode():ReaderViewMode{return this.notesView.enabled?'source-notes':this.view.mode;}
   private loading?:Promise<void>;
   private readonly workspaces=new Map<string,ReaderWorkspaceUi>();
   private readonly workspaceLoads=new Map<string,Promise<ReaderWorkspaceUi>>();
@@ -72,14 +74,17 @@ export class ReaderUiStore {
   constructor(private readonly storage:StoragePort){}
   ready():Promise<void>{return this.loading??=Promise.all([
     Promise.resolve().then(()=>this.storage.loadData('reader-v1-layout')),
-    Promise.resolve().then(()=>this.storage.loadData('reader-v1-view'))
-  ]).then(([layout,view])=>{this.layout=layoutValue(layout);this.view=parseReaderViewPreferences(view);});}
+    Promise.resolve().then(()=>this.storage.loadData('reader-v1-view')),
+    Promise.resolve().then(()=>this.storage.loadData('reader-v1-note-view'))
+  ]).then(([layout,view,pair])=>{this.notesView=parseNotesView(pair);this.layout=layoutValue(layout);this.view=parseReaderViewPreferences(view);});}
   subscribe(listener:()=>void):()=>void{this.listeners.add(listener);return()=>this.listeners.delete(listener);}
   private write(key:string,value:unknown):Promise<void>{
     const snapshot=structuredClone(value);
     // A failed verification fences later writes to this key, including the unload flush.
     const pending=(this.writes.get(key)??Promise.resolve()).then(async()=>{await this.storage.saveData(key,snapshot);});
-    this.writes.set(key,pending);void pending.catch(()=>{});return pending;
+    this.writes.set(key,pending);
+    void pending.then(()=>{if(this.writes.get(key)===pending)this.writes.delete(key);},()=>{/* retain failed fence */});
+    return pending;
   }
   private track(update:Promise<void>):Promise<void>{
     this.updates.add(update);
@@ -94,6 +99,30 @@ export class ReaderUiStore {
     }));
   }
   /** Separate from the v1 geometry so an older plugin can still restore its three-column layout. */
+  updateNotesRatio(ratio:number){
+    return this.track(this.ready().then(()=>{
+      this.notesView=parseNotesView({...this.notesView,ratio});
+      this.listeners.forEach(fn=>fn());
+      return this.write('reader-v1-note-view',this.notesView);
+    }));
+  }
+  setMode(mode:ReaderViewMode):Promise<void>{
+    return this.track(this.ready().then(async()=>{
+      if(this.mode===mode)return;
+      const enabled=mode==='source-notes';
+      const writes:Promise<void>[]=[];
+      if(mode!=='source-notes'&&this.view.mode!==mode){
+        this.view=parseReaderViewPreferences({...this.view,mode});
+        writes.push(this.write('reader-v1-view',this.view));
+      }
+      if(this.notesView.enabled!==enabled){
+        this.notesView=parseNotesView({...this.notesView,enabled});
+        writes.push(this.write('reader-v1-note-view',this.notesView));
+      }
+      this.listeners.forEach(fn=>fn());
+      await Promise.all(writes);
+    }));
+  }
   updateView(patch:Partial<ReaderViewPreferences>):Promise<void>{
     return this.track(this.ready().then(()=>{
       this.view=parseReaderViewPreferences({...this.view,...patch});this.listeners.forEach(fn=>fn());
@@ -104,7 +133,15 @@ export class ReaderUiStore {
     if(!id(workspaceId))return Promise.reject(invalid());
     const current=this.workspaces.get(workspaceId);if(current)return Promise.resolve(structuredClone(current));
     let pending=this.workspaceLoads.get(workspaceId);
-    if(!pending){pending=Promise.resolve().then(()=>this.storage.loadData('reader-v1-ui-'+workspaceId)).then(value=>{const result=workspaceValue(value,workspaceId);this.workspaces.set(workspaceId,result);return structuredClone(result);});this.workspaceLoads.set(workspaceId,pending);}
+    if(!pending){
+      pending=Promise.resolve().then(()=>this.storage.loadData('reader-v1-ui-'+workspaceId)).then(value=>{
+        const result=workspaceValue(value,workspaceId);
+        this.workspaces.set(workspaceId,result);
+        return result;
+      });
+      this.workspaceLoads.set(workspaceId,pending);
+      void pending.then(()=>{this.workspaceLoads.delete(workspaceId);},()=>{/* preserve failed loads until reload */});
+    }
     return pending.then(value=>structuredClone(value));
   }
   async savedWorkspace(workspaceId:string):Promise<ReaderWorkspaceUi>{

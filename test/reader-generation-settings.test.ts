@@ -1,3 +1,5 @@
+import {resolveReadingModel} from '../src/reader/generation-model.ts';
+import {readReadingModelCatalog} from '../src/reader/generation-catalog.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
@@ -554,4 +556,150 @@ test('a temporarily unavailable Hermes source keeps the staged identity until th
     online=true;f.button('refresh').click();await tick();assert.equal(f.select('agent').value,alpha.identity);
     assert.equal(f.button('save').disabled,false);
   }finally{f.dispose();}
+});
+
+test('an unavailable Studio model has one confirmed switch to local Hermes and never moves on its own',async()=>{
+ const id='f'.repeat(64),saved={...alpha,connectionId:'reader-hermes',agentId:'hermes-studio-'+id.slice(0,32),identity:id,name:'Studio example/model'};
+ const local={...alpha,connectionId:'reader-hermes',name:'本机 Hermes',profile:'default',agentId:'hermes-serve-'+alpha.identity.slice(0,32),installId:'owner'};
+ const writes:string[]=[];
+ const f=fixture({workId:A,models:{agents:async()=>[local],modelCatalog:async()=>({agents:[local],sources:{hermes:'ready',api:'unconfigured'},localAgentIdentity:local.identity}),
+   agentPreference:async()=>writes.length?{agent:local,inherited:false}:{agent:null,inherited:false,unavailable:saved},setPreferredAgent:async(_id,choice)=>{writes.push(choice.identity);}}});
+ try{
+   for(let i=0;i<8;i++)await tick();
+   assert.match(f.control('current').textContent!,/Studio/);assert.equal(writes.length,0);
+   assert.match(f.control('status').textContent!,/本机 Hermes/);
+   assert.equal(f.button('save').disabled,false);f.button('save').click();
+   for(let i=0;i<8;i++)await tick();
+   assert.deepEqual(writes,[local.identity]);assert.match(f.control('current').textContent!,/本机 Hermes/);
+ }finally{f.dispose();}
+});
+
+const localReader:WorkMapChoice={connectionId:'reader-hermes',identity:'9'.repeat(64),agentId:'hermes-serve-'+'9'.repeat(32),name:'本机 Hermes · 默认模型',profile:'default',installId:'test-owner'};
+function localCatalog(){
+  return {agents:[localReader],sources:{hermes:'ready',api:'unconfigured'} as const,localAgentIdentity:localReader.identity};
+}
+function pairedModelSettings(){
+  const key='reader-generation-model-v1-'+A;
+  const old={schemaVersion:1,workId:A,revision:3,pairing:'bridge:'+'3'.repeat(64),agent:alpha};
+  const files=new Map<string,unknown>([[key,structuredClone(old)]]);
+  let pairing='bridge:'+'4'.repeat(64),reads=0;
+  const service=new ReaderGenerationModelService({
+    storage:{loadData:async k=>structuredClone(files.get(k)),saveData:async(k,v)=>{files.set(k,structuredClone(v));}},
+    work:async id=>assert.equal(id,A),session:async()=>({pairing}),assertSession:s=>assert.equal(s.pairing,pairing),
+    withWriter:async(_k,run)=>run(),catalog:async()=>{reads++;return {...localCatalog(),agents:[localReader,alpha]};}
+  });
+  return {files,key,old,service,get reads(){return reads;},restore:()=>{pairing=old.pairing;}};
+}
+test('paired local reader offers a deliberate new selection without losing a previous Bridge choice or implicitly sending',async()=>{
+  const m=pairedModelSettings(),f=fixture({models:m.service});
+  try{
+    await tick();f.change('work',A);await tick();
+    assert.equal(f.select('agent').disabled,false,f.control('status').textContent!);
+    assert.equal(m.reads,1);assert.match(f.control('status').textContent!,/原连接|其他连接/);
+    assert.equal(m.files.size,1);assert.equal(f.select('agent').value,'');
+    await assert.rejects(m.service.preferredAgent(A));
+    f.change('agent',localReader.identity);assert.ok(!f.button('save').disabled);
+    f.button('save').click();await tick();
+    assert.deepEqual(f.changes,[A]);assert.deepEqual(m.files.get(m.key),m.old);
+    assert.deepEqual((await resolveReadingModel(m.service,A,'导图')).agent,localReader);
+    assert.deepEqual(await m.service.preferredAgent(A),localReader);
+    m.restore();assert.deepEqual(await m.service.preferredAgent(A),alpha);
+  }finally{f.dispose();}
+});
+test('a verified model remains visible on switching back from API and clearing the placeholder cannot hide it',async()=>{
+  const f=fixture({workId:A,workTitle:'工作甲',models:{agents:async()=>[localReader],modelCatalog:async()=>localCatalog()}});
+  try{
+    await tick();assert.equal(f.select('agent').value,localReader.identity);
+    f.sourceType('api').click();f.sourceType('hermes').click();
+    assert.equal(f.select('agent').value,localReader.identity);
+    f.change('agent','');assert.equal(f.select('agent').value,localReader.identity);
+    assert.doesNotMatch(f.control('status').textContent!,/请选择/);
+  }finally{f.dispose();}
+});
+test('a damaged preference is reported separately from a successfully read directory and never silently replaced',async()=>{
+  const m=pairedModelSettings();m.files.set(m.key,{schemaVersion:55,privateInfo:'never display'});
+  const f=fixture({workId:A,workTitle:'工作甲',models:m.service});
+  try{
+    await tick();assert.equal(f.select('agent').disabled,false);
+    assert.match(f.control('status').textContent!,/记录|版本/);assert.doesNotMatch(f.control('status').textContent!,/模型目录|never display/);
+    f.change('agent',localReader.identity);assert.equal(f.button('save').disabled,true);
+    await assert.rejects(m.service.preferredAgent(A));assert.equal(m.files.size,1);
+  }finally{f.dispose();}
+});
+
+test('the local model exposes its real reading effort and declared levels in an accessible disclosure with no writes',async()=>{
+  let configured:string|null='high';
+  const catalog=()=>readReadingModelCatalog({...localCatalog(),localModel:{model:'study-1',route:'pinned',configured,levels:['low','high']}});
+  const f=fixture({workId:A,workTitle:'工作甲',models:{agents:async()=>[localReader],modelCatalog:async()=>catalog()}});
+  try{
+    await tick();
+    assert.match(f.select('agent').selectedOptions[0].textContent!,/study-1/);
+    assert.equal(f.visible(f.select('effort')),false);
+    const info=f.button('effort-info');
+    assert.ok(f.visible(info)&&!info.disabled);assert.match(info.textContent!,/高/);
+    info.click();assert.equal(info.getAttribute('aria-expanded'),'true');
+    const details=f.control('effort-details');assert.ok(f.visible(details));
+    assert.match(details.textContent!,/低.*高/);assert.doesNotMatch(details.textContent!,/极高/);
+    assert.match(details.textContent!,/按次|单次/);
+    info.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{bubbles:true,key:'Escape',cancelable:true}));
+    assert.ok(!f.visible(details));assert.equal(f.doc.activeElement,info);
+    configured=null;f.button('refresh').click();await tick();
+    assert.match(info.textContent!,/跟随|默认/);assert.doesNotMatch(info.textContent!,/中|高/);
+    f.sourceType('api').click();assert.equal(f.visible(info),false);
+    assert.deepEqual(f.changes,[]);assert.ok(f.button('save').disabled);
+  }finally{f.dispose();}
+});
+test('no local details are invented for older Bridges, unrelated models or untrusted metadata',async()=>{
+  const bad={model:'https://private.invalid/a',route:'auto',configured:'test-secret',levels:['low','test-secret']};
+  assert.equal(readReadingModelCatalog({...localCatalog(),localModel:bad}).localModel,undefined);
+  assert.equal(readReadingModelCatalog({...localCatalog(),localAgentIdentity:alpha.identity,localModel:{route:'auto',configured:null}}).localModel,undefined);
+  const f=fixture({workId:A,workTitle:'工作甲',models:{agents:async()=>[localReader],modelCatalog:async()=>localCatalog()}});
+  try{
+    await tick();f.button('effort-info').click();
+    assert.match(f.control('effort-details').textContent!,/未报告|未返回/);assert.ok(f.button('save').disabled);
+    assert.equal(f.select('agent').value,localReader.identity);
+  }finally{f.dispose();}
+});
+test('source switches before the initial read completes do not leave a valid local model looking unselected',async()=>{
+  const pending=gate<ReturnType<typeof localCatalog>>();
+  const f=fixture({workId:A,workTitle:'工作甲',models:{agents:async()=>[localReader],modelCatalog:()=>pending.promise}});
+  try{
+    f.sourceType('api').click();f.sourceType('hermes').click();pending.resolve(localCatalog());await tick();
+    assert.equal(f.select('agent').value,localReader.identity);assert.deepEqual(f.changes,[]);
+  }finally{f.dispose();}
+});
+test('a verified active model gets a Done action, and returning from Hermes rereads its effort once without saving',async()=>{
+  let reads=0;
+  const f=fixture({workId:A,workTitle:'工作甲',models:{agents:async()=>[localReader],modelCatalog:async()=>{
+    const configured=++reads===1?'high':'low';
+    return readReadingModelCatalog({...localCatalog(),localModel:{model:'reading-1',route:'main',configured}});
+  }}});
+  try{
+    await tick();assert.match(f.control('effort-value').textContent!,/高/);
+    assert.ok(f.visible(f.button('done')));assert.ok(!f.visible(f.button('save')));
+    const returned=()=>{for(const type of ['blur','focus','focus'])f.dom.window.dispatchEvent(new f.dom.window.Event(type));};
+    returned();await tick();assert.equal(reads,2);assert.match(f.control('effort-value').textContent!,/低/);
+    f.sourceType('api').click();returned();await tick();assert.equal(reads,2);
+    assert.equal(f.visible(f.button('done')),false);
+    f.sourceType('hermes').click();f.button('done').click();returned();await tick();
+    assert.equal(reads,2);assert.deepEqual(f.changes,[]);assert.equal(f.closed,1);
+  }finally{f.dispose();}
+});
+test('a changed pairing has a specific in-place remediation and two simultaneous choices cannot overwrite each other',async()=>{
+  const m=pairedModelSettings(),one=await m.service.settingsSnapshot(A),two=await m.service.settingsSnapshot(A);
+  await assert.rejects(resolveReadingModel(m.service,A,'导图'),/原连接.*阅读模型/);
+  await assert.rejects(m.service.checkGeneration(A,{pairing:'bridge:'+'4'.repeat(64)},one.catalog.agents[0]),/原连接/);
+  await m.service.setPreferredAgent(A,one.catalog.agents[0]);
+  await assert.rejects(m.service.setPreferredAgent(A,two.catalog.agents[1]),/已变化/);
+  assert.deepEqual(await m.service.preferredAgent(A),localReader);assert.deepEqual(m.files.get(m.key),m.old);
+});
+test('only opening settings requests optional model metadata',async()=>{
+  const modes:boolean[]=[];
+  const service=new ReaderGenerationModelService({
+    storage:{loadData:async()=>undefined,saveData:async()=>assert.fail('read only')},
+    work:async()=>{},session:async()=>({pairing:'bridge:'+'4'.repeat(64)}),assertSession:()=>{},
+    catalog:async(_id,_s,details=false)=>{modes.push(details);return localCatalog();}
+  });
+  await service.modelCatalog(A);await service.settingsSnapshot(A);await service.preferredAgent(A);
+  assert.deepEqual(modes,[false,true,false]);
 });

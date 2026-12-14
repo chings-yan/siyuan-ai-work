@@ -1,3 +1,5 @@
+import {HermesBridgeClient} from '../src/bridge.ts';
+import {readReadingModelCatalog} from '../src/reader/generation-catalog.ts';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
@@ -203,4 +205,49 @@ test('a PDF Studio map sends only selected physical-page text and keeps its boun
  assert.deepEqual((await restart('/reader/map-runs/inspect',keys)).value,first.value);
  assert.equal((await restart('/reader/map-runs/inspect',{...keys,pdfPagesDigest:hash('foreign')})).status,403);
  assert.equal(f.calls.length,before);
+});
+
+test('Studio reasoning choices honor the exact model declaration and an explicit opt out',async t=>{
+  const f=await lab(t),accept='application/vnd.hermes-workbench.reader-reasoning+json, '+media;
+  Object.assign(f.state.models[0],{capabilities:{reasoning:true,reasoning_efforts:['high','low','high','unknown']}});
+  Object.assign(f.state.models[1],{reasoning:false});
+  const rows=(await f.call(undefined,undefined,WORK,accept)).value.data.agents;
+  assert.deepEqual(rows.flatMap((r:any)=>r.reasoning?[r.reasoning.effort]:[]),['low','high']);
+  assert.equal(rows.filter((r:any)=>!r.reasoning).length,2);
+});
+test('local reading details use the review task and exact provider, never chat effort, and are optional on the wire',async t=>{
+  const folder=await mkdtemp(join(tmpdir(),'reader-local-choice-'));
+  const task={task:'review',provider:'study',model:'learning',reasoning_effort:'high' as string|null,base_url:''};
+  const main={provider:'elsewhere',model:'learning',reasoning_effort:'medium'};
+  let reads=0,offline=false;
+  const client={close(){},readerRuntime:async()=>({ok:true,profile:'default',provider:'study',model:'learning'}),
+    readerModelOptions:async()=>{
+      reads++;if(offline)throw Error('optional read failed');
+      return {providers:[{slug:'elsewhere',models:['learning'],capabilities:{learning:{reasoning:true,reasoning_efforts:['xhigh']}}},
+        {slug:'study',models:['learning'],capabilities:{learning:{reasoning:true,reasoning_efforts:['low','high','low','secret']}}}]};
+    }};
+  const {server}=createBridgeServer({capability:CAP,bindingsFile:join(folder,'bindings.json'),connections:{connections:[]},
+    localGateway:{connection:{id:'hermes-local',kind:'serve',profile:'default'},open:async()=>({
+      client,installId:'synthetic',profilePath:'private-test-path',origin:'http://127.0.0.1:9120',
+      http:async(url:URL,opts:RequestInit)=>{assert.equal(opts.method,'GET');assert.equal(url.pathname,'/api/model/auxiliary');return Response.json({main,tasks:[task]});}})}});
+  t.after(async()=>{await close(server);await rm(folder,{recursive:true,force:true});});
+  const bridge=new HermesBridgeClient({bridgeUrl:await listen(server),capabilityToken:CAP,documentRootId:WORK});
+  const read=async(details=false)=>{
+    const {data}=await bridge.mapAgents(details) as {data:Record<string,unknown>};
+    assert.doesNotMatch(JSON.stringify(data),/private-test-path|secret|elsewhere|127.0.0.1|api_key/);
+    return readReadingModelCatalog(data);
+  };
+  const regular=await read();
+  assert.ok(regular.localAgentIdentity);assert.equal(reads,0);assert.equal(regular.localModel,undefined);
+  const first=await read(true);assert.deepEqual(first.agents,regular.agents);assert.equal(reads,1);
+  assert.deepEqual(first.localModel,{route:'pinned',model:'learning',configured:'high',levels:['low','high']});
+  task.reasoning_effort=null;offline=true;
+  const degraded=await read(true);assert.equal(degraded.localAgentIdentity,regular.localAgentIdentity);
+  assert.deepEqual(degraded.localModel,{route:'pinned',model:'learning',configured:null});
+  offline=false;task.provider='auto';task.model='';
+  const inherited=await read(true);
+  assert.deepEqual(inherited.localModel,{route:'auto',model:'learning',configured:null,levels:['xhigh']});
+  task.model=CAP;task.reasoning_effort='secret';task.provider='custom';task.base_url='http://private-test-path';
+  const hidden=await read(true);assert.ok(hidden.localAgentIdentity);
+  assert.doesNotMatch(JSON.stringify(hidden),new RegExp(CAP));assert.equal(hidden.localModel?.model,undefined);
 });

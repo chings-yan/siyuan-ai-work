@@ -123,7 +123,7 @@ export async function discoverStudioReader(connection, { studioBase, tokenProvid
       const descriptor = { agentId: 'hermes-studio-' + identity.slice(0, 32), name: 'Hermes Studio · ' + row.id,
         connectionId: 'reader-hermes', profile: connection.profile, installId: null };
       const target = { descriptor, model: row.id, config: { origin: origin + modelPath, token } };
-      return readerReasoningChoices({...target, identity}).map(choice=>({...choice,
+      return readerReasoningChoices({...target, identity},row).map(choice=>({...choice,
         send:(body,timeoutMs,secrets)=>requestModelCompletion(fetchImpl,choice,body,timeoutMs,secrets)}));
     });
     return result('ready', agents);

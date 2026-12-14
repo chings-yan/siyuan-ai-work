@@ -335,6 +335,7 @@ export function createReaderRunRoutes({ directory, capability, fetchImpl, timeou
       let data;
       if (path === AGENTS) {
         const withReasoning=acceptsCatalog('application/vnd.hermes-workbench.reader-reasoning+json',req.headers.accept);
+        const withDetails=acceptsCatalog('application/vnd.hermes-workbench.reader-model-details+json',req.headers.accept);
         const withDocument=acceptsCatalog(documentCatalogMedia,req.headers.accept);
         const withNative = withDocument||acceptsCatalog(generationCatalogMedia, req.headers.accept);
         const allProviders = withNative || acceptsCatalog(providersCatalogMedia, req.headers.accept);
@@ -351,16 +352,23 @@ export function createReaderRunRoutes({ directory, capability, fetchImpl, timeou
             return { ...descriptor, identity };
           });
         };
-        let agents = [], sources, diagnostics;
+        let agents = [], sources, diagnostics, localAgentIdentity, localModel;
         if (withNative) {
-          const [a2a, native] = await Promise.allSettled([a2aChoices(), nativeCatalog(null, secrets)]);
+          const [a2a, native] = await Promise.allSettled([a2aChoices(), nativeCatalog(null, secrets, withDetails)]);
           let a2aState = rawUrl || agentList || token ? 'invalid' : 'unconfigured';
           if (a2a.status === 'fulfilled') {
             agents = a2a.value;
             if (rawUrl && agentList?.trim()) a2aState = agents.length ? 'ready' : 'empty';
           } else a2aState = a2aAvailability(a2a.reason);
-          if (native.status === 'fulfilled') agents.push(...native.value.agents.filter(a=>withReasoning||!a.reasoning)
-            .map(({ descriptor, identity, reasoning }) => ({ ...descriptor, identity, ...(reasoning?{reasoning}:{}) })));
+          if (native.status === 'fulfilled') {
+            const choices = native.value.agents.filter(a=>withReasoning||!a.reasoning);
+            const local = choices.filter(agent=>agent.local===true);
+            if (local.length===1) {
+              localAgentIdentity=local[0].identity;
+              if (withDetails) localModel=local[0].localModel;
+            }
+            agents.push(...choices.map(({ descriptor, identity, reasoning }) => ({ ...descriptor, identity, ...(reasoning?{reasoning}:{}) })));
+          }
           sources = { hermes: readerCatalogState([a2aState, native.status === 'fulfilled' ? native.value.state : 'unknown']),
             api: apiFailure ? 'invalid' : apiChoices.length ? 'ready' : apiCatalog?.profiles.length ? 'empty' : 'unconfigured' };
           if (native.status === 'fulfilled' && native.value.diagnostics?.length) diagnostics = { version: 1, hermes: native.value.diagnostics };
@@ -371,6 +379,7 @@ export function createReaderRunRoutes({ directory, capability, fetchImpl, timeou
         agents.push(...apiChoices);
         data = { agents, defaultAgentId: agents.some(a => a.agentId === 'default') ? 'default' : null, qualityVersions: [2], mapSourceKinds:withDocument?[...mapSourceKinds,'pdf-document','article-document']:mapSourceKinds, reviewVersions,
           ...(withDocument?{documentVersions:[1,2],analysisPlans:['balanced-v2','guided-v3','learning-v4']}:{}),
+          ...(localAgentIdentity ? { localAgentIdentity } : {}), ...(localModel ? { localModel } : {}),
           ...(sources ? { sources } : {}), ...(diagnostics ? { diagnostics } : {}) };
       } else if (body.connectionId === apiConnectionId) {
         if (apiFailure) throw apiFailure;

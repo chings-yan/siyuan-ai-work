@@ -3,7 +3,7 @@ import type { ReaderTreeNode } from './contracts.ts';
 import {mapNodeAppearance} from './map-appearance.ts';
 import type {CanvasLayout,CanvasPoint} from './map-canvas-state.ts';
 export {readerMapRoleLabels} from './map-appearance.ts';
-export interface ReaderMapInstance {on(event:string,callback:(...args:any[])=>void):void;off(event:string,callback:(...args:any[])=>void):void;resize():void;destroy():void;setLayout?(layout:string):void;setData?(data:unknown):void;setThemeConfig(options:Record<string,unknown>):void;view:{fit():void;enlarge():void;narrow():void};renderer?:{root:unknown;findNodeByUid?(id:string):unknown;moveNodeToCenter(node:unknown,resetScale?:boolean):void}}
+export interface ReaderMapInstance {getData?(withConfig:true):{root:unknown;layout:string;view:unknown};on(event:string,callback:(...args:any[])=>void):void;off(event:string,callback:(...args:any[])=>void):void;resize():void;destroy():void;setLayout?(layout:string):void;setData?(data:unknown):void;setThemeConfig(options:Record<string,unknown>):void;view:{fit():void;enlarge():void;narrow():void};renderer?:{root:unknown;isRendering?:boolean;renderTimer?:number;findNodeByUid?(id:string):unknown;moveNodeToCenter(node:unknown,resetScale?:boolean):void}}
 export type ReaderMapFactory=(options:Record<string,unknown>)=>ReaderMapInstance;
 export interface ReaderMapEditing {
   select:(node:ReaderTreeNode)=>void;edit:(node:ReaderTreeNode)=>void;
@@ -24,8 +24,10 @@ export function readerMapData(node:ReaderTreeNode,depth=0,limit=0):unknown {
 export class ReaderMindMap {
   private instance?:ReaderMapInstance;private disposed=false;private pending=false;private themeObserver?:MutationObserver;private resizeObserver?:ResizeObserver;
   private themeKey='';
+  private resume?:{root:unknown;layout:string;view:unknown;limit:number};
   private focusId?:string;
   private layoutControl?:HTMLElement;
+  private surface?:HTMLElement;
   private readonly depths=new Map<string,number>();
   private levels?:MapLevels;
   private readonly levelKey=(event:KeyboardEvent)=>{this.levels?.shortcut(event);};
@@ -88,28 +90,56 @@ export class ReaderMindMap {
     }
     return content;
   }
+  // getData(true) is the vendor's serializable, read-only export. It includes
+  // collapsed branches and the viewport, but no SVG, node handles or listeners.
+  suspend(){
+    if(this.disposed||!this.instance?.getData)return;
+    const state=this.instance.getData(true);
+    if(!state?.root||!state.view||!state.layout)return;
+    this.resume={root:state.root,layout:state.layout,view:state.view,limit:this.levels?.limit??0};
+    this.releaseRenderer();
+  }
+  private hidden(){
+    return !this.element.isConnected||this.element.closest('[hidden]')||
+      this.element.ownerDocument.visibilityState==='hidden'||this.element.clientWidth<=0||this.element.clientHeight<=0;
+  }
   resize():void{
-    if(this.disposed||!this.element.isConnected||this.element.clientWidth<=0||this.element.clientHeight<=0)return;
+    if(this.disposed)return;
+    if(this.hidden()){this.suspend();return;}
     if(this.instance){this.instance.resize();return;}if(this.pending)return;this.pending=true;
-    void this.loader().then(factory=>{if(this.disposed||!this.element.isConnected||this.element.clientWidth<=0||this.element.clientHeight<=0)return;
+    void this.loader().then(factory=>{if(this.disposed||this.hidden())return;
       const theme=this.theme();this.themeKey=JSON.stringify(theme);
-      this.instance=factory({el:this.element,data:readerMapData(this.map.tree),readonly:true,layout:'logicalStructure',fit:false,initRootNodePosition:['15%','50%'],themeConfig:theme,isUseCustomNodeContent:true,customCreateNodeContent:(node:{getData:(key:string)=>unknown})=>this.label(node),enableFreeDrag:false,mousewheelAction:'move',enableShortcutOnlyWhenMouseInSvg:true,undoRedoLimit:0});this.instance.on('node_click',this.click);this.instance.on('node_tree_render_end',this.rendered);
+      const saved=this.resume;
+      // The source outline is read-only. In 0.14.0-fix.3 the unused width
+      // handles bind two window listeners per node which survive destroy().
+      // Reader drawing/editing uses its own canvas and is unaffected.
+      // An in-flight vendor layout spans multiple tasks. Give it its own
+      // surface so late completion cannot clear a newer graph or its toolbar.
+      const surface=this.surface=this.element.ownerDocument.createElement('div');
+      surface.style.cssText='width:100%;height:100%;position:relative;overflow:hidden';
+      this.element.prepend(surface);
+      this.instance=factory({el:surface,data:saved?.root??readerMapData(this.map.tree),readonly:true,enableDragModifyNodeWidth:false,layout:saved?.layout??'logicalStructure',...(saved?{viewData:saved.view}:{}),fit:false,initRootNodePosition:['15%','50%'],themeConfig:theme,isUseCustomNodeContent:true,customCreateNodeContent:(node:{getData:(key:string)=>unknown})=>this.label(node),enableFreeDrag:false,mousewheelAction:'move',enableShortcutOnlyWhenMouseInSvg:true,undoRedoLimit:0});this.instance.on('node_click',this.click);this.instance.on('node_tree_render_end',this.rendered);
+      this.resume=undefined;
       if(this.instance.setLayout){
         const bar=this.element.ownerDocument.createElement('div');bar.className='reader-canvas-controls reader-outline-controls';
         const label=this.element.ownerDocument.createElement('div');label.className='reader-canvas-layout';label.textContent='布局 ';
         const select=this.element.ownerDocument.createElement('select');select.setAttribute('aria-label','原文导图布局');select.dataset.readerOutlineLayout='';
         for(const [value,text] of Object.entries({logicalStructure:'横向结构',organizationStructure:'纵向树状',catalogOrganization:'目录结构'})){const option=this.element.ownerDocument.createElement('option');option.value=value;option.textContent=text;select.append(option);}
+        if(saved)select.value=saved.layout;
         select.onchange=()=>{if(this.disposed)return;this.instance?.setLayout?.(select.value);this.focusId=this.map.tree.id;};label.append(select);bar.append(label);this.element.append(bar);this.layoutControl=bar;
         if(this.instance.setData){
           this.element.tabIndex=0;
           this.element.addEventListener('keydown',this.levelKey);
+          let restoring=!!saved;
           this.levels=new MapLevels(this.element,label,this.depths.values(),{show:limit=>{
-            if(this.disposed)return;
+            if(this.disposed||restoring)return;
             if(this.preference)this.preference.limit=limit;
             this.focusId=this.map.tree.id;
             this.instance?.setData?.(readerMapData(this.map.tree,0,limit));
           }});
-          if(this.preference?.limit)this.levels.choose(this.preference.limit);
+          const limit=saved?.limit??this.preference?.limit;
+          if(limit)this.levels.choose(limit);
+          restoring=false;
         }
       }
     }).catch(error=>{if(!this.disposed)this.error(error);}).finally(()=>{this.pending=false;});
@@ -127,5 +157,31 @@ export class ReaderMindMap {
   readable():void{if(!this.disposed&&this.instance?.renderer)this.instance.renderer.moveNodeToCenter(this.instance.renderer.root,true);}
   fit():void{if(!this.disposed)this.instance?.view.fit();}
   zoom(direction:1|-1):void{if(!this.disposed){if(direction===1)this.instance?.view.enlarge();else this.instance?.view.narrow();}}
-  dispose():void{if(this.disposed)return;this.disposed=true;this.levels?.dispose();this.element.removeEventListener('keydown',this.levelKey);this.layoutControl?.remove();this.resizeObserver?.disconnect();this.themeObserver?.disconnect();this.element.ownerDocument.removeEventListener('load',this.themeLoaded,true);this.element.removeEventListener('dblclick',this.editLabel);this.element.removeEventListener('keydown',this.editLabel);this.element.removeEventListener('click',this.addBranch,true);this.element.removeEventListener('mousedown',this.addBranch,true);if(this.instance){this.instance.off('node_click',this.click);this.instance.off('node_tree_render_end',this.rendered);this.instance.destroy();this.instance=undefined;}}
+  private releaseRenderer(){
+    this.levels?.dispose();this.levels=undefined;
+    this.element.removeEventListener('keydown',this.levelKey);
+    this.layoutControl?.remove();this.layoutControl=undefined;
+    this.surface?.remove();this.surface=undefined;
+    const instance=this.instance;this.instance=undefined;
+    if(!instance)return;
+    instance.off('node_click',this.click);
+    instance.off('node_tree_render_end',this.rendered);
+    // simple-mind-map 0.14 schedules even its first render with a timer.
+    // destroy() nulls el but does not cancel this timer or an active layout.
+    const finish=()=>{
+      instance.off('node_tree_render_end',finish);
+      if(instance.renderer?.renderTimer!=null)clearTimeout(instance.renderer.renderTimer);
+      instance.destroy();
+    };
+    if(instance.renderer?.isRendering)instance.on('node_tree_render_end',finish);
+    else finish();
+  }
+  dispose():void{
+    if(this.disposed)return;
+    this.disposed=true;this.resume=undefined;this.resizeObserver?.disconnect();this.themeObserver?.disconnect();
+    this.element.ownerDocument.removeEventListener('load',this.themeLoaded,true);
+    this.element.removeEventListener('dblclick',this.editLabel);this.element.removeEventListener('keydown',this.editLabel);
+    this.element.removeEventListener('click',this.addBranch,true);this.element.removeEventListener('mousedown',this.addBranch,true);
+    this.releaseRenderer();
+  }
 }

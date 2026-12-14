@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { assertLoopbackServeUrl } from './hermes-connections.mjs';
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -63,14 +64,14 @@ function groupRefusal(error) {
   return 'protocol';
 }
 
-export function createGatewayClient({ baseUrl, token, profile = 'default', socketFactory = url => new WebSocket(url), fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS, turnTimeoutMs = DEFAULT_TURN_TIMEOUT_MS }) {
-  const url = assertLoopbackServeUrl(baseUrl);
-  if (typeof token !== 'string' || !token.trim()) throw new Error('Hermes Serve 凭证缺失');
+export function createGatewayClient({ baseUrl, token, native, profile = 'default', socketFactory = url => new WebSocket(url), fetchImpl = fetch, timeoutMs = DEFAULT_TIMEOUT_MS, turnTimeoutMs = DEFAULT_TURN_TIMEOUT_MS }) {
+  const url = native ? new URL(native.origin) : assertLoopbackServeUrl(baseUrl);
+  if (!native && (typeof token !== 'string' || !token.trim())) throw new Error('Hermes Serve 凭证缺失');
   if (typeof profile !== 'string' || !profile.trim()) throw new Error('Hermes profile 无效');
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || !Number.isFinite(turnTimeoutMs) || turnTimeoutMs <= 0) throw new Error('Hermes 超时配置无效');
   const wsUrl = new URL('/api/ws', url);
   wsUrl.protocol = 'ws:';
-  wsUrl.search = `?token=${encodeURIComponent(token)}`;
+  if (!native) wsUrl.search = `?token=${encodeURIComponent(token)}`;
 
   let socket;
   let botRoomSocket;
@@ -107,6 +108,19 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
     turns.clear();
   }
   function deliverTurnEvent(turn, event) {
+    if (native) {
+      // The same canonical socket can replay other clients' events.
+      if (event.admission !== turn.admission) return;
+      if (event.type === 'message.complete') {
+        const proof = event.payload?.persisted_turn;
+        if (proof?.submission_id !== turn.submission || proof.complete !== true ||
+            !Number.isSafeInteger(proof.user_row_id) || proof.user_row_id < 1) {
+          turn.finish({ state: 'unknown', text: turn.text });
+          return;
+        }
+        turn.userRowId = proof.user_row_id;
+      }
+    }
     if (turn.terminal) return;
     const { type, payload } = event;
     if (type === 'message.delta' && typeof payload.text === 'string') turn.text += payload.text;
@@ -127,13 +141,17 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
     if (frame?.jsonrpc !== '2.0') return;
     if (frame.method === 'event') {
       const eventType = frame.params?.type;
-      if (eventType === 'gateway.ready') { sessionAuthority = frame.params?.payload?.session_authority === true; ready = true; connecting?.resolve(); connecting = null; return; }
+      if (eventType === 'gateway.ready') {
+        if (native && (socket.protocol !== 'hermes-gateway-v1' || frame.params?.payload?.session_authority !== true)) {
+          connecting?.reject(new Error('本机 Hermes 协议不匹配')); connecting = null; socket.close(); return;
+        }
+        sessionAuthority = frame.params?.payload?.session_authority === true; ready = true; connecting?.resolve(); connecting = null; return; }
       const sessionId = frame.params?.session_id;
       const turn = turns.get(sessionId);
       if (!turn) return;
       const payload = frame.params?.payload || {};
       if (eventType === 'message.delta' || eventType === 'message.complete') {
-        const event = { type: eventType, sessionId, payload };
+        const event = { type: eventType, sessionId, payload, ...(native ? { admission:frame.params.admission_id } : {}) };
         if (!turn.accepted) turn.buffer.push(event);
         else deliverTurnEvent(turn, event);
       }
@@ -166,6 +184,7 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
     if (closed) throw new Error('Hermes 连接已关闭');
     if (ready) return;
     if (connecting) return connecting.promise;
+    if (native && socket) throw new Error('本机 Hermes 需要重新核验');
     let resolve, reject;
     const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
     const timer = setTimeout(() => {
@@ -203,7 +222,7 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
     if (botRoom && botRoomSocket && (!ready || socket !== botRoomSocket)) throw new Error('Hermes 群聊连接已断开');
     // Reader authorization, profile evidence, and the one-shot must share one socket.
     // Reconnecting here could deliver the material to a replacement installation.
-    if (method === 'llm.oneshot' || method === 'setup.runtime_check') {
+    if (method === 'llm.oneshot' || method === 'setup.runtime_check' || (method === 'model.options' && !params.session_id)) {
       if (!ready || !readerSocket || socket !== readerSocket) {
         throw Object.assign(new Error('Hermes 阅读连接已变化'), { readerFailure: 'invalid' });
       }
@@ -224,7 +243,7 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
       pending.set(id, { method, resolve: yes, reject: no, timer });
       signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) { abort(); return; }
-      try { socket.send(JSON.stringify({ jsonrpc: '2.0', id, method, params: { profile, ...params } })); }
+      try { socket.send(JSON.stringify({ jsonrpc: '2.0', id, method, params: native && method === 'runtime.describe' ? {} : { profile, ...params } })); }
       catch { no(new Error(`Hermes RPC ${method} 发送失败，操作结果未知`)); }
     });
   }
@@ -248,7 +267,7 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
     const deadline = new Promise((_, reject) => { timer = setTimeout(() => { controller.abort(); reject(settingsError('timeout')); }, timeoutMs); });
     try {
       return await Promise.race([deadline, cancelled, (async () => {
-        const response = await fetchImpl(endpoint, { method: 'GET', headers: { 'X-Hermes-Session-Token': token }, redirect: 'error', signal: controller.signal });
+        const response = await fetchImpl(endpoint, { method: 'GET', headers: native ? {} : { 'X-Hermes-Session-Token': token }, redirect: 'error', signal: controller.signal });
         if (controller.signal.aborted) throw settingsError('timeout');
         if (response.status === 401 || response.status === 403) throw settingsError('auth_failed');
         if (response.status === 404 || response.status === 405) throw settingsError('unsupported');
@@ -262,8 +281,12 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
   }
 
   const client = {
+    describe: signal => rpc('runtime.describe', {}, signal),
     readerProfiles: signal => rpc('profiles.list', { include_sessions: false }, signal),
     readerRuntime: (provider, signal) => rpc('setup.runtime_check', provider ? { provider } : {}, signal),
+    readerModelOptions: signal => rpc('model.options', {
+      profile, explicit_only: false, include_unconfigured: false, refresh: false,
+    }, signal, 1800),
     readerOneshot: (instructions, input, { signal, timeoutMs: responseTimeoutMs } = {}) => rpc('llm.oneshot', {
       task: 'review', instructions, input, max_tokens: 8192,
     }, signal, responseTimeoutMs),
@@ -275,7 +298,21 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
       room_id: roomId, event_id: eventId, payload: { text, thread_id: eventId },
     }, signal),
     ping: () => rpc('gateway.ping'),
-    list: () => rpc('session.list'),
+    list: async signal => {
+      if (!native) return rpc('session.list');
+      const [live, stored] = await Promise.all(['live','stored'].map(scope => rpc('session.list',{scope,limit:200},signal)));
+      const sessions = new Map();
+      for (const page of [live,stored]) {
+        if (!Array.isArray(page?.sessions)) throw Error('本机会话列表格式无效');
+        for (const row of page.sessions) {
+          const id = row?.id ?? row?.session_id;
+          if (typeof id !== 'string' || !id.trim() || (row.session_id && row.session_id !== id)) throw Error('本机会话标识无法核验');
+          if (!sessions.has(id)) sessions.set(id,{ id, title:typeof row.title === 'string' ? row.title : '',
+            message_count:Number.isSafeInteger(row.message_count) ? row.message_count : 0, profile });
+        }
+      }
+      return { sessions:[...sessions.values()] };
+    },
     async modelSettingsProtocol({ signal } = {}) {
       await connect();
       if (signal?.aborted) throw settingsError('timeout');
@@ -302,14 +339,17 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
         expected_generation: change.expectedGeneration, operation: change.operation, payload }, signal);
     },
     async create(title) {
-      const result = await rpc('session.create', { title, source: 'siyuan-ai-collab', close_on_disconnect: false });
+      const result = await rpc('session.create', native ?
+        // On the canonical owner a title is a lookup key. Reusing "新对话"
+        // here would attach unrelated documents to the same server session.
+        { request_id:randomUUID(), source:'gui' } : { title, source: 'siyuan-ai-collab', close_on_disconnect: false });
       if (typeof result?.session_id !== 'string' || typeof result?.stored_session_id !== 'string') throw new Error('Hermes 创建会话响应无效');
       runtimeByStored.set(result.stored_session_id, result.session_id);
       return { runtimeSessionId: result.session_id, storedSessionId: result.stored_session_id };
     },
     async resume(storedSessionId) {
-      const result = await rpc('session.resume', { session_id: storedSessionId, source: 'siyuan-ai-collab', close_on_disconnect: false });
-      if (typeof result?.session_id !== 'string') throw new Error('Hermes 恢复会话响应无效');
+      const result = await rpc('session.resume', native ? { session_id: storedSessionId } : { session_id: storedSessionId, source: 'siyuan-ai-collab', close_on_disconnect: false });
+      if (typeof result?.session_id !== 'string' || native && (result.session_id !== storedSessionId || result.stored_session_id !== storedSessionId)) throw new Error('Hermes 恢复会话响应无效');
       runtimeByStored.set(storedSessionId, result.session_id);
       return result.session_id;
     },
@@ -329,7 +369,7 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
           const offset = page * 500;
           const endpoint = new URL(`/api/sessions/${encodeURIComponent(storedSessionId)}/messages`, url);
           endpoint.search = new URLSearchParams({ profile, limit: '500', offset: String(offset), order: 'oldest', inline_images: 'false' }).toString();
-          const response = await fetchImpl(endpoint, { method: 'GET', headers: { 'X-Hermes-Session-Token': token }, redirect: 'error', signal: controller.signal });
+          const response = await fetchImpl(endpoint, { method: 'GET', headers: native ? {} : { 'X-Hermes-Session-Token': token }, redirect: 'error', signal: controller.signal });
           if (controller.signal.aborted || !response.ok || response.redirected || response.status >= 300) throw new Error('Hermes 历史读取失败');
           const body = await response.json();
           const pagination = body?.pagination;
@@ -370,13 +410,22 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
       const abort = () => { turn.finish({ state: 'unknown', text: turn.text }); turns.delete(runtimeSessionId); };
       signal?.addEventListener('abort', abort, { once: true });
       try {
-        const result = await rpc('prompt.submit', { session_id: runtimeSessionId, text, queued: true }, signal);
+        if (native) turn.submission = randomUUID();
+        const result = await rpc('prompt.submit', native
+          ? { session_id:runtimeSessionId, text, submission_id:turn.submission }
+          : { session_id: runtimeSessionId, text, queued: true }, signal);
+        if (native) {
+          if (result?.ref?.session_id !== runtimeSessionId || result.ref.profile_id !== native.profile ||
+              typeof result.admission_id !== 'string' || !result.admission_id ||
+              !['queued','started','terminal'].includes(result.status)) return {state:'unknown',text:''};
+          turn.admission = result.admission_id;
+        }
         if (typeof result?.user_row_id === 'number') turn.userRowId = result.user_row_id;
-        if (result?.status === 'queued') {
+        if (!native && result?.status === 'queued') {
           turn.buffer.length = 0;
           return { state: 'queued', text: '', ...(turn.userRowId == null ? {} : { userRowId: turn.userRowId }) };
         }
-        if (result?.status !== 'streaming') return { state: 'failed', text: '' };
+        if (!native && result?.status !== 'streaming') return { state: 'failed', text: '' };
         if (turn.userRowId != null && !signal?.aborted && !turn.buffer.some(event => event.type === 'message.complete')) onAccepted?.({ status: 'streaming', userRowId: turn.userRowId });
         flushTurnEvents(turn);
         if (turn.terminal) return { ...turn.terminal, ...(turn.userRowId == null ? {} : { userRowId: turn.userRowId }) };
@@ -388,6 +437,7 @@ export function createGatewayClient({ baseUrl, token, profile = 'default', socke
         } finally { clearTimeout(terminalTimer); }
       } catch (error) {
         if (signal?.aborted) return { state: 'unknown', text: turn.text };
+        if (native && !turn.admission) return { state:error?.kind === 'rejected' ? 'failed' : 'unknown', text:'' };
         // Without a queued acknowledgement, a confirmed terminal remains authoritative.
         flushTurnEvents(turn);
         if (turn.terminal) return { ...turn.terminal, ...(turn.userRowId == null ? {} : { userRowId: turn.userRowId }) };

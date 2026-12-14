@@ -1,3 +1,4 @@
+import {catalogInterrupted,guideError,interruptedRead,receiptInterrupted,retryAnalysisRead} from './analysis-connection.ts';
 import {analysisIndex,immutablePdf} from './analysis-index.ts';
 import {checkedAnalysisResult,checkedSectionGuides,mergeAnalysisInput,type AnalysisResult,type DocumentPassage,type SectionInput,type MergeInput,type AnalysisPlan,type ReadingQuestion} from '../../scripts/reader-document-analysis.mjs';
 import {BridgeError,checkedBridgeUrl,createBridgeClient,type BridgeConfig,type ReaderDocumentRunKey} from '../bridge.ts';
@@ -32,7 +33,8 @@ function planSize(sections:number,plan?:AnalysisPlan){
   for(let n=sections;n>1;n=Math.ceil(n/4))total+=Math.ceil(n/4)-(plan&&n%4===1?1:0);
   return {sections,total};
 }
-const prefix=(doc:AnalysisDocument)=>native(doc)?'reader-article-analysis-':'reader-pdf-analysis-';
+const analysisPrefix=(pdf:boolean)=>pdf?'reader-pdf-analysis-':'reader-article-analysis-';
+const prefix=(doc:AnalysisDocument)=>analysisPrefix(!native(doc));
 interface Options {
   storage:StoragePort;config:()=>Config;
   pdf?:Pick<ReaderPdfTextService,'readPreparedDocument'|'checkDocumentBinding'>;article?:ArticlePort;
@@ -114,15 +116,20 @@ export class ReaderDocumentAnalysisService {
   prioritize(doc:AnalysisDocument,focus:ReadingFocus){
     const task=this.tasks.get(this.taskKey(doc));if(task?.activity.state==='running')task.focus={...focus};
   }
-  start(doc:AnalysisDocument,prepareGuides=false,focus?:ReadingFocus):Promise<ReaderDocumentAnalysis>{
+  start(doc:AnalysisDocument,prepareGuides=false,focus?:ReadingFocus,continueJobId?:string):Promise<ReaderDocumentAnalysis>{
     const key=this.taskKey(doc),old=this.tasks.get(key);if(old?.activity.state==='running'){if(focus)this.prioritize(doc,focus);return old.promise;}
     const controller=new AbortController(),activity:AnalysisActivity={state:'running',startedAt:Date.now()};
     const task={work:doc.workId,source:doc.sourceDocumentId,article:native(doc),controller,activity,focus,promise:undefined as unknown as Promise<ReaderDocumentAnalysis>};
     this.tasks.set(key,task);
-    task.promise=Promise.resolve().then(()=>this.analyze(doc,{signal:controller.signal,retryRejected:true,prepareGuides,focus:()=>task.focus,onProgress:progress=>{activity.progress=progress;this.notify(doc);}}))
-      .then(result=>{activity.state='complete';return result;},error=>{activity.state=controller.signal.aborted||this.lifetime.signal.aborted?'paused':'error';activity.error=error instanceof Error?error.message:String(error);throw error;})
+    task.promise=Promise.resolve().then(()=>this.analyze(doc,{signal:controller.signal,retryRejected:true,prepareGuides,continueJobId,focus:()=>task.focus,onProgress:progress=>{activity.progress=progress;this.notify(doc);}}))
+      .then(result=>{activity.state='complete';return result;},error=>{activity.state=controller.signal.aborted||this.lifetime.signal.aborted?'paused':'error';activity.error=activity.state==='paused'?stopped().message:guideError(error);throw error;})
       .finally(()=>this.notify(doc));
     void task.promise.catch(()=>{});this.notify(doc);return task.promise;
+  }
+  pauseSource(workId:string,sourceId:string,startedAt:number){
+    for(const task of this.tasks.values()){
+      if(task.work===workId&&task.source===sourceId&&task.activity.startedAt===startedAt&&task.activity.state==='running')task.controller.abort();
+    }
   }
   pause(doc:AnalysisDocument){this.tasks.get(this.taskKey(doc))?.controller.abort();}
   private binding(doc:AnalysisDocument,options?:{signal?:AbortSignal}){return native(doc)?this.options.article!.checkDocumentBinding(doc,options):this.options.pdf!.checkDocumentBinding(doc,options);}
@@ -154,6 +161,12 @@ export class ReaderDocumentAnalysisService {
     if(!record(v)||!exact(v,['schema','jobId','fileDigest','documentDigest'])||v.schema!==1||!hash(v.jobId)||!hash(v.fileDigest)||!hash(v.documentDigest))throw invalid();
     if(v.fileDigest!==doc.sha256||v.documentDigest!==doc.digest)return null;
     const job=await this.readJob(v.jobId,doc);if(!job||job.state!=='complete')throw invalid();return job;
+  }
+  /** A negative local hint avoids loading a whole book just to display an
+   * empty guide. A hit never authorizes a read or substitutes for study(). */
+  async mayHaveGuide(workId:string,sourceId:string,pdf:boolean):Promise<boolean>{
+    const stem=analysisPrefix(pdf),suffix=workId+'-'+sourceId;
+    return (await this.options.storage.loadData(stem+'active-v1-'+suffix)??await this.options.storage.loadData(stem+'current-v1-'+suffix))!==undefined;
   }
   /** Ready chapters come from verified per-batch results, not the lossy final synthesis. */
   async study(doc:AnalysisDocument):Promise<GuideSnapshot>{
@@ -221,7 +234,8 @@ export class ReaderDocumentAnalysisService {
     const raw=this.options.config(),config={bridgeUrl:checkedBridgeUrl(raw.bridgeUrl),capabilityToken:raw.capabilityToken};
     const preferred=await this.options.preferredAgent(doc.workId);
     if(!config.capabilityToken||!preferred)return {...planSize(analysisIndex(doc).batches().length),concurrency:1,legacy:false};
-    const agent=validateChoice(preferred),reply=await (this.options.client??createBridgeClient)({...config,signal:AbortSignal.any([this.lifetime.signal,AbortSignal.timeout(15000)])},doc.workId).documentAgents();
+    const agent=validateChoice(preferred);
+    const reply=await retryAnalysisRead(()=>(this.options.client??createBridgeClient)({...config,signal:AbortSignal.any([this.lifetime.signal,AbortSignal.timeout(15000)])},doc.workId).documentAgents(),this.lifetime.signal,catalogInterrupted);
     if(!record(reply)||!record(reply.data))throw invalid();
     if(!readReadingModelCatalog(reply.data).agents.some(a=>JSON.stringify(a)===JSON.stringify(agent)))throw Error('阅读模型已变化，请重新选择。');
     const selected=await this.selection(doc,agent,await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken),reply.data,prepareGuides);
@@ -231,7 +245,7 @@ export class ReaderDocumentAnalysisService {
     return Array.isArray(catalog.analysisPlans)&&(catalog.analysisPlans.includes('balanced-v2')||catalog.analysisPlans.includes('guided-v3')||catalog.analysisPlans.includes('learning-v4'))&&
       (agent.connectionId==='reader-model-api'||agent.connectionId==='reader-hermes'&&agent.agentId.startsWith('hermes-studio-'))?2:1;
   }
-  async analyze(doc:AnalysisDocument,options:{signal?:AbortSignal;retryRejected?:boolean;prepareGuides?:boolean;focus?:()=>ReadingFocus|undefined;onProgress?:(p:DocumentAnalysisProgress)=>void}={}):Promise<ReaderDocumentAnalysis>{
+  async analyze(doc:AnalysisDocument,options:{signal?:AbortSignal;retryRejected?:boolean;prepareGuides?:boolean;continueJobId?:string;focus?:()=>ReadingFocus|undefined;onProgress?:(p:DocumentAnalysisProgress)=>void}={}):Promise<ReaderDocumentAnalysis>{
     const signal=AbortSignal.any([this.lifetime.signal,...(options.signal?[options.signal]:[])]);
     const check=()=>{if(signal.aborted)throw stopped();};check();
     const fresh=await this.fresh(doc,{signal});check();
@@ -246,11 +260,14 @@ export class ReaderDocumentAnalysisService {
     const response=(v:unknown)=>{if(!record(v)||!record(v.data))throw Error('全文分析响应格式无效，请核对配套 Bridge。');return v.data;};
     const run=async()=>{
       await verify();
-      const catalog=response(await client().documentAgents());check();
+      const catalog=response(await retryAnalysisRead(()=>client().documentAgents(),signal,catalogInterrupted));check();
       if(!Array.isArray(catalog.documentVersions)||!catalog.documentVersions.includes(version(doc)))throw Error('请更新配套 Bridge，当前连接尚不支持此资料的分批分析。');
       if(!readReadingModelCatalog(catalog).agents.some(a=>JSON.stringify(a)===JSON.stringify(agent)))throw Error('阅读模型已变化，请重新选择。');
       const {id,plan}=await this.selection(doc,agent,pairing,catalog,options.prepareGuides),concurrency=this.workers(agent,catalog);
-      let job=await this.readJob(id,doc);check();const resuming=job?.state==='working';
+      if(options.continueJobId&&options.continueJobId!==id)throw Error('阅读模型或配对已变更。请切回原模型继续，未重新发送。');
+      let job=await this.readJob(id,doc);check();
+      if(options.continueJobId&&!job)throw invalid();
+      const resuming=job?.state==='working';
       if(!job){job={schema:1,...(plan?{plan}:{}),jobId:id,workId:doc.workId,sourceId:doc.sourceDocumentId,fileDigest:doc.sha256,documentDigest:doc.digest,agent,pairing,state:'working'};await this.write(jobKey(id,doc),job);}
       await this.publish(doc,id,true);
       if(job.state==='complete'){await verify();await this.publish(doc,id);return job;}
@@ -283,12 +300,32 @@ export class ReaderDocumentAnalysisService {
         await verify();options.onProgress?.({phase:input.kind,completed,total,cached:false,model:agent.name,active,plan,...(priority?{priority}:{})});
         const key:ReaderDocumentRunKey={operationId:entry.operationId,sourceId:doc.sourceDocumentId,sourceDigest:inputDigest,agentId:agent.agentId,agentIdentity:agent.identity,...readerRunSource(agent),documentVersion:version(doc),documentStage:input.kind,documentDigest:doc.digest};
         let reply:Record<string,unknown>;
-        const submit=()=>client().startDocumentRun({...key,sourceTitle:doc.fileName,text});
+        const checking=()=>options.onProgress?.({phase:input.kind,completed,total,cached:false,model:agent.name,active,plan,priority:'正在核对原请求'});
+        const inspect=()=>retryAnalysisRead(async()=>{
+          await verify();
+          return response(await client().inspectDocumentRun(key));
+        },signal,receiptInterrupted,checking);
+        const missing=(e:unknown)=>e instanceof BridgeError&&e.code==='reader_map_not_found';
+        const submit=async()=>{
+          try{return response(await client().startDocumentRun({...key,sourceTitle:doc.fileName,text}));}
+          catch(error){
+            if(!interruptedRead(error))throw error;
+            // The service may already be processing a paid request. Inspect
+            // only, even if a receipt hasn't become visible on the Bridge yet.
+            check();checking();
+            try{return await inspect();}
+            catch(e){if(missing(e))throw Error(receiptInterrupted);throw e;}
+          }
+        };
         try{
           if(record(previous)&&previous.state==='pending'){
-            try{reply=response(await client().inspectDocumentRun(key));}
-            catch(error){if(error instanceof BridgeError&&error.code==='reader_map_not_found'){await verify();reply=response(await submit());}else throw error;}
-          }else reply=response(await submit());
+            try{reply=await inspect();}
+            catch(error){
+              if(!missing(error))throw error;
+              if(entry.receipt)throw Error('原请求已有回执，当前连接暂时查不到结果。请核对原连接，未重新发送。');
+              await verify();reply=await submit();
+            }
+          }else reply=await submit();
         }catch(error){
           check();
           if(error instanceof BridgeError&&['reader_api_auth','reader_api_rejected','reader_api_unverified','reader_hermes_auth','reader_hermes_rejected','reader_hermes_unverified','reader_hermes_unsupported','reader_map_task_failed'].includes(error.code??'')){
@@ -310,7 +347,7 @@ export class ReaderDocumentAnalysisService {
         await accept(reply);check();
         for(let poll=0;reply.state==='pending'&&poll<90;poll++){
           await new Promise<void>((resolve,reject)=>{const done=()=>{signal.removeEventListener('abort',abort);resolve();};const timer=setTimeout(done,2000);const abort=()=>{clearTimeout(timer);signal.removeEventListener('abort',abort);reject(stopped());};signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();});
-          await verify();reply=response(await client().inspectDocumentRun(key));await accept(reply);check();
+          reply=await inspect();await accept(reply);check();
         }
         if(reply.state!=='complete')throw Error('当前片段仍在处理或结果待核对，已保留进度；点击继续分析会核对同一个请求。');
         let result:AnalysisResult;

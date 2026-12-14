@@ -17,7 +17,7 @@ const mapLicenseDigest = '8a19b651678a6a644640524d984ed89d0b9a78c662545715218a05
 const readerLicenses = {
   '@svgdotjs/svg.js': 'LICENSE.txt', deepmerge: 'license.txt', eventemitter3: 'LICENSE',
   'simple-mind-map': 'MIT.txt', uuid: 'LICENSE.md',
-  jszip: 'LICENSE.markdown',
+  jszip: 'LICENSE.markdown', '@noble/hashes': 'LICENSE',
 };
 const bridgeLicenses = {
   '@socket.io/component-emitter': 'LICENSE', debug: 'LICENSE', 'engine.io-client': 'LICENSE',
@@ -161,7 +161,7 @@ export async function prepareDistribution(root, tracked) {
   const pluginJson = await regularFile(join(root, 'plugin.json'));
   const manifest = JSON.parse(pluginJson);
   if (manifest.name !== 'siyuan-ai-collab' || manifest.name !== pkg.name || manifest.version !== pkg.version) throw new Error('Plugin identity and version must match package.json');
-  const official = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12'].includes(manifest.version);
+  const official = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13'].includes(manifest.version);
   const license = await readProjectLicense(root, pkg);
   const lock = official ? JSON.parse(await regularFile(join(root, 'package-lock.json'))) : null;
   if (official && (!license || manifest.icon !== 'icon.png' || manifest.author !== 'chings-yan' ||
@@ -202,6 +202,8 @@ export async function prepareDistribution(root, tracked) {
     // Historical Reader manifests predate EPUB. Require the complete declared
     // runtime graph, while still rejecting undeclared/unreviewed bundle inputs.
     const frontendLicenses = {...readerLicenses};
+    if (!pkg.dependencies?.['@noble/hashes']) delete frontendLicenses['@noble/hashes'];
+    else if (pkg.dependencies['@noble/hashes'] !== '1.8.0') throw new Error('Streaming SHA-256 must match the reviewed version');
     if (!pkg.dependencies?.jszip) delete frontendLicenses.jszip;
     else if (pkg.dependencies.jszip !== '3.10.1') throw new Error('EPUB ZIP runtime must match the reviewed version');
     if (pkg.dependencies?.['simple-mind-map']) await addNotices(root, plugin, dependencies, frontendLicenses, license, lock, official);

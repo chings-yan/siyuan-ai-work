@@ -1,3 +1,4 @@
+import {guideError} from './analysis-connection.ts';
 import type {ReaderArticleWhole} from './article-whole.ts';
 import type {ReaderArticleDocument,AnalysisActivity} from './document-analysis-service.ts';
 interface Options {host:HTMLElement;service:ReaderArticleWhole;workId:string;sourceId:string;chapterTitle?:()=>string|undefined;current:()=>boolean;before:()=>Promise<void>;openModel?:(button:HTMLElement)=>void;close:()=>void;changed?:()=>void}
@@ -17,7 +18,7 @@ export class ReaderArticleAnalysisPanel {
    this.doc=value.document;void this.refreshPlan();
    this.controls(false);if(value.job?.result){this.q('result').hidden=false;this.q('summary').textContent=value.job.result.summary;this.notice('全文分析已完成，可用于问答、导图和复习题卡。');}else this.notice('会覆盖全部原文，已完成步骤自动复用。');
    this.unsubscribe=this.options.service.analysis.subscribe(this.doc,a=>this.jobChanged(a));
-  }catch(e){this.notice(e instanceof Error?e.message:String(e));}finally{if(this.live())this.controls(this.doc?this.options.service.analysis.activity(this.doc)?.state==='running':false);}}
+  }catch(e){this.notice(guideError(e));}finally{if(this.live())this.controls(this.doc?this.options.service.analysis.activity(this.doc)?.state==='running':false);}}
  generationPreferenceChanged(){if(!this.busy)void this.refreshPlan();}
  private async refreshPlan(){
   if(!this.doc||!this.live())return;const revision=++this.planRevision,doc=this.doc;
@@ -35,7 +36,7 @@ export class ReaderArticleAnalysisPanel {
  }
  private async start(){if(!this.live()||this.busy||!this.doc)return;this.controls(true);
   try{await this.options.before();if(!this.live())return;await this.options.service.analysis.start(this.doc,false,{chapterTitle:this.options.chapterTitle?.()});}
-  catch(e){this.notice(e instanceof Error?e.message:String(e));}
+  catch(e){this.notice(guideError(e));}
   finally{if(this.live())this.controls(this.options.service.analysis.activity(this.doc)?.state==='running');}
  }
  private pause(){if(this.doc)this.options.service.analysis.pause(this.doc);this.notice('正在暂停；已完成步骤与未决请求保留。');}

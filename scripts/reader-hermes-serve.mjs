@@ -73,11 +73,79 @@ function taskRoute(directory) {
       !boundedText(row.base_url,4096,true) || !boundedText(main.provider,256,true) || !boundedText(main.model,512,true)) throw failure('invalid');
   const inheritsProvider = ['auto', 'main'].includes(row.provider);
   const provider = inheritsProvider ? main.provider : row.provider;
-  return { provider: ['auto','main'].includes(provider) ? '' : provider,
+  return { provider: ['auto','main'].includes(provider) ? '' : provider, row, main,
     assignment: [row.provider, row.model, row.base_url, ...(inheritsProvider ? [main.provider, main.model] : [])] };
 }
 
+// The review slot controls llm.oneshot. Neither a chat session nor the main
+// model's effort describes this request. Never put these display fields in an identity.
+const efforts = ['none','minimal','low','medium','high','xhigh','max','ultra'];
+function publicModel(value, secrets) {
+  return typeof value === 'string' && value.length <= 160 &&
+    /^[a-z0-9][a-z0-9_.+~:-]*(?:\/[a-z0-9][a-z0-9_.+~:-]*)*$/i.test(value) &&
+    !/(?:^|\/)(?:sk-|key-|bearer|eyJ|token-|[a-f0-9]{32,}|[A-Za-z0-9_-]{60,})/i.test(value) &&
+    safeReadingText(value,secrets);
+}
+async function localReadingDetails({provider,row,main}, client, secrets, signal, budget) {
+  const route = row.provider === 'auto' ? 'auto' : row.provider === 'main' ? 'main' : 'pinned';
+  const configured = row.reasoning_effort;
+  const details = {route};
+  if (configured === null || efforts.includes(configured)) details.configured = configured;
+  const model = row.model || (route === 'pinned' ? '' : main.model);
+  if (!publicModel(model,secrets)) return details;
+  details.model = model;
+  // A custom endpoint may use the very same model id as a different provider.
+  if (row.base_url || !provider || !client.readerModelOptions || budget < 100) return details;
+  const optional = AbortSignal.any([signal,AbortSignal.timeout(Math.min(1800,budget))]);
+  try {
+    const inventory = await client.readerModelOptions(optional);
+    if (!Array.isArray(inventory?.providers) || inventory.providers.length > 512) return details;
+    const matches = inventory.providers.filter(p => p?.slug === provider);
+    if (matches.length !== 1 || !Array.isArray(matches[0].models) || !matches[0].models.includes(model)) return details;
+    const caps = matches[0].capabilities;
+    if (!isObject(caps) || !Object.hasOwn(caps,model)) return details;
+    const entry = caps[model];
+    if (entry?.reasoning === false) return {...details, unsupported:true};
+    const declared = entry?.reasoning_efforts;
+    if (Array.isArray(declared) && declared.length <= 32) {
+      const levels = efforts.filter(level => declared.includes(level) || (level === 'none' && entry.can_disable_reasoning === true));
+      if (levels.length) details.levels = levels;
+    }
+  } catch { /* Optional metadata should never make a verified route unusable. */ }
+  return details;
+}
+
+// The native protocol has a separate, authenticated owner handshake. It does
+// not use the legacy standalone Serve release/credential agreement.
+async function withLocalSource(options, timeoutMs, expected, action) {
+  const controller = new AbortController(), { signal } = controller;
+  const deadline = Date.now()+timeoutMs;
+  let live;
+  const timer = setTimeout(() => { controller.abort(); live?.client.close(); }, timeoutMs);
+  try {
+    live = await options.localGateway.open(expected?.descriptor.installId,signal);
+    const {client,origin,http,installId,profilePath} = live;
+    const route = taskRoute(await getJson(origin,'/api/model/auxiliary?profile=default',http,signal));
+    const runtime = await client.readerRuntime(route.provider,signal);
+    if (runtime?.ok === false) throw failure('empty');
+    if (runtime?.ok !== true || !boundedText(runtime.provider,256) ||
+        runtime.profile != null && runtime.profile !== 'default' ||
+        runtime.model != null && !boundedText(runtime.model,512,true)) throw failure('invalid');
+    const identity = digest(JSON.stringify(['hermes-local-oneshot-v1',installId,profilePath,
+      'review',route.assignment,runtime.provider,runtime.model]));
+    if (expected && expected.identity !== identity) throw failure('invalid');
+    const descriptor = {agentId:'hermes-serve-'+identity.slice(0,32),name:'本机 Hermes · 默认模型',
+      profile:'default',connectionId:'reader-hermes',installId};
+    signal.throwIfAborted();
+    const localModel = options.withDetails && !expected ?
+      await localReadingDetails(route,client,options.secrets,signal,deadline-Date.now()-150) : undefined;
+    signal.throwIfAborted();
+    return await action({descriptor,identity,config:{},local:true,...(localModel?{localModel}:{})},client,signal);
+  } finally { clearTimeout(timer); controller.abort(); live?.client.close(); }
+}
+
 async function withSource(connection, options, timeoutMs, expected, action) {
+  if (options.localGateway) return withLocalSource(options, timeoutMs, expected, action);
   const { fetchImpl, gatewayFactory, secrets } = options, controller = new AbortController(), { signal } = controller;
   let client, timer;
   const deadline = new Promise((_, reject) => { timer = setTimeout(() => { controller.abort(); reject(failure('unreachable')); }, timeoutMs); });
@@ -137,10 +205,10 @@ function errorResult(state) {
   return {state:'error', code:code || 'reader_hermes_unverified'};
 }
 
-export async function discoverServeReader(connection, { fetchImpl = fetch, gatewayFactory = ({connection, token, timeoutMs}) =>
+export async function discoverServeReader(connection, { localGateway, fetchImpl = fetch, gatewayFactory = ({connection, token, timeoutMs}) =>
   createGatewayClient({baseUrl:connection.baseUrl, profile:connection.profile, token, fetchImpl, timeoutMs}), timeoutMs = 5000,
-  secrets = [], capability } = {}) {
-  const options = {fetchImpl, gatewayFactory, secrets:[...new Set([...secrets,capability].filter(Boolean))]};
+  secrets = [], capability, withDetails = false } = {}) {
+  const options = {localGateway, withDetails, fetchImpl, gatewayFactory, secrets:[...new Set([...secrets,capability].filter(Boolean))]};
   let agent;
   try { agent = await withSource(connection, options, timeoutMs, null, source => source); }
   catch (error) {

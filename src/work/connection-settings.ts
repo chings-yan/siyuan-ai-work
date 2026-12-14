@@ -1,4 +1,4 @@
-import {BridgeError,checkedBridgeUrl as localUrl,DEFAULT_BRIDGE_URL,isValidByteStringHeaderValue,isValidDocumentRootId,validatedStudioReadWarning,type ConnectionView,type BridgeConfig} from '../bridge.ts';
+import {BridgeError,checkedBridgeUrl as localUrl,DEFAULT_BRIDGE_URL,isValidByteStringHeaderValue,isValidDocumentRootId,validatedStudioReadWarning,validatedStudioIssue,type ConnectionView,type BridgeConfig} from '../bridge.ts';
 import {EkkoBridgeClient,type EkkoConnection} from '../ekko/bridge.ts';
 import {parseCompanionMetadata,type InspectionEvidence,type InspectionCode,type ReadEvidence,type SaveOutcome} from './connection-report.ts';
 
@@ -23,9 +23,31 @@ export class BridgeInspectionError extends Error{
  constructor(readonly evidence:InspectionEvidence){super(INSPECTION_ERRORS[evidence.code as keyof typeof INSPECTION_ERRORS]??'本机 Bridge 检测未完成，请核对后重试');this.name='BridgeInspectionError';}
 }
 export const validConnectionId=(value:unknown):value is string=>typeof value==='string'&&/^[A-Za-z0-9_-]{1,160}$/.test(value);
-export function connectionLabel(view:Pick<ConnectionView,'kind'>):string{return view.kind==='serve'?'Hermes 服务':view.kind==='studio'?'Hermes Studio 服务':'旧会话服务';}
+export function localHermes(view:Pick<ConnectionView,'kind'> & {id?:string}):boolean{
+ return view.kind==='serve'&&view.id==='hermes-local';
+}
+/** Only new chats can use this automatic route. A pinned conversation always resolves by its own binding. */
+export function automaticHermes(views:ConnectionView[],savedId?:string):ConnectionView|undefined{
+ const saved=views.find(view=>view.id===savedId);
+ if(savedId&&(!saved||saved.kind!=='studio'||!['offline','auth_missing'].includes(saved.state)))return;
+ return views.find(view=>localHermes(view)&&view.state==='ready'&&view.profile==='default'&&Boolean(view.installId?.trim()));
+}
+export function connectionLabel(view:Pick<ConnectionView,'kind'> & {id?:string}):string{return localHermes(view)?'本机 Hermes':view.kind==='serve'?'Hermes 服务':view.kind==='studio'?'Hermes Studio 服务':'旧会话服务';}
 export const STUDIO_PARTIAL_READ_NOTICE='部分会话归属尚未核验，无法关联；已核验归属的会话可继续使用。';
-export function connectionAdvice(view:Pick<ConnectionView,'state'|'kind'|'readWarning'>):string{
+export function connectionAdvice(view:Pick<ConnectionView,'state'|'kind'|'readWarning'|'studioIssue'> & {id?:string}):string{
+ if(localHermes(view)&&view.state!=='ready'){
+  if(view.state==='auth_failed')return '本机 Hermes 未授权访问，请在同一系统账号下打开 Hermes';
+  if(view.state==='incompatible')return '本机 Hermes 暂不支持自动接入，请更新 Hermes Agent';
+  return '正在等待本机 Hermes 网关，启动后会自动重试';
+ }
+ if(view.kind==='studio'&&view.state==='offline'){
+  switch(view.studioIssue){
+   case 'timeout':return '读取 Studio 会话超时，稍后会自动重试';
+   case 'connection_refused':return 'Studio 连接被拒绝，请检查原来的 Ekko Studio 是否正在运行';
+   case 'http_error':return 'Studio 已响应，暂时无法读取会话';
+   default:return 'Studio 未连接，请确认原来的 Ekko Studio 正在运行';
+  }
+ }
  switch(view.state){
   case 'ready':return view.kind==='studio'&&validatedStudioReadWarning(view.readWarning)?`已通过认证与会话读取核验；${STUDIO_PARTIAL_READ_NOTICE}`:view.kind==='legacy-api'?'只可关联旧会话':'已通过认证与会话读取核验';
   case 'auth_missing':return '缺少服务授权凭证，请配置后重试';
@@ -39,7 +61,7 @@ export function connectionAdvice(view:Pick<ConnectionView,'state'|'kind'|'readWa
 /** The same validation protects explicit inspection and passive refresh. Upstream names never enter UI. */
 export function validatedConnections(value:unknown):ConnectionView[]{
  if(!Array.isArray(value)||!value.every((v:any)=>v&&validConnectionId(v.id)&&['serve','studio','legacy-api'].includes(v.kind)&&typeof v.displayName==='string'&&typeof v.profile==='string'&&v.profile.trim()&&v.profile.length<=160&&['ready','offline','auth_missing','auth_failed','incompatible','install_mismatch','install_changed','connected','configured'].includes(v.state)&&(v.installId===null||typeof v.installId==='string'&&v.installId.trim()&&v.installId.length<=256)&&!(v.kind==='serve'&&v.state==='ready'&&!v.installId))||new Set(value.map(v=>v.id)).size!==value.length)throw Error('Bridge 连接响应无效，请核对服务配置');
- return value.map(v=>({id:v.id,kind:v.kind,profile:v.profile,installId:v.installId,state:v.state,displayName:connectionLabel(v),...(v.kind==='studio'&&v.state==='ready'&&validatedStudioReadWarning(v.readWarning)?{readWarning:validatedStudioReadWarning(v.readWarning)}:{})}));
+ return value.map(v=>({id:v.id,kind:v.kind,profile:v.profile,installId:v.installId,state:v.state,displayName:connectionLabel(v),...(v.kind==='studio'&&v.state==='offline'&&validatedStudioIssue(v.studioIssue)?{studioIssue:validatedStudioIssue(v.studioIssue)}:{}),...(v.kind==='studio'&&v.state==='ready'&&validatedStudioReadWarning(v.readWarning)?{readWarning:validatedStudioReadWarning(v.readWarning)}:{})}));
 }
 /** Authenticated session reading is evidence of reading, not generation or stop support. */
 export async function inspectLocalBridge(config:BridgeConfig & {selectedConnectionId?:string},fetcher:typeof fetch=fetch,isCurrent:()=>boolean=()=>true):Promise<BridgeInspection>{

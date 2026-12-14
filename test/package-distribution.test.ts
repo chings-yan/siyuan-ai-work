@@ -54,7 +54,7 @@ test('marketplace manifests identify the complete Windows desktop upgrade', asyn
   const [plugin, pkg, lock] = await Promise.all(['plugin.json', 'package.json', 'package-lock.json'].map(load));
   for (const item of [plugin, pkg, lock, lock.packages['']]) {
     assert.equal(item.name, 'siyuan-ai-collab');
-    assert.equal(item.version, '0.4.12');
+    assert.equal(item.version, '0.4.13');
   }
   assert.equal(plugin.author, 'chings-yan');
   assert.equal(plugin.url, 'https://github.com/chings-yan/siyuan-ai-work');
@@ -86,10 +86,10 @@ async function assertCompanionIdentity(root: string, plugin: JSZip, companion: J
   assert.ok(publicFile, 'Companion must identify its plugin version and release track inside the ZIP');
   const identity = JSON.parse(await publicFile.async('string'));
   assert.deepEqual(identity, { schemaVersion: 1, pluginName: pluginInfo.name, pluginVersion: pluginInfo.version, track });
-  const guideName = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12'].includes(pluginInfo.version) ? 'BRIDGE-SETUP.md' : 'README.md';
+  const guideName = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13'].includes(pluginInfo.version) ? 'BRIDGE-SETUP.md' : 'README.md';
   const guideFile = companion.file(guideName);
   assert.ok(guideFile, 'Companion must preserve its complete setup guide');
-  if (['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12'].includes(pluginInfo.version)) {
+  if (['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13'].includes(pluginInfo.version)) {
     const readme = await readFile(join(root, 'README.md'));
     assert.deepEqual(await companion.file('README.md')!.async('nodebuffer'), readme);
     assert.deepEqual(await plugin.file('README.md')!.async('nodebuffer'), readme);
@@ -255,13 +255,13 @@ test('extracted actual companion imports without side effects and serves control
     await copyFile(join(project, 'package-lock.json'), join(root, 'package-lock.json'));
     // Include every browser runtime declared by the actual package manifest.
     await mkdir(join(root,'src'));await mkdir(join(root,'licenses'));
-    await writeFile(join(root,'src/index.ts'),"import MindMap from 'simple-mind-map/index.js';import JSZip from 'jszip';export const read=(bytes)=>JSZip.loadAsync(bytes);export const render=(options)=>new MindMap(options);");
+    await writeFile(join(root,'src/index.ts'),"import MindMap from 'simple-mind-map/index.js';import JSZip from 'jszip';export {sha256} from '@noble/hashes/sha2';export const read=(bytes)=>JSZip.loadAsync(bytes);export const render=(options)=>new MindMap(options);");
     await copyFile(join(project,'licenses/simple-mind-map-MIT.txt'),join(root,'licenses/simple-mind-map-MIT.txt'));
     await copyFile(join(project,'licenses/epub-ZIP-notices.txt'),join(root,'licenses/epub-ZIP-notices.txt'));
     await copyFile(join(project, 'LICENSE'), join(root, 'LICENSE'));
     for (const name of runtimeSources) await copyFile(join(project, 'scripts', name), join(root, 'scripts', name));
     for (const entry of windowsEntries) await copyFile(join(project, 'scripts', entry), join(root, 'scripts', entry));
-    for (const name of ['bridge-chat-store.mjs', 'hermes-connections.mjs', 'hermes-gateway-client.mjs']) {
+    for (const name of ['bridge-chat-store.mjs', 'hermes-connections.mjs', 'hermes-gateway-client.mjs', 'hermes-local-gateway.mjs', 'hermes-native-channel.mjs']) {
       try { await copyFile(join(project, 'scripts', name), join(root, 'scripts', name)); }
       catch (error: any) { if (error.code !== 'ENOENT') throw error; }
     }
@@ -274,6 +274,10 @@ test('extracted actual companion imports without side effects and serves control
       }
     }
     await execute(process.execPath, [join(root, 'scripts/package.mjs')], { cwd: root, timeout: 20000 });
+    const frontend = await JSZip.loadAsync(await readFile(join(root, 'dist/package.zip')), { checkCRC32: true });
+    assert.deepEqual(await frontend.file('LICENSES/_noble_hashes-LICENSE')!.async('nodebuffer'),
+      await readFile(join(project, 'node_modules/@noble/hashes/LICENSE')));
+    assert.match(await frontend.file('THIRD-PARTY-NOTICES.md')!.async('string'), /@noble\/hashes.*1\.8\.0/);
     const companion = await JSZip.loadAsync(await readFile(join(root, 'dist/bridge-companion.zip')), { checkCRC32: true });
     assert.deepEqual(Object.keys(companion.files).filter(name => name.endsWith('.cmd')).sort(), windowsEntries);
     for (const entry of windowsEntries) {

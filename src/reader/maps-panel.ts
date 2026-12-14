@@ -236,6 +236,7 @@ export class ReaderMapsPanel {
     }catch(error){if(current())this.outlineNotice('无法核验来源：'+message(error),true);}
   }
   refresh(){void this.load();}
+  suspend(){this.map?.suspend();}
   resize(){this.map?.resize();}
   fit(){this.map?.fit();}
   zoom(direction:1|-1){this.map?.zoom(direction);}

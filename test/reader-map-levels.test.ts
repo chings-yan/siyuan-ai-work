@@ -215,3 +215,78 @@ test('wheel updates stay inside long text until it reaches the edge, then pass t
     h.map.flush();assert.equal(h.layouts.length,1);
   }finally{h.close();}
 });
+
+test('switching away detaches drawing and minimap while preserving draft identity and viewport',()=>{
+  const h=setup({draft:true,mode:'free'});
+  try{
+    h.map.zoom(-1);h.get('[data-reader-canvas-tool=navigator]').click();
+    const pose=h.world.style.transform,cards=h.cards(),markers=h.el.querySelectorAll('.reader-canvas-nav-card').length;
+    assert.ok(markers>0);
+    for(let i=0;i<3;i++){
+      h.el.hidden=true;h.map.resize();h.map.suspend();
+      assert.deepEqual(h.cards(),['draft']);
+      assert.equal(h.el.querySelectorAll('.reader-canvas-connections path,.reader-canvas-nav-card').length,0);
+      assert.equal(h.at('draft'),h.draft);assert.equal(h.draft.value,'尚未保存的草稿');
+      h.el.hidden=false;h.map.resize();
+      assert.equal(h.world.style.transform,pose);assert.deepEqual(h.cards(),cards);
+      assert.equal(h.el.querySelectorAll('.reader-canvas-nav-card').length,markers);
+      assert.equal(h.el.querySelectorAll('.reader-canvas-connections path').length,cards.length-1);
+    }
+  }finally{h.close();}
+});
+test('canvas keeps a filtered projection and zoom across hidden-tab memory release',()=>{
+  const h=setup();
+  try{
+    h.choose(2);h.map.zoom(1);
+    const view=h.world.style.transform;
+    h.map.suspend();assert.equal(h.cards().length,0);
+    h.map.resize();assert.equal(h.world.style.transform,view);
+    assert.deepEqual(h.cards(),['book','chapter','conclusion']);
+    h.choose(0);assert.equal(h.cards().length,6);
+  }finally{h.close();}
+});
+test('readonly outline releases the vendor and restores exact layout, collapsed branch, level and viewport',async()=>{
+  const h=shell(),options:Record<string,unknown>[]=[];
+  let destroyed=0,updates=0;
+  const root={data:{uid:'book',expand:false},children:[]},view={state:{x:80,y:10,scale:1.5}};
+  const map=new ReaderMindMap(h.el,{tree},()=>{},e=>assert.fail(String(e)),async()=>input=>{
+    options.push(input);
+    return {getData:()=>({root,layout:'organizationStructure',view}),setData:()=>{updates++;},on(){},off(){},setLayout(){},
+      destroy(){destroyed++;},resize(){},setThemeConfig(){},view:{fit(){},enlarge(){},narrow(){}}};
+  });
+  try{
+    await new Promise(r=>setTimeout(r,0));
+    assert.equal(options[0].enableDragModifyNodeWidth,false);h.choose(2);assert.equal(updates,1);
+    h.el.hidden=true;map.resize();map.suspend();assert.equal(destroyed,1);
+    h.el.hidden=false;map.resize();await new Promise(r=>setTimeout(r,0));
+    assert.equal(options[1].layout,'organizationStructure');assert.deepEqual(options[1].viewData,view);
+    assert.deepEqual(options[1].data,root);assert.equal(updates,1);
+    assert.equal(h.el.querySelectorAll('[data-reader-outline-layout]').length,1);
+    h.choose(0);assert.equal(updates,2);
+    map.dispose();assert.equal(destroyed,2);
+  }finally{map.dispose();h.dom.window.close();}
+});
+test('a drawing that finishes after suspension cannot clear its replacement, queued vendor draws are cancelled',async()=>{
+  const h=shell(),end=new Set<()=>void>();
+  const destroyed:number[]=[];
+  let mounted=0,timerFired=false;
+  const map=new ReaderMindMap(h.el,{tree},()=>{},e=>assert.fail(String(e)),async()=>input=>{
+    const id=++mounted,surface=input.el as HTMLElement;
+    const renderer={root:{},moveNodeToCenter(){},isRendering:id===1,
+      renderTimer:id===2?setTimeout(()=>{timerFired=true;},1) as unknown as number:undefined};
+    surface.dataset.instance=String(id);
+    return {getData:()=>({root:{data:{uid:'book'}},layout:'logicalStructure',view:{}}),renderer,
+      on:(event,fn)=>{if(id===1&&event==='node_tree_render_end')end.add(fn);},
+      off:(event,fn)=>{if(event==='node_tree_render_end')end.delete(fn);},resize(){},setThemeConfig(){},
+      destroy(){destroyed.push(id);surface.replaceChildren();},view:{fit(){},enlarge(){},narrow(){}}};
+  });
+  try{
+    await new Promise(r=>setTimeout(r,0));map.suspend();
+    assert.equal(h.el.querySelector('[data-instance="1"]'),null);assert.equal(destroyed.length,0);
+    map.resize();await new Promise(r=>setTimeout(r,0));
+    assert.equal(end.size,1);for(const finish of end)finish();
+    assert.deepEqual(destroyed,[1]);assert.ok(h.el.querySelector('[data-instance="2"]'));
+    map.dispose();await new Promise(r=>setTimeout(r,5));
+    assert.equal(timerFired,false);assert.deepEqual(destroyed,[1,2]);assert.equal(end.size,0);
+  }finally{map.dispose();h.dom.window.close();}
+});

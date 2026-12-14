@@ -1,5 +1,5 @@
 import {BridgeError} from '../bridge.ts';
-import type {GenerationSourceState,ReadingModelCatalog} from './generation-catalog.ts';
+import {ReadingPairingChanged,type GenerationSourceState,type ReadingModelCatalog} from './generation-catalog.ts';
 
 export type GenerationSource=keyof NonNullable<ReadingModelCatalog['sources']>;
 type IssueState=Exclude<GenerationSourceState,'ready'>;
@@ -44,6 +44,7 @@ export function temporaryModelReadFailure(error:unknown,depth=0):boolean {
 
 /** Translate only local codes and HTTP status. Upstream messages can contain credentials. */
 export function generationReadIssue(error:unknown,fallback:string):GenerationReadIssue {
+  if(error instanceof ReadingPairingChanged)return {message:error.message};
   const offline='无法连接本机 Bridge。请确认 Bridge 已启动，核对连接地址后刷新。';
   const older='当前配套未提供此阅读目录。请更新配套 Bridge，重启后刷新。';
   if(error instanceof BridgeError){

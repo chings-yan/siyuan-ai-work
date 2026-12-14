@@ -430,3 +430,17 @@ test('PDF citation cannot navigate after its chat guard expires during the final
   assert.equal(one.q('[data-reader-pdf-view]').hidden,true);
  }finally{h.close();}
 });
+
+test('the document switch is only offered for an actual alternate view; binding stays available beside the title',async()=>{
+ for(const item of [null,attachment]){
+  const h=await fixture(item);
+  try{
+   const {view,q}=h.mount();await view.ready;await settle();
+   const original=q('[data-reader-show-document]'),action=q('[data-reader-pdf-action]');
+   assert.equal(original.hidden,!item);
+   assert.ok(action.closest('.reader-column-header'));assert.equal(action.hidden,false);
+   if(item){assert.equal(original.getAttribute('aria-pressed'),'true');assert.equal(action.getAttribute('aria-pressed'),'false');}
+   else assert.equal(action.hasAttribute('aria-pressed'),false);
+  }finally{h.close();}
+ }
+});

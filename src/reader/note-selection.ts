@@ -24,8 +24,8 @@ export function assertNoteWorkspace(expected:ReaderWorkspace, actual:ReaderWorks
   }
 }
 
-export function isReaderNoteHeading(block:{type:string;subType?:string}, linked:boolean):boolean {
-  return block.type==='h' && (linked ? /^h[1-6]$/.test(block.subType ?? '') : block.subType==='h2');
+export function isReaderNoteHeading(block:{type:string;subType?:string;readerLevel?:number}, linked:boolean):boolean {
+  return block.type==='h' && (linked ? /^h[1-6]$/.test(block.subType ?? '') : block.subType==='h'+(block.readerLevel??2));
 }
 
 const ordinaryOnly = () => Error('请选择普通思源笔记。原文、工作区主文档、任务和 Reader 管理文档不能作为关联笔记。');

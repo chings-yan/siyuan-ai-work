@@ -1,4 +1,4 @@
-import type {ReadingModelCatalog} from './generation-catalog.ts';
+import {automaticReadingAgent,ReadingPairingChanged,type ReadingModelCatalog} from './generation-catalog.ts';
 import {isValidDocumentRootId} from '../core.ts';
 import type {StoragePort} from '../work/store.ts';
 import {generationAgentMatches,record,validateChoice,type WorkMapChoice} from './work-map-types.ts';
@@ -8,6 +8,13 @@ export interface GenerationAgentPreference {
   inherited: boolean;
   conflict?: {map: WorkMapChoice; review: WorkMapChoice};
   unavailable?: WorkMapChoice;
+  needsSelection?: boolean;
+}
+
+export interface ReadingSettingsSnapshot {
+  catalog: ReadingModelCatalog;
+  preference?: GenerationAgentPreference;
+  preferenceIssue?: string;
 }
 
 export function sameGenerationChoice(a: WorkMapChoice, b: WorkMapChoice) {
@@ -18,6 +25,7 @@ export function sameGenerationChoice(a: WorkMapChoice, b: WorkMapChoice) {
 interface SavedChoice {pairing: string; agent: WorkMapChoice}
 interface SavedState {
   revision: number;
+  previousConnection?: SavedState;
   selected?: SavedChoice;
   map?: SavedChoice;
   review?: SavedChoice;
@@ -27,7 +35,7 @@ interface Options<S> {
   work(workId: string): Promise<void>;
   session(): Promise<S>;
   assertSession(session: S): void;
-  catalog(workId: string, session: S): Promise<ReadingModelCatalog | WorkMapChoice[]>;
+  catalog(workId: string, session: S, details?:boolean): Promise<ReadingModelCatalog | WorkMapChoice[]>;
   withWriter?<T>(key: string, run: () => Promise<T>): Promise<T>;
 }
 interface Offer {pairing: string; agents: WorkMapChoice[]; baseline: string}
@@ -52,6 +60,7 @@ function effective(state: SavedState, pairing: string): GenerationAgentPreferenc
   if ([selected,map,review].some(entry => entry && entry.pairing !== pairing)) {
     throw Error('工作区阅读模型来自其他 Bridge 配对，请恢复原连接后核对。');
   }
+  if (state.previousConnection && !selected) throw new ReadingPairingChanged();
   if (selected) return {agent:selected.agent,inherited:false};
   if (map && review && !sameGenerationChoice(map.agent,review.agent)) {
     return {agent:null,inherited:true,conflict:{map:map.agent,review:review.agent}};
@@ -92,15 +101,34 @@ export class ReaderGenerationModelService<S extends {pairing: string}> {
     if (isCurrent && !isCurrent()) throw Error('阅读模型设置已关闭或页面已切换，请重新选择。');
   }
 
-  private async catalog(workId: string, session: S, fresh = false): Promise<ReadingModelCatalog> {
-    const key = workId + '/' + session.pairing;
-    let request = fresh ? undefined : this.catalogReads.get(key);
+  // A second pairing must never inherit, mutate or erase a choice made on the original one.
+  // Keep the ordinary storage path unchanged. All pairings still share the same Work lock.
+  private keyFor(workId: string, pairing: string, state: SavedState) {
+    return selectionKey(workId) + (state.previousConnection ? '-' + pairing.slice(7) : '');
+  }
+  private async forConnection(workId: string, pairing: string, state: SavedState): Promise<SavedState> {
+    if (![state.selected,state.map,state.review].some(entry => entry && entry.pairing !== pairing)) return state;
+    if (!/^bridge:[a-f0-9]{64}$/.test(pairing)) throw staleCatalog();
+    const scoped: SavedState = {revision:0,previousConnection:state};
+    const saved = await this.options.storage.loadData(this.keyFor(workId,pairing,scoped));
+    if (saved === undefined) return scoped;
+    const {revision,choice} = decode(saved,workId,'当前连接的阅读模型',true);
+    if (choice.pairing !== pairing) throw staleCatalog();
+    return {...scoped,revision,selected:choice};
+  }
+  private async stateFor(workId: string, session: S) {
+    return this.forConnection(workId,session.pairing,await this.read(workId));
+  }
+
+  private async catalog(workId: string, session: S, mode:'ordinary'|'settings'|'fresh'='ordinary'): Promise<ReadingModelCatalog> {
+    const key = workId + '/' + session.pairing + '/' + mode;
+    let request = this.catalogReads.get(key);
     if (!request) {
       request = Promise.resolve().then(async () => {
-        const value = await this.options.catalog(workId,session);
+        const value = await this.options.catalog(workId,session,mode==='settings');
         return Array.isArray(value) ? {agents:value} : value;
       });
-      if (!fresh) this.catalogReads.set(key,request);
+      if (mode!=='fresh') this.catalogReads.set(key,request);
     }
     try {
       const catalog = await request;
@@ -118,35 +146,73 @@ export class ReaderGenerationModelService<S extends {pairing: string}> {
   async modelCatalog(workId: string): Promise<ReadingModelCatalog> {
     await this.options.work(workId);
     const session = await this.options.session();
-    const catalog = await this.catalog(workId,session), agents=catalog.agents;
-    const state = await this.read(workId);
+    const catalog = await this.catalog(workId,session);
+    const state = await this.stateFor(workId,session);
     effective(state,session.pairing);
     this.check(session);
+    this.remember(workId,session,state,catalog);
+    return catalog;
+  }
+
+  private remember(workId:string,session:S,state:SavedState,{agents}:ReadingModelCatalog) {
     const offer = {pairing:session.pairing,agents:structuredClone(agents),baseline:JSON.stringify(state)};
     this.offers.set(workId,offer);
     for (const agent of agents) this.baselines.set(agent,{workId,offer});
-    return catalog;
+  }
+
+  /** The picker reads one live catalog for both the list and the saved label.
+   * A bad local record is never authority to send, or a reason to hide a good catalog. */
+  async settingsSnapshot(workId:string):Promise<ReadingSettingsSnapshot> {
+    await this.options.work(workId);
+    const session=await this.options.session();
+    const catalog=await this.catalog(workId,session,'settings');
+    let state:SavedState;
+    try { state=await this.stateFor(workId,session); }
+    catch {
+      this.check(session);
+      return {catalog,preferenceIssue:'已读取可用模型，但未能核实工作区的选择记录。原记录已保留，请刷新后重试。'};
+    }
+    this.check(session);
+    const preference=state.previousConnection && !state.selected
+      ? {agent:null,inherited:false,needsSelection:true}
+      : this.resolve(effective(state,session.pairing),catalog.agents);
+    this.remember(workId,session,state,catalog);
+    return {catalog,preference};
+  }
+
+  private resolve(preference:GenerationAgentPreference,catalog:WorkMapChoice[]):GenerationAgentPreference {
+    const target=preference.agent;
+    if(!target)return preference;
+    const live=catalog.find(item=>sameGenerationChoice(item,target));
+    return live?{...preference,agent:live}:{...preference,agent:null,unavailable:target};
   }
 
   async agentPreference(workId: string): Promise<GenerationAgentPreference> {
     await this.options.work(workId);
     const state = await this.read(workId);
     if (!state.selected && !state.map && !state.review) return {agent:null,inherited:false};
-    const session = await this.options.session(), preference = effective(state,session.pairing);
+    const session = await this.options.session();
+    const preference = effective(await this.forConnection(workId,session.pairing,state),session.pairing);
     this.check(session);
     if (!preference.agent) return preference;
-    const target = preference.agent;
     const {agents:catalog} = await this.catalog(workId,session);
     this.check(session);
-    const live = catalog.find(item => sameGenerationChoice(item,target));
-    return live ? {...preference,agent:live} : {...preference,agent:null,unavailable:target};
+    return this.resolve(preference,catalog);
   }
 
   async preferredAgent(workId: string): Promise<WorkMapChoice|null> {
     const result = await this.agentPreference(workId);
     if (result.conflict) throw conflictError();
     if (result.unavailable) throw unavailableError(result.unavailable);
-    return result.agent;
+    if (result.agent) return result.agent;
+    // Whole-book analysis also resolves a model without the map/review UI.
+    const session=await this.options.session();
+    const local=automaticReadingAgent(await this.catalog(workId,session));
+    if(!local)return null;
+    const state=await this.read(workId);
+    this.check(session);
+    if(state.selected||state.map||state.review)throw staleCatalog();
+    return local;
   }
 
   private offered(workId: string, session: S, choice: WorkMapChoice) {
@@ -172,12 +238,12 @@ export class ReaderGenerationModelService<S extends {pairing: string}> {
     const session = await this.options.session(), offer = this.offered(workId,session,agent);
     await this.locked(workId,'exclusive',async () => {
       this.check(session,isCurrent);
-      const {agents:catalog} = await this.catalog(workId,session,true);
+      const {agents:catalog} = await this.catalog(workId,session,'fresh');
       const live = catalog.find(item => sameGenerationChoice(item,choice));
       if (!live) throw staleCatalog();
       await this.options.work(workId);
-      const previous = await this.read(workId);
-      effective(previous,session.pairing);
+      const previous = await this.stateFor(workId,session);
+      if (!previous.previousConnection || previous.selected) effective(previous,session.pairing);
       this.check(session,isCurrent);
       if (previous.selected && sameGenerationChoice(previous.selected.agent,live)) return;
       if (JSON.stringify(previous) !== offer.baseline) throw Error('工作区阅读模型已变化，请刷新后重新选择。');
@@ -185,10 +251,10 @@ export class ReaderGenerationModelService<S extends {pairing: string}> {
       if (!Number.isSafeInteger(revision)) throw Error('阅读模型记录版本超出支持范围。');
       const value = {schemaVersion:1,workId,revision,pairing:session.pairing,agent:live};
       let writeError: unknown;
-      try { await this.options.storage.saveData(selectionKey(workId),value); }
+      try { await this.options.storage.saveData(this.keyFor(workId,session.pairing,previous),value); }
       catch (error) { writeError = error; }
       // A lost acknowledgement can still leave a committed record. Never infer success from a legacy value.
-      const saved = await this.read(workId);
+      const saved = await this.stateFor(workId,session);
       this.check(session);
       if (saved.revision !== revision || saved.selected?.pairing !== session.pairing || !sameGenerationChoice(saved.selected.agent,live)) {
         throw writeError ?? Error('工作区阅读模型写后核验失败，请重新打开设置核对。');
@@ -198,7 +264,7 @@ export class ReaderGenerationModelService<S extends {pairing: string}> {
 
   async checkGeneration(workId: string, session: S, agent: WorkMapChoice): Promise<void> {
     this.offered(workId,session,agent);
-    const preference = effective(await this.read(workId),session.pairing);
+    const preference = effective(await this.stateFor(workId,session),session.pairing);
     this.check(session);
     if (preference.conflict) throw conflictError();
     if (preference.agent && !sameGenerationChoice(preference.agent,agent)) {

@@ -1,3 +1,4 @@
+import {NOTE_LEVEL,SOURCE_HEADING,noteLevels,prepareTitleUpdates,type NoteStructurePlan,type NativeHeadingBlock} from './note-structure.ts';
 import { isValidDocumentRootId } from '../core.ts';
 import { CheckedPluginStorage } from '../work/plugin-storage.ts';
 import type { StoragePort } from '../work/store.ts';
@@ -21,7 +22,7 @@ import { validateWorkMapPreview, type SavedWorkMap, type WorkMapArchive, type Wo
 import {readerNoteId, type ReaderChapterAnswer, type ReaderAiMap, type ReaderAiMapSummary, type ReaderSourceCandidate, type ReaderHeading, type ReaderLibraryPort, type ReaderNoteSelection, type ReaderNotesHeading, type ReaderOutlineMap, type ReaderOutlineRefreshRequest, type ReaderOutlineStatus, type ReaderTreeNode, type ReaderWorkspace} from './contracts.ts';
 
 const PAYLOAD=A.payloadBlock, MARKER='custom-hermes-reader-payload';
-const INIT=NOTES_INIT_ATTR, SOURCE_HEADING='custom-hermes-reader-source-heading-id';
+const INIT=NOTES_INIT_ATTR;
 const object=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==='object'&&!Array.isArray(x);
 const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
 const id=(value:unknown):string=>{if(!isValidDocumentRootId(value))throw Error('Reader 原生身份无效');return value as string;};
@@ -34,7 +35,7 @@ export {makeId as makeReaderNodeId};
 type SourceRecord={schemaVersion:1;sourceDocumentId:string;containerId:string;notesDocumentId:string;attachmentDocumentId:string|null;outlineMapDocumentId:string|null;state:'ready';pdfBinding?:PdfBinding};
 type RolePlan={id:string;parentId:string;role:'reader-container'|'reader-notes'|'reader-workspace'|'reader-outline-map';proofId:string;markdown:string;payloadKind?:string};
 type Intent={schemaVersion:1;sourceId:string;notebookId:string;operation:string;state:'pending'|'ready';workspace:ReaderWorkspace;roles:RolePlan[]};
-type NativeBlock={id:string;type:string;subType?:string;content:string;markdown?:string};
+type NativeBlock=NativeHeadingBlock & {markdown?:string};
 type OutlineUpdate={schemaVersion:1;sourceId:string;mapId:string;blockId:string;request:ReaderOutlineRefreshRequest;target:ReaderOutlineMap;targetDigest:string;state:'pending'|'ready'|'cancelled'};
 type Options={kernel?:ReaderKernelPort;storage?:StoragePort;makeId?:()=>string;withWriter?:<T>(run:()=>Promise<T>)=>Promise<T>};
 
@@ -269,12 +270,12 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
         return live;
       };
       checkCurrent();
-      const notesId=(await this.verifiedNoteRoot(selected)).id,attachment=await verifyAttachment();
+      const noteRoot=await this.verifiedNoteRoot(selected),notesId=noteRoot.id,attachment=await verifyAttachment();
       const href=pdfPageHref(attachment,page),destination=id(headingId??notesId);
       const marker=[attachment.sourceDocumentId,attachment.attachmentDocumentId,page,destination].join('/');
       const section=(blocks:NativeBlock[])=>headingId===null?{section:blocks,nextId:null,tailId:blocks.at(-1)?.id}:
         answerChapter(blocks,headingId,!!selected.linkedNotesDocumentId);
-      const children=await this.children(notesId),before=section(children);
+      const children=await this.noteChildren(noteRoot,!!selected.linkedNotesDocumentId),before=section(children);
       // The native marker survives lost acknowledgements and plugin restarts. A manual edit stays intact.
       const paragraphs=before.section.filter(b=>b.type==='p');
       let existing:string|undefined;
@@ -305,13 +306,13 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
       if(before.nextId)await this.belongs(before.nextId,notesId);
       await verifyScope?.();
       await verifyAttachment();
-      const latest=section(await this.children(notesId));
+      const latest=section(await this.noteChildren(noteRoot,!!selected.linkedNotesDocumentId));
       if(latest.tailId!==before.tailId||latest.nextId!==before.nextId)throw Error('笔记章节在准备追加引用时已变化，请重试。');
       await this.verifiedNoteRoot(selected);checkCurrent();
       await this.kernel.call(before.nextId?'/api/block/insertBlock':'/api/block/appendBlock',{
         dataType:'markdown',data:markdown,...(before.nextId?{nextID:before.nextId}:{parentID:notesId}),
       });
-      const saved=section(await this.children(notesId));
+      const saved=section(await this.noteChildren(noteRoot,!!selected.linkedNotesDocumentId));
       if(!saved.section.some(b=>b.id===blockId&&b.type==='p'))throw Error('尚未在所选笔记位置核实 PDF 引用。');
       await this.pdfPageBlock(notesId,blockId,attachment,href);
       await this.currentLinkedNote(selected);checkCurrent();
@@ -551,8 +552,9 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
     if(!identity){
       const heads=await this.sourceOutline(source.id);
       add('reader-container',containerId,source.id,'reader-source-v1',{schemaVersion:1,sourceDocumentId:source.id,containerId,notesDocumentId:notesId,attachmentDocumentId:null,outlineMapDocumentId:mapId,state:'ready'});
-      const notes=(heads.length?heads:[{id:'',text:'全文',parentId:null,level:2}]).map(h=>({id:this.nextId(),source:h.id,text:h.text}));
-      const markdown=notes.map(h=>`## ${escapeHeading(h.text)}\n{: id="${h.id}" ${A.operation}="${operation}" ${SOURCE_HEADING}="${h.source}"}\n`).join('\n');
+      const levels=noteLevels(heads);
+      const notes=(heads.length?heads:[{id:'',text:'全文',parentId:null,level:2}]).map((h,i)=>({id:this.nextId(),source:h.id,text:h.text,level:levels[i]??2}));
+      const markdown=notes.map(h=>`${'#'.repeat(h.level)} ${escapeHeading(h.text)}\n{: id="${h.id}" ${A.operation}="${operation}" ${SOURCE_HEADING}="${h.source}" ${NOTE_LEVEL}="${h.level}"}\n`).join('\n');
       roles.push({id:notesId,parentId:containerId,role:'reader-notes',proofId:notes[0].id,markdown});
       add('reader-outline-map',mapId,containerId,'map-json-v1',await this.tree(source.id,mapId,heads));
     } else if(!identity.outlineMapDocumentId)throw Error('已有 Reader 缺少本增量所需大纲载荷，请单独迁移；未自动改写');
@@ -576,9 +578,17 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
     else if(existing.attrs[A.workspace])throw Error('共享角色意外带有 Workspace 归属');
     if(plan.payloadKind){expected[PAYLOAD]=plan.proofId;if(proof[MARKER]!==plan.payloadKind)throw Error('创建载荷证明不符');}
     if(plan.role==='reader-notes'){
-      const children=await this.children(plan.id),planned=[...plan.markdown.matchAll(/\{: id="([\w-]+)"/g)].map(m=>m[1]);
-      if(!same(children.map(b=>b.id),planned)||children.some(b=>b.type!=='h'||b.subType!=='h2'))throw Error('笔记初始化读回与固定标题计划不符，未覆盖内容');
-      for(const child of children){const a=await this.attrs(child.id);if(a[A.operation]!==intent.operation||!Object.hasOwn(a,SOURCE_HEADING))throw Error('笔记章节映射未核验');}
+      // Pending journals from earlier releases contain only H2 and no
+      // level attribute. Validate the exact saved plan, never replan on replay.
+      const children=await this.children(plan.id);
+      const planned=Array.from(plan.markdown.matchAll(/^(#{1,3}) [^\n]*\n\{: id="([\w-]+)" [^\n]*?custom-hermes-reader-source-heading-id="([\w-]*)"(?: custom-hermes-reader-note-level="([123])")?\}$/gm));
+      if(!planned.length||planned.length!==children.length||children.some((b,i)=>b.id!==planned[i][2]||b.type!=='h'||b.subType!=='h'+planned[i][1].length))
+        throw Error('笔记初始化读回与固定标题计划不符，未覆盖内容');
+      for(const [i,child] of children.entries()){
+        const a=await this.attrs(child.id),level=planned[i][4];
+        if(a[A.operation]!==intent.operation||a[SOURCE_HEADING]!==planned[i][3]||a[NOTE_LEVEL]!==level||
+           (level?level!==String(planned[i][1].length):child.subType!=='h2'))throw Error('笔记章节映射未核验');
+      }
       expected[INIT]='ready';expected['custom-hermes-reader-notes-init-op']=intent.operation;
       if(!Object.hasOwn(existing.attrs,'custom-sy-heading-number'))expected['custom-sy-heading-number']='false';
     }
@@ -614,16 +624,75 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
     return captureReviewNotes(this.kernel,snapshot.workspace,document,async()=>
       (await this.currentLinkedNote(snapshot.workspace))??snapshot.canonical);
   }
+  private async noteChildren(root:ReaderNativeDocument,linked:boolean){
+    const blocks=await this.children(root.id);
+    if(linked)return blocks;
+    const heads=blocks.filter(b=>b.type==='h');
+    for(let i=0;i<heads.length;i+=100){
+      const batch=heads.slice(i,i+100);
+      const data=await this.kernel.call('/api/attr/batchGetBlockAttrs',{ids:batch.map(h=>h.id)});
+      if(!object(data))throw Error('笔记章节属性不完整。');
+      for(const h of batch){
+        const a=data[h.id]??await this.attrs(h.id);
+        if(!object(a)||Object.values(a).some(v=>typeof v!=='string')||(a.id&&a.id!==h.id))throw Error('笔记章节属性不完整。');
+        if(a[SOURCE_HEADING])h.sourceHeadingId=id(a[SOURCE_HEADING]);
+        // An ordinary H3 may be a former template label. Only grant new
+        // chapter levels to the verified native headings created by Reader.
+        if(a[NOTE_LEVEL]!==undefined&&a[A.operation]===root.attrs[A.operation]&&Object.hasOwn(a,SOURCE_HEADING)){
+          if(!/^[1-3]$/.test(String(a[NOTE_LEVEL])))throw Error('笔记章节层级标记无效。');
+          h.readerLevel=Number(a[NOTE_LEVEL]);
+        }
+      }
+    }
+    return blocks;
+  }
   async notesOutline(workspace:ReaderWorkspace):Promise<ReaderNotesHeading[]>{
     const selected={...workspace},root=await this.verifiedNoteRoot(selected),linked=selected.linkedNotesDocumentId!==undefined;
     const result:ReaderNotesHeading[]=[];
-    for(const block of await this.children(root.id)){
+    for(const block of await this.noteChildren(root,linked)){
       if(!isReaderNoteHeading(block,linked))continue;
-      const sourceHeading=linked?undefined:(await this.attrs(block.id))[SOURCE_HEADING];
-      result.push({id:block.id,text:block.content,sourceHeadingId:sourceHeading?id(sourceHeading):null});
+      result.push({id:block.id,text:block.content,sourceHeadingId:linked?null:block.sourceHeadingId??null,level:Number(block.subType![1])});
     }
     await this.currentLinkedNote(selected);
     return result;
+  }
+  private async structureSnapshot(w:ReaderWorkspace,doc:Document){
+    if(w.linkedNotesDocumentId!==undefined)throw Error('只可整理本篇默认笔记。');
+    const root=await this.verifiedNoteRoot(w);
+    if(root.id!==w.notesDocumentId)throw noteBindingChanged();
+    const source=await this.sourceOutline(w.sourceDocumentId);
+    const blocks=await this.noteChildren(root,false);
+    const value=await this.kernel.call('/api/block/getBlockDOM',{id:root.id,notebook:root.notebookId});
+    if(!object(value)||value.id!==root.id||typeof value.dom!=='string')throw Error('笔记内容未能核实。');
+    const {changes,updates,skipped}=prepareTitleUpdates(doc,value.dom,blocks,root.attrs[A.operation],source);
+    const plan:NoteStructurePlan={noteId:root.id,changes,skipped,digest:await digest([w.workspaceId,root.attrs[A.operation],source,
+      blocks.map(b=>[b.id,b.type,b.subType,b.content,b.markdown,b.readerLevel,b.sourceHeadingId])])};
+    return {plan,updates,blocks};
+  }
+  async previewNoteStructure(workspace:ReaderWorkspace,doc:Document):Promise<NoteStructurePlan>{
+    return (await this.structureSnapshot({...workspace},doc)).plan;
+  }
+  applyNoteStructure(workspace:ReaderWorkspace,doc:Document,preview:NoteStructurePlan,isCurrent:()=>boolean):Promise<void>{
+    const w={...workspace},expected=JSON.stringify(preview);
+    return this.manage(async()=>{
+      if(!isCurrent())throw noteBindingChanged();
+      const {plan,updates,blocks}=await this.structureSnapshot(w,doc);
+      if(expected!==JSON.stringify(plan))throw Error('原文或笔记在预览后已变化，请重新预览。');
+      if(!updates.length)return;
+      await this.verifiedNoteRoot(w);
+      if(!isCurrent())throw noteBindingChanged();
+      // A single native transaction, only the blocks in the checked preview.
+      // If a response is lost, check the result; never resend automatically.
+      try{await this.kernel.call('/api/block/batchUpdateBlock',{blocks:updates});}catch{}
+      const after=await this.noteChildren(await this.verifiedNoteRoot(w),false);
+      const targets=new Map(plan.changes.map(c=>[c.id,c]));
+      if(after.length!==blocks.length||after.some((b,i)=>{
+        const c=targets.get(b.id),prev=blocks[i];
+        if(b.id!==prev.id||b.type!==prev.type)return true;
+        return c?b.content!==c.text||b.subType!=='h'+c.level||b.readerLevel!==c.level||b.sourceHeadingId!==c.sourceId:
+          b.content!==prev.content||b.markdown!==prev.markdown||b.subType!==prev.subType;
+      }))throw Error('整理结果未能完整核对，请返回笔记查看，未重复提交。');
+    });
   }
   async loadOutlineMap(workspace:ReaderWorkspace):Promise<ReaderOutlineMap>{
     const w=await this.loadWorkspace(workspace.workspaceId);if(w.outlineMapDocumentId!==workspace.outlineMapDocumentId||w.sourceDocumentId!==workspace.sourceDocumentId)throw Error('导图归属发生变化');
@@ -779,7 +848,7 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
       const checkCurrent = () => { if (!isCurrent()) throw Error('阅读资料、章节或聊天已切换，请重新选择。'); };
       const checkNotesRoot = () => this.verifiedNoteRoot(selected);
       checkCurrent();
-      const notesId = (await checkNotesRoot()).id, linked=notesId!==selected.notesDocumentId;
+      const noteRoot=await checkNotesRoot(),notesId=noteRoot.id, linked=notesId!==selected.notesDocumentId;
       const study = 'operationId' in sourceAnswer;
       const {identity,keyDigest,contentDigest,text} = study
         ? await prepareReviewAnswerSave(selected,headingId,sourceAnswer)
@@ -793,7 +862,7 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
         if (blocks.some(b=>b.type==='h')) throw Error('笔记已包含标题，请重新选择要写入的章节。');
         return {section:blocks,nextId:null,tailId:blocks.at(-1)?.id??notesId};
       };
-      const readChapter = async () => chapter(await this.children(notesId));
+      const readChapter = async () => chapter(await this.noteChildren(noteRoot,!!selected.linkedNotesDocumentId));
       const checkJournal = async (expected:unknown) => {
         if (!same(await this.storage.loadData(key),expected)) throw Error('回答的保存记录已变化，请核对原操作。');
       };
@@ -845,7 +914,7 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
         if (before.tailId!==notesId) await this.belongs(before.tailId,notesId);
         await checkNotesRoot();
         await checkJournal(entry);
-        const latest = await this.children(notesId);
+        const latest = await this.noteChildren(noteRoot,!!selected.linkedNotesDocumentId);
         if (!same(before,chapter(latest))) throw Error('目标笔记章节在准备写入期间已变化，请重新选择。');
         data = answerBlockDom(blockId,keyDigest,before.tailId,text,latest,marker);
         await verifyOrigin?.();
@@ -872,7 +941,7 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
         if (!isCurrent()) throw Error('当前笔记或章节已切换，请重新选择写作提示的位置。');
       };
       checkCurrent();
-      const notesId = (await this.verifiedNoteRoot(selected)).id;
+      const noteRoot=await this.verifiedNoteRoot(selected),notesId=noteRoot.id;
       const linked = !!selected.linkedNotesDocumentId;
       id(headingId);
       const chapter = (blocks:NativeBlock[]) => {
@@ -916,7 +985,7 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
         }
         return items;
       };
-      const children = await this.children(notesId);
+      const children = await this.noteChildren(noteRoot,!!selected.linkedNotesDocumentId);
       const {section,nextId} = chapter(children);
       const present = await readItems(section);
       if (object(prior) && prior.state === 'pending') {
@@ -943,7 +1012,7 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
       checkCurrent();
       await this.save(key,entry);
       try {
-        const latest = await this.children(notesId);
+        const latest = await this.noteChildren(noteRoot,!!selected.linkedNotesDocumentId);
         const latestItems = await readItems(chapter(latest).section);
         if (!same(children,latest) || !same([...present],[...latestItems])) {
           throw Error('笔记章节已变化，请重新选择章节');
@@ -960,7 +1029,7 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
       await this.kernel.call(nextId ? '/api/block/insertBlock' : '/api/block/appendBlock',{
         dataType:'markdown',data,...(nextId ? {nextID:nextId} : {parentID:notesId}),
       });
-      const confirmed = chapter(await this.children(notesId)).section;
+      const confirmed = chapter(await this.noteChildren(noteRoot,!!selected.linkedNotesDocumentId)).section;
       for (const p of plans) {
         const a = await this.attrs(p.id);
         if (!confirmed.some(b => b.id === p.id && b.type === 'p') || a[A.operation] !== operation || a[NOTE_TEMPLATE_ATTR] !== p.key) {

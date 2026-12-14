@@ -46,11 +46,17 @@ export class DesktopBridge {
   const path=native('path') as typeof import('node:path'),fs=native('fs') as typeof import('node:fs');
   const script=path.join(host.siyuan!.config!.system!.workspaceDir!,'data','plugins',this.pluginName,'bridge','scripts','desktop-bridge.mjs');
   if(!fs.existsSync(script)||!fs.lstatSync(script).isFile())throw new DesktopBridgeError('package_missing');
-  let parentPid:number,childProcess:typeof import('node:child_process');
+  let parentPid:number,childProcess:typeof import('node:child_process'),ownerOrigin:string|undefined;
   // Renderer-owned Node process handles disappear on reload, leaving an exited
   // child unreaped. SiYuan's existing main-process bridge owns this child instead.
   try{const remote=native('@electron/remote');parentPid=remote.process.pid;childProcess=remote.require('child_process');}
   catch{throw new DesktopBridgeError('runtime');}
+  // Bind a custom kernel port only to the actual SiYuan desktop top-level page.
+  try{
+   const top=new URL(native('@electron/remote').getCurrentWebContents().getURL());
+   if(top.origin===host.location.origin&&top.pathname.startsWith('/stage/build/app/')&&
+    /^https?:\/\/(?:127\.0\.0\.1|localhost):\d+$/.test(top.origin))ownerOrigin=top.origin;
+  }catch{/* Older desktop builds use only the standard kernel origins. */}
   onProgress('正在准备自动连接…');
   return new Promise((resolve,reject)=>{
    let settled=false;
@@ -78,7 +84,7 @@ export class DesktopBridge {
     }
    };
    child.on('error',onError);child.on('exit',onExit);child.on('message',onMessage);
-   child.send({mode,token:mode==='resume'?token:'',parentPid,expectedUrl:DEFAULT_BRIDGE_URL},error=>{if(error)finish(new DesktopBridgeError('start_failed'));});
+   child.send({mode,token:mode==='resume'?token:'',parentPid,expectedUrl:DEFAULT_BRIDGE_URL,...(ownerOrigin?{ownerOrigin}:{})},error=>{if(error)finish(new DesktopBridgeError('start_failed'));});
   });
  }
 }

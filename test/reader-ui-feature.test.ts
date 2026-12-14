@@ -569,3 +569,125 @@ test('reader-specific styles activate once on first native mount and leave on un
   await h.feature.open();await tick();assert.equal(sheets().length,1);
  }finally{h.feature.dispose();assert.equal(sheets().length,0);h.dom.window.close();}
 });
+
+test('source and notes has exactly one divider, retains editors and its own ratio across a cold restore',async()=>{
+ const h=harness();const old={schemaVersion:1,mode:'source-map',mapSurface:'reference',sourceMapRatio:48};
+ try{
+  h.data.set('reader-v1-view',old);await h.feature.openWorkspace(workspace().workspaceId);await tick();
+  const root=h.customs[0].element;
+  const choose=async(mode:string)=>{root.querySelector<HTMLButtonElement>('button[data-reader-view="'+mode+'"]')!.click();await tick();};
+  await choose('source-notes');
+  assert.equal(root.dataset.readerView,'source-notes');
+  for(const selector of ['[data-reader-right]','[data-reader-divider=right]'])assert.ok(root.querySelector<HTMLElement>(selector)!.hidden);
+  for(const selector of ['.reader-notes','.reader-source','[data-reader-divider=reading]'])assert.ok(!root.querySelector<HTMLElement>(selector)!.hidden);
+  assert.equal(root.querySelector<HTMLElement>('[data-reader-columns]')!.style.gridTemplateColumns.split(' ').length,3);
+  const divider=root.querySelector<HTMLElement>('[data-reader-divider=reading]')!;
+  divider.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'ArrowRight'}));await tick();
+  const ratio=Number(divider.getAttribute('aria-valuenow'));assert.equal(ratio,56);
+  assert.deepEqual(h.data.get('reader-v1-view'),old);assert.equal(h.data.has('reader-v1-layout'),false);
+  const {ReaderUiStore}=await import('../src/reader/ui-state.ts');
+  const restored=new ReaderUiStore(h.storage);await restored.ready();
+  assert.equal(restored.mode,'source-notes');assert.equal(restored.notesView.ratio,ratio);
+  await choose('three-column');assert.equal(root.querySelector<HTMLElement>('[data-reader-right]')!.hidden,false);
+  await choose('source-map');assert.equal(root.querySelector('[data-reader-divider=right]')!.getAttribute('aria-valuenow'),'48');
+  await choose('source-notes');assert.equal(divider.getAttribute('aria-valuenow'),'56');
+  assert.deepEqual(h.editors.map(e=>e.destroyed),[0,0]);
+ }finally{h.feature.dispose();h.dom.window.close();}
+});
+test('offline study outline follows a real heading and jumps to its note by verified source heading id',async()=>{
+ const h=harness();try{
+  await h.feature.openWorkspace(workspace().workspaceId);await tick();
+  h.editors.forEach(r=>r.options.after?.(r.editor as any));await tick();
+  const root=h.customs[0].element;
+  const chip=root.querySelector<HTMLButtonElement>('[data-knowledge-heading]')!;
+  assert.equal(chip.textContent,'第一章');chip.click();await tick();
+  const action=root.querySelector<HTMLButtonElement>('[data-knowledge-note]')!;assert.ok(action);
+  action.click();await tick();
+  const saved=h.data.get('reader-v1-ui-'+workspace().workspaceId) as any;
+  assert.equal(saved.sourceChapterId,'20261115090000-head001');assert.equal(saved.notesChapterId,'20261115090000-note001');
+  assert.ok(!root.querySelector('[data-knowledge-branch]'));
+  h.library.notesOutline=async()=>[{id:'20261115090000-note001',sourceHeadingId:null,text:'第一章'}];
+  root.querySelector<HTMLButtonElement>('[data-reader-notes-navigation-refresh]')!.click();await tick();
+  assert.equal(root.querySelector('[data-knowledge-note]'),null);
+ }finally{h.feature.dispose();h.dom.window.close();}
+});
+test('long native scroll anchors near the end without scanning thousands of rectangles',async()=>{
+ const h=harness();try{
+  await h.feature.openWorkspace(workspace().workspaceId);await tick();h.editors.forEach(r=>r.options.after?.(r.editor as any));await tick();
+  const scroll=h.editors[0].editor.protyle.contentElement!;scroll.innerHTML='<div class="protyle-wysiwyg"></div>';
+  const body=scroll.firstElementChild!;let reads=0;
+  Object.defineProperty(scroll,'clientHeight',{value:600});
+  for(let i=0;i<1200;i++){
+    const el=h.dom.window.document.createElement('div');
+    el.dataset.nodeId='20261115090000-'+String(i).padStart(7,'0');el.dataset.type='NodeParagraph';
+    el.getBoundingClientRect=()=>{reads++;return {top:(i-1032)*30-12,bottom:(i-1032)*30+18,height:30} as DOMRect;};
+    body.append(el);
+  }
+  scroll.scrollTop=30972;scroll.dispatchEvent(new h.dom.window.Event('scroll'));await new Promise(r=>setTimeout(r,230));await tick();
+  assert.deepEqual((h.data.get('reader-v1-ui-'+workspace().workspaceId) as any).sourcePosition,{blockId:'20261115090000-0001032',offset:-12,scrollTop:30972});
+  assert.ok(reads<45,'geometry reads '+reads);
+ }finally{h.feature.dispose();h.dom.window.close();}
+});
+test('a long book keeps menus light, exposes all options on keyboard focus and keeps only the selected one on blur',async()=>{
+ const headings=Array.from({length:451},(_,i)=>({id:'20261115090000-'+String(i).padStart(7,'0'),text:'第'+i+'章',parentId:null,level:1}));
+ const h=harness({sourceOutline:async()=>structuredClone(headings),notesOutline:async()=>headings.map(r=>({...r,sourceHeadingId:r.id}))});
+ try{
+  await h.feature.openWorkspace(workspace().workspaceId);await tick();
+  h.editors.forEach(row=>row.options.after?.(row.editor as any));await tick();
+  const root=h.customs[0].element,select=root.querySelector<HTMLSelectElement>('[data-reader-source-outline]')!;
+  const notes=()=>root.querySelectorAll('[data-reader-notes-heading]');
+  assert.equal(notes().length,0);assert.equal(select.options.length,1);
+  assert.equal(root.querySelectorAll('[data-knowledge-heading]').length,4);
+  root.querySelector<HTMLButtonElement>('.reader-knowledge-paging button:last-child')!.click();
+  assert.equal(root.querySelector('[data-knowledge-heading]')!.textContent,'第4章');
+  select.focus();assert.equal(select.options.length,452);select.value=headings[402].id;
+  select.dispatchEvent(new h.dom.window.Event('change'));await tick();select.blur();
+  assert.equal(select.value,headings[402].id);assert.equal(select.options.length,2);
+  assert.equal(root.querySelector('[data-knowledge-heading][aria-current]')!.textContent,'第402章');
+  select.focus();assert.equal(select.value,headings[402].id);assert.equal(select.options.length,452);select.blur();
+  const toggle=root.querySelector<HTMLButtonElement>('[data-reader-notes-outline-toggle]')!;
+  toggle.click();await tick();assert.equal(notes().length,451);
+  toggle.click();await tick();assert.equal(notes().length,0);
+ }finally{h.feature.dispose();h.dom.window.close();}
+});
+test('a note relationship changed during navigation cannot route a chapter to a second matching note',async()=>{
+ const h=harness();
+ try{
+  await h.feature.openWorkspace(workspace().workspaceId);await tick();h.editors.forEach(row=>row.options.after?.(row.editor as any));await tick();
+  const root=h.customs[0].element;
+  root.querySelector<HTMLButtonElement>('[data-knowledge-heading]')!.click();await tick();
+  h.library.notesOutline=async()=>['note001','note002'].map(id=>({id:'20261115090000-'+id,sourceHeadingId:'20261115090000-head001',text:'第一章'}));
+  root.querySelector<HTMLButtonElement>('[data-knowledge-note]')!.click();await tick();
+  assert.equal(root.querySelector('[data-knowledge-note]'),null);
+  assert.equal((h.data.get('reader-v1-ui-'+workspace().workspaceId) as any).notesChapterId,null);
+ }finally{h.feature.dispose();h.dom.window.close();}
+});
+test('the reading ruler cancels cleanly, commits only once on release and leaves no listeners after dispose',async()=>{
+ const {bindReadingDivider}=await import('../src/reader/reading-divider.ts');
+ const dom=new JSDOM('<div></div>',{pretendToBeVisual:true}),win=dom.window,el=win.document.querySelector('div')!;
+ const values:number[]=[];
+ const cleanup=bindReadingDivider(el,()=>({value:55,min:32,max:68,step:1,unit:'%',pixelsPerUnit:10,commit:v=>values.push(v)}));
+ const emit=(event:string,clientX:number)=>{
+  const pointer=new win.MouseEvent(event,{clientX,button:0}) as unknown as PointerEvent;
+  if(event==='pointerdown')el.onpointerdown!(pointer);else win.dispatchEvent(pointer);
+ };
+ try{
+  emit('pointerdown',100);for(let i=0;i<200;i++)emit('pointermove',i);
+  await new Promise<void>(r=>win.requestAnimationFrame(()=>r()));
+  assert.equal(el.dataset.readerSizing,'65%');assert.deepEqual(values,[]);
+  win.dispatchEvent(new win.KeyboardEvent('keydown',{key:'Escape'}));emit('pointerup',150);
+  assert.equal(el.dataset.readerSizing,undefined);assert.equal(el.style.transform,'');assert.deepEqual(values,[]);
+  emit('pointerdown',100);emit('pointermove',160);emit('pointerup',300);assert.deepEqual(values,[68]);
+  emit('pointerdown',100);emit('pointercancel',80);emit('pointerup',60);assert.deepEqual(values,[68]);
+  emit('pointerdown',100);cleanup();emit('pointerup',50);assert.deepEqual(values,[68]);
+ }finally{cleanup();win.close();}
+});
+test('unknown notes-view preference is preserved without changing prior three-column and map preferences',async()=>{
+ const h=harness();
+ try{
+  const malformed={schemaVersion:2,enabled:true,ratio:54};h.data.set('reader-v1-note-view',malformed);
+  const {ReaderUiStore}=await import('../src/reader/ui-state.ts');const store=new ReaderUiStore(h.storage);
+  await assert.rejects(store.ready(),/布局数据/);assert.deepEqual(h.data.get('reader-v1-note-view'),malformed);
+  assert.ok(!h.data.has('reader-v1-view'));assert.ok(!h.data.has('reader-v1-layout'));
+ }finally{h.feature.dispose();h.dom.window.close();}
+});

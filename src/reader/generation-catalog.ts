@@ -1,11 +1,44 @@
 import {readGenerationCatalog,record,hash,type WorkMapChoice} from './work-map-types.ts';
 import {readReadingDiagnostics,type ReadingDiagnostics} from './generation-diagnostics.ts';
 
+export class ReadingPairingChanged extends Error {
+  constructor(){super('原连接已变更，请在「阅读模型」中为当前连接选择模型。');}
+}
+
 export type GenerationSourceState =
   | 'ready' | 'unconfigured' | 'unreachable' | 'unauthorized' | 'invalid' | 'empty' | 'unsupported' | 'unknown';
 
+const localEfforts = ['none','minimal','low','medium','high','xhigh','max','ultra'] as const;
+export type ReadingEffort = typeof localEfforts[number];
+export interface LocalReadingModel {
+  route:'auto'|'main'|'pinned';
+  model?:string;
+  configured?:ReadingEffort|null;
+  levels?:ReadingEffort[];
+  unsupported?:boolean;
+}
+
+// Display metadata is optional. Invalid detail must not take a healthy agent offline.
+function readLocalModel(value:unknown):LocalReadingModel|undefined {
+  if(!record(value))return;
+  const {route,model,configured,levels,unsupported}=value;
+  const valid=(level:unknown):level is ReadingEffort=>localEfforts.some(item=>item===level);
+  if(route!=='auto'&&route!=='main'&&route!=='pinned')return;
+  const result:LocalReadingModel={route};
+  if(model!==undefined){
+    if(typeof model!=='string'||model.length>160||!/^[a-z0-9][a-z0-9_.+~:-]*(?:\/[a-z0-9][a-z0-9_.+~:-]*)*$/i.test(model))return;
+    result.model=model;
+  }
+  if(configured===null||valid(configured))result.configured=configured;
+  if(model&&unsupported===true)result.unsupported=true;
+  else if(model&&Array.isArray(levels)&&levels.length>0&&levels.length<=localEfforts.length&&levels.every(valid))result.levels=[...new Set(levels)];
+  return result;
+}
+
 export interface ReadingModelCatalog {
   agents: WorkMapChoice[];
+  localAgentIdentity?:string;
+  localModel?:LocalReadingModel;
   reasoning?:{identity:string;modelIdentity:string;effort:string}[];
   sources?: {hermes: GenerationSourceState; api: GenerationSourceState};
   diagnostics?:ReadingDiagnostics;
@@ -35,8 +68,17 @@ export function readReadingModelCatalog(data: Record<string,unknown>): ReadingMo
   const result={agents,...(reasoning.length?{reasoning}:{}),...(diagnostics?{diagnostics}:{})};
   if(!Object.hasOwn(data,'sources'))return result;
   const sources=record(data.sources)?data.sources:{};
-  return {...result,sources:{
+  const local=agents.find(a=>a.identity===data.localAgentIdentity&&a.connectionId==='reader-hermes'&&
+    a.agentId==='hermes-serve-'+a.identity.slice(0,32)&&a.profile==='default'&&a.installId&&sources.hermes==='ready');
+  const localModel=local?readLocalModel(data.localModel):undefined;
+  return {...result,...(local?{localAgentIdentity:local.identity}:{}),...(localModel?{localModel}:{}),sources:{
     hermes:reportedState(sources.hermes,agents.some(agent=>agent.connectionId!=='reader-model-api')),
     api:reportedState(sources.api,agents.some(agent=>agent.connectionId==='reader-model-api')),
   }};
+}
+
+/** Only the paired Bridge can nominate the default local model, with a fresh reading capability. */
+export function automaticReadingAgent(catalog:ReadingModelCatalog):WorkMapChoice|null {
+  return catalog.localAgentIdentity&&catalog.sources?.hermes==='ready'?
+    catalog.agents.find(a=>a.identity===catalog.localAgentIdentity)??null:null;
 }

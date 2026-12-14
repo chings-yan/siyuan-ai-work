@@ -39,6 +39,7 @@ export class ReaderChatConnections {
  private readonly win:Window;
  private choices:ReaderAiConnectionChoice[]=[];
  private preferred?:ReaderAiConnectionChoice;
+ private explicit=false;
  private timer?:number;
  private delay=30_000;
  private wasVisible=false;
@@ -56,7 +57,7 @@ export class ReaderChatConnections {
   this.settings.onclick=()=>options.openConnectionSettings?.(this.settings);
   this.select.onchange=()=>{
    const choice=this.selected;
-   if(choice){this.preferred=choice;this.clearTimer();this.delay=30_000;this.notice('');}
+   if(choice){this.explicit=true;this.preferred=choice;this.clearTimer();this.delay=30_000;this.notice('');}
    options.changed();
   };
   this.win.addEventListener('focus',this.onFocus);
@@ -81,7 +82,10 @@ export class ReaderChatConnections {
  private apply(catalog:ReaderAiConnectionCatalog){
   this.choices=catalog.choices;
   const previous=this.preferred;
-  const choice=previous?this.choices.find(c=>sameTarget(c,previous)):this.choices[0];
+  const local=this.choices.find(c=>c.id==='hermes-local'&&c.kind==='serve'&&c.profile==='default'&&c.installId);
+  const lostStudio=!this.explicit&&previous?.kind==='studio'&&previous.pairingNamespace===local?.pairingNamespace&&
+    catalog.unavailable.some(row=>row.id===previous.id&&row.kind==='studio'&&row.state==='offline');
+  const choice=previous?this.choices.find(c=>sameTarget(c,previous))??(lostStudio?local:undefined):local??this.choices[0];
   const doc=this.select.ownerDocument;
   const items=this.choices.map(c=>{const o=doc.createElement('option');o.value=c.id;o.textContent=c.displayName+' · '+c.profile;return o;});
   if(!choice){

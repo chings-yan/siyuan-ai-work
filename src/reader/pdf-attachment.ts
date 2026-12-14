@@ -1,3 +1,4 @@
+import {digestPdfStream} from './byte-digest.ts';
 import {isValidDocumentRootId} from '../core.ts';
 import type {ReaderKernelPort} from './kernel.ts';
 import type {ReaderSourceIdentity} from './types.ts';
@@ -64,6 +65,10 @@ export function fingerprintPdf(file:File):Promise<PdfFingerprint> {
   const fingerprint=(async()=>{
     const header=new Uint8Array(await file.slice(0,8).arrayBuffer());
     if(!/^%PDF-[12]\.\d$/.test(String.fromCharCode(...header)))throw Error('文件开头没有有效的 PDF 标识。');
+    if(file.size>1024*1024&&typeof file.stream==='function'){
+      const sha256=await digestPdfStream(file.stream(),file.size);
+      return Object.freeze({sha256,bytes:file.size,fileName:file.name});
+    }
     const content=await file.arrayBuffer();
     if(content.byteLength!==file.size)throw Error('PDF 文件读取不完整，请重新选择。');
     const sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',content)),byte=>byte.toString(16).padStart(2,'0')).join('');

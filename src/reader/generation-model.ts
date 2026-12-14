@@ -1,7 +1,7 @@
 import {generationSource,generationTarget} from './generation-settings.ts';
 import {generationReadIssue,sourceIssueMessage} from './generation-catalog-status.ts';
 import {readingConnectionIssue} from './generation-diagnostics.ts';
-import type {ReadingModelCatalog} from './generation-catalog.ts';
+import {automaticReadingAgent,type ReadingModelCatalog} from './generation-catalog.ts';
 import {sameReviewChoice, type ReviewAgentPreference, type ReviewPort} from './review-types.ts';
 import type {WorkMapChoice} from './work-map-types.ts';
 
@@ -41,10 +41,14 @@ export async function resolveReadingModel(service: ModelPort, workId: string, us
       const source=generationSource(previous),state=sources?.[source];
       const connectionIssue=source==='hermes'?readingConnectionIssue(catalog.value,previous):undefined;
       const reason=connectionIssue?.message??(state?sourceIssueMessage(source,state,true):'');
-      result.issue=generationTarget(previous)+' 当前无法生成'+use+'。'+reason+(connectionIssue?'':'请打开「阅读模型」核对。');
+      const ready=previous.connectionId==='reader-hermes'&&previous.agentId.startsWith('hermes-studio-')&&automaticReadingAgent(catalog.value);
+      result.issue=ready?'本机 Hermes 已连接。原 Studio 模型暂不可用，请在「阅读模型」中点「使用此模型」确认切换。':
+        generationTarget(previous)+' 当前无法生成'+use+'。'+reason+(connectionIssue?'':'请打开「阅读模型」核对。');
       result.retryable=connectionIssue?.retryable??state==='unreachable';
     }
   } else {
+    result.agent=automaticReadingAgent(catalog.value);
+    if(result.agent)return result;
     result.unconfigured = true;
     const empty=sources?(readingConnectionIssue(catalog.value)?.message??sourceIssueMessage('hermes',sources.hermes,true))+sourceIssueMessage('api',sources.api,true):'尚无可用的阅读模型。';
     result.issue=agents.length?'请选择此工作区的阅读模型。':empty+'请打开「阅读模型」检查接入方式。';

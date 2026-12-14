@@ -1,3 +1,4 @@
+import {READING_SURFACE_CSS} from './reading-surface.ts';
 import {MAP_ANNOTATIONS_CSS} from './map-annotations-panel.ts';
 import {MAP_CANVAS_CSS} from './map-canvas-styles.ts';
 import {READER_AI_CSS} from './ai-styles.ts';
@@ -80,6 +81,12 @@ const READER_BASE_CSS = String.raw`
 .hermes-reader .reader-view-modes button { border:0; border-radius:6px; padding:5px 9px; color:var(--b3-theme-on-surface); background:transparent; font:inherit; cursor:pointer; white-space:nowrap; }
 .hermes-reader .reader-view-modes button[aria-pressed=true] { background:var(--b3-theme-background); color:var(--b3-theme-on-background); box-shadow:0 1px 3px #0002; }
 .hermes-reader .reader-view-modes button:focus-visible { outline:2px solid var(--b3-theme-primary); outline-offset:1px; }
+.hermes-reader[data-reader-view=source-notes] :is(.reader-right,[data-reader-divider=right]),
+.hermes-reader .reader-guide-switch [hidden] {display:none;}
+.hermes-reader .reader-divider {touch-action:none;}
+.hermes-reader .reader-divider[data-reader-sizing] {z-index:12;overflow:visible;cursor:col-resize;}
+.hermes-reader .reader-divider[data-reader-sizing]::before {content:attr(data-reader-sizing);position:absolute;top:12px;left:50%;transform:translateX(-50%);font:600 12px/1.5 system-ui;padding:4px 10px;border-radius:7px;color:var(--b3-theme-on-primary);background:var(--b3-theme-primary);z-index:1;}
+.hermes-reader .reader-divider[data-reader-sizing]::after {width:2px;background:var(--b3-theme-primary);}
 .hermes-reader[data-reader-view=source-map] .reader-right { min-width:0; }
 .hermes-reader[data-reader-view=source-map] .reader-tabs { display:none; }
 .hermes-reader[data-reader-view=source-map] .reader-notes,
@@ -916,4 +923,4 @@ export const READER_COMPACT_MAP_CSS=`
 .hermes-reader:is([data-theme-mode="dark"] *,[data-theme-mode="1"] *) {--reader-map-note:#edb46d;}
 `;
 
-export const READER_CSS=READER_BASE_CSS+READER_COMPACT_MAP_CSS+MAP_CANVAS_CSS;
+export const READER_CSS=READER_BASE_CSS+READER_COMPACT_MAP_CSS+MAP_CANVAS_CSS+READING_SURFACE_CSS;

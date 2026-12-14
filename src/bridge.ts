@@ -56,7 +56,11 @@ function messageDelta(data:Record<string,unknown>):string|undefined {
 }
 export type StudioReadWarning = 'studio_sessions_unresolved';
 export function validatedStudioReadWarning(value:unknown):StudioReadWarning|undefined{return value==='studio_sessions_unresolved'?value:undefined;}
-export type ConnectionView = { id:string; kind:'serve'|'studio'|'legacy-api'; displayName:string; state:string; profile:string; installId:string|null; readWarning?:StudioReadWarning };
+export type StudioIssue = 'connection_refused'|'timeout'|'network'|'http_error';
+export function validatedStudioIssue(value:unknown):StudioIssue|undefined{
+ return value==='connection_refused'||value==='timeout'||value==='network'||value==='http_error'?value:undefined;
+}
+export type ConnectionView = { studioIssue?:StudioIssue; id:string; kind:'serve'|'studio'|'legacy-api'; displayName:string; state:string; profile:string; installId:string|null; readWarning?:StudioReadWarning };
 export type ChatView = { chatId:string; connectionId:string; kind:'serve'|'studio'|'legacy-api'; profile:string; documentRootId:string; title:string; state:string; storedSessionId:string|null; installId:string|null };
 export const HERMES_HISTORY_SNAPSHOT_CAPABILITY = 'hermes-history-snapshot-v1';
 export type HermesHistorySnapshotMessage = { id:string; role:'user'|'assistant'|'system'; content:string };
@@ -480,9 +484,10 @@ export class HermesBridgeClient {
     const response=await this.readerApiRequest(readerModelsRoute,input,signal);
     return {data:discoveredModels(response,[this.config.capabilityToken,input.apiKey])};
   }
-  mapAgents():Promise<unknown>{
+  mapAgents(modelDetails=false):Promise<unknown>{
     // Older companions ignore Accept; older readers keep their Hermes-only catalog.
-    return this.request('/reader/map-agents',{headers:{Accept:'application/vnd.hermes-workbench.reader-reasoning+json, application/vnd.hermes-workbench.reader-generation+json, application/vnd.hermes-workbench.reader-model-providers+json, application/vnd.hermes-workbench.reader-model-api+json, application/json'}});
+    const details=modelDetails?'application/vnd.hermes-workbench.reader-model-details+json, ':'';
+    return this.request('/reader/map-agents',{headers:{Accept:details+'application/vnd.hermes-workbench.reader-reasoning+json, application/vnd.hermes-workbench.reader-generation+json, application/vnd.hermes-workbench.reader-model-providers+json, application/vnd.hermes-workbench.reader-model-api+json, application/json'}});
   }
   documentAgents():Promise<unknown>{return this.request('/reader/map-agents',{headers:{Accept:'application/vnd.hermes-workbench.reader-reasoning+json, application/vnd.hermes-workbench.reader-document+json, application/vnd.hermes-workbench.reader-generation+json, application/json'}});}
   startDocumentRun(body:ReaderDocumentRunInput):Promise<unknown>{return this.request('/reader/document-runs',{method:'POST',body:JSON.stringify(body)});}

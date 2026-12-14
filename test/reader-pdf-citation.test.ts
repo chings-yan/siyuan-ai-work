@@ -73,3 +73,18 @@ test('loss of the attachment while the Work membership check is in flight cannot
   }));
   assert.equal(f.blocksFor(workspace.notesDocumentId).some(b=>b.attrs[marker]),false);
 });
+
+test('a part citation remains before its child chapter and an H3 citation is saved in that section',async()=>{
+ const f=await fixture(),{library,workspace,reference}=f;
+ const [parent,child]=f.blocksFor(workspace.notesDocumentId);
+ for(const [i,b] of [parent,child].entries()){
+   const level=i===0?1:3;
+   b.attrs['custom-hermes-reader-note-level']=String(level);b.subType='h'+level;
+ }
+ await library.savePdfPageReference(workspace,parent.id,reference,()=>true);
+ await library.savePdfPageReference(workspace,child.id,{...reference,page:8},()=>true);
+ const notes=f.blocksFor(workspace.notesDocumentId);
+ assert.deepEqual(notes.map(b=>b.type),['h','p','h','p']);
+ assert.equal(notes[0].id,parent.id);assert.equal(notes[2].id,child.id);
+ assert.match(notes[1].markdown,/#page=7/);assert.match(notes[3].markdown,/#page=8/);
+});

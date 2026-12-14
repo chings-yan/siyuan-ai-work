@@ -39,7 +39,7 @@ export class MapReadingView {
   }
   reset() {
     this.tree=undefined;this.personal=undefined;this.selectNode=undefined;this.selected='';this.controls.hidden=true;
-    this.list.replaceChildren();this.list.hidden=true;this.legend.hidden=true;
+    this.branch.replaceChildren();this.list.replaceChildren();this.list.hidden=true;this.legend.replaceChildren();this.legend.hidden=true;
   }
   show(tree:ReaderTreeNode,select:(node:ReaderTreeNode)=>void,personal?:PersonalReview) {
     this.tree=tree;this.selectNode=select;this.personal=personal;

@@ -158,8 +158,8 @@ class ScopedReviews implements ReviewPort {
       throw error;
     }
   }
-  private async catalog(workId:string,s:Session,version:CatalogRequirement){
-    const data=await this.request(workId,s,version,20000,c=>c.mapAgents());
+  private async catalog(workId:string,s:Session,version:CatalogRequirement,details=false){
+    const data=await this.request(workId,s,version,20000,c=>c.mapAgents(details));
     const versions=data.reviewVersions;
     const reviews=Array.isArray(versions)&&versions.length<=32?versions:[];
     const supported=version==='work-preference'?
@@ -176,7 +176,7 @@ class ScopedReviews implements ReviewPort {
   protected modelSettings(version:CatalogRequirement){
     return new ReaderGenerationModelService<Session>({
       storage:this.options.storage,work:id=>this.work(id),session:()=>this.session(),assertSession:s=>this.assertSession(s),
-      catalog:(id,s)=>this.catalog(id,s,version),withWriter:this.options.withWriter,
+      catalog:(id,s,details)=>this.catalog(id,s,version,details),withWriter:this.options.withWriter,
     });
   }
   agents(workId:string){return this.models.agents(workId);}

@@ -121,12 +121,14 @@ export function answerBlockDom(blockId:string, keyDigest:string, after:string, t
   return data;
 }
 
-export function answerChapter<T extends {id:string;type:string;subType?:string}>(children:T[], headingId:string, linked=false) {
+export function answerChapter<T extends {id:string;type:string;subType?:string;readerLevel?:number}>(children:T[], headingId:string, linked=false) {
   if (children.some(b=>b.type==='h' && !/^h[1-6]$/.test(b.subType ?? ''))) throw Error('笔记标题层级不完整。');
   const start = children.findIndex(b=>b.id===headingId && isReaderNoteHeading(b,linked));
   if (start < 0) throw Error('目标笔记章节已移动、删除或变更层级。');
   const level = Number(children[start].subType![1]);
-  const end = children.findIndex((b,i)=>i>start && b.type==='h' && Number(b.subType![1])<=level);
+  const end = children.findIndex((b,i)=>i>start && b.type==='h' && ((!linked&&(!!b.readerLevel||b.subType==='h2'))||Number(b.subType![1])<=level));
+  if(!linked&&end>=0&&children[end].readerLevel&&!isReaderNoteHeading(children[end],false))
+    throw Error('下一章节的标题层级已变化，请核对后再写入。');
   const section = children.slice(start,end < 0 ? undefined : end);
   return {section, nextId:children[end]?.id ?? null, tailId:section[section.length-1].id};
 }

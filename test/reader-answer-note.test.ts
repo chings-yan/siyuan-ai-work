@@ -421,3 +421,18 @@ test('a cross-window note switch during the final pending-receipt read cancels b
   const receipt=[...f.disk].find(([key])=>key.startsWith('reader-v1-answer-'))?.[1] as {state:string};
   assert.equal(receipt.state,'cancelled');
 });
+
+test('part and section writes stay inside their native heading boundaries after a title repair',async()=>{
+ const f=await setup();
+ const [part,section]=[f.blocks.get(f.first.id)!,f.blocks.get(f.second.id)!];
+ for(const [h,level] of [[part,1],[section,3]] as const){
+   h.attrs['custom-hermes-reader-note-level']=String(level);h.subType='h'+level;
+ }
+ const job='a'.repeat(64);
+ const data=await guideNote(origin.workId,job,'合成资料',{id:job+'-1',unit:1,title:'第一部分',ready:true,questions:[{id:'q',question:'为什么？',answer:'从原文寻找证据。',support:[{id:'D1',quote:'这是证据。'}]}]});
+ await f.library.saveGuideNote(f.workspace,part.id,data,current,async()=>{});
+ await f.library.saveAnswerToChapter(f.workspace,section.id,answer,current);
+ const notes=f.notes(),index=notes.findIndex(b=>b.id===section.id);
+ assert.equal(notes[index-1].id,f.writes[0].id);assert.equal(notes[index+1].id,f.writes[1].id);
+ assert.equal(f.userBlock.content,'我的旧笔记，保留修改。');
+});

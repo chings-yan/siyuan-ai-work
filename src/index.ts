@@ -19,7 +19,7 @@ import { FOCUS_PANEL_CSS } from './work/focus-panel.ts';
 import { WorkFocusShortcut, FOCUS_SHORTCUT_CSS } from './work/focus-shortcut.ts';
 import { workStatusLabels, workStatusDescriptions } from './work/status-ui.ts';
 import { documentLinkConfirmation } from './work/document-link.ts';
-import { STUDIO_PARTIAL_READ_NOTICE,BridgeInspectionError,inspectLocalBridge,detectLocalBridge,EkkoSettingsConnection,validatedConnections,validConnectionId,connectionLabel,connectionAdvice,type BridgeInspection,type BridgeSettingsInput } from './work/connection-settings.ts';
+import { automaticHermes,STUDIO_PARTIAL_READ_NOTICE,BridgeInspectionError,inspectLocalBridge,detectLocalBridge,EkkoSettingsConnection,validatedConnections,validConnectionId,connectionLabel,connectionAdvice,type BridgeInspection,type BridgeSettingsInput } from './work/connection-settings.ts';
 import {parseCompanionMetadata,type CompanionMetadata} from './work/connection-report.ts';
 import { bindDismissibleMenu } from './work/dismissible-menu.ts';
 import { SettingsDialog } from './work/settings-dialog.ts';
@@ -275,6 +275,7 @@ export default class HermesWorkbench extends Plugin {
    data:{},type:this.identity.dockType,
    init:function(this:any){plugin.render(this.element);},destroy:function(this:any){plugin.disposeRoomView(this.element);}
   });
+  window.addEventListener('focus',this.checkLocalOwner);
   void this.restoreConnectionSettings().catch(error=>this.updateConnectionUI(false,error));
   this.observer=new MutationObserver(records=>{
    for(const record of records){
@@ -334,6 +335,7 @@ export default class HermesWorkbench extends Plugin {
  onunload():Promise<void>{
   const modelDrafts=Promise.allSettled([...this.modelChatPanels].map(panel=>panel.flushDraft()));
   const readerUnload=this.readerFeature?.unload();this.readerFeature=undefined;
+  window.removeEventListener('focus',this.checkLocalOwner);
   this.disposed=true;this.modelChatProviders?.close();this.replySync.dispose();this.settingsDialog?.dispose();++this.workLoadVersion;++this.historyVersion;
   this.closeAssociation();this.closeRoomAssociation?.();this.workCreateForm.dispose();this.workGoalForm.dispose();
   this.workTab?.dispose();this.workTab=undefined;this.reconnectController?.unload();this.observer?.disconnect();this.styleElement?.remove();
@@ -353,9 +355,13 @@ export default class HermesWorkbench extends Plugin {
   if(!['serve','studio','legacy-api'].includes(chat.kind)||!['creating','pending','ready','unknown'].includes(chat.state)||!chat.chatId||!chat.connectionId||!chat.profile||!chat.documentRootId)throw new Error('Bridge Chat 响应不完整，不能保存正式关系');
   return {chatId:chat.chatId,workId,documentRootId:chat.documentRootId,connectionId:chat.connectionId,adapter:chat.kind,profile:chat.profile,storedSessionId:chat.storedSessionId,installId:chat.installId,title:chat.title,state:chat.state as ChatLink['state']};
  }
-  private renderConnectionChoices(root:HTMLElement){const choice=root.querySelector<HTMLSelectElement>('[data-connection-choice]');if(choice){choice.innerHTML=renderConnectionChoices(this.connectionViews,this.selectedConnectionId);choice.value=this.selectedConnectionId;}const disabled=this.newChatInFlight||this.selectedConnection()?.kind==='legacy-api';root.querySelectorAll<HTMLButtonElement>('[data-action="new-thread"],[data-action="chat-menu-new"]').forEach(button=>button.disabled=disabled);}
- private selectedConnection(){return this.connectionViews.find(view=>view.id===this.selectedConnectionId);}
- private checkSelectedConnection(){if(!this.confirmedConnectionId||this.confirmedConnectionId!==this.selectedConnectionId)throw Error('请先在 Hermes 设置中选择服务并检测连接，再新建或关联');const connection=this.selectedConnection();if(!connection)throw new Error('所选 Hermes 连接不可用，请刷新连接');if(connection.kind!=='legacy-api'&&connection.state!=='ready')throw new Error('Hermes 服务未连接，请检查服务或显式选择其他连接');if(connection.state==='offline'||connection.state==='auth_missing'||connection.state==='auth_failed'||connection.state==='incompatible'||connection.state==='install_changed'||connection.state==='install_mismatch')throw new Error('所选 Hermes 连接不可用，请核对后重试');return connection;}
+  private renderConnectionChoices(root:HTMLElement){const choice=root.querySelector<HTMLSelectElement>('[data-connection-choice]');if(choice){const id=this.selectedConnection()?.id||this.selectedConnectionId;choice.innerHTML=renderConnectionChoices(this.connectionViews,id);choice.value=id;}const disabled=this.newChatInFlight||this.selectedConnection()?.kind==='legacy-api';root.querySelectorAll<HTMLButtonElement>('[data-action="new-thread"],[data-action="chat-menu-new"]').forEach(button=>button.disabled=disabled);}
+ private localRoute(){
+  if(this.confirmedConnectionId&&this.confirmedConnectionId!==this.selectedConnectionId)return;
+  return automaticHermes(this.connectionViews,this.confirmedConnectionId);
+ }
+ private selectedConnection(){return this.localRoute()??this.connectionViews.find(view=>view.id===this.selectedConnectionId);}
+ private checkSelectedConnection(){const local=this.localRoute();if(local)return local;if(!this.confirmedConnectionId||this.confirmedConnectionId!==this.selectedConnectionId)throw Error('请先在 Hermes 设置中选择服务并检测连接，再新建或关联');const connection=this.selectedConnection();if(!connection)throw new Error('所选 Hermes 连接不可用，请刷新连接');if(connection.kind!=='legacy-api'&&connection.state!=='ready')throw new Error('Hermes 服务未连接，请检查服务或显式选择其他连接');if(connection.state==='offline'||connection.state==='auth_missing'||connection.state==='auth_failed'||connection.state==='incompatible'||connection.state==='install_changed'||connection.state==='install_mismatch')throw new Error('所选 Hermes 连接不可用，请核对后重试');return connection;}
   private setChatMenuOpen(root:HTMLElement,open:boolean){const menu=root.querySelector<HTMLElement>('[data-chat-menu]'),button=root.querySelector<HTMLButtonElement>('[data-action="chat-actions-menu"]');if(!menu||!button)return;const next=open&&!this.associationOpen;menu.hidden=!next;button.setAttribute('aria-expanded',String(next));if(next)menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();}
   private setAssociationOpen(root:HTMLElement,open:boolean){this.associationOpen=open;if(open){this.associationRoot=root;this.setChatMenuOpen(root,false);}else if(this.associationRoot===root)this.associationRoot=undefined;this.updateAssociationButtons(open);}
  private invalidateAssociationFor(root?:HTMLElement){if(!root||this.associationRoot!==root)return;this.associationGeneration++;this.associationOverlay?.remove();this.associationOverlay=undefined;this.setAssociationOpen(root,false);}
@@ -666,6 +672,13 @@ export default class HermesWorkbench extends Plugin {
   if(thread?.legacyBridgeUrl||view?.kind==='legacy-api'&&view.state==='configured')return Boolean(readMatches&&read?.ready);
   return Boolean(view?.state==='ready'&&(!thread?.adapter||thread.adapter==='unresolved'||view.profile===thread.profile&&(thread.adapter!=='serve'||view.installId===thread.installId)));
  }
+ private startingLocal=false;
+ private lastLocalRead=0;
+ // Re-check when returning from Hermes, without a permanent polling loop while online.
+ private checkLocalOwner=()=>{
+  if(!this.disposed&&this.bridgeToken&&!this.settingsSaving&&Date.now()-this.lastLocalRead>=5000&&
+    this.connectionViews.some(view=>view.id==='hermes-local'&&view.kind==='serve'))void this.refreshConnection();
+ };
  private async syncHermesSessions():Promise<boolean>{
   if(this.disposed||this.chatBusy()||this.pendingProposal||this.workController.isTransitioning)return false;
   if(!this.bridgeUrl||!this.bridgeToken)throw new Error('Bridge 未配对');
@@ -678,6 +691,15 @@ export default class HermesWorkbench extends Plugin {
    if(!current())return false;
    this.companionEvidence={url:this.bridgeUrl,token:this.bridgeToken,metadata:parseCompanionMetadata(reply.meta)};
    this.connectionViews=views;
+   if(views.some(v=>v.id==='hermes-local'&&v.kind==='serve')&&!this.settingsSaving&&this.lastSettingsSaveOutcome!=='unknown'){
+    this.lastLocalRead=Date.now();
+    // Use the authenticated list read, never infer reachability from a previous UI check.
+    const report:BridgeInspection={url:this.bridgeUrl,bridgeAuthenticated:true,hermesReady:this.selectedConnection()?.state==='ready',
+     message:'已核对本机连接',connections:views,selectedConnectionId:confirmed,
+     evidence:{checkedAt:new Date().toISOString(),code:'ok',reads:[{attempt:1,step:'connections',httpStatus:null}],companion:this.companionEvidence.metadata}};
+    this.settingsInspectionScopes.set(report,{url:this.bridgeUrl,token:this.bridgeToken,connectionId:confirmed});
+    if(this.settingsDialog?.observeRuntime(report)!==false)this.lastSettingsInspection=report;
+   }
    const thread=this.threads.find(t=>t.id===chatId);
    if(thread?.state==='ready'&&thread.adapter!=='unresolved'){
     const original=views.find(v=>v.id===thread.connectionId);
@@ -857,7 +879,7 @@ export default class HermesWorkbench extends Plugin {
  }
  private renderPendingChatNotice(root:HTMLElement,text:string){const el=root.querySelector<HTMLElement>('[data-pending-chats]');if(el){el.textContent=text;el.toggleAttribute('hidden',!text);}const alert=root.querySelector<HTMLElement>('[data-status-alert]');if(alert)alert.toggleAttribute('hidden',!text&&!root.querySelector<HTMLElement>('[data-status]')?.textContent);}
  private renderConnection(root:HTMLElement){this.syncModelControls(root);this.renderReplyActivities();const inChat=this.isHermesSurface(root),connected=this.connectionOk&&this.currentConnectionReady();const badge=root.querySelector<HTMLElement>('[data-connection]');badge?.toggleAttribute('hidden',!inChat);const label=root.querySelector<HTMLElement>('[data-connection-label]');if(badge)badge.dataset.state=connected?'connected':(this.connectionText.includes('未连接')?'error':'disconnected');if(badge){const actual=this.actualConnection();badge.title=actual?`${connectionLabel(actual)}：${connectionAdvice(actual)}${!connected?'；原 Chat 未连接，请重连核对':''}`:this.connectionText;}if(label)label.textContent=connected?'已连接':!this.bridgeToken?'未配置':this.connectionText.includes('Studio 授权未通过')?'授权待更新':'未连接';const retry=root.querySelector<HTMLButtonElement>('[data-action="reconnect-hermes"]');if(retry)retry.hidden=!inChat||!this.bridgeToken||connected;}
- private updateConnectionUI(syncOk:boolean,error?:unknown){if(this.disposed)return;const text=connectionStatus({hasToken:Boolean(this.bridgeToken),syncOk,error});this.connectionText=text;this.connectionOk=syncOk;if(!syncOk){const actual=this.actualConnection();if(actual?.state==='ready')this.connectionViews=this.connectionViews.map(v=>v.id===actual.id?{...v,state:'offline'}:v);}this.roomViews.forEach((_view,root)=>{this.renderConnection(root);this.renderStatus(root);if(syncOk){this.ensureThread();this.renderThreads(root);this.renderMessages(root);}});}
+ private updateConnectionUI(syncOk:boolean,error?:unknown){if(this.disposed)return;const text=connectionStatus({hasToken:Boolean(this.bridgeToken),syncOk,error});this.connectionText=text;this.connectionOk=syncOk;if(!syncOk){const actual=this.actualConnection();if(error&&actual?.id==='hermes-local')this.reconnectController?.scheduleRetry();if(actual?.state==='ready')this.connectionViews=this.connectionViews.map(v=>v.id===actual.id?{...v,state:'offline'}:v);}this.roomViews.forEach((_view,root)=>{this.renderConnection(root);this.renderStatus(root);if(syncOk){this.ensureThread();this.renderThreads(root);this.renderMessages(root);}});}
  private refreshConnection(){if(!this.bridgeToken){this.updateConnectionUI(false);return Promise.resolve();}return this.reconnectController?.refreshNow()??Promise.resolve();}
  private renderThreads(root:HTMLElement){
   root=[...this.roomViews.keys()].find(container=>container===root||container.contains(root))||root;
@@ -1374,6 +1396,7 @@ export default class HermesWorkbench extends Plugin {
    },
    create:async (captured,mode)=>{await this.workCreateForm.open(captured,mode);},
    settings:()=>this.openSettings(element,'hermes'),
+   readingModel:this.canReadInWorkbench()?(id,source)=>this.readerFeature?.openGenerationSettings(source,id):undefined,
     addGoal:async (id,currentGoal)=>{await this.workGoalForm.open(id,await this.workHost.getDocumentTitle(id),currentGoal);},
    setStatus:async(id,status,expectedStatus,current)=>{
     const canChange=()=>!this.disposed&&current()&&!this.chatBusy()&&!this.pendingProposal;
@@ -1724,7 +1747,13 @@ export default class HermesWorkbench extends Plugin {
   if(settings.hermesConnectionId!==undefined&&!validConnectionId(settings.hermesConnectionId))throw Error('Hermes 连接偏好格式错误，请核对设置');
   this.bridgeUrl=resolveBridgeUrl(settings);this.bridgeToken=typeof settings.bridgeToken==='string'?settings.bridgeToken:'';
   this.confirmedConnectionId=settings.hermesConnectionId as string|undefined;this.selectedConnectionId=this.confirmedConnectionId||'serve-local';
-  if(!this.bridgeToken){this.updateConnectionUI(false);return;}
+  if(!this.bridgeToken){
+   this.updateConnectionUI(false);
+   // Only bootstrap a clean desktop. A custom or incomplete pairing remains user-owned.
+   if(!this.desktopBridge.available()||['bridgeToken','bridgeUrl','hermesConnectionId'].some(key=>Object.hasOwn(settings,key)))return;
+   await this.startDefaultDesktopConnection();
+   return;
+  }
   if(this.desktopBridge.available()){
    const resumeUrl=this.bridgeUrl,resumeToken=this.bridgeToken;
    // A local ownership receipt is required; copied settings alone never launch a service.
@@ -1732,6 +1761,35 @@ export default class HermesWorkbench extends Plugin {
    if(this.disposed||this.settingsSaving||this.bridgeUrl!==resumeUrl||this.bridgeToken!==resumeToken)return;
   }
   await this.refreshConnection();
+ }
+ private async startDefaultDesktopConnection():Promise<void>{
+  if(this.startingLocal)return;
+  this.startingLocal=true;
+  this.settingsDialog?.startupChanged();
+  const url=this.bridgeUrl;
+  let report:BridgeInspection|undefined;
+  try{
+   for(let attempt=0;attempt<3;attempt++){
+    if(this.disposed||this.settingsSaving||this.bridgeUrl!==url||this.bridgeToken||this.confirmedConnectionId||
+       this.settingsDialog?.isBusy||this.lastSettingsSaveOutcome==='unknown')return;
+    try{
+     report=await this.autoConnectDesktop({url,token:'',detect:false},()=>!this.disposed,()=>{});
+     break;
+    }catch(error){
+     // SiYuan may restore an editor while the desktop helper is starting.
+     // Only restart an invalidated pre-write check. An uncertain save is never replayed.
+     if((error as {saveOutcome?:string})?.saveOutcome!=='stale'||attempt===2||this.disposed)throw error;
+     await new Promise(resolve=>setTimeout(resolve,500*(attempt+1)));
+     if(this.disposed||this.bridgeToken)return;
+     const saved=await this.readPluginSettings();
+     if(['bridgeToken','bridgeUrl','hermesConnectionId'].some(key=>Object.hasOwn(saved,key)))return;
+    }
+   }
+  }finally{
+   this.startingLocal=false;
+   if(!this.disposed)this.settingsDialog?.startupChanged(report);
+  }
+  if(!this.disposed&&this.bridgeToken)await this.refreshConnection();
  }
  private async readPluginSettings():Promise<Record<string,unknown>> {
   const settings=await this.loadData('settings');
@@ -1883,6 +1941,7 @@ export default class HermesWorkbench extends Plugin {
    save:async()=>{throw Error('请点击“使用此连接”保存设置');},
    inspectBridge:(input,current)=>this.rememberSettingsInspection(()=>this.inspectSettingsCandidate(input,current),current,false,input),
    connectBridge:(input,current)=>this.rememberSettingsInspection(()=>this.connectSettingsBridge(input,current),current,true,input),
+   startingLocal:()=>this.startingLocal,
    autoConnectBridge:this.desktopBridge.available()?(input,current,progress)=>this.autoConnectDesktop(input,current,progress):undefined,
    defaultNotebookId:()=>this.defaultWorkNotebookId,
    listNotebooks:async()=>{await this.readWorkNotebookSetting();return this.workHost.listNotebooks();},
@@ -1898,6 +1957,7 @@ export default class HermesWorkbench extends Plugin {
    pairingUnknown:()=>this.ekkoSettings.unknown,clearPairingUnknown:()=>this.ekkoSettings.clearUnknown(),
   });
   this.settingsDialog.open(root,pane);
+  this.checkLocalOwner();
  }
  private isHermesSurface(root:HTMLElement){const shell=root.matches('.hwb-chat')?root:root.querySelector<HTMLElement>('.hwb-chat');return shell?.dataset.surface!=='ekko';}
  private renderStatus(root:HTMLElement){

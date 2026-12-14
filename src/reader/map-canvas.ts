@@ -166,7 +166,24 @@ export class ReaderMapCanvas {
     measureCardBodies(this.world,groups);
     for(const c of this.cards.values())if(c.el)c.height=c.el.offsetHeight||c.height;
   }
+  private sleeping=false;
+  /** Release only the drawing. Keep the graph, camera, undo log and live draft. */
+  suspend(){
+    if(this.disposed||this.sleeping)return;
+    this.flush();this.sleeping=true;
+    this.cardObserver?.disconnect();
+    for(const [id,c] of this.cards){
+      if(!c.el||id===this.editing?.draft?.id)continue;
+      const text=c.el.querySelector('.reader-canvas-card-text');
+      if(text?.scrollTop)c.scroll=text.scrollTop;
+      c.el.remove();c.el=undefined;
+    }
+    this.lines.replaceChildren();this.navigator.clear();
+    for(const edge of this.connectors)edge.path=undefined;
+    this.window.invalidate();
+  }
   private syncWindow(force=false){
+    if(this.sleeping)return;
     const large=this.cards.size>VIRTUAL_THRESHOLD;
     if(!large&&!force)return;
     if(large&&(!this.viewport.width||!this.viewport.height))return;
@@ -310,6 +327,7 @@ export class ReaderMapCanvas {
     for(const edge of changed)this.paintEdge(edge,true);
   }
   private paintEdge(edge:Edge,geometryChanged:boolean){
+    if(this.sleeping)return;
     const {from:p,to:c}=edge;
     if(!this.visible(c)||!this.window.crosses(p,c,this.mode==='structure')){
       edge.path?.remove();edge.path=undefined;return;
@@ -563,7 +581,24 @@ export class ReaderMapCanvas {
     this.view={x:bound(x-(x-this.view.x)*ratio),y:bound(y-(y-this.view.y)*ratio),scale:next};
   }
   private rootView(c:Card){return {x:this.mode==='tree'?(this.element.clientWidth-WIDTH)/2-c.x:40-c.x,y:this.mode==='tree'||this.mode==='outline'?72-c.y:Math.max(60,this.element.clientHeight/2)-c.y-c.height/2,scale:1};}
-  resize(){if(this.disposed)return;this.viewport={width:this.element.clientWidth,height:this.element.clientHeight};if(!this.viewport.width||!this.viewport.height)return;if(!this.ready){this.view=this.rootView(this.cards.get(this.tree.id)!);this.ready=true;}this.transform();}
+  resize(){
+    if(this.disposed)return;
+    if(this.element.closest('[hidden]')||this.element.ownerDocument.visibilityState==='hidden'){this.suspend();return;}
+    const width=this.element.clientWidth,height=this.element.clientHeight;
+    if(!width||!height){
+      if(this.viewport.width&&this.viewport.height)this.suspend();
+      return;
+    }
+    this.viewport={width,height};
+    if(!this.ready){this.view=this.rootView(this.cards.get(this.tree.id)!);this.ready=true;}
+    if(this.sleeping){
+      this.sleeping=false;
+      const draft=this.editing?.draft?.element;
+      if(draft)this.cardObserver?.observe(draft);
+      this.syncWindow(true);this.updateNavigator();
+    }
+    this.transform();
+  }
   focus(id:string){
     const c=this.cards.get(id);if(!c||this.disposed)return;
     if(!this.visible(c))this.levels.choose(c.depth+1);

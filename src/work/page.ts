@@ -49,6 +49,7 @@ export type WorkPageActions = {
   addGoal?(workId: string, currentGoal: string): Promise<void>;
   setStatus?(workId:string,status:WorkStatus,expectedStatus:WorkStatus,current:()=>boolean):Promise<boolean>;
   modelChat?(workId:string,current:()=>boolean):void;
+  readingModel?(workId:string,source:HTMLElement):void;
   newChat?(workId: string): Promise<void>; associateChat?(workId: string, current?: () => boolean): Promise<void>;
   openChat?(workId: string, link: ChatLink): Promise<void>; associateRoom?(workId: string, current: () => boolean): Promise<void>;
   openRoom?(workId: string, link: RoomLink, current: () => boolean): Promise<void>;
@@ -847,6 +848,12 @@ export class WorkPage {
     if(action==='retry-task'&&this.route.kind==='home'&&this.taskQuery.trim()){
       const generation=++this.taskGeneration;this.taskLoading=true;this.renderTaskResults();void this.searchTasks(this.taskQuery.trim(),generation);return;
     }
+    if (action === 'reading-model') {
+      if (this.route.kind !== 'detail' || this.route.workId !== id || !isValidDocumentRootId(id) ||
+          !this.snapshot?.works.some(item => item.id === id && item.record.value?.id === id)) return;
+      this.options.actions.readingModel?.(id,target);
+      return;
+    }
     if (action === 'settings') {
       try { this.options.actions.settings?.(); }
       catch (error) { this.updateNotice(error instanceof Error ? error.message : String(error)); }
@@ -1254,15 +1261,16 @@ export class WorkPage {
     const work = row.record.value, workId = `data-work-id="${esc(id)}"`;
     if (!work) return `<h2>工作区</h2>${errorMarkup(row.record.error)}`;
     if (work.id !== row.id || !Object.hasOwn(statuses,work.status)) return `<h2>工作区</h2>${errorMarkup('工作区身份或状态暂不可核对，请刷新后再试。')}`;
+    const model=this.options.actions.readingModel?button('reading-model','阅读模型',workId+' aria-haspopup="dialog"'):'';
     if (section === 'settings') {
-      return `<section data-workspace-settings><div class="sac-section-heading"><h2>工作区设置</h2>${button('return-workspace','返回工作区',workId)}</div>
+      return `<section data-workspace-settings><div class="sac-section-heading"><h2>工作区设置</h2>${model}${button('return-workspace','返回工作区',workId)}</div>
         <p>${esc(work.title)}</p><section aria-label="工作目标"><h3>工作目标</h3><p>${esc(work.goal || '尚未填写目标')}</p>
         ${this.options.actions.addGoal ? button('add-goal',work.goal ? '查看／核对目标' : '添加目标（可选）',workId) : ''}</section>${this.lifecycle(work)}</section>`;
     }
     const tabs = Object.entries(this.sections).map(([key,label]) =>
       button('section',label,`data-section="${key}" ${section === key ? 'aria-current="page"' : ''}`)).join('');
     const header = `<div class="sac-workspace-title"><div><h2>${esc(work.title)}</h2>${work.goal ? `<p>${esc(work.goal)}</p>` : ''}</div>
-      <div class="sac-page-actions">${this.quickStatus(row) || statusTag(work)}${button('work-settings','工作区设置',workId)}</div></div>
+      <div class="sac-page-actions">${this.quickStatus(row) || statusTag(work)}${model}${button('work-settings','工作区设置',workId)}</div></div>
       ${this.focusPanel && isValidDocumentRootId(id) ? focusDetail(id) : ''}
       <nav class="sac-page-actions sac-page-tabs" aria-label="工作内容分类">${tabs}</nav>`;
     let content: string;

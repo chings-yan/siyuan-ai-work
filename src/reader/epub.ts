@@ -1,3 +1,5 @@
+import {flatBookLevels} from './note-structure.ts';
+import {digestArchive} from './byte-digest.ts';
 import type JSZip from 'jszip';
 
 /** EPUB is structured text, not PDF pages. Nothing in a publication is executed or fetched. */
@@ -41,7 +43,7 @@ const crcTable=Array.from({length:256},(_,n)=>{let c=n;for(let i=0;i<8;i++)c=c&1
 async function entry(zip:JSZip,index:ReturnType<typeof archiveIndex>,path:string):Promise<Uint8Array> {
   const meta=index.get(path),file=zip.file(path);if(!meta||!file)throw bad('缺少书内资源：'+path);
   return new Promise((resolve,reject)=>{
-    let count=0,crc=0xffffffff,failed=false;const parts:Uint8Array[]=[];
+    let count=0,crc=0xffffffff,failed=false;const result=new Uint8Array(meta.size);
     // JSZip 3.10.1 documents this streaming method but omits it from JSZipObject's declarations.
     const streaming=file as unknown as {internalStream(type:'uint8array'):JSZip.JSZipStreamHelper<Uint8Array>};
     if(typeof streaming.internalStream!=='function'){reject(bad('ZIP 流式读取能力不可用'));return;}
@@ -49,11 +51,11 @@ async function entry(zip:JSZip,index:ReturnType<typeof archiveIndex>,path:string
     stream.on('data',(chunk:Uint8Array)=>{
       if(failed)return;count+=chunk.length;
       if(count>meta.size||count>16*MiB){failed=true;stream.pause();reject(bad('展开数据超过已声明大小'));return;}
-      for(const n of chunk)crc=crcTable[(crc^n)&255]^(crc>>>8);parts.push(chunk);
+      for(const n of chunk)crc=crcTable[(crc^n)&255]^(crc>>>8);result.set(chunk,count-chunk.length);
     }).on('error',reject).on('end',()=>{
       if(failed)return;
       if(count!==meta.size||((crc^0xffffffff)>>>0)!==meta.crc){reject(bad('资源大小或校验和不符'));return;}
-      const result=new Uint8Array(count);let at=0;for(const p of parts){result.set(p,at);at+=p.length;}resolve(result);
+      resolve(result);
     }).resume();
   });
 }
@@ -167,19 +169,21 @@ export async function readEpub(file:File,dom:Document=globalThis.document):Promi
     if(!(mime==='image/png'&&png||mime==='image/jpeg'&&jpeg||mime==='image/gif'&&gif))throw bad('插图格式不受支持：'+path);
     images.push({path,mime,bytes:data});
   }
-  const sha256=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+  const sha256=await digestArchive(bytes);
   return {title,authors,sha256,bytes:file.size,fileName:file.name,chapters,images};
 }
 export function epubMarkdown(book:EpubBook,assets:Map<string,string>):string {
-  return book.chapters.map(chapter=>{
-    if(chapter.navigationLevel){
+  const inferred=book.chapters.every(c=>c.navigationLevel===1)?flatBookLevels(book.chapters.map(c=>c.title)):undefined;
+  return book.chapters.map((chapter,i)=>{
+    const depth=inferred?.[i]??chapter.navigationLevel;
+    if(depth){
       const parts=chapter.parts.filter((p,i)=>!(i===0&&p.kind==='text'&&p.text===chapter.title));
-      return '#'.repeat(chapter.navigationLevel)+' '+escapeMd(chapter.title)+'\n\n'+parts.map(part=>{
+      return '#'.repeat(depth)+' '+escapeMd(chapter.title)+'\n\n'+parts.map(part=>{
         if(part.kind==='image'){
           const path=assets.get(part.path);if(!path||!/^assets\/[a-zA-Z0-9/_-]+\.(?:png|jpg|jpeg|gif)$/.test(path))throw bad('插图未完成思源资源核验');
           return '!['+escapeMd(part.alt)+']('+path+')';
         }
-        return (part.level?'#'.repeat(Math.min(3,chapter.navigationLevel!+1))+' ':'')+escapeMd(part.text);
+        return (part.level?'#'.repeat(Math.min(3,depth+1))+' ':'')+escapeMd(part.text);
       }).join('\n\n');
     }
     let hasTitle=false;

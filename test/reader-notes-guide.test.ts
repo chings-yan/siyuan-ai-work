@@ -53,3 +53,98 @@ test('guide note entry is explicit, uses the selected ready chapter and does not
   guide.follow('第2章');assert.ok(write.disabled);write.click();assert.deepEqual(calls,['c1']);
  }finally{guide.dispose();dom.window.close();}
 });
+test('the knowledge tree projects prepared ideas safely, keeps note links tied to the reading position and writes only explicitly',()=>{
+ const dom=new JSDOM('<main></main>'),host=dom.window.document.querySelector('main')!,calls:string[]=[];
+ const context={currentId:'h1',sourceReady:true,noteReady:true,pdf:false,title:'合成文章',headings:[{id:'h1',text:'第1章',level:1,parentId:null}],notes:[{id:'n1',text:'笔记',sourceHeadingId:'h1'}]};
+ const guide=new ReaderNotesGuide({host,knowledge:{context:()=>context,navigate:(side,id,source)=>calls.push([side,id,source].join('/'))},open:()=>calls.push('open'),refresh:()=>calls.push('refresh'),writeNote:id=>calls.push(id)});
+ const q=(name:string)=>host.querySelector<HTMLElement>('[data-'+name+']')!;
+ try{
+  const s=snapshot();
+  s.chapters[0].questions[0].answer='概念｜<img src=x>\n论证｜合成证据\n边界｜限于原文';
+  guide.update(s,'第1章');
+  const outline=q('knowledge-outline');assert.equal(outline.querySelector('img'),null);
+  assert.deepEqual(Array.from(outline.querySelectorAll('small'),e=>e.textContent),['概念','论证','边界','依据']);
+  assert.equal(q('notes-guide-question'),null);
+  assert.equal(outline.querySelector('details'),null,'the outline is a concept tree, not a second question and answer screen');
+  assert.doesNotMatch(outline.textContent!,/展开分支核对/);
+  assert.equal(host.querySelectorAll('option').length,1);
+  q('notes-fold').click();assert.equal(q('notes-fold').getAttribute('aria-expanded'),'false');
+  q('notes-tree').click();assert.equal(q('notes-fold').getAttribute('aria-expanded'),'true');
+  assert.deepEqual(calls,[]);q('knowledge-note').click();assert.deepEqual(calls,['notes/n1/h1']);
+  q('notes-questions').click();assert.ok(q('notes-guide-question'));const select=q('notes-guide-chapter') as HTMLSelectElement;
+  select.value='c3';select.dispatchEvent(new dom.window.Event('change'));q('notes-tree').click();
+  assert.match(outline.textContent!,/检查理解/);assert.equal(q('knowledge-note'),null);
+  guide.clear('请刷新');assert.equal(q('knowledge-branch'),null);assert.equal(q('notes-guide-status').hidden,false);
+  q('notes-questions').click();assert.equal(select.options.length,1);assert.equal(q('notes-guide-status').textContent,'请刷新');
+  context.pdf=true;context.title='合成 PDF';q('notes-tree').click();
+  assert.match(outline.textContent!,/页码/);assert.equal(q('knowledge-note'),null);assert.equal(q('knowledge-heading'),null);
+  assert.deepEqual(calls,['notes/n1/h1']);
+ }finally{guide.dispose();dom.window.close();}
+});
+
+test('front matter has actionable local guidance and a real next heading, without inventing AI questions',()=>{
+ const dom=new JSDOM('<main></main>'),host=dom.window.document.querySelector('main')!,calls:string[]=[];
+ const context={currentId:'h1',sourceReady:true,noteReady:true,pdf:false,title:'样书',headings:['1. 书前资料','2. 序言','3. 正文'].map((text,i)=>({id:'h'+(i+1),text,level:1,parentId:null})),notes:[]};
+ const guide=new ReaderNotesGuide({host,knowledge:{context:()=>context,navigate:(_,id)=>calls.push(id)},open:()=>calls.push('open'),refresh:()=>calls.push('read')});
+ try{
+  const q=(key:string)=>host.querySelector<HTMLButtonElement>('[data-'+key+']')!;
+  assert.match(q('knowledge-outline').textContent!,/书名和目录/);
+  assert.equal(q('knowledge-next').dataset.knowledgeNext,'h2');assert.deepEqual(calls,[]);
+  q('knowledge-next').click();assert.deepEqual(calls,['h2']);
+  const s=snapshot();s.chapters[0].title='1. 书前资料';s.chapters[0].questions=[];s.chapters[2].title='3. 正文';
+  guide.update(s,'1. 书前资料');assert.equal(q('knowledge-branch'),null);
+  assert.match(q('knowledge-outline').textContent!,/怎样检查理解/);
+  q('notes-questions').click();assert.match(host.textContent!,/读前.*读中.*读后/);
+  assert.equal(q('notes-guide-question'),null);
+  host.querySelector<HTMLButtonElement>('.reader-reading-prompt button')!.click();
+  assert.match(q('notes-guide-question').textContent!,/怎样检查理解/);
+  q('notes-guide-answer').click();q('notes-guide-answer').setAttribute('open','');
+  guide.update(structuredClone(s),'1. 书前资料');assert.ok(q('notes-guide-answer').hasAttribute('open'));
+  assert.deepEqual(calls,['h2']);
+ }finally{guide.dispose();dom.window.close();}
+});
+
+test('one guide shows all explanations in place, no detail screen or quiz on empty chapters',()=>{
+ const dom=new JSDOM('<main></main>'),host=dom.window.document.querySelector('main')!,opened:unknown[]=[];
+ const guide=new ReaderNotesGuide({host,open:(quiz,id)=>opened.push([quiz,id]),refresh:()=>{},prepare:async()=>{},
+   knowledge:{context:()=>({currentId:null,headings:[],notes:[],sourceReady:true,noteReady:true,title:'书',pdf:false}),navigate:()=>{}}});
+ try{
+  const g=snapshot();g.chapters[0].title='书前资料';g.chapters[0].questions=[];
+  g.chapters[2].questions=Array.from({length:5},(_,i)=>({...g.chapters[2].questions[0],id:'q'+i,question:'问题'+i}));
+  guide.update(g,'书前资料');
+  const quiz=host.querySelector<HTMLButtonElement>('[data-notes-guide-review]')!;
+  assert.ok(quiz.hidden);assert.equal(host.querySelector('[data-notes-guide-detail]'),null);
+  host.querySelector<HTMLButtonElement>('[data-notes-questions]')!.click();
+  host.querySelector<HTMLButtonElement>('.reader-reading-prompt button')!.click();
+  const item=host.querySelector<HTMLDetailsElement>('[data-notes-guide-answer]')!;
+  assert.match(item.querySelector('summary')!.textContent!,/问题0/);
+  item.querySelector('summary')!.click();assert.ok(item.open);
+  host.querySelector<HTMLButtonElement>('[data-notes-guide-more]')!.click();
+  assert.equal(host.querySelectorAll('[data-notes-guide-question]').length,5);
+  assert.ok(host.querySelector<HTMLDetailsElement>('[data-notes-guide-answer]')!.open);
+  assert.equal(host.querySelector<HTMLButtonElement>('[data-notes-guide-refresh]')!.hidden,true,'no manual check in routine reading');
+  guide.progress({state:'running',startedAt:10} as any);
+  assert.equal(host.querySelector('[data-notes-guide-feedback]')!.textContent,'');
+  assert.match(host.querySelector('[data-notes-guide-progress]')!.textContent!,/准备中/);
+  assert.deepEqual(opened,[]);quiz.click();assert.deepEqual(opened,[[true,'c3']]);
+ }finally{guide.dispose();dom.window.close();}
+});
+
+test('background chapter arrivals leave the focused question, its answer, and the current page intact',()=>{
+ const dom=new JSDOM('<main></main>'),host=dom.window.document.querySelector('main')!;
+ const guide=new ReaderNotesGuide({host,open:()=>{},refresh:()=>{},prepare:async()=>{},
+   knowledge:{context:()=>({currentId:null,headings:[],notes:[],sourceReady:true,noteReady:true,title:'书',pdf:false}),navigate:()=>{}}});
+ try{
+  const g={...snapshot(),jobId:'job'};
+  guide.update(g,'第1章');
+  host.querySelector<HTMLButtonElement>('[data-notes-questions]')!.click();
+  const question=host.querySelector<HTMLElement>('[data-notes-guide-question]')!;
+  question.click();question.focus();
+  const next=structuredClone(g);next.chapters[1].ready=true;guide.update(next,'第1章');
+  assert.equal(question.isConnected,true);assert.equal(dom.window.document.activeElement,question);
+  assert.equal(question.parentElement!.hasAttribute('open'),true);
+  next.chapters[0].questions[0].answer='新版本';
+  guide.update({...structuredClone(next),jobId:'new-job'},'第1章');
+  assert.equal(host.querySelector('details[data-notes-guide-answer]')!.hasAttribute('open'),false);
+ }finally{guide.dispose();dom.window.close();}
+});

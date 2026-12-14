@@ -974,12 +974,14 @@ test('a task Reader keeps its return, named Work and More in the toolbar and ope
   await h.feature.openWorkSource(W,A,{label:'返回待办「核对资料」',open:async()=>{exits.push('origin');}});await tick();
   const root=h.active(W).element,toolbar=root.querySelector('.reader-toolbar')!;
   const primary=()=>Array.from(toolbar.querySelectorAll('button,summary')).filter(b=>!b.closest('.reader-toolbar-menu'));
-  assert.equal(primary().length,5,'return, Work, two layout choices and More are visible at entry');
-  assert.equal(toolbar.querySelectorAll('[data-reader-view]').length,2);
+  assert.equal(primary().length,6,'return, Work, three layout choices and More are visible at entry');
+  assert.deepEqual(Array.from(toolbar.querySelectorAll('[data-reader-view]'),b=>[b.getAttribute('data-reader-view'),b.textContent]),[
+   ['three-column','三栏阅读'],['source-notes','原文＋笔记'],['source-map','原文＋导图']
+  ]);
   assert.equal(primary()[0].textContent,'返回待办「核对资料」');
   assert.ok(primary()[1].textContent?.includes('合成工作甲'));
   const more=toolbar.querySelector('details')!;
-  assert.equal(primary()[4],more.querySelector('summary'));
+  assert.equal(primary()[5],more.querySelector('summary'));
   for(const selector of ['[data-reader-open-work-chat]','[data-reader-open-work-tasks]','[data-reader-open-work-detail]']){
    h.click(root,'.reader-toolbar-more > summary');
    assert.ok(more.open && more.querySelector(selector));
@@ -991,7 +993,7 @@ test('a task Reader keeps its return, named Work and More in the toolbar and ope
   assert.ok(root.querySelector('[role="dialog"] [data-reader-work-task]'));
   h.click(root,'[data-reader-material-close]');await tick();
   await h.feature.openWork(W);await tick();
-  assert.equal(primary().length,5);
+  assert.equal(primary().length,6);
   assert.equal(primary()[0],toolbar.querySelector('[data-reader-open-work-detail]'),'a restored Work returns to its own detail');
  }finally{h.dispose();}
 });
@@ -1341,4 +1343,102 @@ test('retired Reader task controls leave every material accessible and historica
   assert.deepEqual(materials(),[W,A,B]);assert.equal(root.querySelector('[data-reader-work-task]'),null);
   assert.equal(taskReads,0);
  } finally {h.dispose();}
+});
+
+test('pair guide prepares beside the notes, recovers without changing the layout and quizzes in place',async t=>{
+ const h=fixture();t.after(h.dispose);
+ let starts=0,notify:(activity:any)=>void=()=>{},state:any;
+ const doc={workId:W,sourceDocumentId:A,analysisVersion:2};
+ const snapshot={jobId:'j',readyBatches:1,totalBatches:3,complete:false,chapters:[
+  {id:'j-1',unit:1,title:'书前资料',ready:true,questions:[]},
+  {id:'j-2',unit:2,title:'序言',ready:true,questions:[{question:'为什么要核对？',answer:'先核对原文。',id:'q',support:[]}]},
+  {id:'j-3',unit:3,title:'新章',ready:false,questions:[]}]};
+ const analysis={subscribeSource:(_:string,__:string,fn:typeof notify)=>{notify=fn;return ()=>{};},study:async()=>structuredClone(snapshot),
+  subscribe:()=>()=>{},activity:()=>state,describe:async()=>({id:'j',sections:3,total:4}),
+  start:async(d:any,guide:boolean)=>{
+   assert.equal(d,doc);assert.ok(guide);starts++;
+   state={state:'running',startedAt:1,progress:{phase:'section',completed:1,total:4}};notify(state);
+   state={...state,state:'error',error:'Failed to fetch'};notify(state);throw TypeError('Failed to fetch');
+  },dispose(){}};
+ (h.feature as any).articleWhole={source:{readPreparedDocument:async()=>doc},analysis};
+ const c=await h.openReading(W,A),root=c.element,editors=[...c.editors];
+ const q=(key:string)=>root.querySelector<HTMLButtonElement>('[data-'+key+']')!;
+ h.click(root,'[data-reader-view=source-notes]');await tick();
+ const pair=()=>{assert.equal(root.querySelector<HTMLElement>('.hermes-reader')!.dataset.readerView,'source-notes');assert.equal(q('reader-right').hidden,true);assert.deepEqual(c.editors,editors);};
+ pair();assert.equal(starts,0);
+ q('notes-guide-open').click();q('notes-guide-open').click();await tick();pair();assert.equal(starts,1);
+ const guide=q('reader-notes-guide');
+ assert.doesNotMatch(guide.textContent!,/Failed to fetch/);assert.match(guide.textContent!,/2\s*\/\s*3/);assert.match(guide.textContent!,/连接|中断|未响应/);
+ assert.match(q('notes-guide-open').textContent!,/继续/);
+ q('notes-guide-review').click();await tick();pair();
+ assert.ok(guide.contains(q('study-question')));assert.match(q('study-question').textContent!,/核对/);
+ assert.ok(q('study-answer').hidden);q('study-reveal').click();assert.ok(!q('study-answer').hidden);
+ q('study-close').click();await tick();pair();assert.equal(starts,1);assert.ok(!q('study-question'));
+});
+
+test('a pair with no prepared PDF exposes local preparation inline and returns to the same notes without calling AI',async t=>{
+ const h=fixture();t.after(h.dispose);
+ let starts=0,restores=0;
+ h.library.readPdfAttachment=async id=>({sourceDocumentId:id,attachmentDocumentId:'20261201000000-attach1',fileName:'合成手册.pdf',assetPath:'assets/synthetic-manual.pdf',primary:true});
+ const pdf={dispose(){},readPreparedDocument:async()=>null,inspect:async()=>({pageCount:40})};
+ Object.assign(h.feature,{pdfText:pdf,pdfWhole:{pdf,restore:async()=>{restores++;return null;},analysis:{mayHaveGuide:async()=>false,subscribeSource:()=>()=>{},start:async()=>{starts++;},dispose(){}}}});
+ h.data.set('reader-v1-note-view',{schemaVersion:1,enabled:true,ratio:50});
+ await h.feature.openWorkSource(W,A,undefined,undefined,'pdf');await tick();
+ const reader=h.active(W),root=reader.element;
+ h.click(root,'[data-reader-view=source-notes]');await tick();
+ const editors=[...reader.editors];
+ h.click(root,'[data-notes-guide-open]');await tick();
+ const panel=root.querySelector<HTMLElement>('[data-notes-study]')!;assert.ok(panel);
+ assert.ok(restores>0);assert.equal(starts,0);
+ assert.ok(panel.querySelector('[data-whole-prepare]'));assert.ok(panel.querySelector<HTMLButtonElement>('[data-whole-analyze]')!.disabled);
+ h.click(panel,'[data-pdf-guide-back]');await tick();
+ assert.equal(root.querySelector<HTMLElement>('.hermes-reader')!.dataset.readerView,'source-notes');
+ assert.equal(root.querySelector<HTMLElement>('[data-reader-right]')!.hidden,true);
+ assert.equal(root.querySelector('[data-notes-study]'),null);assert.deepEqual(reader.editors,editors);
+});
+
+test('reader toolbar changes the reading model in each layout without losing the open page or switching tabs',async()=>{
+ const ai=await aiFixture();await ai.work.registerWork(W);
+ ai.config={bridgeUrl:'http://127.0.0.1:8782',capabilityToken:''};
+ const h=fixture(ai.serviceOptions,{},true);
+ try{
+  const reader=await h.openReading(W,A),root=reader.element,editors=[...reader.editors],doc=h.dom.window.document;
+  const content=root.querySelector<HTMLElement>('.reader-source .protyle-content')!;
+  for(const mode of ['source-notes','source-map','three-column']){
+    h.click(root,'button[data-reader-view="'+mode+'"]');await tick();content.scrollTop=271;
+    const opener=root.querySelector<HTMLButtonElement>('.reader-toolbar > [data-reader-toolbar-model]');
+    assert.ok(opener);assert.equal(opener.textContent,'阅读模型');opener.click();await tick();
+    assert.match(doc.querySelector('[data-reader-generation-work-name]')!.textContent!,/合成工作甲/);
+    h.click(doc.body,'[data-reader-generation-close]');await tick();
+    assert.equal(doc.activeElement,opener);assert.equal(content.scrollTop,271);
+    assert.equal(root.querySelector('button[data-reader-view="'+mode+'"]')!.getAttribute('aria-pressed'),'true');
+    assert.deepEqual(reader.editors,editors);
+  }
+ }finally{h.dispose();}
+});
+
+test('review options dismiss without moving the reader or losing the selected scope',async t=>{
+ const ai=await aiFixture();await ai.work.registerWork(W);const h=fixture(ai.serviceOptions);t.after(h.dispose);const c=await h.openReading(W,A);
+ const root=c.element,box=root.querySelector<HTMLDetailsElement>('.reader-source-actions details')!;
+ const scope=box.querySelector<HTMLSelectElement>('[data-reader-review-scope]')!;
+ box.open=true;scope.focus();scope.value='article';
+ scope.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+ assert.equal(box.open,false);assert.equal(root.ownerDocument.activeElement,box.querySelector('summary'));
+ box.open=true;root.querySelector('[data-reader-notes-editor]')!.dispatchEvent(new h.dom.window.Event('pointerdown',{bubbles:true}));
+ assert.equal(box.open,false);assert.equal(scope.value,'article');assert.equal(c.editors.length,2);
+});
+
+test('managed notes preview old and new headings before an explicit repair, with no automatic write',async t=>{
+ const h=fixture();t.after(h.dispose);let writes=0;
+ const sid='20261214000000-hed0011',id='20261214000000-hed0012';
+ h.library.sourceOutline=async()=>[{id:sid,text:'序言',parentId:null,level:1}];
+ h.library.notesOutline=async()=>[{id,sourceHeadingId:sid,text:writes?'序言':'73. 序言',level:writes?1:2}];
+ h.library.previewNoteStructure=async w=>({noteId:w.notesDocumentId,digest:'preview',skipped:0,changes:[{sourceId:sid,id,before:'73. 序言',text:'序言',from:2,level:1}]});
+ h.library.applyNoteStructure=async(w,doc,plan,valid)=>{assert.ok(valid());writes++;};
+ const root=(await h.openReading(W,A)).element;
+ const q=(key:string)=>root.querySelector<HTMLButtonElement>('[data-reader-'+key+']')!;
+ assert.equal(q('structure').hidden,false);q('structure').click();await tick();
+ assert.match(q('structure-dialog').textContent!,/73. 序言/);assert.equal(writes,0);
+ q('structure-cancel').click();assert.equal(writes,0);q('structure').click();await tick();
+ q('structure-apply').click();await tick();assert.equal(writes,1);assert.equal(q('structure').hidden,true);
 });

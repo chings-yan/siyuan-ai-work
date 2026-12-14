@@ -959,3 +959,15 @@ test('with task integration paused, existing task routes open the same Work mate
     assert.equal(a.tasks.value![0].taskId,'已有待办');
   } finally { f.close(); }
 });
+
+test('workspace opens its own reading model settings directly without leaving the current material list',async()=>{
+  const calls:string[]=[];
+  const f=fixture([work(A,'田野访谈')],{readingModel:(id,source)=>{assert.ok(source.isConnected);calls.push(id);}});
+  try{
+    await f.page.refresh();f.openMaterials(A);
+    const choice=f.button('[data-page-action="reading-model"]');
+    choice.click();assert.deepEqual(calls,[A]);assert.ok(choice.isConnected);
+    assert.ok(f.root.querySelector('[data-section="documents"][aria-current="page"]'));
+    choice.dataset.workId=B;choice.click();assert.deepEqual(calls,[A]);
+  }finally{f.close();}
+});

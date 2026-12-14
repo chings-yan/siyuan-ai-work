@@ -18,6 +18,7 @@ import { snapshotError, assertSnapshotActive, withSnapshotDeadline, captureHisto
 import { connectionRegistry, readServeToken, probeServe, probeStudio, probeLegacy, assertLoopbackServeUrl } from './hermes-connections.mjs';
 import { createSessionRunCoordinator } from './hermes-session-runs.mjs';
 import { readSessionModelSettings, updateSessionModelSettings } from './hermes-model-settings.mjs';
+import { localHermesGateway } from './hermes-local-gateway.mjs';
 import { createGatewayClient } from './hermes-gateway-client.mjs';
 import { readChatBindings, mutateChatBindings, mutateLegacyBindings, assertChatScope, validChatId } from './bridge-chat-store.mjs';
 
@@ -25,7 +26,15 @@ export function hermesEnvPath(env = process.env) {
   return resolveBridgeConfig(env).envFile;
 }
 
-export const DEFAULT_ORIGINS = ['http://127.0.0.1:6806', 'http://localhost:6806'];
+export const DEFAULT_ORIGINS = ['http://127.0.0.1:6806', 'http://localhost:6806', 'https://127.0.0.1:6806', 'https://localhost:6806'];
+// An embedded companion may also serve the exact loopback SiYuan window
+// which spawned it. Never derive this list from an incoming HTTP request.
+export function desktopOrigins(owner) {
+  if (typeof owner !== 'string' || !/^https?:\/\/(?:127\.0\.0\.1|localhost):[1-9]\d{3,4}$/.test(owner)) return DEFAULT_ORIGINS;
+  const port = Number(owner.slice(owner.lastIndexOf(':')+1));
+  if (port<1024 || port>65535 || DEFAULT_ORIGINS.includes(owner)) return DEFAULT_ORIGINS;
+  return [...DEFAULT_ORIGINS,owner];
+}
 export function allowedOrigin(origin, origins = DEFAULT_ORIGINS) {
   return typeof origin === 'string' && origins.includes(origin) ? origin : null;
 }
@@ -130,21 +139,23 @@ async function pingServe(connection, token, signal) {
   });
 }
 
-export function createBridgeServer({ fetchImpl = fetch, capability = loadCapability(), hermesBase = (process.env.HERMES_API_URL || 'http://127.0.0.1:8642').replace(/\/$/, ''), studioBase = (process.env.HERMES_STUDIO_URL || 'http://127.0.0.1:8748').replace(/\/$/, ''), studioToken, tokenProvider, probeTimeoutMs = 5_000, snapshotTimeoutMs = 10_000, modelSettingsTimeoutMs = 10_000, modelDiscoveryTimeoutMs = 10_000, modelChatTimeoutMs = 180_000, studioRun = runStudioSocket, bindingsFile = resolveBridgeConfig().bindingsFile, bindingsV2File = process.env.SIYUAN_BRIDGE_BINDINGS_V2_FILE || join(dirname(bindingsFile), 'siyuan-ai-collab-bindings-v2.json'), origins = DEFAULT_ORIGINS, ekko = {}, connections = connectionRegistry(), gatewayFactory = ({ connection, token }) => ({ ...createGatewayClient({ baseUrl: connection.baseUrl, token, profile: connection.profile, fetchImpl }), ping: ({ signal } = {}) => pingServe(connection, token, signal) }) } = {}) {
+export function createBridgeServer({ localGateway, fetchImpl = fetch, capability = loadCapability(), hermesBase = (process.env.HERMES_API_URL || 'http://127.0.0.1:8642').replace(/\/$/, ''), studioBase = (process.env.HERMES_STUDIO_URL || 'http://127.0.0.1:8748').replace(/\/$/, ''), studioToken, tokenProvider, probeTimeoutMs = 5_000, snapshotTimeoutMs = 10_000, modelSettingsTimeoutMs = 10_000, modelDiscoveryTimeoutMs = 10_000, modelChatTimeoutMs = 180_000, studioRun = runStudioSocket, bindingsFile = resolveBridgeConfig().bindingsFile, bindingsV2File = process.env.SIYUAN_BRIDGE_BINDINGS_V2_FILE || join(dirname(bindingsFile), 'siyuan-ai-collab-bindings-v2.json'), origins = DEFAULT_ORIGINS, ekko = {}, connections = connectionRegistry(), gatewayFactory = ({ connection, token }) => ({ ...createGatewayClient({ baseUrl: connection.baseUrl, token, profile: connection.profile, fetchImpl }), ping: ({ signal } = {}) => pingServe(connection, token, signal) }) } = {}) {
   const ekkoRoutes = createEkkoRouteHandler({ fetchImpl, ...ekko });
+  const registry = () => localGateway ? [...connections.connections,localGateway.connection] : connections.connections;
+  const isLocal = connection => Boolean(localGateway && connection?.id === localGateway.connection.id);
   const botRoomRoutes = createHermesBotRoomRoutes({ connections, capability, gatewayFactory, fetchImpl,
     timeoutMs: probeTimeoutMs, directory: join(dirname(bindingsFile), 'hermes-bot-room-pending') });
   // Keep the original journal so an operation can be claimed just once across maps and reviews.
   const apiSettings = createReaderApiSettings(join(dirname(bindingsFile), 'reader-api'), () => [capability, process.env.HERMES_READER_A2A_TOKEN].filter(Boolean));
   const providerModelDiscovery = createProviderModelDiscovery({ apiSettings, fetchImpl, timeoutMs: modelDiscoveryTimeoutMs });
   const modelChatRoutes = createModelChatRoutes({ apiSettings, capability, fetchImpl, timeoutMs: modelChatTimeoutMs });
-  const nativeCatalog = async (kind, secrets) => {
-    const configured = connections.connections.filter(c => ['studio', 'serve'].includes(c.kind) && (!kind || c.kind === kind));
+  const nativeCatalog = async (kind, secrets, withDetails = false) => {
+    const configured = registry().filter(c => ['studio', 'serve'].includes(c.kind) && (!kind || c.kind === kind));
     const results = await Promise.allSettled(configured.map(async connection => {
       const options = { fetchImpl, capability, secrets, timeoutMs: modelDiscoveryTimeoutMs };
       if (connection.kind === 'studio') return discoverStudioReader(connection, { ...options, studioBase: connection.baseUrl ?? studioBase,
         tokenProvider: tokenProvider || (() => studioToken ?? loadStudioToken()) });
-      return discoverServeReader(connection, { ...options, gatewayFactory });
+      return discoverServeReader(connection, { ...options, gatewayFactory, withDetails, localGateway:isLocal(connection) ? localGateway : undefined });
     }));
     const catalogs = results.map(result => result.status === 'fulfilled' ? result.value : { state: 'unknown', agents: [] });
     const agents = catalogs.flatMap(c => c.agents);
@@ -165,7 +176,7 @@ export function createBridgeServer({ fetchImpl = fetch, capability = loadCapabil
     return { connectionId: matches[0].id, kind: 'studio', profile: binding.profile, storedSessionId: binding.id, installId: null };
   };
   const terminalReceipt = (source, terminal) => ({ source, terminal, verified: true });
-  const connectionById = id => connections.connections.find(item => item.id === id);
+  const connectionById = id => registry().find(item => item.id === id);
   const chatError = (status, code, message) => Object.assign(new Error(message), { status, code });
   const safeErrors = new Map(Object.entries({
     chat_scope_denied: [403, 'Chat 不属于当前文档'], chat_not_found: [404, 'Chat 不存在'],
@@ -219,7 +230,7 @@ export function createBridgeServer({ fetchImpl = fetch, capability = loadCapabil
     }
     return binding;
   };
-  const probeConnection = connection => probeServe(connection, { fetchImpl, timeoutMs: probeTimeoutMs, rpcProbe: async (_, { method, token, signal }) => {
+  const probeConnection = connection => isLocal(connection) ? localGateway.probe() : probeServe(connection, { fetchImpl, timeoutMs: probeTimeoutMs, rpcProbe: async (_, { method, token, signal }) => {
     const gateway = gatewayFactory({ connection, token, profile: connection.profile, fetchImpl });
     let closed = false;
     const close = () => { if (!closed) { closed = true; gateway.close?.(); } };
@@ -242,7 +253,9 @@ export function createBridgeServer({ fetchImpl = fetch, capability = loadCapabil
     }
     return connection;
   };
-  const gatewayFor = async connection => gatewayFactory({ connection, token: await readServeToken(connection), profile: connection.profile, fetchImpl });
+  const gatewayFor = async (connection,expectedInstallId,signal) => isLocal(connection)
+    ? (await localGateway.open(expectedInstallId,signal)).client
+    : gatewayFactory({ connection, token: await readServeToken(connection), profile: connection.profile, fetchImpl });
   const writeSse = (res, event, data) => { if (!res.destroyed && !res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
   const server = createServer(async (req, res) => {
     const origin = req.headers.origin;
@@ -258,12 +271,12 @@ export function createBridgeServer({ fetchImpl = fetch, capability = loadCapabil
       if (p === '/model-chat/catalog') { await modelChatRoutes(req, res, p, (status, body) => json(res, status, body, origin, origins)); return; }
       if (await botRoomRoutes(req, res, u, (status, body) => json(res, status, body, origin, origins))) return;
       if (p === '/connections' && req.method === 'GET') {
-        const data = await Promise.all(connections.connections.map(async connection => {
+        const data = await Promise.all(registry().map(async connection => {
           const status = connection.kind === 'serve' ? await probeConnection(connection)
             : connection.kind === 'studio' ? await probeStudio(studioBase, { fetchImpl, timeoutMs: probeTimeoutMs, tokenProvider: tokenProvider || (() => studioToken ?? loadStudioToken()) })
             : connection.kind === 'legacy-api' ? await probeLegacy(hermesBase, { fetchImpl, timeoutMs: probeTimeoutMs, tokenProvider: () => process.env.API_SERVER_KEY || '' })
             : { state: 'incompatible' };
-          return { id: connection.id, kind: connection.kind, displayName: connection.displayName || (connection.kind === 'serve' ? 'Hermes Serve' : connection.kind === 'studio' ? 'Hermes Studio' : 'Hermes 旧 API'), state: status.state, profile: connection.profile, installId: status.installId || null, ...(connection.kind === 'studio' && status.state === 'ready' && status.readWarning === 'studio_sessions_unresolved' ? { readWarning: status.readWarning } : {}) };
+          return { id: connection.id, kind: connection.kind, displayName: connection.displayName || (isLocal(connection) ? '本机 Hermes' : connection.kind === 'serve' ? 'Hermes Serve' : connection.kind === 'studio' ? 'Hermes Studio' : 'Hermes 旧 API'), state: status.state, profile: connection.profile, installId: status.installId || null, ...(status.studioIssue ? {studioIssue:status.studioIssue}:{}), ...(connection.kind === 'studio' && status.state === 'ready' && status.readWarning === 'studio_sessions_unresolved' ? { readWarning: status.readWarning } : {}) };
         }));
         json(res, 200, { data, meta: bridgeMetadata() }, origin, origins); return;
       }
@@ -369,8 +382,8 @@ export function createBridgeServer({ fetchImpl = fetch, capability = loadCapabil
         if (!connection) throw chatError(404, 'connection_not_found', '连接不存在');
         if (connection.kind === 'studio') { json(res, 200, await studioSessions(), origin, origins); return; }
         if (connection.kind === 'serve') {
-          await serveIdentity(connection);
-          const gateway = await gatewayFor(connection);
+          const installId = await serveIdentity(connection);
+          const gateway = await gatewayFor(connection,installId);
           try { const result = await gateway.list(); json(res, 200, { data: result?.sessions || [] }, origin, origins); }
           finally { gateway.close?.(); }
           return;
@@ -427,7 +440,7 @@ export function createBridgeServer({ fetchImpl = fetch, capability = loadCapabil
         let anchor = null;
         if (connection.kind === 'serve') {
           installId = await serveIdentity(connection);
-          const gateway = await gatewayFor(connection);
+          const gateway = await gatewayFor(connection,installId);
           try {
             const listed = await gateway.list();
             const candidate = listed?.sessions?.find(item => item.id === sessionId);
@@ -532,7 +545,9 @@ export function createBridgeServer({ fetchImpl = fetch, capability = loadCapabil
             try { current = await loadSource(); } catch { throw settingsError('source_mismatch'); }
             if (JSON.stringify(current.identity) !== JSON.stringify(source) ||
                 connectionSignature(connectionById(source.connectionId)) !== connectionSignature(selectedConnection)) throw settingsError('source_mismatch');
-            if (source.kind === 'serve') {
+            if (isLocal(selectedConnection)) {
+              if (await serveIdentity(selectedConnection) !== source.installId) throw settingsError('source_mismatch');
+            } else if (source.kind === 'serve') {
               const response = await fetchImpl(new URL('/api/status', assertLoopbackServeUrl(selectedConnection.baseUrl)), { method: 'GET', redirect: 'error', signal });
               if (signal?.aborted) throw settingsError('timeout');
               if (!response.ok || response.redirected || response.status >= 300) throw settingsError('read_failed');
@@ -571,6 +586,7 @@ export function createBridgeServer({ fetchImpl = fetch, capability = loadCapabil
               });
               else {
                 gateway = await boundedSetup(async signal => {
+                  if (isLocal(selectedConnection)) return gatewayFor(selectedConnection,source.installId,signal);
                   const token = await readServeToken(selectedConnection);
                   if (!token) throw settingsError('auth_failed');
                   if (signal.aborted) throw settingsError('timeout');
@@ -634,7 +650,10 @@ export function createBridgeServer({ fetchImpl = fetch, capability = loadCapabil
           const verifySnapshotConnection = async () => {
             const current = connectionById(binding.connectionId);
             if (!current || current.profile !== binding.profile || current.kind !== binding.kind) throw chatError(409, 'connection_changed', '连接配置已变化');
-            if (binding.kind === 'serve') {
+            if (isLocal(current)) {
+              if (!binding.installId || await serveIdentity(current) !== binding.installId) throw chatError(409,'install_changed','Hermes 安装标识已变化');
+              assertSnapshotActive(signal);
+            } else if (binding.kind === 'serve') {
               if (typeof binding.installId !== 'string' || !binding.installId) throw snapshotError();
               const response = await fetchImpl(new URL('/api/status', assertLoopbackServeUrl(current.baseUrl)), { method: 'GET', redirect: 'error', signal });
               assertSnapshotActive(signal);
@@ -671,7 +690,7 @@ export function createBridgeServer({ fetchImpl = fetch, capability = loadCapabil
               });
               return { records: result.records, messages: snapshotDisplayMessages(result.records) };
             }
-            const gateway = await gatewayFor(connection);
+            const gateway = await gatewayFor(connection,binding.installId);
             const close = () => gateway.close?.();
             if (signal.aborted) { close(); assertSnapshotActive(signal); }
             signal.addEventListener('abort', close, { once: true });
@@ -709,7 +728,7 @@ export function createBridgeServer({ fetchImpl = fetch, capability = loadCapabil
           if (!ticket || body.runId !== ticket.runId || run.state !== 'streaming' || !run.isOwner || binding.kind !== 'serve') {
             json(res, 200, { state: activeChats.has(chatId) || run.state !== 'idle' ? 'unknown' : 'not_running' }, origin, origins); return;
           }
-          const gateway = await gatewayFor(connection);
+          const gateway = await gatewayFor(connection,binding.installId);
           try {
             if (sessionRuntime.get(chatId) !== ticket) { json(res, 200, { state: 'unknown' }, origin, origins); return; }
             sessionRuntime.delete(chatId);
@@ -744,7 +763,7 @@ export function createBridgeServer({ fetchImpl = fetch, capability = loadCapabil
         if (!chatMatch[2] && req.method === 'GET') { json(res, 200, { chat: publicChat(binding) }, origin, origins); return; }
         if (chatMatch[2] === '/messages' && req.method === 'GET') {
           if (!binding.storedSessionId) { json(res, 200, { data: [] }, origin, origins); return; }
-          const gateway = await gatewayFor(connection);
+          const gateway = await gatewayFor(connection,binding.installId);
           try {
             const history = await gateway.history(binding.storedSessionId);
             const messages = Array.isArray(history?.messages) ? history.messages : [];
@@ -763,8 +782,9 @@ export function createBridgeServer({ fetchImpl = fetch, capability = loadCapabil
           if (binding.state === 'unknown' || binding.state === 'creating' || (binding.state === 'pending' && binding.storedSessionId)) throw chatError(409, 'chat_result_unknown', '上一轮结果未核实');
           if (activeChats.has(chatId)) throw chatError(409, 'chat_busy', 'Chat 正在处理');
           activeChats.add(chatId);
-          const gateway = await gatewayFor(connection);
+          let gateway;
           try {
+            gateway = await gatewayFor(connection,binding.installId);
             if (binding.storedSessionId) {
               const history = await gateway.history(binding.storedSessionId);
               checkAnchor(binding, Array.isArray(history?.messages) ? history.messages : []);
@@ -844,7 +864,7 @@ export function createBridgeServer({ fetchImpl = fetch, capability = loadCapabil
                 writeSse(res, 'run.unknown', { chatId });
               } finally { sessionRuntime.delete(chatId); req.off('aborted', abort); res.off('close', abort); if (!res.writableEnded) res.end(); }
             } finally { runs.release(lease); }
-          } finally { gateway.close?.(); activeChats.delete(chatId); }
+          } finally { activeChats.delete(chatId); gateway?.close?.(); }
           return;
         }
       }
@@ -903,10 +923,12 @@ export function createBridgeServer({ fetchImpl = fetch, capability = loadCapabil
       } else res.destroy(e);
     }
   });
+  if (localGateway) server.once('close',()=>localGateway.close?.());
   return { server, capability, connections };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { host, port, tokenFile } = loadBridgeEnvironment();
-  const { server, capability } = createBridgeServer(); if (typeof capability !== 'string' || capability.length < 64) throw new Error('Bridge 凭证尚未准备；请先运行 node scripts/pair.mjs，然后在插件设置中核对并保存'); server.listen(port, host, () => console.log(JSON.stringify({ service: 'siyuan-ai-collab-bridge', host, port, hermesBase: process.env.HERMES_API_URL || 'http://127.0.0.1:8642', allowedOrigins: DEFAULT_ORIGINS, capability: 'configured' })));
+  const origins = desktopOrigins(process.argv[2] === '--desktop-owner' ? process.argv[3] : undefined);
+  const { server, capability } = createBridgeServer({localGateway:localHermesGateway(),origins}); if (typeof capability !== 'string' || capability.length < 64) throw new Error('Bridge 凭证尚未准备；请先运行 node scripts/pair.mjs，然后在插件设置中核对并保存'); server.listen(port, host, () => console.log(JSON.stringify({ service: 'siyuan-ai-collab-bridge', host, port, hermesBase: process.env.HERMES_API_URL || 'http://127.0.0.1:8642', allowedOrigins: origins, capability: 'configured' })));
 }
