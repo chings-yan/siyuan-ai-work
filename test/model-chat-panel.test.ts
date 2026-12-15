@@ -162,6 +162,12 @@ test('stopping keeps the question for explicit recovery; refresh, archive, resto
   const f=await fixture(t,async(_messages,signal)=>new Promise<string>((_ok,reject)=>{
     if(signal?.aborted){reject(signal.reason);return;}signal?.addEventListener('abort',()=>reject(signal.reason),{once:true});
   }));
+  const archiveGate=deferred<void>(),lifecycle=f.store.lifecycle.bind(f.store);
+  t.after(()=>archiveGate.resolve());
+  f.store.lifecycle=async (...args:Parameters<ModelChatStore['lifecycle']>)=>{
+    await lifecycle(...args);
+    if(args[2]==='archive')await archiveGate.promise;
+  };
   const {field}=f;field<HTMLButtonElement>('create').click();await until(()=>!!field('source').textContent);
   f.type('这句话怎么理解？');field<HTMLButtonElement>('send').click();await until(()=>f.bridgeCalls.length===1&&!field('stop').hidden);
   field<HTMLButtonElement>('stop').click();await until(()=>!field('recover').hidden);
@@ -169,6 +175,10 @@ test('stopping keeps the question for explicit recovery; refresh, archive, resto
   field<HTMLButtonElement>('recover').click();await until(()=>field('recover').hidden);
   assert.equal(field<HTMLTextAreaElement>('input').value,'这句话怎么理解？');assert.equal(f.bridgeCalls.length,1);
   field<HTMLButtonElement>('archive').click();await until(()=>(f.store.read(scope)).then(s=>s.chats[0].lifecycle==='archived'));
+  // Persistence can finish before the view action. Exercise that boundary before waiting for its next usable control.
+  assert.equal(field<HTMLButtonElement>('archived').disabled,true);
+  assert.equal(f.bridgeCalls.length,1);
+  archiveGate.resolve();await until(()=>!field<HTMLButtonElement>('archived').disabled);
   field<HTMLButtonElement>('archived').click();await until(()=>!field('restore').hidden);
   assert.equal(field<HTMLTextAreaElement>('input').readOnly,true);
   field<HTMLButtonElement>('restore').click();await until(()=>!field<HTMLTextAreaElement>('input').readOnly);
