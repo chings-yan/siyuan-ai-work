@@ -88,3 +88,93 @@ test('environment with a different endpoint cannot silently start another Bridge
  assert.equal(a.result.type,'error');assert.equal(a.result.code,'custom_address');
  assert.deepEqual(await readdir(f.home),[]);
 });
+
+test('desktop bootstrap pairs with the running Bridge configuration even when the default file is stale',async t=>{
+ const f=await fixture(t),file=join(f.home,'state','bridge-token');
+ await mkdir(dirname(file),{mode:0o700});
+ const stale='a'.repeat(64),configured='d'.repeat(64);
+ await writeFile(file,stale,{mode:0o600});
+ const env={SIYUAN_BRIDGE_TOKEN:configured};
+ const a=await f.start('connect','',env);
+ assert.equal(a.result.type,'ready');
+ const auth=async(token:string)=>fetch(a.result.url+'/connections',{headers:{'X-Siyuan-Collab-Token':token}});
+ assert.equal((await auth(stale)).status,401);
+ assert.equal((await auth(a.result.token)).status,200,'helper pairing must work on /connections');
+ assert.equal(await readFile(file,'utf8'),stale);
+ const b=await f.start('connect','',env);
+ assert.equal(b.result.started,false);
+ assert.equal((await auth(b.result.token)).status,200);
+ assert.ok(![a.logs(),b.logs()].some(s=>s.includes(stale)||s.includes(configured)));
+ a.child.kill('SIGTERM');await once(a.child,'exit');
+ const resumed=await f.start('resume',configured,env);
+ assert.equal(resumed.result.type,'ready');
+ assert.equal((await auth(resumed.result.token)).status,200);
+});
+
+test('inline pairing does not create an unrelated credential and explicit file selection still wins',async t=>{
+ const f=await fixture(t),env={SIYUAN_BRIDGE_TOKEN:'e'.repeat(64)};
+ const a=await f.start('connect','',env);
+ assert.equal(a.result.type,'ready');
+ assert.ok(a.result.token===env.SIYUAN_BRIDGE_TOKEN);
+ assert.ok(!(await readdir(join(f.home,'state'))).includes('bridge-token'));
+ const second=await fixture(t),explicit=join(second.home,'explicit');
+ await writeFile(explicit,'f'.repeat(64),{mode:0o600});
+ const b=await second.start('connect','',{...env,SIYUAN_BRIDGE_TOKEN_FILE:explicit});
+ assert.equal(b.result.type,'ready');
+ assert.ok(b.result.token==='f'.repeat(64));
+ assert.equal((await fetch(b.result.url+'/connections',{headers:{'X-Siyuan-Collab-Token':b.result.token}})).status,200);
+});
+
+test('a pre-receipt desktop may recognize an existing local pairing but never starts it on resume',async t=>{
+ const f=await fixture(t);
+ const token='d'.repeat(64),dir=join(f.home,'state');
+ await mkdir(dir,{mode:0o700});await writeFile(join(dir,'bridge-token'),token,{mode:0o600});
+ assert.equal((await f.start('resume',token)).result.type,'skipped');
+ const server=createServer((_req,res)=>res.end(JSON.stringify({ok:true,service:'siyuan-ai-collab-bridge'})));
+ server.listen(f.port,'127.0.0.1');await once(server,'listening');
+ try{
+  assert.equal((await f.start('resume','c'.repeat(64))).result.type,'skipped');
+  const found=await f.start('resume',token);
+  assert.equal(found.result.type,'ready');assert.equal(found.result.started,false);
+  assert.deepEqual(await readdir(dir),['bridge-token']);
+ }finally{server.close();}
+});
+test('private desktop recovery authenticates its own listener and leaves the running Bridge untouched',async t=>{
+ const f=await fixture(t);
+ const a=await f.start('connect','',{SIYUAN_BRIDGE_TOKEN:'f'.repeat(64)});
+ assert.equal(a.result.type,'ready');
+ const before=await readFile(join(f.home,'state','desktop-owner-v1.json'),'utf8');
+ const ignored=await f.start('restore','c'.repeat(64));
+ assert.equal(ignored.result.type,'skipped');
+ const recovered=await f.start('recover','',{SIYUAN_BRIDGE_TOKEN:'a'.repeat(64)});
+ assert.equal(recovered.result.type,'ready');assert.equal(recovered.result.started,true);
+ assert.equal(recovered.result.url,'http://127.0.0.1:18782');
+ assert.notEqual(recovered.result.token,'a'.repeat(64));assert.notEqual(recovered.result.token,a.result.token);
+ assert.match(recovered.result.recoveryId,/^[0-9a-f]{64}$/);
+ const check=async(r:any)=>fetch(r.url+'/connections',{headers:{'X-Siyuan-Collab-Token':r.token}});
+ assert.equal((await check(recovered.result)).status,200);
+ assert.equal((await check(a.result)).status,200);
+ const other=await f.start('restore','c'.repeat(64));
+ assert.equal(other.result.type,'skipped');
+ const reuse=await f.start('restore',recovered.result.recoveryId);
+ assert.equal(reuse.result.token,recovered.result.token);
+ assert.equal(reuse.result.started,false);
+ assert.equal(await readFile(join(f.home,'state','desktop-owner-v1.json'),'utf8'),before);
+ assert.ok(!recovered.logs().includes(recovered.result.token));
+ recovered.child.kill('SIGTERM');await once(recovered.child,'exit');
+ const headers:any[]=[];
+ const otherListener=createServer((req,res)=>{
+  headers.push(req.headers);
+  res.end(JSON.stringify({ok:true,service:'siyuan-ai-collab-bridge'}));
+ });
+ otherListener.listen(18782,'127.0.0.1');await once(otherListener,'listening');
+ try{
+  assert.equal((await f.start('restore',recovered.result.recoveryId)).result.code,'port_occupied');
+  assert.ok(headers.length>0);
+  assert.ok(headers.every(h=>!h['x-siyuan-collab-token']));
+  assert.ok(!JSON.stringify(headers).includes(recovered.result.token));
+ }finally{await new Promise<void>(r=>otherListener.close(()=>r()));}
+ const again=await f.start('restore',recovered.result.recoveryId);
+ assert.equal(again.result.started,true);assert.equal(again.result.token,recovered.result.token);
+ assert.equal((await check(a.result)).status,200);
+});

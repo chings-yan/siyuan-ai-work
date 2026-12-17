@@ -1,3 +1,4 @@
+import {notebookLabels,type NotebookSummary} from './notebook.ts';
 import type { ReaderLibraryPort, ReaderNoteSelection, ReaderSourceCandidate } from './contracts.ts';
 import { trapDialogKey } from '../work/dialog-focus.ts';
 
@@ -6,6 +7,7 @@ interface NotePickerOptions {
   sourceId: string;
   defaultId: string;
   selection: ReaderNoteSelection;
+  listNotebooks?:()=>Promise<NotebookSummary[]>;
   search: ReaderLibraryPort['searchSources'];
   change: (targetId: string | null) => Promise<void>;
   close: () => void;
@@ -23,12 +25,16 @@ export function readerNotePicker(options: NotePickerOptions): HTMLElement {
       <button type="button" class="reader-button" data-reader-note-default aria-pressed="false">恢复默认笔记</button>
       <p data-reader-note-unavailable hidden></p>
     </div>
+    <div data-notebooks hidden><span class="reader-note-label">本篇笔记</span>
+      <div class="reader-note-results" data-notebook-list role="group" aria-label="本篇笔记"></div>
+    </div>
+    <details data-reader-note-other open><summary>关联其他思源文档</summary>
     <form class="reader-note-search">
       <label>搜索思源文档<input type="search" data-reader-note-search maxlength="160" placeholder="输入文档标题或 ID" autocomplete="off"></label>
       <button type="submit" class="reader-button">搜索</button>
     </form>
     <div><div class="reader-note-results" data-reader-note-results role="group" aria-label="可选笔记"></div>
-      <p data-reader-note-search-status role="status"></p></div>
+      <p data-reader-note-search-status role="status"></p></div></details>
     <div data-reader-note-target class="reader-note-target" role="status" hidden>
       <span class="reader-note-label" data-reader-note-target-label></span><strong data-reader-note-target-title></strong><small data-reader-note-target-path></small>
     </div>
@@ -42,6 +48,7 @@ export function readerNotePicker(options: NotePickerOptions): HTMLElement {
   const get = <T extends HTMLElement = HTMLElement>(selector: string) => overlay.querySelector<T>(selector)!;
   const dialog = get('[role="dialog"]');
   const form = get<HTMLFormElement>('form');
+  const other=get<HTMLDetailsElement>('[data-reader-note-other]');
   const input = get<HTMLInputElement>('[data-reader-note-search]');
   const searchButton = get<HTMLButtonElement>('[type="submit"]');
   const results = get('[data-reader-note-results]');
@@ -53,7 +60,7 @@ export function readerNotePicker(options: NotePickerOptions): HTMLElement {
   const confirm = get<HTMLButtonElement>('[data-reader-note-confirm]');
   const currentTitle = get('[data-reader-note-current-title]');
   const currentPath = get('[data-reader-note-current-path]');
-  get('[data-reader-note-current-label]').textContent = selection.linked ? '当前关联笔记' : '当前默认笔记';
+  get('[data-reader-note-current-label]').textContent = selection.notebookKind?'当前笔记':selection.linked ? '当前关联笔记' : '当前默认笔记';
   currentTitle.textContent = selection.title;
   restore.hidden = !selection.linked;
   if (selection.unavailable) {
@@ -74,7 +81,7 @@ export function readerNotePicker(options: NotePickerOptions): HTMLElement {
     input.disabled = searchButton.disabled = cancel.disabled = restore.disabled = busy;
     confirm.disabled = busy || !target;
     restore.setAttribute('aria-pressed', String(target?.documentId === null));
-    for (const row of results.querySelectorAll<HTMLButtonElement>('button')) {
+    for (const row of dialog.querySelectorAll<HTMLButtonElement>('[data-reader-note-result]')) {
       const id = row.dataset.readerNoteResult;
       row.disabled = busy || id === selection.documentId;
       row.setAttribute('aria-pressed', String(id === target?.documentId));
@@ -116,7 +123,7 @@ export function readerNotePicker(options: NotePickerOptions): HTMLElement {
       button.append(current);
     } else {
       button.onclick = () => {
-        if (!closed && !busy && results.contains(button)) choose({ ...item, path: location });
+        if (!closed && !busy && dialog.contains(button)) choose({ ...item, path: location });
       };
     }
     return button;
@@ -185,6 +192,26 @@ export function readerNotePicker(options: NotePickerOptions): HTMLElement {
     if (!event.isComposing) trapDialogKey(event, dialog, busy, close);
   });
   overlay.addEventListener('pointerdown', event => { if (event.target === overlay) close(); });
-  startSearch(true);
+  if(options.listNotebooks){
+    const group=get('[data-notebooks]'),list=get('[data-notebook-list]');
+    other.open=false;
+    const openSearch=()=>{
+      if(!closed&&other.open&&!generation){startSearch(true);input.focus();}
+    };
+    other.ontoggle=openSearch;
+    group.hidden=false;list.textContent='正在读取本篇笔记…';
+    void options.listNotebooks().then(items=>{
+      if(closed)return;
+      if(!items.length){
+        group.hidden=true;other.open=true;openSearch();return;
+      }
+      list.replaceChildren(...items.map(item=>resultButton({...item,path:notebookLabels[item.kind]})));
+      updateControls();
+      if(dialog===doc.activeElement)list.querySelector<HTMLButtonElement>('button:enabled')?.focus();
+    }).catch(()=>{if(!closed){list.textContent='本篇笔记暂时无法读取，请重新打开。';}});
+  }else{
+    get('summary').hidden=true;
+    startSearch(true);
+  }
   return overlay;
 }

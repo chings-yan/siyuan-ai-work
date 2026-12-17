@@ -1,4 +1,5 @@
-import {READING_SURFACE_CSS} from './reading-surface.ts';
+import {NOTEBOOK_CSS} from './notebook-styles.ts';
+import {READING_SURFACE_CSS,JOURNEY_CSS,RECALL_CSS,GUIDE_GRAPH_CSS} from './reading-surface.ts';
 import {MAP_ANNOTATIONS_CSS} from './map-annotations-panel.ts';
 import {MAP_CANVAS_CSS} from './map-canvas-styles.ts';
 import {READER_AI_CSS} from './ai-styles.ts';
@@ -923,4 +924,4 @@ export const READER_COMPACT_MAP_CSS=`
 .hermes-reader:is([data-theme-mode="dark"] *,[data-theme-mode="1"] *) {--reader-map-note:#edb46d;}
 `;
 
-export const READER_CSS=READER_BASE_CSS+READER_COMPACT_MAP_CSS+MAP_CANVAS_CSS+READING_SURFACE_CSS;
+export const READER_CSS=READER_BASE_CSS+READER_COMPACT_MAP_CSS+MAP_CANVAS_CSS+READING_SURFACE_CSS+JOURNEY_CSS+RECALL_CSS+GUIDE_GRAPH_CSS+NOTEBOOK_CSS;

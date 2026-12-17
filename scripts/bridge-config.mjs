@@ -89,9 +89,16 @@ export function loadBridgeEnvironment(env = process.env, { projectRoot = default
   return resolveBridgeConfig(values,{projectRoot:finalRoot,cwd});
 }
 
+// The launcher, supervisor and live server must agree on the pairing source.
+// A configured file takes precedence over an inline value. Never add a fallback
+// file to a child environment that explicitly selected the inline value.
+export function inlineBridgeCapability(env = process.env) {
+  return env.SIYUAN_BRIDGE_TOKEN && !env.SIYUAN_BRIDGE_TOKEN_FILE ? env.SIYUAN_BRIDGE_TOKEN : null;
+}
+
 export function bridgeChildEnvironment(config, env = process.env) {
   return { ...absolutePaths(env,process.cwd()), SIYUAN_BRIDGE_PROJECT_ROOT:config.projectRoot, SIYUAN_BRIDGE_DATA_DIR:config.dataRoot,
-    ...(env.SIYUAN_BRIDGE_TOKEN && !env.SIYUAN_BRIDGE_TOKEN_FILE ? {} : {SIYUAN_BRIDGE_TOKEN_FILE:config.tokenFile}), HERMES_STUDIO_TOKEN_FILE:config.studioTokenFile,
+    ...(inlineBridgeCapability(env) ? {} : {SIYUAN_BRIDGE_TOKEN_FILE:config.tokenFile}), HERMES_STUDIO_TOKEN_FILE:config.studioTokenFile,
     ...(config.envFile ? {SIYUAN_BRIDGE_ENV_FILE:config.envFile} : {}),
     SIYUAN_BRIDGE_BINDINGS_FILE:config.bindingsFile, SIYUAN_BRIDGE_BINDINGS_V2_FILE:config.bindingsV2File,
     SIYUAN_EKKO_CONNECTION_FILE:config.ekkoFile, SIYUAN_EKKO_PENDING_DIR:config.pendingDirectory,

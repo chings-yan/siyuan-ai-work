@@ -1,6 +1,8 @@
+import {beginRevision,guideBatch,guideHistoryKey,guideSources,guideUnits,guideVersions,readGuideHistory,switchRevision,type GuideChange,type GuideHistory,type GuideVersions} from './guide-revisions.ts';
+import {analysisWorkers,batchSourceChecks,mergeGroups,planSize} from './analysis-schedule.ts';
 import {catalogInterrupted,guideError,interruptedRead,receiptInterrupted,retryAnalysisRead} from './analysis-connection.ts';
 import {analysisIndex,immutablePdf} from './analysis-index.ts';
-import {checkedAnalysisResult,checkedSectionGuides,mergeAnalysisInput,type AnalysisResult,type DocumentPassage,type SectionInput,type MergeInput,type AnalysisPlan,type ReadingQuestion} from '../../scripts/reader-document-analysis.mjs';
+import {analysisPlans,guidedPlan,checkedAnalysisResult,checkedSectionGuides,mergeAnalysisInput,type AnalysisResult,type DocumentPassage,type SectionInput,type MergeInput,type AnalysisPlan,type ReadingQuestion} from '../../scripts/reader-document-analysis.mjs';
 import {BridgeError,checkedBridgeUrl,createBridgeClient,type BridgeConfig,type ReaderDocumentRunKey} from '../bridge.ts';
 import {adoptionDigest as hashText} from '../work/answer-adoption.ts';
 import {pairedBridgeNamespace} from '../work/reply-sync.ts';
@@ -18,21 +20,16 @@ export interface ReaderDocumentAnalysis {schema:1;plan?:AnalysisPlan;jobId:strin
 export interface ReaderArticleDocument {analysisVersion:2;workId:string;sourceDocumentId:string;sha256:string;digest:string;fileName:string;text:string}
 export type AnalysisDocument=ReaderPdfDocument|ReaderArticleDocument;
 export interface ChapterGuide {id:string;unit:number;title:string;ready:boolean;questions:(ReadingQuestion&{id:string})[]}
-export interface GuideSnapshot {jobId?:string;learningVersion?:AnalysisPlan;complete:boolean;readyBatches:number;totalBatches:number;chapters:ChapterGuide[]}
-export interface AnalysisActivity {state:'running'|'complete'|'paused'|'error';startedAt:number;progress?:DocumentAnalysisProgress;error?:string}
+export interface GuideSnapshot {revisions?:GuideVersions;jobId?:string;learningVersion?:AnalysisPlan;complete:boolean;readyBatches:number;totalBatches:number;chapters:ChapterGuide[]}
+export interface AnalysisActivity {guideChange?:GuideChange['kind'];state:'running'|'complete'|'paused'|'error';startedAt:number;progress?:DocumentAnalysisProgress;error?:string}
 interface ArticlePort {readPreparedDocument(workId:string,sourceId:string,options?:{signal?:AbortSignal}):Promise<ReaderArticleDocument|null>;checkDocumentBinding(doc:ReaderArticleDocument,options?:{signal?:AbortSignal}):Promise<void>}
 const native=(doc:AnalysisDocument):doc is ReaderArticleDocument=>'analysisVersion' in doc&&doc.analysisVersion===2;
 const version=(doc:AnalysisDocument):1|2=>native(doc)?2:1;
-type ProgressObserver=(activity:AnalysisActivity,preview?:AnalysisDocument)=>void;
+type ProgressObserver=(activity:AnalysisActivity,preview?:AnalysisDocument,published?:GuideSnapshot)=>void;
 // Store input digests separately from the immutable passage index. They are
 // scoped by snapshot, digest and negotiated plan, never by document ID.
 const studyHashes=new WeakMap<ReturnType<typeof analysisIndex>,{digest:string;plan:AnalysisPlan;hashes:string[]}>();
 const count=(doc:AnalysisDocument,passages:DocumentPassage[])=>native(doc)?(passages.at(-1) as {sectionIndex:number}).sectionIndex:doc.pageCount;
-function planSize(sections:number,plan?:AnalysisPlan){
-  let total=sections;
-  for(let n=sections;n>1;n=Math.ceil(n/4))total+=Math.ceil(n/4)-(plan&&n%4===1?1:0);
-  return {sections,total};
-}
 const analysisPrefix=(pdf:boolean)=>pdf?'reader-pdf-analysis-':'reader-article-analysis-';
 const prefix=(doc:AnalysisDocument)=>analysisPrefix(!native(doc));
 interface Options {
@@ -84,7 +81,7 @@ export function preferredBatches(batches:{passages:DocumentPassage[]}[],job:stri
 /** Each stage has its own existing Bridge receipt semantics. No unknown paid request is recreated. */
 export class ReaderDocumentAnalysisService {
   private readonly lifetime=new AbortController();
-  private readonly tasks=new Map<string,{work:string;source:string;article:boolean;focus?:ReadingFocus;controller:AbortController;activity:AnalysisActivity;promise:Promise<ReaderDocumentAnalysis>}>();
+  private readonly tasks=new Map<string,{work:string;source:string;article:boolean;guideChange?:GuideChange;focus?:ReadingFocus;controller:AbortController;activity:AnalysisActivity;promise:Promise<ReaderDocumentAnalysis>}>();
   private readonly observers=new Map<string,Set<(activity:AnalysisActivity)=>void>>();
   private readonly sourceObservers=new Map<string,Set<ProgressObserver>>();
   constructor(private readonly options:Options){}
@@ -97,7 +94,7 @@ export class ReaderDocumentAnalysisService {
     const value=this.activity(doc);if(value)fn(value);
     return ()=>{set.delete(fn);if(!set.size)this.observers.delete(key);};
   }
-  private notify(doc:AnalysisDocument){
+  private notify(doc:AnalysisDocument,published?:GuideSnapshot){
     const value=this.activity(doc);if(!value)return;
     for(const fn of [...(this.observers.get(this.taskKey(doc))??[])]){
       try{fn(value);}catch{/* A view never controls the job. */}
@@ -105,9 +102,11 @@ export class ReaderDocumentAnalysisService {
     const viewers=this.sourceObservers.get(doc.workId+':'+doc.sourceDocumentId);if(!viewers?.size)return;
     // Only transient progress can paint from the worker's checked snapshot.
     // On completion or explicit opening, the view re-reads the whole source.
-    const preview=value.state==='running'&&value.progress?.phase==='section'&&value.progress.completed>0&&
+    const preview=value.state==='running'&&!value.guideChange&&value.progress?.phase==='section'&&value.progress.completed>0&&
       (native(doc)?Object.isFrozen(doc):immutablePdf(doc))?doc:undefined;
-    for(const fn of [...viewers]){try{fn(value,preview);}catch{/* An observer can close during notification. */}}
+    // A committed guide can be painted by readers of the same original job.
+    // Do not retain the full snapshot in the task or use it to authorize writes.
+    for(const fn of [...viewers]){try{fn(value,preview,published);}catch{/* An observer can close during notification. */}}
   }
   // An open article can reprioritize its remaining work without starting a new request.
   prioritizeSource(workId:string,sourceId:string,chapterTitle:string){
@@ -117,13 +116,27 @@ export class ReaderDocumentAnalysisService {
     const task=this.tasks.get(this.taskKey(doc));if(task?.activity.state==='running')task.focus={...focus};
   }
   start(doc:AnalysisDocument,prepareGuides=false,focus?:ReadingFocus,continueJobId?:string):Promise<ReaderDocumentAnalysis>{
-    const key=this.taskKey(doc),old=this.tasks.get(key);if(old?.activity.state==='running'){if(focus)this.prioritize(doc,focus);return old.promise;}
-    const controller=new AbortController(),activity:AnalysisActivity={state:'running',startedAt:Date.now()};
-    const task={work:doc.workId,source:doc.sourceDocumentId,article:native(doc),controller,activity,focus,promise:undefined as unknown as Promise<ReaderDocumentAnalysis>};
+    return this.launch(doc,{prepareGuides,focus,continueJobId});
+  }
+  changeGuide(doc:AnalysisDocument,change:GuideChange){
+    return this.launch(doc,{prepareGuides:true,guideChange:{...change}});
+  }
+  private launch(doc:AnalysisDocument,{prepareGuides,focus,continueJobId,guideChange}:{prepareGuides:boolean;focus?:ReadingFocus;continueJobId?:string;guideChange?:GuideChange}){
+    const key=this.taskKey(doc),old=this.tasks.get(key);
+    if(old?.activity.state==='running'){
+      if(guideChange||old.activity.guideChange){
+        if(guideChange&&JSON.stringify(guideChange)===JSON.stringify(old.guideChange))return old.promise;
+        return Promise.reject(Error('这份资料正在处理中，请稍后再试。'));
+      }
+      if(focus)this.prioritize(doc,focus);return old.promise;
+    }
+    const controller=new AbortController(),activity:AnalysisActivity={state:'running',startedAt:Date.now(),...(guideChange?{guideChange:guideChange.kind}:{})};
+    const task={work:doc.workId,source:doc.sourceDocumentId,article:native(doc),controller,activity,guideChange,focus,promise:undefined as unknown as Promise<ReaderDocumentAnalysis>};
     this.tasks.set(key,task);
-    task.promise=Promise.resolve().then(()=>this.analyze(doc,{signal:controller.signal,retryRejected:true,prepareGuides,continueJobId,focus:()=>task.focus,onProgress:progress=>{activity.progress=progress;this.notify(doc);}}))
+    let published:GuideSnapshot|undefined;
+    task.promise=Promise.resolve().then(()=>this.analyze(doc,{signal:controller.signal,retryRejected:true,prepareGuides,continueJobId,guideChange,onPublish:study=>{published=study;},focus:()=>task.focus,onProgress:progress=>{activity.progress=progress;this.notify(doc);}}))
       .then(result=>{activity.state='complete';return result;},error=>{activity.state=controller.signal.aborted||this.lifetime.signal.aborted?'paused':'error';activity.error=activity.state==='paused'?stopped().message:guideError(error);throw error;})
-      .finally(()=>this.notify(doc));
+      .finally(()=>this.notify(doc,activity.state==='complete'?published:undefined));
     void task.promise.catch(()=>{});this.notify(doc);return task.promise;
   }
   pauseSource(workId:string,sourceId:string,startedAt:number){
@@ -139,7 +152,7 @@ export class ReaderDocumentAnalysisService {
     if(!record(v)||!exact(v,['schema',...(Object.hasOwn(v,'plan')?['plan']:[]),'jobId','workId','sourceId','fileDigest','documentDigest','agent','pairing','state',...(Object.hasOwn(v,'result')?['result']:[])])||v.schema!==1||v.jobId!==id||
       v.workId!==doc.workId||v.sourceId!==doc.sourceDocumentId||v.fileDigest!==doc.sha256||v.documentDigest!==doc.digest||
       typeof v.pairing!=='string'||!/^bridge:[a-f0-9]{64}$/.test(v.pairing)||!['working','complete'].includes(String(v.state)))throw invalid();
-    if(Object.hasOwn(v,'plan')&&v.plan!=='balanced-v2'&&v.plan!=='guided-v3'&&v.plan!=='learning-v4')throw invalid();
+    if(Object.hasOwn(v,'plan')&&!analysisPlans.includes(v.plan as AnalysisPlan))throw invalid();
     const agent=validateChoice(v.agent);
     if(await this.jobId(doc,agent,v.pairing,v.plan as AnalysisPlan|undefined)!==id)throw invalid();
     if(v.state==='complete')checkedAnalysisResult(v.result,analysisIndex(doc).passages);else if(Object.hasOwn(v,'result'))throw invalid();
@@ -168,63 +181,80 @@ export class ReaderDocumentAnalysisService {
     const stem=analysisPrefix(pdf),suffix=workId+'-'+sourceId;
     return (await this.options.storage.loadData(stem+'active-v1-'+suffix)??await this.options.storage.loadData(stem+'current-v1-'+suffix))!==undefined;
   }
+  private async activeJob(doc:AnalysisDocument){
+    const value=await this.options.storage.loadData(activePointer(doc))??await this.options.storage.loadData(pointer(doc));
+    if(value===undefined)return null;
+    if(!record(value)||!exact(value,['schema','jobId','fileDigest','documentDigest'])||value.schema!==1||!hash(value.jobId)||!hash(value.fileDigest)||!hash(value.documentDigest))throw invalid();
+    if(value.fileDigest!==doc.sha256||value.documentDigest!==doc.digest)return null;
+    const job=await this.readJob(value.jobId,doc);if(!job)throw invalid();
+    return job;
+  }
+  private async history(job:ReaderDocumentAnalysis){
+    return readGuideHistory(job.jobId,job.state==='complete'?await this.options.storage.loadData(guideHistoryKey(job.jobId)):undefined);
+  }
   /** Ready chapters come from verified per-batch results, not the lossy final synthesis. */
   async study(doc:AnalysisDocument):Promise<GuideSnapshot>{
     await this.binding(doc);
-    const value=await this.options.storage.loadData(activePointer(doc))??await this.options.storage.loadData(pointer(doc));
-    const empty:GuideSnapshot={complete:false,readyBatches:0,totalBatches:0,chapters:[]};
-    if(value===undefined)return empty;
-    if(!record(value)||!exact(value,['schema','jobId','fileDigest','documentDigest'])||value.schema!==1||!hash(value.jobId)||!hash(value.fileDigest)||!hash(value.documentDigest))throw invalid();
-    if(value.fileDigest!==doc.sha256||value.documentDigest!==doc.digest)return empty;
-    const job=await this.readJob(value.jobId,doc);if(!job)throw invalid();
-    if(job.plan!=='guided-v3'&&job.plan!=='learning-v4')return empty;
-    const index=analysisIndex(doc),passages=index.passages,batches=index.batches(job.plan),chapters=new Map<number,ChapterGuide>();let readyBatches=0;
-    const unitCount=count(doc,passages),plan=job.plan;
-    // A progress notification reopens the same immutable input. Only memoize
-    // deterministic input hashes; always verify the current stored step and quotes.
+    const job=await this.activeJob(doc);
+    if(!job||!guidedPlan(job.plan))return {complete:false,readyBatches:0,totalBatches:0,chapters:[]};
+    return this.readStudy(doc,job,await this.history(job));
+  }
+  private async readStudy(doc:AnalysisDocument,job:ReaderDocumentAnalysis,history:GuideHistory):Promise<GuideSnapshot>{
+    const plan=job.plan;if(!guidedPlan(plan))throw invalid();
+    const index=analysisIndex(doc),passages=index.passages,batches=index.batches(plan),chapters=new Map<number,ChapterGuide>();
+    const unitCount=count(doc,passages),owner=guideSources(history),ready=new Set<number>();
     let source=studyHashes.get(index);
     if(!source||source.digest!==doc.digest||source.plan!==plan){
       source={digest:doc.digest,plan,hashes:[]};studyHashes.set(index,source);
     }
     const hashes=source.hashes;
-    // Independent local reads only. Apply the verified batches in source order,
-    // including chapters split across batch boundaries. No model calls here.
-    const readBatch=async(batch:typeof batches[number],index:number)=>{
-      const input:SectionInput={kind:'section',plan,documentDigest:doc.digest,...(native(doc)?{version:2 as const,totalSections:unitCount}:{version:1 as const,totalPages:doc.pageCount}),...batch};
-      const previous=await this.options.storage.loadData(prefix(doc)+'v1-'+job.jobId+'-s'+index);
-      const entry=previous===undefined?null:readStep(previous,job.jobId,hashes[index]??=await hashText(JSON.stringify(input)),'section');
-      const result=entry?.state==='complete'?checkedSectionGuides(checkedAnalysisResult(entry.result,batch.passages),input):null;
-      return {batch,index,result};
-    };
-    for(let offset=0;offset<batches.length;offset+=6){
-     const group=await Promise.all(batches.slice(offset,offset+6).map((batch,i)=>readBatch(batch,offset+i)));
-     for(const {batch,index,result} of group){
-      if(result)readyBatches++;
-      const units=native(doc)?[...new Set(batch.passages.map(p=>'sectionIndex' in p?p.sectionIndex:0))]:[(batch.passages[0] as {page:number}).page];
+    // Each original batch can have overrides for a subset of its sections.
+    // Read a shared result only once, validate against the precise sent text.
+    const reads=batches.flatMap((batch,index)=>{
+      const units=guideUnits(batch);
       for(const unit of units){
         const title=native(doc)?(batch.passages.find(p=>'sectionIndex' in p&&p.sectionIndex===unit) as {section:string}).section:'PDF 第 '+unit+'–'+(batch.passages.at(-1) as {page:number}).page+' 页';
-        const row=chapters.get(unit)??{id:job.jobId+'-'+unit,unit,title,ready:true,questions:[]};
-        row.ready&&=!!result;
-        const guide=result?.guides?.find(g=>g.unit===unit);
-        row.questions.push(...(guide?.questions??[]).map((q,i)=>({...q,id:job.jobId+'-s'+index+'-'+unit+'-q'+i})));
-        chapters.set(unit,row);
+        if(!chapters.has(unit))chapters.set(unit,{id:job.jobId+'-'+unit+(owner(unit).id===job.jobId?'':'-'+owner(unit).id),unit,title,ready:true,questions:[]});
       }
-     }
+      return [...new Set(units.map(owner))].map(run=>({index,run,units:units.filter(u=>owner(u)===run)}));
+    });
+    const readBatch=async({index,run,units}:typeof reads[number])=>{
+      const batch=guideBatch(batches[index],run.unit);
+      const input:SectionInput={kind:'section',plan,documentDigest:doc.digest,...(native(doc)?{version:2 as const,totalSections:unitCount}:{version:1 as const,totalPages:doc.pageCount}),...batch};
+      const previous=await this.options.storage.loadData(prefix(doc)+'v1-'+run.id+'-s'+index);
+      const digest=run.unit===null?(hashes[index]??=await hashText(JSON.stringify(input))):await hashText(JSON.stringify(input));
+      const entry=previous===undefined?null:readStep(previous,run.id,digest,'section');
+      const result=entry?.state==='complete'?checkedSectionGuides(checkedAnalysisResult(entry.result,batch.passages),input):null;
+      if(!result&&job.state==='complete')throw invalid();
+      return {index,id:run.id,units,result};
+    };
+    for(let offset=0;offset<reads.length;offset+=6){
+      const group=await Promise.all(reads.slice(offset,offset+6).map(readBatch));
+      for(const {index,id,units,result} of group){
+        if(result)ready.add(index);
+        for(const unit of units){
+          const row=chapters.get(unit)!;
+          row.ready&&=!!result;
+          const guide=result?.guides?.find(g=>g.unit===unit);
+          row.questions.push(...(guide?.questions??[]).map((q,i)=>({...q,id:id+'-s'+index+'-'+unit+'-q'+i})));
+        }
+      }
     }
     await this.binding(doc);
-    return {jobId:job.jobId,learningVersion:job.plan,complete:job.state==='complete',readyBatches,totalBatches:batches.length,chapters:[...chapters.values()]};
+    const revisions=guideVersions(history);
+    return {jobId:job.jobId,learningVersion:job.plan,complete:job.state==='complete',readyBatches:ready.size,totalBatches:batches.length,chapters:[...chapters.values()],...(revisions?{revisions}:{})};
   }
   estimate(doc:AnalysisDocument,plan?:AnalysisPlan){return planSize(analysisIndex(doc).batches(plan).length,plan).total;}
   private async selection(doc:AnalysisDocument,agent:WorkMapChoice,pairing:string,catalog:Record<string,unknown>,prepareGuides=false){
     const plans=Array.isArray(catalog.analysisPlans)?catalog.analysisPlans:[];
-    const candidates=await Promise.all(([undefined,'balanced-v2','guided-v3','learning-v4'] as const).map(async plan=>{const id=await this.jobId(doc,agent,pairing,plan);return {id,plan,job:await this.readJob(id,doc)};}));
+    const candidates=await Promise.all([undefined,...analysisPlans].map(async plan=>{const id=await this.jobId(doc,agent,pairing,plan);return {id,plan,job:await this.readJob(id,doc)};}));
     // Never re-partition pending/paid work when a new protocol becomes available.
     const pending=candidates.find(c=>c.job?.state==='working');
-    const preferredPlan=plans.includes('learning-v4')?'learning-v4':'guided-v3';
-    const existing=pending??candidates.find(c=>c.plan===preferredPlan&&c.job)??candidates.find(c=>c.plan==='guided-v3'&&c.job)??candidates.find(c=>c.job);
-    if(existing&&(existing.job?.state==='working'||!prepareGuides||existing.plan===preferredPlan)){
+    const preferredPlan=plans.includes('outline-v5')?'outline-v5':plans.includes('learning-v4')?'learning-v4':'guided-v3';
+    const existing=pending??candidates.find(c=>c.plan===preferredPlan&&c.job)??candidates.find(c=>c.plan==='learning-v4'&&c.job)??candidates.find(c=>c.plan==='guided-v3'&&c.job)??candidates.find(c=>c.job);
+    if(existing&&(existing.job?.state==='working'||!prepareGuides||existing.plan===preferredPlan||existing.plan==='learning-v4'&&preferredPlan==='outline-v5')){
       if(existing.plan&&!plans.includes(existing.plan))throw Error('此分析使用新版分段策略，请恢复配套 Bridge 后继续，未重新提交。');
-      return {id:existing.id,plan:existing.plan,legacy:existing.plan!=='guided-v3'&&existing.plan!=='learning-v4'};
+      return {id:existing.id,plan:existing.plan,legacy:!guidedPlan(existing.plan)};
     }
     if(prepareGuides&&!plans.includes(preferredPlan))throw Error('当前 Bridge 尚不支持同步准备章节导读与题卡，请更新配套 Bridge。原分析仍可使用。');
     const plan:AnalysisPlan|undefined=plans.includes(preferredPlan)?preferredPlan:plans.includes('balanced-v2')?'balanced-v2':undefined;
@@ -237,45 +267,85 @@ export class ReaderDocumentAnalysisService {
     const agent=validateChoice(preferred);
     const reply=await retryAnalysisRead(()=>(this.options.client??createBridgeClient)({...config,signal:AbortSignal.any([this.lifetime.signal,AbortSignal.timeout(15000)])},doc.workId).documentAgents(),this.lifetime.signal,catalogInterrupted);
     if(!record(reply)||!record(reply.data))throw invalid();
-    if(!readReadingModelCatalog(reply.data).agents.some(a=>JSON.stringify(a)===JSON.stringify(agent)))throw Error('阅读模型已变化，请重新选择。');
+    const catalog=readReadingModelCatalog(reply.data);
+    if(!catalog.agents.some(a=>JSON.stringify(a)===JSON.stringify(agent)))throw Error('阅读模型已变化，请重新选择。');
     const selected=await this.selection(doc,agent,await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken),reply.data,prepareGuides);
-    return {...selected,...planSize(analysisIndex(doc).batches(selected.plan).length,selected.plan),concurrency:this.workers(agent,reply.data)};
+    return {...selected,...planSize(analysisIndex(doc).batches(selected.plan).length,selected.plan),concurrency:analysisWorkers(agent,catalog,Array.isArray(reply.data.analysisPlans)?reply.data.analysisPlans:[])};
   }
-  private workers(agent:WorkMapChoice,catalog:Record<string,unknown>){
-    return Array.isArray(catalog.analysisPlans)&&(catalog.analysisPlans.includes('balanced-v2')||catalog.analysisPlans.includes('guided-v3')||catalog.analysisPlans.includes('learning-v4'))&&
-      (agent.connectionId==='reader-model-api'||agent.connectionId==='reader-hermes'&&agent.agentId.startsWith('hermes-studio-'))?2:1;
-  }
-  async analyze(doc:AnalysisDocument,options:{signal?:AbortSignal;retryRejected?:boolean;prepareGuides?:boolean;continueJobId?:string;focus?:()=>ReadingFocus|undefined;onProgress?:(p:DocumentAnalysisProgress)=>void}={}):Promise<ReaderDocumentAnalysis>{
+  async analyze(doc:AnalysisDocument,options:{guideChange?:GuideChange;onPublish?:(study:GuideSnapshot)=>void;signal?:AbortSignal;retryRejected?:boolean;prepareGuides?:boolean;continueJobId?:string;focus?:()=>ReadingFocus|undefined;onProgress?:(p:DocumentAnalysisProgress)=>void}={}):Promise<ReaderDocumentAnalysis>{
     const signal=AbortSignal.any([this.lifetime.signal,...(options.signal?[options.signal]:[])]);
     const check=()=>{if(signal.aborted)throw stopped();};check();
     const fresh=await this.fresh(doc,{signal});check();
     if(!fresh||fresh.sha256!==doc.sha256||fresh.digest!==doc.digest)throw Error('原文或准备结果已变化，请重新准备全文。');
+    const change=options.guideChange;
+    const guideContext=async()=>{
+      await this.binding(doc,{signal});check();
+      const original=await this.activeJob(doc);
+      if(!change||!original||original.state!=='complete'||!guidedPlan(original.plan))throw Error('原文或导读已变化，请重新核对。');
+      const history=await this.history(original);
+      if(change.current!==history.current)throw Error('其他窗口已切换导读版本，请重新核对。');
+      return {original,history};
+    };
+    if(change&&(change.kind==='restore'||change.kind==='discard')){
+      return this.withWriter(doc,async()=>{
+        const {original,history}=await guideContext();
+        const next=switchRevision(history,change);
+        const published=await this.readStudy(doc,original,next);check();
+        await this.write(guideHistoryKey(original.jobId),next);
+        options.onPublish?.(published);
+        return original;
+      });
+    }
     const raw=this.options.config(),config={bridgeUrl:checkedBridgeUrl(raw.bridgeUrl),capabilityToken:raw.capabilityToken};
     if(!config.capabilityToken)throw Error('请先连接本机 Bridge，再选择阅读模型。');
     const pairing=await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken);check();
     const preferred=await this.options.preferredAgent(doc.workId);check();if(!preferred)throw Error('请先选择工作区的阅读模型。');
     const agent=validateChoice(preferred);check();
-    const verify=async()=>{check();const live=this.options.config();if(checkedBridgeUrl(live.bridgeUrl)!==config.bridgeUrl||live.capabilityToken!==config.capabilityToken)throw Error('Bridge 配对已变化，已保留全文分析进度。');await this.binding(doc,{signal});check();};
+    const checkConnection=()=>{check();const live=this.options.config();if(checkedBridgeUrl(live.bridgeUrl)!==config.bridgeUrl||live.capabilityToken!==config.capabilityToken)throw Error('Bridge 配对已变化，已保留全文分析进度。');};
+    const readSource=()=>this.binding(doc,{signal});
+    let verifySource=readSource;
+    const verify=async()=>{checkConnection();await verifySource();checkConnection();};
     const client=()=> (this.options.client??createBridgeClient)({...config,signal:AbortSignal.any([signal,AbortSignal.timeout(210000)])},doc.workId);
     const response=(v:unknown)=>{if(!record(v)||!record(v.data))throw Error('全文分析响应格式无效，请核对配套 Bridge。');return v.data;};
     const run=async()=>{
       await verify();
       const catalog=response(await retryAnalysisRead(()=>client().documentAgents(),signal,catalogInterrupted));check();
       if(!Array.isArray(catalog.documentVersions)||!catalog.documentVersions.includes(version(doc)))throw Error('请更新配套 Bridge，当前连接尚不支持此资料的分批分析。');
-      if(!readReadingModelCatalog(catalog).agents.some(a=>JSON.stringify(a)===JSON.stringify(agent)))throw Error('阅读模型已变化，请重新选择。');
-      const {id,plan}=await this.selection(doc,agent,pairing,catalog,options.prepareGuides),concurrency=this.workers(agent,catalog);
+      const models=readReadingModelCatalog(catalog);
+      if(!models.agents.some(a=>JSON.stringify(a)===JSON.stringify(agent)))throw Error('阅读模型已变化，请重新选择。');
+      const concurrency=analysisWorkers(agent,models,Array.isArray(catalog.analysisPlans)?catalog.analysisPlans:[]);
+      const revision=change?await guideContext():undefined;
+      const selected=revision?{id:revision.original.jobId,plan:revision.original.plan}:await this.selection(doc,agent,pairing,catalog,options.prepareGuides);
+      const plan=selected.plan;
+      if(revision&&(!plan||!Array.isArray(catalog.analysisPlans)||!catalog.analysisPlans.includes(plan)))throw Error('当前连接不支持这版导读，请核对阅读模型和配套 Bridge。原导读仍可使用。');
+      const attempt=revision&&change?await beginRevision(revision.history,change,await hashText(JSON.stringify([agent,pairing]))):undefined;
+      const id=attempt?.id??selected.id;
       if(options.continueJobId&&options.continueJobId!==id)throw Error('阅读模型或配对已变更。请切回原模型继续，未重新发送。');
-      let job=await this.readJob(id,doc);check();
+      let job=revision?.original??await this.readJob(id,doc);check();
       if(options.continueJobId&&!job)throw invalid();
-      const resuming=job?.state==='working';
-      if(!job){job={schema:1,...(plan?{plan}:{}),jobId:id,workId:doc.workId,sourceId:doc.sourceDocumentId,fileDigest:doc.sha256,documentDigest:doc.digest,agent,pairing,state:'working'};await this.write(jobKey(id,doc),job);}
-      await this.publish(doc,id,true);
-      if(job.state==='complete'){await verify();await this.publish(doc,id);return job;}
-      const index=analysisIndex(doc),passages=index.passages,batches=index.batches(plan),total=planSize(batches.length,plan).total,unitCount=count(doc,passages);let completed=0,active=0;
+      const resuming=revision?!!revision.history.pending:job?.state==='working';
+      const index=analysisIndex(doc),passages=index.passages,batches=index.batches(plan),unitCount=count(doc,passages);
+      const targets=batches.flatMap((batch,i)=>attempt&&attempt.unit!==null&&!guideUnits(batch).includes(attempt.unit)?[]:
+        [{index:i,batch:attempt?guideBatch(batch,attempt.unit):batch}]);
+      if(!targets.length)throw Error('当前章节已变化，请重新选择。');
+      if(revision&&attempt){
+        // Reserve the attempt before sending any source. Readers continue to
+        // see the selected version until all replacement batches are valid.
+        await verify();
+        if(!resuming)await this.write(guideHistoryKey(revision.original.jobId),{...revision.history,pending:attempt});
+      }else{
+        if(!job){job={schema:1,...(plan?{plan}:{}),jobId:id,workId:doc.workId,sourceId:doc.sourceDocumentId,fileDigest:doc.sha256,documentDigest:doc.digest,agent,pairing,state:'working'};await this.write(jobKey(id,doc),job);}
+        await this.publish(doc,id,true);
+        if(job.state==='complete'){await verify();await this.publish(doc,id);return job;}
+      }
+      if(concurrency>1&&native(doc))verifySource=batchSourceChecks(readSource);
+      let completed=0,active=0,total=attempt?targets.length:planSize(batches.length,plan).total;
       const step=async(name:string,input:SectionInput|MergeInput,priority?:string):Promise<AnalysisResult>=>{
-        await verify();const text=JSON.stringify(input),inputDigest=await hashText(text),storageKey=prefix(doc)+'v1-'+id+'-'+name;
+        // Hashing and journal lookup are entirely local. Check ownership on
+        // each cache hit and immediately before any network operation.
+        checkConnection();const text=JSON.stringify(input),inputDigest=await hashText(text),storageKey=prefix(doc)+'v1-'+id+'-'+name;
         const validate=(value:unknown)=>{
-          const result=checkedAnalysisResult(value,input.kind==='section'?input.passages:passages);
+          const result=checkedAnalysisResult(value,input.kind==='section'?input.passages:passages,input);
           if(input.kind==='section')checkedSectionGuides(result,input);
           else if(result.guides)throw invalid();
           const allowed:DocumentPassage[]=input.kind==='section'?input.passages:input.children.flatMap(c=>c.claims.flatMap(c=>c.support.map(s=>({id:s.id,page:1,text:s.quote}))));
@@ -287,7 +357,7 @@ export class ReaderDocumentAnalysisService {
         if(previous!==undefined){
           entry=readStep(previous,id,inputDigest,input.kind);
           if(entry.state==='complete'){
-            const result=validate(entry.result);check();options.onProgress?.({phase:input.kind,completed:++completed,total,cached:true,model:agent.name,active,plan});return result;
+            await verify();const result=validate(entry.result);check();options.onProgress?.({phase:input.kind,completed:++completed,total,cached:true,model:agent.name,active:Math.max(0,active-1),plan});return result;
           }
           if(entry.state==='rejected'){
             if(!options.retryRejected)throw Error('有一段分析未通过核验，点击重试此步骤可保留其他进度。');
@@ -355,16 +425,17 @@ export class ReaderDocumentAnalysisService {
           result=validate(reply.output);
         }catch(error){entry.state='rejected';await this.write(storageKey,entry);throw error;}
         await verify();entry.state='complete';entry.result=result;await this.write(storageKey,entry);check();
-        options.onProgress?.({phase:input.kind,completed:++completed,total,cached:false,model:agent.name,active,plan});return result;
+        options.onProgress?.({phase:input.kind,completed:++completed,total,cached:false,model:agent.name,active:Math.max(0,active-1),plan});return result;
       };
-      const ordered=async<T>(items:T[],work:(item:T,index:number,priority?:string)=>Promise<AnalysisResult>,sections=false):Promise<AnalysisResult[]>=>{
-        const output:AnalysisResult[]=new Array(items.length);let failure:unknown,failed=false;
+      const scheduled=attempt?targets.map(t=>t.batch):batches;
+      const ordered=async<T>(items:T[],work:(item:T,index:number,priority?:string)=>Promise<AnalysisResult>,stage='s'):Promise<AnalysisResult[]>=>{
+        const sections=stage==='s',output:AnalysisResult[]=new Array(items.length);let failure:unknown,failed=false;
         const remaining=new Set(items.keys());
-        if(sections&&resuming){
+        if((sections||plan==='outline-v5')&&resuming){
           // Resolve outstanding journal entries before dispatching any new paid step.
           for(let i=0;i<items.length;i+=8){
             check();
-            const entries=await Promise.all(items.slice(i,i+8).map((_,k)=>this.options.storage.loadData(prefix(doc)+'v1-'+id+'-s'+(i+k))));
+            const entries=await Promise.all(items.slice(i,i+8).map((_,k)=>this.options.storage.loadData(prefix(doc)+'v1-'+id+'-'+stage+(sections?targets[i+k].index:i+k))));
             for(const [k,entry] of entries.entries())if(record(entry)&&entry.state==='pending'){
               check();active++;try{output[i+k]=await work(items[i+k],i+k);remaining.delete(i+k);}finally{active--;}
             }
@@ -374,7 +445,7 @@ export class ReaderDocumentAnalysisService {
         const worker=async()=>{while(!failed&&remaining.size){
           const next=sections?options.focus?.():undefined;
           if(next!==focus){
-            focus=next;preferred=preferredBatches(batches,id,focus);
+            focus=next;preferred=preferredBatches(scheduled,id,focus);
             for(const group of [preferred.indices,preferred.neighbors])for(const i of group)if(!remaining.has(i))group.delete(i);
           }
           const index=preferred.indices.values().next().value??preferred.neighbors.values().next().value??remaining.values().next().value!;
@@ -386,16 +457,38 @@ export class ReaderDocumentAnalysisService {
         await Promise.all(Array.from({length:Math.min(concurrency,items.length)},worker));
         if(failed)throw failure;check();return output;
       };
-      let results=await ordered(batches,(batch,i,priority)=>step('s'+i,{kind:'section',...(plan?{plan}:{}),documentDigest:doc.digest,...(native(doc)?{version:2 as const,totalSections:unitCount}:{version:1 as const,totalPages:doc.pageCount}),...batch},priority),true);
+      let results=await ordered(targets,({batch,index},i,priority)=>step('s'+index,{kind:'section',...(plan?{plan}:{}),documentDigest:doc.digest,...(native(doc)?{version:2 as const,totalSections:unitCount}:{version:1 as const,totalPages:doc.pageCount}),...batch},priority));
+      // Guide-only runs never re-merge the book or alter the shared analysis.
+      if(revision&&attempt){
+        await verify();
+        const {history,original}=revision;
+        const next={...history,versions:[...history.versions,attempt],current:attempt.id,pending:null};
+        const published=await this.readStudy(doc,original,next);check();
+        const latest=await this.fresh(doc,{signal});check();
+        if(!latest||latest.sha256!==doc.sha256||latest.digest!==doc.digest)throw Error('原文已变化，未切换导读。');
+        const live=await guideContext();checkConnection();
+        if(live.history.pending?.id!==attempt.id)throw Error('导读进度已变化，未切换版本。');
+        await this.write(guideHistoryKey(original.jobId),next);
+        options.onPublish?.(published);
+        return original;
+      }
+      if(!job)throw invalid();
       for(let level=0;results.length>1;level++){
-        const groups:AnalysisResult[][]=[];for(let i=0;i<results.length;i+=4)groups.push(results.slice(i,i+4));
-        results=await ordered(groups,(group,i)=>plan&&group.length===1?Promise.resolve(group[0]):step('m'+level+'-'+i,mergeAnalysisInput(doc.digest,unitCount,group,version(doc),plan)));
+        const groups=mergeGroups(results,plan);
+        if(plan==='outline-v5'){
+          const next=groups.filter(group=>group.length>1).length;
+          total=completed+next+planSize(groups.length,plan).total-groups.length;
+        }
+        results=await ordered(groups,(group,i)=>plan&&group.length===1?Promise.resolve(group[0]):step('m'+level+'-'+i,mergeAnalysisInput(doc.digest,unitCount,group,version(doc),plan)),'m'+level+'-');
       }
       await verify();const finalSource=await this.fresh(doc,{signal});check();
       if(!finalSource||finalSource.sha256!==doc.sha256||finalSource.digest!==doc.digest)throw Error('原件在分析期间发生变化，已保留分析记录，请重新准备。');
       job={...job,state:'complete',result:results[0]};await this.write(jobKey(id,doc),job);check();
       await this.publish(doc,id);check();return job;
     };
+    return this.withWriter(doc,run);
+  }
+  private withWriter(doc:AnalysisDocument,run:()=>Promise<ReaderDocumentAnalysis>){
     if(this.options.withWriter)return this.options.withWriter(doc.workId+':'+doc.sourceDocumentId,run);
     if(!globalThis.navigator?.locks)throw Error('当前宿主缺少全文分析写入锁。');
     return navigator.locks.request((native(doc)?'hermes-article-analysis:':'hermes-pdf-analysis:')+doc.workId+':'+doc.sourceDocumentId,{ifAvailable:true},async lock=>{if(!lock)throw Error('另一个阅读窗口正在分析这份资料。');return run();});

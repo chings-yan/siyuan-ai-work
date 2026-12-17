@@ -1,3 +1,4 @@
+import {notebookLabels,type NotebookKind} from './notebook.ts';
 import {isValidDocumentRootId} from '../core.ts';
 import type {ReaderWorkspace} from './contracts.ts';
 import type {ReaderKernelPort} from './kernel.ts';
@@ -47,12 +48,35 @@ function isDocument(doc:ReaderNativeDocument|null, id:string):doc is ReaderNativ
     doc.path.startsWith('/') && doc.path.endsWith('/'+id+'.sy') && doc.path.slice(1,-3).split('/').every(isValidDocumentRootId);
 }
 
+// An alternate notebook is a direct child of this material's canonical
+// note. It has no role or source attributes of its own. An arbitrary
+// ordinary document under a managed tree is still ineligible for linking.
+export const NOTEBOOK_ATTR='custom-hermes-reader-notebook';
+export function notebookKind(owner:NoteBinding,doc:ReaderNativeDocument):NotebookKind|undefined{
+  const mark=doc.attrs[NOTEBOOK_ATTR],kind=mark?.split('/').at(-1);
+  if(kind&&Object.hasOwn(notebookLabels,kind)&&mark===owner.notesDocumentId+'/'+doc.id+'/'+kind)return kind as NotebookKind;
+}
+export function ownedNotebook(owner:NoteBinding,canonical:ReaderNativeDocument,doc:ReaderNativeDocument){
+  const kind=notebookKind(owner,doc);
+  return kind&&isDocument(doc,doc.id)&&canonical.id===owner.notesDocumentId&&canonical.notebookId===doc.notebookId&&
+    doc.path===canonical.path.slice(0,-3)+'/'+doc.id+'.sy'&&doc.attrs[A.operation]===canonical.attrs[A.operation]&&
+    !Object.entries(doc.attrs).some(([k,v])=>k!==NOTEBOOK_ATTR&&k!==A.operation&&controlAttribute(k)&&v.trim())?kind:undefined;
+}
+
 /** Resolve just the explicit destination. It can live in another notebook or be moved/renamed. */
 export async function readLinkedNote(kernel:ReaderKernelPort, owner:NoteBinding, id:string):Promise<ReaderNativeDocument> {
   if (!isValidDocumentRootId(id) || id===owner.sourceDocumentId || id===owner.notesDocumentId) throw ordinaryOnly();
   const doc = await kernel.read.readDocument(id);
   if (!doc) throw Error('关联笔记不存在，或所在笔记本尚未打开。');
   if (!isDocument(doc,id) || !doc.attrs.title?.trim() || doc.attrs.title.length>512 || /[\r\n\u0000]/.test(doc.attrs.title)) throw ordinaryOnly();
+  if(doc.attrs[NOTEBOOK_ATTR]){
+    const canonical=await kernel.read.readDocument(owner.notesDocumentId);
+    if(!isDocument(canonical,owner.notesDocumentId)||!ownedNotebook(owner,canonical,doc))throw ordinaryOnly();
+    assertCanonicalNote(owner,canonical.attrs);
+    // The parent contains Reader metadata by design. Check the child itself.
+    await assertNoPayload(kernel,id,[id]);
+    return doc;
+  }
   if (Object.entries(doc.attrs).some(([key,value])=>value.trim() && controlAttribute(key))) {
     throw ordinaryOnly();
   }
@@ -62,6 +86,11 @@ export async function readLinkedNote(kernel:ReaderKernelPort, owner:NoteBinding,
     if (!isDocument(parent,pathIds[i]) || parent.notebookId!==doc.notebookId || parent.path!=='/'+pathIds.slice(0,i+1).join('/')+'.sy' ||
         Object.entries(parent.attrs).some(([key,value])=>readerAttribute(key) && value.trim())) throw ordinaryOnly();
   }
+  await assertNoPayload(kernel,id,pathIds);
+  return doc;
+}
+
+async function assertNoPayload(kernel:ReaderKernelPort,id:string,pathIds:string[]){
   // Partially created Reader and Work roots can have a marked body before the root gets its role.
   const roots = pathIds.map(part=>"'"+part+"'").join(',');
   await kernel.call('/api/sqlite/flushTransaction');
@@ -69,5 +98,4 @@ export async function readLinkedNote(kernel:ReaderKernelPort, owner:NoteBinding,
     where b.root_id in (${roots}) and a.value!='' and (a.name in ('custom-hermes-reader-payload','${PRIMARY_PDF_SOURCE_ATTR}')
     or (b.root_id='${id}' and a.name='custom-ai-work-create-op')) limit 1`});
   if (!Array.isArray(markers) || markers.length!==0) throw ordinaryOnly();
-  return doc;
 }

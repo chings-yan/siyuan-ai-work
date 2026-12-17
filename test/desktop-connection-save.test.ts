@@ -44,3 +44,283 @@ test('an authenticated existing Bridge is reused even when its token comes from 
   assert.equal(f.p.confirmedConnectionId,studio.id);
  }finally{globalThis.fetch=previousFetch;f.close();}
 });
+
+const pairedService={id:'serve-local',kind:'serve',profile:'default',installId:'fictional-install',displayName:'Synthetic Serve',state:'ready'};
+const healthy=()=>Response.json({ok:true,service:'siyuan-ai-collab-bridge'});
+const refused=()=>Response.json({error:{code:'unauthorized'}},{status:401});
+test('one automatic click does not submit the same rejected pairing three times or close a room',async()=>{
+ const f=await fixture(),previousFetch=globalThis.fetch;
+ try{
+  const before=structuredClone(await f.p.loadData('settings')),version=f.p.roomConnectionVersion;
+  let probes=0;
+  globalThis.fetch=async u=>{if(String(u).endsWith('/health'))return healthy();probes++;return refused();};
+  f.p.desktopBridge.ensure=async()=>({url:f.p.bridgeUrl,token:f.p.bridgeToken,started:false});
+  const report=await f.p.autoConnectDesktop({url:f.p.bridgeUrl,token:'',detect:false},()=>true,()=>{});
+  assert.equal(probes,1);
+  assert.equal(report.evidence.code,'pairing_conflict');
+  assert.equal(report.saveOutcome,'failed');
+  assert.equal(f.p.lastSettingsInspection,report);
+  assert.equal(f.p.roomConnectionVersion,version);
+  assert.deepEqual(f.data.get('settings'),before);
+ }finally{globalThis.fetch=previousFetch;f.close();}
+});
+test('a different rejected local pairing is checked once and never replaces the saved one',async()=>{
+ const f=await fixture(),previousFetch=globalThis.fetch;
+ try{
+  const before=structuredClone(await f.p.loadData('settings'));let probes=0;
+  globalThis.fetch=async u=>{if(String(u).endsWith('/health'))return healthy();probes++;return refused();};
+  f.p.desktopBridge.ensure=async()=>({url:f.p.bridgeUrl,token:'c'.repeat(64),started:false});
+  const report=await f.p.autoConnectDesktop({url:f.p.bridgeUrl,token:'',detect:false},()=>true,()=>{});
+  assert.equal(probes,2);
+  assert.equal(report.evidence.code,'pairing_conflict');
+  assert.deepEqual(f.data.get('settings'),before);
+ }finally{globalThis.fetch=previousFetch;f.close();}
+});
+test('automatic action honors an explicit replacement, validates it first and preserves the selected service',async()=>{
+ const f=await fixture(),previousFetch=globalThis.fetch;
+ try{
+  const before=structuredClone(await f.p.loadData('settings')),replacement='c'.repeat(64);
+  let allowed=true,probes=0;
+  globalThis.fetch=async(u,opts)=>{
+   if(String(u).endsWith('/health'))return healthy();
+   probes++;
+   return allowed&&new Headers(opts?.headers).get('X-Siyuan-Collab-Token')===replacement?Response.json({data:[studio,pairedService]}):refused();
+  };
+  f.p.desktopBridge.ensure=async()=>{throw Error('an explicit input must not bootstrap another pairing');};
+  const run=(token:string)=>f.p.autoConnectDesktop({url:f.p.bridgeUrl,token,detect:false},()=>true,()=>{});
+  const report=await run(replacement);assert.equal(report.saveOutcome,'saved');assert.equal(probes,2);
+  assert.deepEqual(f.data.get('settings'),{...before,bridgeToken:replacement});
+  allowed=false;
+  const rejected=await run('e'.repeat(64));assert.equal(rejected.saveOutcome,'failed');
+  assert.equal(probes,3);assert.deepEqual(f.data.get('settings'),{...before,bridgeToken:replacement});
+ }finally{globalThis.fetch=previousFetch;f.close();}
+});
+test('an explicit Bridge origin refusal is not a reason to replace a pairing or launch another service',async()=>{
+ const f=await fixture(),previousFetch=globalThis.fetch;
+ try{
+  const original=structuredClone(await f.p.loadData('settings'));
+  globalThis.fetch=async u=>String(u).endsWith('/health')?healthy():Response.json({error:{code:'origin_denied'}},{status:403});
+  f.p.desktopBridge.ensure=async()=>{throw Error('origin mismatch must not bootstrap');};
+  const report=await f.p.autoConnectDesktop({url:f.p.bridgeUrl,token:'',detect:false},()=>true,()=>{});
+  assert.equal(report.evidence.code,'origin_denied');assert.equal(report.saveOutcome,'failed');
+  assert.deepEqual(f.data.get('settings'),original);
+ }finally{globalThis.fetch=previousFetch;f.close();}
+});
+
+test('conflict card offers an in-place file choice without pasting a credential, then restores normal controls',async()=>{
+ const f=await fixture(),previousFetch=globalThis.fetch;
+ try{
+  const before=structuredClone(await f.p.loadData('settings')),replacement='c'.repeat(64);
+  const q=(selector:string)=>f.doc.querySelector<HTMLElement>(selector)!;
+  const action=(key:string)=>q('[data-settings-action="'+key+'"]');
+  const settle=async()=>{for(let i=0;i<60&&f.p.settingsDialog.isBusy;i++)await new Promise(r=>setTimeout(r,8));assert.ok(!f.p.settingsDialog.isBusy);};
+  let reads=0;
+  globalThis.fetch=async(u,opts)=>{
+   if(String(u).endsWith('/health'))return healthy();
+   if(!String(u).endsWith('/connections'))return Response.json({code:0,data:{notebooks:[]}});
+   reads++;
+   return new Headers(opts?.headers).get('X-Siyuan-Collab-Token')===replacement?Response.json({data:[pairedService]}):refused();
+  };
+  f.p.desktopBridge.available=()=>true;
+  f.p.desktopBridge.ensure=async()=>({url:f.p.bridgeUrl,token:f.p.bridgeToken,started:false});
+  f.p.openSettings(f.root,'hermes');
+  action('auto-connect').click();await settle();
+  assert.doesNotMatch(q('[data-bridge-status]').textContent!,/点击「自动连接」|请核对后重试/);
+  assert.equal(action('change-bridge').hidden,true);
+  assert.equal(action('detect-bridge').hidden,true);
+  assert.ok(!action('choose-pairing').closest('[hidden]'));
+  assert.ok(!q('[data-connection-next]').hidden);
+  assert.deepEqual(f.data.get('settings'),before);
+  const fileInput=q('[data-bridge-pairing-file]') as HTMLInputElement;
+  const select=async(contents:string)=>{
+   action('choose-pairing').click();
+   Object.defineProperty(fileInput,'files',{configurable:true,value:[new File([contents],'bridge-token')]});
+   fileInput.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));await settle();
+  };
+  await select('not a bridge pairing');assert.equal(reads,1);
+  assert.ok(!q('[data-settings-error]').hidden);assert.deepEqual(f.data.get('settings'),before);
+  await select(replacement+'\n');
+  assert.equal(reads,3);
+  assert.deepEqual(f.data.get('settings'),{...before,bridgeToken:replacement});
+  assert.ok(action('choose-pairing').closest('[hidden]'));assert.equal(action('detect-bridge').hidden,false);
+  assert.ok(!q('[data-connection-card]').innerHTML.includes(replacement));
+  action('view-diagnostic').click();
+  assert.ok(!q('[data-diagnostic-preview]').textContent!.includes(replacement));
+  assert.equal((q('[data-setting="bridgeToken"]') as HTMLInputElement).value,'');
+ }finally{f.p.settingsDialog?.dispose();globalThis.fetch=previousFetch;f.close();}
+});
+test('manual pairing remains editable on a desktop after an automatic refusal',async()=>{
+ const f=await fixture(),previousFetch=globalThis.fetch;
+ try{
+  f.p.desktopBridge.available=()=>true;
+  f.p.desktopBridge.ensure=async()=>({url:f.p.bridgeUrl,token:f.p.bridgeToken,started:false});
+  globalThis.fetch=async u=>String(u).endsWith('/health')?healthy():refused();
+  f.p.openSettings(f.root,'hermes');
+  const click=(key:string)=>f.doc.querySelector<HTMLButtonElement>('[data-settings-action="'+key+'"]')!.click();
+  click('auto-connect');
+  for(let i=0;i<60&&f.p.settingsDialog.isBusy;i++)await new Promise(r=>setTimeout(r,8));
+  click('edit-pairing');
+  const field=f.doc.querySelector<HTMLInputElement>('[data-setting="bridgeToken"]')!;
+  field.value='a';field.dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));
+  assert.equal(field.closest('details')!.open,true);assert.equal(field.closest('details')!.hidden,false);
+ }finally{f.p.settingsDialog?.dispose();globalThis.fetch=previousFetch;f.close();}
+});
+test('a running Bridge that uses its own pairing file is recoverable even without a local default',async()=>{
+ const f=await fixture(),previousFetch=globalThis.fetch;
+ try{
+  f.p.desktopBridge.available=()=>true;
+  f.p.desktopBridge.ensure=async()=>{throw Object.assign(Error('synthetic file not present'),{code:'pairing_file'});};
+  globalThis.fetch=async u=>String(u).endsWith('/health')?healthy():refused();
+  f.p.openSettings(f.root,'hermes');
+  f.doc.querySelector<HTMLButtonElement>('[data-settings-action="auto-connect"]')!.click();
+  for(let i=0;i<60&&f.p.settingsDialog.isBusy;i++)await new Promise(r=>setTimeout(r,8));
+  assert.ok(!f.doc.querySelector('[data-settings-action="choose-pairing"]')!.closest('[hidden]'));
+  assert.equal((await f.p.loadData('settings')).bridgeToken,'fictional-token');
+ }finally{f.p.settingsDialog?.dispose();globalThis.fetch=previousFetch;f.close();}
+});
+test('a Bridge that comes up during recovery gets a fresh check even with the same pairing',async()=>{
+ const f=await fixture(),previousFetch=globalThis.fetch;
+ try{
+  let started=false;
+  globalThis.fetch=async u=>String(u).endsWith('/health')?healthy():started?Response.json({data:[pairedService]}):refused();
+  f.p.desktopBridge.ensure=async()=>{started=true;return {url:f.p.bridgeUrl,token:f.p.bridgeToken,started:true};};
+  const report=await f.p.autoConnectDesktop({url:f.p.bridgeUrl,token:'',detect:false},()=>true,()=>{});
+  assert.equal(report.saveOutcome,'saved');assert.ok(report.bridgeAuthenticated);assert.ok(report.hermesReady);
+ }finally{globalThis.fetch=previousFetch;f.close();}
+});
+
+const privateUrl='http://127.0.0.1:18782';
+const ownedHelper={url:privateUrl,token:'9'.repeat(64),recoveryId:'8'.repeat(64),started:true};
+for(const scenario of ['ready','stale','offline','lost-before-save','not-local','manual'] as const)test('desktop pairing recovery: '+scenario,async()=>{
+ const f=await fixture(),previousFetch=globalThis.fetch;
+ try{
+  const before=structuredClone(await f.p.loadData('settings')),work=structuredClone(await f.p.loadData('work-formal-v2'));
+  const original=f.p.bridgeToken,originalUrl=f.p.bridgeUrl;
+  let valid=true,run=0,reads=0;
+  f.p.desktopBridge.available=()=>true;
+  f.p.desktopBridge.ensure=async(url:string,mode:string)=>{
+   if(mode==='recover'){
+    assert.equal(url,originalUrl);run++;
+    if(scenario==='stale')valid=false;
+    return scenario==='not-local'?{...ownedHelper,url:'http://127.0.0.1:8123'}:ownedHelper;
+   }
+   if(mode==='restore')return {...ownedHelper,started:false};
+   return {url:originalUrl,token:original,started:false};
+  };
+  globalThis.fetch=async(u,init)=>{
+   const url=new URL(String(u),'http://127.0.0.1:6806');
+   if(url.pathname==='/health')return healthy();
+   if(url.pathname!=='/connections')return Response.json({code:0,data:{notebooks:[]}});
+   const supplied=new Headers(init?.headers).get('X-Siyuan-Collab-Token');
+   if(url.origin===originalUrl){assert.notEqual(supplied,ownedHelper.token);return refused();}
+   assert.equal(url.origin,privateUrl);assert.equal(supplied,ownedHelper.token);
+   reads++;
+   return Response.json({data:[(scenario==='offline'||scenario==='lost-before-save'&&reads===2)?{...pairedService,state:'offline'}:pairedService]});
+  };
+  const action=f.p.autoConnectDesktop({url:originalUrl,token:scenario==='manual'?'b'.repeat(64):'',detect:false},()=>valid,()=>{});
+  if(scenario==='stale')await assert.rejects(action,(e:any)=>e.saveOutcome==='stale');
+  else{
+   const report=await action;
+   if(scenario==='ready'){
+    assert.equal(report.saveOutcome,'saved');assert.equal(report.bridgeAuthenticated,true);
+    assert.equal(f.p.bridgeUrl,privateUrl);assert.equal(f.p.bridgeToken,ownedHelper.token);
+    const saved:any=await f.p.loadData('settings');
+    assert.equal(saved.bridgeToken,before?.bridgeToken);
+    assert.equal(saved.bridgeUrl,before?.bridgeUrl);
+    assert.equal(saved.desktopRecoveryId,ownedHelper.recoveryId);
+    assert.ok(!JSON.stringify(saved).includes(ownedHelper.token));
+    assert.equal(reads,2);
+   }else assert.equal(report.saveOutcome,'failed');
+  }
+  assert.equal(run,scenario==='manual'?0:1);
+  if(scenario!=='ready'){
+   assert.deepEqual(f.data.get('settings'),before);
+   assert.equal(f.p.bridgeToken,original);assert.equal(f.p.bridgeUrl,originalUrl);
+  }
+  assert.deepEqual(f.data.get('work-formal-v2'),work);
+ }finally{globalThis.fetch=previousFetch;f.close();}
+});
+
+test('reopening private Hermes settings refreshes only the active address and never saves',async()=>{
+ const f=await fixture(),previousFetch=globalThis.fetch;
+ try{
+  const base=f.p.bridgeUrl,before=structuredClone(await f.p.loadData('settings'));
+  f.p.privateDesktop={sourceUrl:base,sourceToken:f.p.bridgeToken,id:ownedHelper.recoveryId};
+  f.p.bridgeUrl=privateUrl;f.p.bridgeToken=ownedHelper.token;f.p.desktopBridge.available=()=>true;
+  const calls:string[]=[];
+  let refuse=false;
+  globalThis.fetch=async(u,opts)=>{
+   const url=new URL(String(u),'http://127.0.0.1:6806');
+   if(url.pathname==='/health')return healthy();
+   if(url.pathname!=='/connections')return Response.json({code:0,data:{notebooks:[]}});
+   const supplied=new Headers(opts?.headers).get('X-Siyuan-Collab-Token');
+   if(supplied===ownedHelper.token)calls.push(url.origin);
+   return refuse?refused():Response.json({data:[pairedService]});
+  };
+  f.p.openSettings(f.root,'hermes');
+  for(let i=0;i<80&&f.p.settingsDialog.isBusy;i++)await new Promise(r=>setTimeout(r,8));
+  assert.deepEqual(calls,[privateUrl]);
+  assert.match(f.doc.querySelector('[data-bridge-status]')!.textContent!,/已连接/);
+  refuse=true;
+  await f.p.inspectSettingsCandidate({url:privateUrl,token:'',detect:true},()=>true);
+  await f.p.inspectSettingsCandidate({url:base,token:'',detect:false},()=>true);
+  assert.deepEqual(calls,[privateUrl,privateUrl]);
+  assert.deepEqual(f.data.get('settings'),before);
+ }finally{f.p.settingsDialog?.dispose();globalThis.fetch=previousFetch;f.close();}
+});
+
+test('late Hermes startup completes recovery without another button press or a changed target',async()=>{
+ const f=await fixture(),previousFetch=globalThis.fetch;
+ try{
+  const before=structuredClone(await f.p.loadData('settings')),modes:string[]=[];
+  let online=false;
+  f.p.desktopBridge.available=()=>true;
+  f.p.desktopBridge.ensure=async(url:string,mode:string,id?:string)=>{
+   modes.push(mode);
+   if(mode==='restore')assert.equal(id,ownedHelper.recoveryId);
+   return mode==='connect'?{url,token:f.p.bridgeToken,started:false}:ownedHelper;
+  };
+  globalThis.fetch=async u=>{
+   if(String(u).endsWith('/health'))return healthy();
+   if(!String(u).endsWith('/connections'))return Response.json({code:0,data:{notebooks:[]}});
+   if(!String(u).startsWith(privateUrl))return refused();
+   return Response.json({data:[{...pairedService,state:online?'ready':'offline'}]});
+  };
+  const first=await f.p.autoConnectDesktop({url:f.p.bridgeUrl,token:'',detect:false},()=>true,()=>{});
+  assert.equal(first.evidence?.code,'recovery_offline');
+  assert.deepEqual(f.data.get('settings'),before);
+  f.p.openSettings(f.root,'hermes');
+  online=true;
+  for(let i=0;i<100&&f.p.bridgeUrl!==privateUrl;i++)await new Promise(r=>setTimeout(r,50));
+  assert.equal(f.p.bridgeUrl,privateUrl);
+  assert.equal((await f.p.loadData('settings')).desktopRecoveryId,ownedHelper.recoveryId);
+  assert.deepEqual(modes,['connect','recover','restore']);
+  assert.match(f.doc.querySelector('[data-bridge-status]')!.textContent!,/已连接/);
+  assert.doesNotMatch(f.doc.querySelector('[data-bridge-status]')!.textContent!,/未保存|未连接|上次结果/);
+ }finally{f.p.settingsDialog?.dispose();globalThis.fetch=previousFetch;f.close();}
+});
+
+test('recovered desktop keeps original-address legacy chats dormant until the original scope is back',async()=>{
+ const f=await fixture(),previousFetch=globalThis.fetch;
+ try{
+  const base=f.p.bridgeUrl,token=f.p.bridgeToken;
+  const old={...link('legacy-thread','history','studio-default'),adapter:'studio' as const,installId:null,legacyBridgeUrl:base};
+  await f.p.workStore.linkChat(old);
+  await f.p.workStore.linkChat({chatId:'legacy-unconfirmed',workId:W,documentRootId:W,connectionId:base,title:'未确认'});
+  const before=structuredClone(f.data.get('work-formal-v2')),other:string[]=[];
+  f.p.privateDesktop={sourceUrl:base,sourceToken:token,id:ownedHelper.recoveryId};
+  f.p.bridgeUrl=privateUrl;f.p.bridgeToken=ownedHelper.token;
+  globalThis.fetch=async (u,opts)=>{
+   const url=new URL(String(u),'http://127.0.0.1:6806');
+   if(url.origin!==privateUrl&&new Headers(opts?.headers).get('X-Siyuan-Collab-Token')===ownedHelper.token)other.push(url.pathname);
+   return refused();
+  };
+  await f.p.onWorkChanged(W);
+  assert.deepEqual(other,[]);
+  assert.equal(f.p.threads.find((t:any)=>t.id===old.chatId)?.adapter,'unresolved');
+  assert.equal(f.p.threadFromLink({...old,legacyBridgeUrl:undefined,connectionId:base}).adapter,'unresolved');
+  assert.deepEqual(f.data.get('work-formal-v2'),before);
+  f.p.privateDesktop=undefined;f.p.bridgeUrl=base;f.p.bridgeToken=token;
+  assert.equal(f.p.threadFromLink(old).adapter,'studio');
+ }finally{globalThis.fetch=previousFetch;f.close();}
+});

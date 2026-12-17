@@ -115,8 +115,9 @@ export class WorkMaterials {
         if(note.unavailable)issues.push('《'+original.title.value+'》的共享阅读笔记暂不可用。'+note.unavailable);
         else if(!add(original,note.id,note.title,'reader-notes',note.linked?{linked:true}:undefined))
           issues.push('《'+original.title.value+'》的共享阅读笔记身份无法核验。');
-        if((outline&&!add(original,outline.mapDocumentId,outlineTitle??outline.title,'reader-outline-map'))||issue)
-          issues.push('《'+original.title.value+'》的原文大纲暂不可核验。');
+        const name=outlineTitle??outline?.title??'';
+        if((outline&&!add(original,outline.mapDocumentId,name==='原文大纲'?'目录图':name,'reader-outline-map'))||issue)
+          issues.push('《'+original.title.value+'》的目录图暂不可核验。');
       }
     }
     if(maps.status==='rejected')issues.push('本工作区的 AI 导图暂不可核验。'+reason(maps.reason));

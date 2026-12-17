@@ -148,3 +148,123 @@ test('background chapter arrivals leave the focused question, its answer, and th
   assert.equal(host.querySelector('details[data-notes-guide-answer]')!.hasAttribute('open'),false);
  }finally{guide.dispose();dom.window.close();}
 });
+
+test('PDF journey steps through actual prepared page ranges and tracks explicit PDF jumps, never article IDs',()=>{
+ const dom=new JSDOM('<main></main>'),host=dom.window.document.querySelector('main')!,jumps:number[]=[];
+ const context={currentId:'h1',sourceReady:true,noteReady:true,pdf:true,title:'样书',headings:[],notes:[],page:9};
+ const guide=new ReaderNotesGuide({host,knowledge:{context:()=>context,navigate:()=>assert.fail(),navigatePage:page=>{jumps.push(page);context.page=page;}},open:()=>{},refresh:()=>{}});
+ try{
+  const s=snapshot();
+  s.chapters.forEach((c,i)=>{c.unit=[1,7,18][i];c.title='PDF 第 '+c.unit+'–'+[6,17,22][i]+' 页';});
+  const q=(s:string)=>host.querySelector<HTMLButtonElement>(s)!;
+  guide.update(s);
+  assert.equal((q('[data-notes-guide-chapter]') as unknown as HTMLSelectElement).value,'c2');
+  q('[data-reading-range=next]').click();
+  assert.deepEqual(jumps,[18]);assert.ok(q('[data-reading-range=next]').disabled);
+  assert.match(q('[data-knowledge-outline]').textContent!,/检查理解/);
+  q('[data-reading-range=previous]').click();assert.deepEqual(jumps,[18,7]);
+  context.page=4;guide.followPage(4);assert.ok(q('[data-reading-range=previous]').disabled);
+  q('[data-reading-pin=guide]').click();context.page=19;guide.followPage(19);
+  assert.match(q('[data-knowledge-outline]').textContent!,/间隔练习/);
+  q('[data-reading-pin=guide]').click();assert.match(q('[data-knowledge-outline]').textContent!,/检查理解/);
+ }finally{guide.dispose();dom.window.close();}
+});
+
+test('regeneration is explicit and scoped in the same guide; cancel, Escape and changing views are free',async()=>{
+ const dom=new JSDOM('<main></main>'),host=dom.window.document.querySelector('main')!,calls:any[]=[];
+ const g=new ReaderNotesGuide({host,open(){},refresh(){},prepare:async(...args)=>{calls.push(args);},
+  knowledge:{context:()=>({currentId:null,sourceReady:true,noteReady:true,pdf:false,title:'测试',headings:[],notes:[]}),navigate(){}}});
+ const q=(name:string)=>host.querySelector<HTMLButtonElement>('[data-guide-'+name+']')!;
+ try{
+  const data=snapshot();data.jobId='base';
+  g.update(data,'第1章');assert.ok(q('regenerate').hidden);
+  data.complete=true;data.readyBatches=2;for(const c of data.chapters)c.ready=true;
+  g.update(data,'第1章');assert.equal(q('regenerate').hidden,false);
+  q('regenerate').click();
+  assert.equal(q('scope=unit').getAttribute('aria-pressed'),'true');
+  assert.match(q('target').textContent!,/第1章/);
+  q('scope=all').click();
+  assert.match(q('target').textContent!,/2 批/);
+  q('cancel').click();assert.equal(q('confirm'),null);
+  g.showQuestions();q('regenerate').click();
+  q('revision').dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  assert.equal(q('revision'),null);assert.equal(calls.length,0);
+  q('regenerate').click();q('confirm').click();await Promise.resolve();
+  assert.deepEqual(calls,[['c1','base',{kind:'regenerate',current:'base',unit:1}]]);
+  g.progress({state:'running',guideChange:'regenerate',startedAt:1,progress:{phase:'section',completed:0,total:1,active:1,cached:false,model:'test'}});
+  assert.ok(q('regenerate').hidden);assert.match(host.querySelector('[data-notes-guide-progress]')!.textContent!,/重新生成中.*0\/1/);
+  assert.match(host.querySelector('[data-notes-guide-question]')!.textContent!,/间隔练习/);
+  g.progress({state:'complete',guideChange:'regenerate',startedAt:1});
+  const next=structuredClone(data);
+  next.chapters[0].id='new';next.chapters[0].questions[0].question='新版问题？';
+  next.revisions={current:'new',versions:[{id:'base',unit:null},{id:'new',unit:1}],pending:null};
+  g.update(next,'第1章');assert.equal(host.querySelector('[data-notes-guide-question]')!.textContent,'新版问题？');
+  q('regenerate').click();
+  const history=q('revision').querySelector('select')!;history.value='base';history.dispatchEvent(new dom.window.Event('change'));
+  assert.ok(q('confirm').disabled);q('restore').click();await Promise.resolve();
+  assert.deepEqual(calls[1][2],{kind:'restore',current:'new',id:'base'});
+  q('regenerate').click();q('scope=all').click();q('confirm').click();await Promise.resolve();
+  assert.deepEqual(calls[2][2],{kind:'regenerate',current:'new',unit:null});
+  q('regenerate').click();g.clear('原文已变化');assert.equal(q('confirm'),null);assert.ok(q('regenerate').hidden);
+ }finally{g.dispose();dom.window.close();}
+});
+test('unfinished revision stays on its original page range even after navigation and discard needs confirmation',async()=>{
+ const dom=new JSDOM('<main></main>'),host=dom.window.document.querySelector('main')!,calls:any[]=[];
+ const g=new ReaderNotesGuide({host,open(){},refresh(){},prepare:async(...args)=>{calls.push(args);},
+  knowledge:{context:()=>({currentId:null,page:2,sourceReady:true,noteReady:true,pdf:true,title:'示例',headings:[],notes:[]}),navigate(){}}});
+ const q=(name:string)=>host.querySelector<HTMLButtonElement>('[data-guide-'+name+']')!;
+ try{
+  const data=snapshot();data.jobId='base';data.complete=true;
+  data.chapters[2].title='PDF 第 3–8 页';
+  data.revisions={current:'base',versions:[{id:'base',unit:null}],pending:{id:'run',unit:3}};
+  g.update(data);q('regenerate').click();
+  assert.equal(q('target').textContent,'PDF 第 3–8 页');
+  q('discard').click();q('cancel').click();assert.equal(calls.length,0);
+  q('regenerate').click();q('confirm').click();await Promise.resolve();
+  assert.deepEqual(calls[0][2],{kind:'resume',current:'base',id:'run'});
+  q('regenerate').click();q('discard').click();q('confirm').click();
+  assert.deepEqual(calls[1][2],{kind:'discard',current:'base',id:'run'});
+ }finally{g.dispose();dom.window.close();}
+});
+
+test('independent guide browses the outline, menus and arrows without moving the book, and relinks to its real position',()=>{
+ const dom=new JSDOM('<main></main>'),host=dom.window.document.querySelector('main')!,moves:string[]=[];
+ const context={currentId:'h1',sourceReady:true,noteReady:true,pdf:false,title:'读本',headings:['书前资料','第2章','第3章'].map((text,i)=>({id:'h'+(i+1),text,level:1,parentId:null})),notes:[]};
+ const guide=new ReaderNotesGuide({host,knowledge:{context:()=>context,navigate:(_,id)=>moves.push(id)},open(){},refresh(){}});
+ const q=(key:string)=>host.querySelector<HTMLButtonElement>('[data-'+key+']')!;
+ try{
+  q('reading-pin=guide').click();
+  q('knowledge-next').click();
+  assert.equal(q('knowledge-heading=h2').getAttribute('aria-current'),'true');
+  q('knowledge-heading=h3').click();
+  const s=snapshot();s.chapters[0].title='书前资料';
+  guide.update(s,'书前资料');
+  assert.match(q('knowledge-outline').textContent!,/检查理解/);
+  q('reading-range=previous').click();
+  const select=host.querySelector<HTMLSelectElement>('[data-notes-guide-chapter]')!;
+  assert.equal(select.value,'c2');
+  q('notes-questions').click();select.value='c3';select.dispatchEvent(new dom.window.Event('change'));
+  context.currentId='h2';guide.follow('第2章');guide.update(structuredClone(s),'第2章');
+  assert.equal(select.value,'c3');assert.deepEqual(moves,[]);
+  q('notes-guide-locate').click();assert.deepEqual(moves,['h3']);
+  q('reading-pin=guide').click();assert.equal(select.value,'c2');assert.deepEqual(moves,['h3']);
+  q('reading-range=next').click();assert.deepEqual(moves,['h3','h3']);
+ }finally{guide.dispose();dom.window.close();}
+});
+
+test('independent PDF range changes wait for explicit location, including after a progress refresh',()=>{
+ const dom=new JSDOM('<main></main>'),host=dom.window.document.querySelector('main')!,jumps:number[]=[];
+ const context={currentId:null,sourceReady:true,noteReady:true,pdf:true,page:1,title:'手册',headings:[],notes:[]};
+ const guide=new ReaderNotesGuide({host,knowledge:{context:()=>context,navigate(){},navigatePage:p=>jumps.push(p)},open(){},refresh(){}});
+ const q=(key:string)=>host.querySelector<HTMLButtonElement>('[data-'+key+']')!;
+ try{
+  const s=snapshot();s.chapters.forEach((c,i)=>{c.unit=i*10+1;c.title='PDF 第 '+c.unit+'–'+(c.unit+9)+' 页';});
+  guide.update(s);q('reading-pin=guide').click();q('reading-range=next').click();
+  const select=host.querySelector<HTMLSelectElement>('[data-notes-guide-chapter]')!;
+  select.value='c3';select.dispatchEvent(new dom.window.Event('change'));
+  context.page=14;guide.followPage(14);guide.update(structuredClone(s));
+  assert.equal(select.value,'c3');assert.deepEqual(jumps,[]);
+  q('notes-guide-locate').click();assert.deepEqual(jumps,[21]);
+  q('reading-pin=guide').click();assert.equal(select.value,'c2');assert.deepEqual(jumps,[21]);
+ }finally{guide.dispose();dom.window.close();}
+});

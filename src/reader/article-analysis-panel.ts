@@ -24,12 +24,12 @@ export class ReaderArticleAnalysisPanel {
   if(!this.doc||!this.live())return;const revision=++this.planRevision,doc=this.doc;
   const prefix='全文 '+doc.text.length.toLocaleString()+' 字符';this.q('budget').textContent=prefix+' · 正在核对分析计划…';
   try{const plan=await this.options.service.analysis.describe(doc);if(!this.live()||revision!==this.planRevision)return;
-   this.q('budget').textContent=prefix+' · '+plan.sections+' 批阅读 + '+(plan.total-plan.sections)+' 次整合 · 最多 '+plan.concurrency+' 路处理。'+(plan.legacy?'沿用已有分析分段，不重发旧请求。':'优先在章节边界分批，覆盖全部原文。');
+   this.q('budget').textContent=prefix+' · '+plan.sections+' 批阅读 + '+(plan.total-plan.sections&&'plan' in plan&&plan.plan==='outline-v5'?'约 ':'')+(plan.total-plan.sections)+' 次整合 · 最多 '+plan.concurrency+' 路处理。'+(plan.legacy?'沿用已有分析分段，不重发旧请求。':'优先在章节边界分批，覆盖全部原文。');
   }catch{if(this.live()&&revision===this.planRevision)this.q('budget').textContent=prefix+' · 分析计划暂时无法核对，已保存结果仍可使用。';}
  }
  private jobChanged(activity:AnalysisActivity){
   if(!this.live())return;this.controls(activity.state==='running');clearInterval(this.timer);this.timer=undefined;
-  const show=()=>{const p=activity.progress;const line=activity.state==='running'?(p?(p.phase==='section'?(p.priority??'逐段分析'):'跨章节整合')+' · 完成 '+p.completed+'/'+p.total+' · '+p.active+' 批处理中':'正在核对模型及已完成步骤'):activity.state==='complete'?'全文分析完成，可继续问答、导图和复习。':activity.error??'已暂停，进度保留';
+  const show=()=>{const p=activity.progress;const line=activity.state==='running'?(p?(p.phase==='section'?(p.priority??'逐段分析'):'跨章节整合')+' · 完成 '+p.completed+'/'+p.total+(p.active?' · '+p.active+' 批处理中':''):'正在核对模型及已完成步骤'):activity.state==='complete'?'全文分析完成，可继续问答、导图和复习。':activity.error??'已暂停，进度保留';
    this.notice(line+(activity.state==='running'?' · 后台继续 · 已用时 '+Math.floor((Date.now()-activity.startedAt)/60000)+':'+String(Math.floor((Date.now()-activity.startedAt)/1000)%60).padStart(2,'0'):''));};
   show();if(activity.state==='running')this.timer=setInterval(show,1000);
   if(activity.state==='complete'){this.options.changed?.();void this.options.service.restore(this.options.workId,this.options.sourceId).then(value=>{if(this.live()&&value.job?.result){this.q('result').hidden=false;this.q('summary').textContent=value.job.result.summary;}}).catch(e=>this.notice(String(e)));}

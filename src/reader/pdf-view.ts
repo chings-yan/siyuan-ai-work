@@ -93,9 +93,7 @@ export class ReaderPdfView {
       event.preventDefault();if(!this.current()||this.mode!=='pdf'||!this.attachment)return;
       const input=this.q<HTMLInputElement>('[data-reader-pdf-page]'),page=input.valueAsNumber;
       if(!isPdfPageNumber(page)){input.reportValidity();return;}
-      this.options.persist({pdfPosition:{attachmentDocumentId:this.attachment.attachmentDocumentId,page}});
-      this.frame?.remove();this.frame=undefined;
-      this.renderPageControls();this.layoutChanged();
+      this.jump(page);
     };
     this.q('[data-reader-pdf-native]').onclick=()=>{void this.openNative();};
     this.q('[data-reader-pdf-page]').oninput=()=>this.refreshCitation();
@@ -233,6 +231,12 @@ export class ReaderPdfView {
       this.accept(attachment);await this.selectPdf(attachment,intent);
     }catch(error){if(this.current(intent))this.report(error);}
     finally{this.binding=false;if(!this.disposed)this.renderControls();}
+  }
+  jump(page:number){
+    if(!this.current()||this.mode!=='pdf'||!this.attachment||!isPdfPageNumber(page))return;
+    this.options.persist({pdfPosition:{attachmentDocumentId:this.attachment.attachmentDocumentId,page}});
+    this.frame?.remove();this.frame=undefined;
+    this.renderPageControls();this.layoutChanged();
   }
   get fileName(){return this.attachment?.fileName;}
   get primaryOnly(){return !!this.primaryFailure||this.attachment?.primary===true;}

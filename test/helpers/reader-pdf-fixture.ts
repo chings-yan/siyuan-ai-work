@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import {ReaderKernel} from '../../src/reader/kernel.ts';
 import {fixture} from './reader-native-fixture.ts';
 
-export function nativePdf(){
-  const f=fixture(), assets=new Map<string,{file:File;name:string}>(), uploads:string[]=[];
+export function nativePdf(initialNotes?:'outline'){
+  const f=fixture(initialNotes), assets=new Map<string,{file:File;name:string}>(), uploads:string[]=[];
   const response=(data:unknown)=>new Response(JSON.stringify({code:0,msg:'',data}));
   const state={lostUpload:false,lostUpdate:0,wrongBytes:false,wrongReceipt:'',rawStatus:200,afterUpload:()=>{}};
   const transport=new ReaderKernel(async(input,init)=>{

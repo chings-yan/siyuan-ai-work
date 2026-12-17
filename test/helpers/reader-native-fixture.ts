@@ -8,7 +8,7 @@ export const h1 = '20261115000000-head001', h2 = '20261115000000-head002';
 export const operationA='30000000-0000-4000-8000-000000000001',operationB='30000000-0000-4000-8000-000000000002';
 export const clone = <T>(x: T): T => structuredClone(x);
 export type Block = {id: string; root: string; type: string; subType?: string; content: string; markdown: string; attrs: Record<string,string>};
-export function fixture() {
+export function fixture(initialNotes?:'outline'|'minimal') {
   const docs = new Map<string, ReaderNativeDocument>([[source,{id:source,notebookId:notebook,path:`/${source}.sy`,attrs:{id:source,type:'doc',title:'合成原文'}}]]);
   const blocks = new Map<string, Block>();
   blocks.set(h1,{id:h1,root:source,type:'h',subType:'h2',content:'第一章',markdown:'## 第一章',attrs:{id:h1}});
@@ -41,6 +41,7 @@ export function fixture() {
     if(path==='/api/block/getChildBlocks')return children(id).map(b=>({id:b.id,type:b.type,...(b.subType?{subType:b.subType}:{}),...(b.content?{content:b.content}:{}),...(b.markdown?{markdown:b.markdown}:{})}));
     if(path==='/api/attr/getBlockAttrs')return clone(docs.get(id)?.attrs??blocks.get(id)?.attrs??{});
     if(path==='/api/attr/batchGetBlockAttrs')return Object.fromEntries((body.ids as string[]).map(blockId=>[blockId,clone(blocks.get(blockId)?.attrs??{})]));
+    if(path==='/api/block/checkBlockExist')return docs.has(id)||blocks.has(id);
     if(path==='/api/block/getBlockInfo'){
       const b=blocks.get(id),d=docs.get(b?.root??id); if(!d)throw Error('block missing');return {rootID:d.id,box:d.notebookId,path:d.path};
     }
@@ -77,7 +78,7 @@ export function fixture() {
     throw Error('unexpected native API: '+path);
   }};
   const storage={loadData:async(k:string)=>clone(disk.get(k)),saveData:async(k:string,v:unknown)=>{if(state.failStorage)throw Error('storage failed');disk.set(k,clone(v));}};
-  const options={kernel,storage,withWriter:async<T>(fn:()=>Promise<T>)=>fn(),makeId:()=>`20261115000000-${String(sequence++).padStart(7,'0')}`};
+  const options={initialNotes,kernel,storage,withWriter:async<T>(fn:()=>Promise<T>)=>fn(),makeId:()=>`20261115000000-${String(sequence++).padStart(7,'0')}`};
   return {docs,blocks,disk,state,options,library:()=>new ReaderLibrary(options)};
 }
 

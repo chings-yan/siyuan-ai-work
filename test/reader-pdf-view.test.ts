@@ -106,7 +106,7 @@ test('the same attachment remembers an explicit page and material separately for
 });
 
 test('only a confirmed PDF page can be cited, and a normal click on the saved note link restores it in a reopened Reader',async()=>{
-  const lab=nativePdf(),h=await fixture(attachment,lab);
+  const lab=nativePdf('outline'),h=await fixture(attachment,lab);
   try {
     const one=h.mount();await one.view.ready;await settle();await one.view.showPdf();
     const cite=one.q<HTMLButtonElement>('[data-reader-pdf-cite]'),input=one.q<HTMLInputElement>('[data-reader-pdf-page]');

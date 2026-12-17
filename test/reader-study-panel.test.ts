@@ -23,9 +23,21 @@ test('chapter self-test stops after three questions instead of extending the lea
  const f=fixture();const questions=Array.from({length:5},(_,i)=>({...chapter.questions[0],id:'q'+i,question:'核心问题 '+i}));
  f.service.study=async()=>({jobId:'job',complete:true,readyBatches:1,totalBatches:1,chapters:[{...chapter,questions}]});
  const p=new ReaderStudyGuidePanel({host:f.host,analysis:f.service as any,document:{} as any,review:true,close:()=>{}});
- try{await tick();for(let i=0;i<3;i++){assert.equal(f.host.querySelector('[data-study-question]')?.textContent,'核心问题 '+i);f.host.querySelector<HTMLButtonElement>('[data-study-reveal]')!.click();f.host.querySelector<HTMLButtonElement>('[data-study-next]')!.click();}
-  assert.match(f.host.querySelector('[data-study-card]')!.textContent!,/本轮完成/);assert.equal(f.host.querySelector('[data-study-question]'),null);assert.equal(f.calls(),0);
-  f.host.querySelector<HTMLButtonElement>('[data-study-continue]')!.click();assert.equal(f.host.querySelector('[data-study-question]')?.textContent,'核心问题 3');
+ try{
+  await tick();
+  const seen=new Set<string>();
+  for(let i=0;i<5;i++){
+    const q=f.host.querySelector('[data-study-question]')!.textContent!;
+    assert.match(q,/核心问题 [0-4]/);assert.ok(!seen.has(q));seen.add(q);
+    f.host.querySelector<HTMLButtonElement>('[data-study-reveal]')!.click();
+    f.host.querySelector<HTMLButtonElement>('[data-study-known]')!.click();
+    if(i===2){
+      assert.match(f.host.querySelector('[data-study-card]')!.textContent!,/本轮完成/);
+      assert.equal(f.host.querySelector('[data-study-question]'),null);
+      f.host.querySelector<HTMLButtonElement>('[data-study-continue]')!.click();
+    }
+  }
+  assert.equal(f.calls(),0);assert.equal(seen.size,5);
  }finally{p.dispose();f.dom.window.close();}
 });
 
@@ -120,12 +132,12 @@ test('a paired chapter quiz stays on that chapter, reveals evidence in one actio
  try{
   await tick();const q=(k:string)=>f.host.querySelector<HTMLButtonElement>('[data-study-'+k+']')!;
   assert.ok(q('chapter').closest('label')!.hidden);
-  assert.match(f.host.querySelector('header')!.textContent!,/第一章 条件/);
+  assert.match(q('card').textContent!,/第一章 条件/);
   assert.ok(q('prepare').parentElement!.hidden);assert.ok(q('status').hidden);
   q('reveal').focus();q('reveal').click();assert.equal(q('answer').querySelector('details'),null);
-  assert.equal(f.dom.window.document.activeElement,q('next'));
+  assert.equal(f.dom.window.document.activeElement,q('miss'));
   assert.equal(q('answer').querySelector('blockquote')!.textContent,chapter.questions[0].support[0].quote);
-  q('next').click();assert.equal(q('close').hidden,true);q('done').click();
+  q('known').click();assert.match(q('card').textContent!,/本轮完成/);q('close').click();
   assert.equal(closed,1);assert.equal(f.calls(),0);
  }finally{panel.dispose();f.dom.window.close();}
 });
@@ -139,5 +151,24 @@ test('a stale quiz dismisses its old answer and leaves one exit to the guide, wi
   assert.equal(q('question'),null);assert.ok(!q('close').hidden);
   assert.equal(q('status').textContent,'原文已变更');assert.ok(!q('status').hidden);
   assert.ok(q('prepare').parentElement!.hidden);assert.equal(f.calls(),0);
+ }finally{panel.dispose();f.dom.window.close();}
+});
+
+test('standalone chapter guide shares the regeneration scope picker, inline quizzes have no generation action',async()=>{
+ const f=fixture(),changes:any[]=[];
+ const snapshot={jobId:'base',complete:true,readyBatches:1,totalBatches:1,chapters:[chapter]};
+ const service={...f.service,study:async()=>snapshot,changeGuide:async(_:unknown,c:unknown)=>{changes.push(c);}};
+ const opts={host:f.host,analysis:service as any,document:{} as any,close:()=>{}};
+ const panel=new ReaderStudyGuidePanel(opts);
+ try{
+  await tick();const action=f.host.querySelector<HTMLButtonElement>('[data-guide-regenerate]')!;
+  assert.equal(action.hidden,false);action.click();assert.equal(changes.length,0);
+  f.host.querySelector<HTMLButtonElement>('[data-guide-confirm]')!.click();await tick();
+  assert.deepEqual(changes,[{kind:'regenerate',current:'base',unit:1}]);
+  assert.equal(f.calls(),0);
+  panel.dispose();
+  const quiz=new ReaderStudyGuidePanel({...opts,review:true,inline:true});
+  try{await tick();assert.equal(f.host.querySelector('[data-guide-regenerate]'),null);}
+  finally{quiz.dispose();}
  }finally{panel.dispose();f.dom.window.close();}
 });

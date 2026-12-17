@@ -188,6 +188,11 @@ export class ReaderWorkMapsPanel {
   private get generateButton(): HTMLButtonElement {
     return this.root.querySelector<HTMLButtonElement>('[data-reader-map-generate]')!;
   }
+  prepareGeneration(scope:'chapter'|'full-document'){
+    if(this.busy||this.draft||this.options.pdfSource?.())return;
+    const select=this.field<HTMLSelectElement>('scope-select');
+    select.value=scope;this.sourceScopeChanged();
+  }
   sourceScopeChanged(){++this.inputRevision;if(this.active())this.buttons();}
   private sourceScope():WorkMapSourceInput|null {
     const pdf=this.options.pdfSource?.();if(pdf)return pdf.scope;
@@ -356,7 +361,7 @@ export class ReaderWorkMapsPanel {
     }
   }
   private renderRows() {
-    this.savedSelect.replaceChildren(this.option(this.rows.length ? '选择本 Work 的已保存导图' : this.rowsReady ? '本 Work 暂无已保存图' : '正在读取已保存导图…', ''),
+    this.savedSelect.replaceChildren(this.option(this.rows.length ? '选择导图' : this.rowsReady ? '暂无存图' : '读取中…', ''),
       ...this.rows.filter(row=>this.sameOrigin(row)).map(row=>this.option(row.title+' · '+row.sourceTitle,row.mapDocumentId)),
       ...this.rows.filter(row=>!this.sameOrigin(row)).map(row=>this.option('其他资料 · '+row.title+' · '+row.sourceTitle,row.mapDocumentId)));
     this.savedSelect.disabled = !this.rows.length;
@@ -396,6 +401,7 @@ export class ReaderWorkMapsPanel {
     const preview = this.draft?.state === 'preview' ? this.draft.preview : undefined;
     const showPreview = !!preview && this.visiblePreview(row);
     this.savedSelect.value = showPreview ? '' : row?.mapDocumentId ?? '';
+    this.savedSelect.title = !showPreview&&row ? row.title+' · '+row.sourceTitle : '选择工作区已保存的 AI 导图';
     this.buttons(showPreview);
     const key = showPreview ? 'preview/' + preview.operationId : row ? 'saved/' + row.mapDocumentId : '';
     if (key && key === this.displayKey) return;

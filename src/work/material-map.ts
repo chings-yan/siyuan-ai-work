@@ -11,7 +11,7 @@ export function showMaterialMap(root:HTMLElement,row:CatalogMaterial,map:ReaderM
     '<div class="sac-page-actions"><button type="button" data-map-zoom="out">缩小</button><button type="button" data-map-zoom="in">放大</button><button type="button" data-map-fit>适合窗口</button></div>'+
     '<div data-material-map-canvas></div><p role="status" hidden></p><details><summary>按层级查看导图文字</summary></details>';
   dialog.querySelector('h3')!.textContent=row.title.value||map.title;
-  dialog.querySelector('small')!.textContent=(map.kind==='ai'?'本工作区 AI 导图':'文章共享 · 原文大纲')+' · 来源《'+row.derived!.sourceTitle+'》';
+  dialog.querySelector('small')!.textContent=(map.kind==='ai'?'本工作区 AI 导图':'文章共享 · 目录图')+' · 来源《'+row.derived!.sourceTitle+'》';
   const details=dialog.querySelector('details')!,status=dialog.querySelector('p')!,closeButton=dialog.querySelector<HTMLButtonElement>('[data-material-map-close]')!;
   function hierarchy(nodes:ReaderTreeNode[]):HTMLUListElement{
     const list=doc.createElement('ul');
@@ -22,12 +22,13 @@ export function showMaterialMap(root:HTMLElement,row:CatalogMaterial,map:ReaderM
     }
     return list;
   }
-  details.append(hierarchy([map.tree]));
+  const tree=map.kind==='outline'&&map.tree.text==='原文大纲'?{...map.tree,text:'目录图'}:map.tree;
+  details.append(hierarchy([tree]));
   (root.querySelector('.sac-page-inner')??root).append(dialog);
   if(typeof dialog.showModal==='function')dialog.showModal();else dialog.setAttribute('open','');
   closeButton.focus();
   const say=(text:string)=>{status.textContent=text;status.hidden=false;};
-  const view=new ReaderMindMap(dialog.querySelector('[data-material-map-canvas]')!,map,
+  const view=new ReaderMindMap(dialog.querySelector('[data-material-map-canvas]')!,{tree},
     (ref,node)=>say(ref.quote?node.text+' · 原文摘录：'+ref.quote:node.text),
     ()=>{details.open=true;say('图形暂不可用，可按层级阅读下方导图文字。');},
     undefined,node=>say(node.text));

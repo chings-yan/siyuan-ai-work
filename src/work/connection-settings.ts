@@ -1,4 +1,4 @@
-import {BridgeError,checkedBridgeUrl as localUrl,DEFAULT_BRIDGE_URL,isValidByteStringHeaderValue,isValidDocumentRootId,validatedStudioReadWarning,validatedStudioIssue,type ConnectionView,type BridgeConfig} from '../bridge.ts';
+import {BridgeError,checkedBridgeUrl as localUrl,DEFAULT_BRIDGE_URL,isValidByteStringHeaderValue,isValidDocumentRootId,validatedStudioReadWarning,validatedStudioIssue,validatedLocalIssue,type LocalHermesIssue,type ConnectionView,type BridgeConfig} from '../bridge.ts';
 import {EkkoBridgeClient,type EkkoConnection} from '../ekko/bridge.ts';
 import {parseCompanionMetadata,type InspectionEvidence,type InspectionCode,type ReadEvidence,type SaveOutcome} from './connection-report.ts';
 
@@ -15,9 +15,9 @@ async function readJson(url:string,headers:Record<string,string>,fetcher:typeof 
   const data=await response.json().catch(()=>undefined);checkInspectionCurrent(isCurrent);return {response,data};
  })()]);checkInspectionCurrent(isCurrent);return result;}finally{clearTimeout(timer);}
 }
-export type BridgeSettingsInput={url:string;token:string;detect:boolean;connectionId?:string;bridgeOnly?:boolean};
+export type BridgeSettingsInput={url:string;token:string;detect:boolean;connectionId?:string;bridgeOnly?:boolean;useLocal?:boolean};
 function checkInspectionCurrent(isCurrent:()=>boolean):void{if(!isCurrent())throw Object.assign(Error('文档、连接偏好或操作状态已变化，请重新检测'),{saveOutcome:'stale'});}
-export type BridgeInspection={url:string;message:string;hermesReady:boolean;bridgeAuthenticated:boolean;connections?:ConnectionView[];selectedConnectionId?:string;requiresSelection?:boolean;evidence?:InspectionEvidence;saveOutcome?:SaveOutcome};
+export type BridgeInspection={url:string;message:string;hermesReady:boolean;bridgeAuthenticated:boolean;connections?:ConnectionView[];selectedConnectionId?:string;requiresSelection?:boolean;offeredLocal?:boolean;evidence?:InspectionEvidence;saveOutcome?:SaveOutcome};
 const INSPECTION_ERRORS={invalid_address:'Bridge 地址无效，请填写本机 Bridge 地址',health_unreachable:'本机 Bridge 未响应，请启动 Bridge 后再检测',health_invalid:'这个地址未通过思源 AI Work Bridge 健康核对'};
 export class BridgeInspectionError extends Error{
  constructor(readonly evidence:InspectionEvidence){super(INSPECTION_ERRORS[evidence.code as keyof typeof INSPECTION_ERRORS]??'本机 Bridge 检测未完成，请核对后重试');this.name='BridgeInspectionError';}
@@ -29,17 +29,34 @@ export function localHermes(view:Pick<ConnectionView,'kind'> & {id?:string}):boo
 /** Only new chats can use this automatic route. A pinned conversation always resolves by its own binding. */
 export function automaticHermes(views:ConnectionView[],savedId?:string):ConnectionView|undefined{
  const saved=views.find(view=>view.id===savedId);
- if(savedId&&(!saved||saved.kind!=='studio'||!['offline','auth_missing'].includes(saved.state)))return;
+ // Older installs stored the untouched default Serve even without a token.
+ // It is not a verified identity. Never switch a denied or custom account.
+ const unconfigured=saved?.id==='serve-local'&&saved.kind==='serve'&&saved.profile==='default'&&saved.state==='auth_missing'&&saved.installId===null;
+ if(savedId&&!unconfigured&&(!saved||saved.kind!=='studio'||!['offline','auth_missing'].includes(saved.state)))return;
  return views.find(view=>localHermes(view)&&view.state==='ready'&&view.profile==='default'&&Boolean(view.installId?.trim()));
 }
 export function connectionLabel(view:Pick<ConnectionView,'kind'> & {id?:string}):string{return localHermes(view)?'本机 Hermes':view.kind==='serve'?'Hermes 服务':view.kind==='studio'?'Hermes Studio 服务':'旧会话服务';}
 export const STUDIO_PARTIAL_READ_NOTICE='部分会话归属尚未核验，无法关联；已核验归属的会话可继续使用。';
-export function connectionAdvice(view:Pick<ConnectionView,'state'|'kind'|'readWarning'|'studioIssue'> & {id?:string}):string{
- if(localHermes(view)&&view.state!=='ready'){
-  if(view.state==='auth_failed')return '本机 Hermes 未授权访问，请在同一系统账号下打开 Hermes';
-  if(view.state==='incompatible')return '本机 Hermes 暂不支持自动接入，请更新 Hermes Agent';
-  return '正在等待本机 Hermes 网关，启动后会自动重试';
- }
+const localGuidance:Record<LocalHermesIssue,readonly [string,string]>={
+ launcher_missing:['未找到本机 Hermes 客户端','请打开已安装的 Hermes 桌面版。回到思源时会重新查找。'],
+ launcher_failed:['Hermes 客户端未能启动','请确认能正常打开本机 Hermes，并检查系统是否阻止了它的运行。'],
+ gateway_elevated:['Hermes 正在以管理员权限运行','请用普通权限打开 Hermes，和思源保持一致。'],
+ gateway_other_session:['Hermes 在另一个系统会话中运行','请在打开思源的同一登录会话中打开 Hermes。'],
+ authorization:['Hermes 未允许本机访问','请在同一系统账号下打开 Hermes，完成访问授权。'],
+ profile_mismatch:['Hermes 账号配置不匹配','请确认当前 Hermes 已启用默认配置。原对话保持不变。'],
+ protocol:['无法确认 Hermes 的版本或身份','请确认桌面端与本机客户端来自同一版本的 Hermes Agent。'],
+ timeout:['Hermes 响应超时','插件会在你返回思源时再试。'],
+ gateway_read:['暂时无法读取 Hermes 会话','本机客户端已响应，正在等待会话服务恢复。'],
+ gateway_offline:['等待 Hermes 启动','打开 Hermes 后回到思源，插件会自动连接。'],
+};
+export function localProblem(view:Pick<ConnectionView,'state'|'localIssue'>):LocalHermesIssue{
+ return validatedLocalIssue(view.localIssue)??(view.state==='auth_failed'?'authorization':view.state==='incompatible'?'protocol':'gateway_offline');
+}
+export function localHelp(reason:unknown):readonly [string,string]{
+ return localGuidance[validatedLocalIssue(reason)??'gateway_offline'];
+}
+export function connectionAdvice(view:Pick<ConnectionView,'state'|'kind'|'readWarning'|'studioIssue'|'localIssue'> & {id?:string}):string{
+ if(localHermes(view)&&view.state!=='ready')return localHelp(localProblem(view)).join('。');
  if(view.kind==='studio'&&view.state==='offline'){
   switch(view.studioIssue){
    case 'timeout':return '读取 Studio 会话超时，稍后会自动重试';
@@ -61,7 +78,9 @@ export function connectionAdvice(view:Pick<ConnectionView,'state'|'kind'|'readWa
 /** The same validation protects explicit inspection and passive refresh. Upstream names never enter UI. */
 export function validatedConnections(value:unknown):ConnectionView[]{
  if(!Array.isArray(value)||!value.every((v:any)=>v&&validConnectionId(v.id)&&['serve','studio','legacy-api'].includes(v.kind)&&typeof v.displayName==='string'&&typeof v.profile==='string'&&v.profile.trim()&&v.profile.length<=160&&['ready','offline','auth_missing','auth_failed','incompatible','install_mismatch','install_changed','connected','configured'].includes(v.state)&&(v.installId===null||typeof v.installId==='string'&&v.installId.trim()&&v.installId.length<=256)&&!(v.kind==='serve'&&v.state==='ready'&&!v.installId))||new Set(value.map(v=>v.id)).size!==value.length)throw Error('Bridge 连接响应无效，请核对服务配置');
- return value.map(v=>({id:v.id,kind:v.kind,profile:v.profile,installId:v.installId,state:v.state,displayName:connectionLabel(v),...(v.kind==='studio'&&v.state==='offline'&&validatedStudioIssue(v.studioIssue)?{studioIssue:validatedStudioIssue(v.studioIssue)}:{}),...(v.kind==='studio'&&v.state==='ready'&&validatedStudioReadWarning(v.readWarning)?{readWarning:validatedStudioReadWarning(v.readWarning)}:{})}));
+ return value.map(v=>({id:v.id,kind:v.kind,profile:v.profile,installId:v.installId,state:v.state,displayName:connectionLabel(v),
+  ...(localHermes(v)&&v.state!=='ready'&&validatedLocalIssue(v.localIssue)?{localIssue:validatedLocalIssue(v.localIssue)}:{}),
+  ...(v.kind==='studio'&&v.state==='offline'&&validatedStudioIssue(v.studioIssue)?{studioIssue:validatedStudioIssue(v.studioIssue)}:{}),...(v.kind==='studio'&&v.state==='ready'&&validatedStudioReadWarning(v.readWarning)?{readWarning:validatedStudioReadWarning(v.readWarning)}:{})}));
 }
 /** Authenticated session reading is evidence of reading, not generation or stop support. */
 export async function inspectLocalBridge(config:BridgeConfig & {selectedConnectionId?:string},fetcher:typeof fetch=fetch,isCurrent:()=>boolean=()=>true):Promise<BridgeInspection>{
@@ -81,6 +100,7 @@ async function inspectBridgeAttempt(config:BridgeConfig & {selectedConnectionId?
  const authRead:ReadEvidence={attempt,step:'connections',httpStatus:null};reads.push(authRead);
  try{
   const auth=await readJson(url+'/connections',headers,fetcher,authRead,10000,isCurrent);checkInspectionCurrent(isCurrent);
+  if(auth.response.status===403&&auth.data?.error?.code==='origin_denied')return result('origin_denied','Bridge 未允许当前思源窗口访问。');
   if(auth.response.status===401||auth.response.status===403)return result('pairing_rejected','本机 Bridge 已启动；配对凭证未通过，请核对后重新输入');
   if(!auth.response.ok)return result('connections_http_error','Bridge 认证核对失败，尚未保存；请检查本机服务后重试');
   let connections:ConnectionView[];try{connections=validatedConnections(auth.data?.data);}catch{return result('connections_invalid','Bridge 连接响应无效，尚未保存；请核对服务配置');}

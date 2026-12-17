@@ -179,7 +179,7 @@ test('an invalid optional PDF receipt leaves the source and its shared notes ava
   await assert.rejects(lib.readPdfAttachment(source));
   await assert.rejects(lib.bindPdfAttachment(w,pdf()));
   assert.equal((await lib.loadWorkspace(w.workspaceId)).notesDocumentId,w.notesDocumentId);
-  assert.equal((await lib.notesOutline(w)).length,2);
+  assert.deepEqual((await lib.notesOutline(w)).map(h=>h.text),['随手记']);
 });
 
 test('retry uses the exact operation filename in the native path even when highlighted search labels look identical',async()=>{

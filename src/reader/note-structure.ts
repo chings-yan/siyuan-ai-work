@@ -2,6 +2,7 @@ import type {ReaderHeading,ReaderNotesHeading} from './contracts.ts';
 import {READER_ATTRS} from './types.ts';
 
 export const SOURCE_HEADING='custom-hermes-reader-source-heading-id';
+export const ON_DEMAND='custom-hermes-reader-on-demand';
 export const NOTE_LEVEL='custom-hermes-reader-note-level';
 const leadingIndex=/^[1-9]\d{0,2}(?:[.．]\s+|、\s*)/u;
 function kind(text:string){
@@ -67,7 +68,7 @@ export function titleChanges(headings:readonly ReaderHeading[],notes:readonly Re
   const changes:TitleChange[]=[];
   for(const h of notes){
     const sourceId=h.sourceHeadingId,from=h.level??2;
-    if(!sourceId||duplicates.has(sourceId)||from!==2)continue;
+    if(h.onDemand||!sourceId||duplicates.has(sourceId)||from!==2)continue;
     const target=sources.get(sourceId);
     if(!target||!target.text.trim()||/[\r\n\x00]/.test(target.text))continue;
     if(h.text===target.text&&from===target.level)continue;
@@ -78,7 +79,7 @@ export function titleChanges(headings:readonly ReaderHeading[],notes:readonly Re
   return changes;
 }
 
-export interface NativeHeadingBlock {id:string;type:string;subType?:string;content:string;sourceHeadingId?:string;readerLevel?:number}
+export interface NativeHeadingBlock {onDemand?:boolean;id:string;type:string;subType?:string;content:string;sourceHeadingId?:string;readerLevel?:number}
 
 /** Work on a detached native snapshot. Never serialize an editor, an entire
  * document, or anything except the individual, unchanged, plain headings. */
@@ -89,7 +90,7 @@ export function prepareTitleUpdates(doc:Document,html:string,blocks:NativeHeadin
     throw Error('笔记正在变化，请稍后重新预览。');
   const byId=new Map(nodes.map(el=>[el.getAttribute('data-node-id'),el]));
   const mapped=blocks.filter(b=>b.type==='h'&&b.sourceHeadingId).map(b=>({
-    id:b.id,text:b.content,level:Number(b.subType?.[1]),sourceHeadingId:b.sourceHeadingId!
+    onDemand:b.onDemand,id:b.id,text:b.content,level:Number(b.subType?.[1]),sourceHeadingId:b.sourceHeadingId!
   }));
   const changes:TitleChange[]=[],updates:{id:string;dataType:'dom';data:string;lockType:true}[]=[];
   let skipped=0;

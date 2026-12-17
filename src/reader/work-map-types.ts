@@ -17,6 +17,9 @@ export interface WorkMapPreview {
   tree:ReaderTreeNode; generatedBy:ReaderAiMap['generatedBy'];quality?:WorkMapQuality;
 }
 export interface SavedWorkMap extends ReaderAiMap {quality?:WorkMapQuality;workId:string;sourceTitle:string;operationId:string;agentIdentity:string}
+// A local projection and a native saved map share display/annotation identity,
+// but a projection has no agent receipt and cannot enter the AI archive.
+export type AnnotatableMap=Pick<SavedWorkMap,'workId'|'mapDocumentId'|'sourceDocumentId'|'sourceSnapshotDigest'|'operationId'|'title'|'tree'>;
 export interface WorkMapSummary {mapDocumentId:string;title:string;sourceDocumentId:string;sourceTitle:string;workspaceId:string}
 export interface WorkMapArchive {
   loadWorkMapNotes?(workId:string,mapId:string):Promise<MapNoteSnapshot>;

@@ -1,43 +1,105 @@
-// The official local client handshake. Never look for browser sessions, listen on
-// a port, start an owner, or forward a Bridge/Studio credential to the gateway.
-import { spawn } from 'node:child_process';
-import { statSync, constants, accessSync } from 'node:fs';
-import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+// Only use the official local client. No browser session, port search, second
+// gateway or Bridge/Studio credential is involved in this connection.
+import { execFile, spawn } from 'node:child_process';
+import { statSync, constants, accessSync, realpathSync } from 'node:fs';
+import { posix, win32, dirname, join } from 'node:path';
 import { homedir } from 'node:os';
 
 const args = ['--profile', 'default', 'gateway', 'tickets', '--serve', '--json'];
-const unavailable = state => Object.assign(Error('本机 Hermes 接入未完成'), { localState: state });
+const unavailable = (state,issue) => Object.assign(Error('本机 Hermes 接入未完成'), {localState:state,localIssue:issue});
 const valid = s => typeof s === 'string' && s.length > 0 && s.length <= 4096 && !/[\x00-\x1f]/.test(s);
+const localDrive = path => valid(path) && /^[A-Za-z]:[\\/]/.test(path) && !/[<>:"|?*]/.test(path.slice(2));
+const fileExists = path => {
+  try { return statSync(path).isFile(); } catch { return false; }
+};
+function checkExecutable(path) {
+  accessSync(path,constants.X_OK);
+  return realpathSync.native(path);
+}
+const directoryExists = path => {
+  try { return statSync(path).isDirectory(); } catch { return false; }
+};
 
-export function installedHermes(env = process.env) {
-  const home = homedir(), win = process.platform === 'win32';
-  // The current Windows installer stages the CLI under %LOCALAPPDATA%/hermes/bin.
-  // Discover it even when SiYuan inherited PATH before the installer completed.
-  const app = win && env.LOCALAPPDATA && join(env.LOCALAPPDATA,'hermes');
-  const roots = [env.HERMES_HOME,app,join(home,'.hermes'),app && join(app,'.hermes')];
-  const dirs = [...roots.filter(Boolean).map(p => join(p,'bin')), join(home,'.local','bin'), ...(env.PATH || '').split(delimiter)];
-  for (const dir of new Set(dirs)) {
-    if (!isAbsolute(dir) || resolve(dir) === process.cwd() || (win && !/^[A-Za-z]:[\\/]/.test(dir))) continue;
-    for (const file of win ? ['hermes.exe','hermes.cmd'] : ['hermes']) {
-      const path = join(dir, file);
-      try {
-        if (!statSync(path).isFile()) continue;
-        accessSync(path, constants.X_OK);
-        return path;
-      } catch { /* another standard launcher location */ }
-    }
-  }
+// Explorer may still carry the environment from sign-in. Like Hermes Desktop,
+// consult only the current user's HERMES_HOME when no process override exists.
+// Use a fixed command and UTF-8 output so paths containing Chinese survive.
+function windowsUserHome(env) {
+  if (!localDrive(env.SYSTEMROOT)) return;
+  return new Promise(resolve => {
+    const exe = win32.join(env.SYSTEMROOT,'System32','WindowsPowerShell','v1.0','powershell.exe');
+    const query = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;[Console]::Write([Environment]::GetEnvironmentVariable('HERMES_HOME','User'))";
+    execFile(exe,['-NoLogo','-NoProfile','-NonInteractive','-Command',query],
+      {windowsHide:true,timeout:1800,maxBuffer:16384,encoding:'utf8',shell:false,
+       env:{SystemRoot:env.SYSTEMROOT,USERPROFILE:env.USERPROFILE,LOCALAPPDATA:env.LOCALAPPDATA,APPDATA:env.APPDATA}},
+      (error,out) => resolve(error ? undefined : out.trim() || undefined));
+  });
 }
 
-function start(path) {
+export async function installedHermes(env = process.env, {
+  platform = process.platform, home = homedir(), cwd = process.cwd(),
+  readUserHome = windowsUserHome, isFile = fileExists, isDirectory = directoryExists, executable = checkExecutable,
+} = {}) {
+  const win = platform === 'win32', p = win ? win32 : posix;
+  const absolute = path => win ? localDrive(path) : valid(path) && p.isAbsolute(path);
+  const key = path => win ? p.normalize(path).toLowerCase() : p.normalize(path);
+  const suffix = env.HERMES_DATA_DIR_SUFFIX || '';
+  if (/[\\/]/.test(suffix)) return [];
+  let root = env.HERMES_HOME;
+  if (!root && env.HERMES_DESKTOP_USER_DATA_DIR) {
+    if (!absolute(env.HERMES_DESKTOP_USER_DATA_DIR)) return [];
+    root = p.join(env.HERMES_DESKTOP_USER_DATA_DIR,'hermes-home');
+  }
+  if (win && root === undefined) root = await readUserHome(env);
+  if (!root) {
+    const legacy = p.join(home,'.hermes');
+    root = win ? p.join(env.LOCALAPPDATA || p.join(home,'AppData','Local'),'hermes'+suffix) : legacy+suffix;
+    if (win && !suffix && !isDirectory(root) && isDirectory(legacy)) root = legacy;
+  }
+  if (!absolute(root)) return [];
+  root = p.normalize(root);
+  if (p.basename(p.dirname(root)).toLowerCase()==='profiles') root = p.dirname(p.dirname(root));
+  const paths = [], seen = new Set();
+  function add(file) {
+    if (!absolute(file) || key(p.dirname(file))===key(cwd) || seen.has(key(file))) return;
+    seen.add(key(file));
+    if (!isFile(file)) return;
+    try {
+      const real = executable(file);
+      if (win) {
+        if (!localDrive(real) || key(p.dirname(real))===key(cwd)) return;
+        const resources = p.join(p.dirname(real),'resources');
+        if (isFile(p.join(resources,'app.asar')) || isDirectory(p.join(resources,'app.asar.unpacked'))) return;
+      }
+    } catch { return; }
+    paths.push({path:file,home:root});
+  }
+  const bin = dir => {
+    if (!absolute(dir)) return;
+    for (const name of win ? ['hermes.exe','hermes.cmd'] : ['hermes']) add(p.join(dir,name));
+  };
+  const override = env.HERMES_DESKTOP_HERMES;
+  if (absolute(override) && /^hermes(?:\.exe|\.cmd)?$/i.test(p.basename(override))) add(override);
+  const installations = [env.HERMES_DESKTOP_HERMES_ROOT,env.HERMES_INSTALL_DIR,p.join(root,'hermes-agent')].filter(absolute);
+  for (const dir of installations) bin(p.join(dir,'.hermes','bin'));
+  bin(p.join(root,'bin'));
+  for (const dir of installations) for (const venv of ['venv','.venv']) bin(p.join(dir,venv,win?'Scripts':'bin'));
+  if (win) bin(p.join(env.LOCALAPPDATA || p.join(home,'AppData','Local'),'hermes','bin'));
+  bin(p.join(home,'.local','bin'));
+  for (const dir of (env.PATH || env.Path || '').split(p.delimiter)) bin(dir.trim().replace(/^"(.+)"$/,'$1'));
+  return paths;
+}
+
+function start(launcher) {
+  const path = typeof launcher === 'string' ? launcher : launcher.path;
   const env = { NoDefaultCurrentDirectoryInExePath:'1', PYTHONUTF8:'1' };
   for (const key of ['HOME','USERPROFILE','PATH','PATHEXT','SYSTEMROOT','WINDIR','SYSTEMDRIVE','COMSPEC','HOMEDRIVE','HOMEPATH',
     'APPDATA','LOCALAPPDATA','PROGRAMDATA','PROGRAMFILES','TEMP','TMP','TMPDIR','LANG','XDG_RUNTIME_DIR','XDG_CONFIG_HOME',
     'XDG_DATA_HOME','XDG_CACHE_HOME','HERMES_HOME','HERMES_INSTALL_DIR']) {
     if (process.env[key]) env[key] = process.env[key];
   }
+  if (launcher.home) env.HERMES_HOME = launcher.home;
   const options = { cwd:dirname(path), windowsHide:true, shell:false, stdio:['pipe','pipe','ignore'], env };
-  if (process.platform === 'win32' && path.endsWith('.cmd')) {
+  if (process.platform === 'win32' && path.toLowerCase().endsWith('.cmd')) {
     // Only literals go through cmd. Even a path with metacharacters is passed as cwd.
     return spawn(join(env.SYSTEMROOT,'System32','cmd.exe'), ['/d','/s','/c','.\\hermes.cmd',...args], options);
   }
@@ -59,17 +121,18 @@ export function nativeEndpoint(message) {
 export function nativeChannel(launcher, launch = start, idleMs = 6000) {
   let active;
   function open() {
-    const child = launch(launcher);
+    let child;
+    try { child = launch(launcher); } catch { throw unavailable('offline','launcher_failed'); }
     const pending = new Map();
     let seq = 0, timer, closed = false, buffer = '', endpoint;
     const channel = { request, close };
     active = channel;
-    function close(state = 'offline') {
+    function close(state = 'offline', issue = endpoint ? 'gateway_offline' : 'launcher_failed') {
       if (closed) return;
       closed = true;
       clearTimeout(timer);
       if (active === channel) active = undefined;
-      for (const p of pending.values()) p.reject(unavailable(state));
+      for (const p of pending.values()) p.reject(unavailable(state,issue));
       pending.clear();
       child.stdin.end();
       // Give the official command time to handle EOF. Only our CLI child is owned here.
@@ -77,7 +140,7 @@ export function nativeChannel(launcher, launch = start, idleMs = 6000) {
       end.unref();
       child.once('close', () => clearTimeout(end));
     }
-    function deadline() { clearTimeout(timer); timer = setTimeout(close, pending.size ? 6500 : idleMs); timer.unref(); }
+    function deadline() { clearTimeout(timer); timer = setTimeout(() => close('offline','timeout'), pending.size ? 6500 : idleMs); timer.unref(); }
     function write(id, purpose) { child.stdin.write(JSON.stringify({id,purpose}) + '\n'); }
     function request(purpose, expected) {
       return new Promise((resolve, reject) => {
@@ -101,7 +164,14 @@ export function nativeChannel(launcher, launch = start, idleMs = 6000) {
           const line = JSON.parse(buffer.slice(0,n));
           buffer = buffer.slice(n+1);
           if (!endpoint) {
-            if (line?.type === 'error') return close(['authorization','profile_mismatch','gateway_elevated','gateway_other_session'].includes(line.error?.reason_code) ? 'auth_failed' : 'offline');
+            if (line?.type === 'error') {
+              const reason = line.error?.reason_code;
+              if (['authorization','profile_mismatch','gateway_elevated','gateway_other_session'].includes(reason)) return close('auth_failed',reason);
+              if (reason === 'profile_runs_elsewhere') return close('auth_failed','profile_mismatch');
+              if (line.error?.code === 'incompatible') return close('incompatible','protocol');
+              if (reason === 'control_timeout' || reason === 'deadline') return close('offline','timeout');
+              return close('offline','gateway_offline');
+            }
             endpoint = nativeEndpoint(line);
             for (const [id,p] of pending) {
               if (p.expected && !sameEndpoint(p.expected,endpoint)) return close();
@@ -120,16 +190,51 @@ export function nativeChannel(launcher, launch = start, idleMs = 6000) {
           }
         }
         if (buffer.length > 65536) throw Error();
-      } catch { close('incompatible'); }
+      } catch { close('incompatible','protocol'); }
     });
     return channel;
   }
   function sameEndpoint(a,b) { return a.origin === b.origin && a.instance === b.instance && a.profile === b.profile; }
   return {
+    get active() { return Boolean(active); },
     grant(purpose, expected) {
       if (!['interactive','native-http'].includes(purpose)) throw unavailable('incompatible');
       return (active ?? open()).request(purpose,expected);
     },
     close() { active?.close(); },
+  };
+}
+
+// Discovery belongs to a broker lifetime, never the lifetime of the Bridge.
+// Parallel readers share the broker but each obtains a separate one-use ticket.
+export function discoverChannel(discover = installedHermes) {
+  let active, opening, generation = 0;
+  async function connect(purpose, expected, version) {
+    const paths = await discover();
+    if (!paths.length) throw unavailable('offline','launcher_missing');
+    let last;
+    for (const launcher of paths.slice(0,3)) {
+      if (generation !== version) throw unavailable('offline','gateway_offline');
+      const channel = active = nativeChannel(launcher);
+      try { return await channel.grant(purpose,expected); }
+      catch (error) {
+        channel.close();
+        // Only a dead launcher can fall through. Never route around an owner
+        // refusal, a profile mismatch or an unrecognised protocol.
+        if (error.localIssue !== 'launcher_failed') throw error;
+        last = error;
+      }
+    }
+    throw last;
+  }
+  return {
+    async grant(purpose, expected) {
+      if (opening) await opening;
+      if (active?.active) return active.grant(purpose,expected);
+      const request = opening = connect(purpose,expected,generation);
+      try { return await request; }
+      finally { if (opening === request) opening = undefined; }
+    },
+    close() { generation++; active?.close(); active = undefined; opening = undefined; },
   };
 }

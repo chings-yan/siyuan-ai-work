@@ -67,7 +67,8 @@ export async function parseReaderAnswerSave(value:unknown, keyDigest:string, ori
   if(origin==='model')fields.push('origin');
   if (Object.keys(v).length !== fields.length || !fields.every(k=>Object.hasOwn(v,k)) || v.schemaVersion!==1 ||
       ![v.workspaceId,v.sourceDocumentId,v.notesDocumentId,v.headingId,v.blockId,v.workId].every(doc) ||
-      new Set([v.workspaceId,v.sourceDocumentId,v.notesDocumentId,v.headingId,v.blockId]).size !== 5 ||
+      new Set([v.workspaceId,v.sourceDocumentId,v.notesDocumentId,v.blockId]).size !== 4 ||
+      [v.workspaceId,v.sourceDocumentId,v.blockId].includes(v.headingId) ||
       !chat(v.chatId) || !hash(v.sessionDigest) || v.origin!==origin || !validMessage(v.messageId,origin) || !hash(v.contentDigest) ||
       (v.state !== 'pending' && v.state !== 'ready' && v.state !== 'cancelled')) throw Error('回答保存记录身份或格式损坏。');
   const entry = v as unknown as ReaderAnswerSave;

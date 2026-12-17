@@ -1,4 +1,7 @@
-import {NOTE_LEVEL,SOURCE_HEADING,noteLevels,prepareTitleUpdates,type NoteStructurePlan,type NativeHeadingBlock} from './note-structure.ts';
+import {notebookEntry,writeNotebook,INITIAL_TITLE,titleDigest} from './native-notebook.ts';
+import {notebookKind,NOTEBOOK_ATTR} from './note-selection.ts';
+import {outlineLines,validatePlan,type NotebookPlan,type NotebookSummary} from './notebook.ts';
+import {NOTE_LEVEL,SOURCE_HEADING,ON_DEMAND,noteLevels,prepareTitleUpdates,type NoteStructurePlan,type NativeHeadingBlock} from './note-structure.ts';
 import { isValidDocumentRootId } from '../core.ts';
 import { CheckedPluginStorage } from '../work/plugin-storage.ts';
 import type { StoragePort } from '../work/store.ts';
@@ -35,9 +38,9 @@ export {makeId as makeReaderNodeId};
 type SourceRecord={schemaVersion:1;sourceDocumentId:string;containerId:string;notesDocumentId:string;attachmentDocumentId:string|null;outlineMapDocumentId:string|null;state:'ready';pdfBinding?:PdfBinding};
 type RolePlan={id:string;parentId:string;role:'reader-container'|'reader-notes'|'reader-workspace'|'reader-outline-map';proofId:string;markdown:string;payloadKind?:string};
 type Intent={schemaVersion:1;sourceId:string;notebookId:string;operation:string;state:'pending'|'ready';workspace:ReaderWorkspace;roles:RolePlan[]};
-type NativeBlock=NativeHeadingBlock & {markdown?:string};
+type NativeBlock=NativeHeadingBlock & {markdown?:string;initialTitle?:string};
 type OutlineUpdate={schemaVersion:1;sourceId:string;mapId:string;blockId:string;request:ReaderOutlineRefreshRequest;target:ReaderOutlineMap;targetDigest:string;state:'pending'|'ready'|'cancelled'};
-type Options={kernel?:ReaderKernelPort;storage?:StoragePort;makeId?:()=>string;withWriter?:<T>(run:()=>Promise<T>)=>Promise<T>};
+type Options={initialNotes?:'outline'|'minimal';kernel?:ReaderKernelPort;storage?:StoragePort;makeId?:()=>string;withWriter?:<T>(run:()=>Promise<T>)=>Promise<T>};
 
 export function parseReaderCreateIntent(value:unknown,sourceId:string):Intent{
   if(!object(value)||value.schemaVersion!==1||value.sourceId!==sourceId||!['pending','ready'].includes(String(value.state))||typeof value.operation!=='string'||!/^[\da-f-]{36}$/.test(value.operation)||!object(value.workspace)||!Array.isArray(value.roles)||value.roles.length<1||value.roles.length>4)throw Error('Reader 创建意图损坏，已停止写入');
@@ -70,12 +73,14 @@ export async function parseOutlineUpdate(value:unknown,w:Pick<ReaderWorkspace,'o
 export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
   private readonly kernel:ReaderKernelPort;
   private readonly storage:StoragePort;
+  private readonly initialNotes:'outline'|'minimal';
   private readonly nextId:()=>string;
   private readonly writer:<T>(run:()=>Promise<T>)=>Promise<T>;
   private readonly workMaps:NativeWorkMapArchive;
   private readonly creates=new Map<string,{operation:string;promise:Promise<ReaderWorkspace>}>();
   private queue:Promise<unknown>=Promise.resolve();
   constructor(options:Options={}) {
+    this.initialNotes=options.initialNotes??'minimal';
     this.kernel=options.kernel??new ReaderKernel();this.storage=options.storage??new CheckedPluginStorage();this.nextId=options.makeId??makeId;
     this.workMaps=new NativeWorkMapArchive({
       kernel:this.kernel,storage:this.storage,nextId:this.nextId,inventory:()=>this.inventory(),
@@ -96,7 +101,7 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
   async version():Promise<string>{return this.kernel.read.version();}
   private async supported():Promise<void>{if(!supportsReaderVersion(await this.version()))throw Error('Reader 需要思源 3.8.10 或以上；原有插件功能不受影响');}
   private async document(documentId:string):Promise<ReaderNativeDocument>{const d=await this.kernel.read.readDocument(id(documentId));if(!d)throw Error('文档不存在、未打开或索引不可用；未自动重建');return d;}
-  private async original(sourceId:string):Promise<ReaderNativeDocument>{await this.supported();const d=await this.document(sourceId);if(d.attrs[A.role])throw Error('Reader 角色文档不能作为新的原文');return d;}
+  private async original(sourceId:string):Promise<ReaderNativeDocument>{await this.supported();const d=await this.document(sourceId);if(d.attrs[A.role]||d.attrs[NOTEBOOK_ATTR])throw Error('Reader 角色文档不能作为新的原文');return d;}
   private async inventory():Promise<void>{
     const value=await this.kernel.call('/api/notebook/lsNotebooks');
     if(!object(value)||!Array.isArray(value.notebooks)||!value.notebooks.length||value.notebooks.some(n=>!object(n)||!isValidDocumentRootId(n.id)||n.closed!==false))throw Error('请先打开全部笔记本，才能完整核查并创建 Reader 共享文档');
@@ -463,7 +468,8 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
     let selection:ReaderNoteSelection;
     try{
       const root=await readLinkedNote(this.kernel,binding,target);
-      selection={documentId:target,title:title(root.attrs.title),defaultTitle,linked:true};
+      const kind=notebookKind(binding,root);
+      selection={documentId:target,title:title(root.attrs.title),defaultTitle,linked:true,...(kind?{notebookKind:kind}:{})};
     }catch(error){
       selection={documentId:target,title:'已关联笔记',defaultTitle,linked:true,unavailable:error instanceof Error?error.message:String(error)};
     }
@@ -473,6 +479,30 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
   async noteSelection(workspace:ReaderWorkspace):Promise<ReaderNoteSelection>{
     const snapshot=await this.noteSnapshot({...workspace});
     return this.describeNote(snapshot.workspace,snapshot.canonical);
+  }
+  async listNotebooks(workspace:ReaderWorkspace):Promise<NotebookSummary[]>{
+    const {workspace:owner,canonical}=await this.noteSnapshot({...workspace});
+    const docs=await this.kernel.read.listDirectDocuments(canonical.id);
+    await this.checkNoteBinding(owner);
+    return docs.map(d=>notebookEntry(owner,canonical,d)).filter((v):v is NotebookSummary=>!!v);
+  }
+  createNotebook(workspace:ReaderWorkspace,input:NotebookPlan,isCurrent:()=>boolean):Promise<NotebookSummary>{
+    const expected={...workspace},plan=structuredClone(input);
+    return this.manage(async()=>{
+      const check=()=>{if(!isCurrent())throw noteBindingChanged();};
+      check();validatePlan(plan);
+      const {canonical}=await this.noteSnapshot(expected);
+      return writeNotebook({kernel:this.kernel,canonical,workspace:expected,plan,nextId:this.nextId,escapeHeading,
+        authorize:async()=>{
+          check();
+          if(plan.kind==='outline'){
+            const live=outlineLines(await this.sourceOutline(expected.sourceDocumentId));
+            if(live.length!==plan.lines.length||live.some((h,i)=>h.sourceId!==plan.lines[i].sourceId||h.text!==plan.lines[i].text))
+              throw Error('原文目录已变化，请重新预览。');
+          }
+          await this.checkNoteBinding(expected);check();
+        }});
+    });
   }
   setNoteSelection(workspace:ReaderWorkspace,targetId:string|null,isCurrent:()=>boolean=()=>true):Promise<ReaderWorkspace>{
     const expected={...workspace};
@@ -519,7 +549,7 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
     await this.supported();if(typeof query!=='string'||query.length>160||/[\u0000-\u001f]/.test(query))throw Error('资料搜索内容无效');
     const text=query.trim().replace(/'/g,"''"),like=text.replace(/[\\%_]/g,'\\$&');
     await this.kernel.call('/api/sqlite/flushTransaction');
-    const rows=await this.kernel.call('/api/query/sql',{stmt:`/* reader_source_candidates */ select b.id,b.root_id,b.type,b.content,b.hpath,(select value from attributes where block_id=b.id and name='${A.role}' limit 1) as reader_role from blocks b where b.type='d' and not exists (select 1 from attributes where block_id=b.id and name='${A.role}' and value!='') ${noteFilter} and (b.id='${text}' or b.content like '%${like}%' escape '\\') order by b.updated desc,b.id limit 26`});
+    const rows=await this.kernel.call('/api/query/sql',{stmt:`/* reader_source_candidates */ select b.id,b.root_id,b.type,b.content,b.hpath,(select value from attributes where block_id=b.id and name='${A.role}' limit 1) as reader_role from blocks b where b.type='d' and not exists (select 1 from attributes where block_id=b.id and (name='${A.role}' or name='${NOTEBOOK_ATTR}') and value!='') ${noteFilter} and (b.id='${text}' or b.content like '%${like}%' escape '\\') order by b.updated desc,b.id limit 26`});
     if(!Array.isArray(rows)||rows.length>26||new Set(rows.map(r=>object(r)?r.id:null)).size!==rows.length||rows.some(r=>!object(r)||!isValidDocumentRootId(r.id)||r.root_id!==r.id||r.type!=='d'||typeof r.content!=='string'||r.content.length>512||typeof r.hpath!=='string'||r.hpath.length>4096||(r.reader_role!==null&&typeof r.reader_role!=='string')))throw Error('资料搜索结果身份或完整性不符');
     // Native identity is checked again on explicit selection; never use a search row as creation authority.
     return {items:rows.filter(r=>!r.reader_role).slice(0,25).map(r=>({documentId:r.id,title:r.content.trim()||'未命名文档',path:r.hpath})),hasMore:rows.length>25};
@@ -552,10 +582,12 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
     if(!identity){
       const heads=await this.sourceOutline(source.id);
       add('reader-container',containerId,source.id,'reader-source-v1',{schemaVersion:1,sourceDocumentId:source.id,containerId,notesDocumentId:notesId,attachmentDocumentId:null,outlineMapDocumentId:mapId,state:'ready'});
-      const levels=noteLevels(heads);
-      const notes=(heads.length?heads:[{id:'',text:'全文',parentId:null,level:2}]).map((h,i)=>({id:this.nextId(),source:h.id,text:h.text,level:levels[i]??2}));
+      const outline=this.initialNotes==='outline';
+      const levels=outline?noteLevels(heads):[];
+      const notes=(outline&&heads.length?heads:[{id:'',text:heads.length?'随手记':'全文',parentId:null,level:2}]).map((h,i)=>({id:this.nextId(),source:h.id,text:h.text,level:levels[i]??2}));
       const markdown=notes.map(h=>`${'#'.repeat(h.level)} ${escapeHeading(h.text)}\n{: id="${h.id}" ${A.operation}="${operation}" ${SOURCE_HEADING}="${h.source}" ${NOTE_LEVEL}="${h.level}"}\n`).join('\n');
-      roles.push({id:notesId,parentId:containerId,role:'reader-notes',proofId:notes[0].id,markdown});
+      roles.push({id:notesId,parentId:containerId,role:'reader-notes',proofId:notes[0].id,
+        markdown:outline?markdown:markdown+this.writingLine(this.nextId())});
       add('reader-outline-map',mapId,containerId,'map-json-v1',await this.tree(source.id,mapId,heads));
     } else if(!identity.outlineMapDocumentId)throw Error('已有 Reader 缺少本增量所需大纲载荷，请单独迁移；未自动改写');
     add('reader-workspace',workspaceId,containerId,'reader-workspace-v1',{schemaVersion:1,workspaceId,sourceDocumentId:source.id,title:workspaceTitle,defaultAgent:null,state:'ready'});
@@ -582,6 +614,11 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
       // level attribute. Validate the exact saved plan, never replan on replay.
       const children=await this.children(plan.id);
       const planned=Array.from(plan.markdown.matchAll(/^(#{1,3}) [^\n]*\n\{: id="([\w-]+)" [^\n]*?custom-hermes-reader-source-heading-id="([\w-]*)"(?: custom-hermes-reader-note-level="([123])")?\}$/gm));
+      const writing=/\n\u200b\n\{: id="([\w-]+)"\}\n$/u.exec(plan.markdown);
+      if(writing){
+        const last=children.pop();
+        if(!last||last.type!=='p'||last.id!==writing[1])throw Error('笔记输入位置尚未核实，请重试打开。');
+      }
       if(!planned.length||planned.length!==children.length||children.some((b,i)=>b.id!==planned[i][2]||b.type!=='h'||b.subType!=='h'+planned[i][1].length))
         throw Error('笔记初始化读回与固定标题计划不符，未覆盖内容');
       for(const [i,child] of children.entries()){
@@ -626,7 +663,7 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
   }
   private async noteChildren(root:ReaderNativeDocument,linked:boolean){
     const blocks=await this.children(root.id);
-    if(linked)return blocks;
+    if(linked&&!root.attrs[NOTEBOOK_ATTR])return blocks;
     const heads=blocks.filter(b=>b.type==='h');
     for(let i=0;i<heads.length;i+=100){
       const batch=heads.slice(i,i+100);
@@ -635,12 +672,15 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
       for(const h of batch){
         const a=data[h.id]??await this.attrs(h.id);
         if(!object(a)||Object.values(a).some(v=>typeof v!=='string')||(a.id&&a.id!==h.id))throw Error('笔记章节属性不完整。');
+        if(linked&&a[A.operation]!==root.attrs[A.operation])continue;
         if(a[SOURCE_HEADING])h.sourceHeadingId=id(a[SOURCE_HEADING]);
+        if(linked&&typeof a[INITIAL_TITLE]==='string')h.initialTitle=a[INITIAL_TITLE];
         // An ordinary H3 may be a former template label. Only grant new
         // chapter levels to the verified native headings created by Reader.
-        if(a[NOTE_LEVEL]!==undefined&&a[A.operation]===root.attrs[A.operation]&&Object.hasOwn(a,SOURCE_HEADING)){
+        if(a[NOTE_LEVEL]!==undefined&&a[A.operation]===root.attrs[A.operation]&&(Object.hasOwn(a,SOURCE_HEADING)||!!root.attrs[NOTEBOOK_ATTR])){
           if(!/^[1-3]$/.test(String(a[NOTE_LEVEL])))throw Error('笔记章节层级标记无效。');
           h.readerLevel=Number(a[NOTE_LEVEL]);
+          if(a[ON_DEMAND]==='1')h.onDemand=true;
         }
       }
     }
@@ -649,12 +689,82 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
   async notesOutline(workspace:ReaderWorkspace):Promise<ReaderNotesHeading[]>{
     const selected={...workspace},root=await this.verifiedNoteRoot(selected),linked=selected.linkedNotesDocumentId!==undefined;
     const result:ReaderNotesHeading[]=[];
-    for(const block of await this.noteChildren(root,linked)){
+    const blocks=await this.noteChildren(root,linked);
+    const initial=new Set<string>();
+    await Promise.all(blocks.filter(b=>b.initialTitle).map(async b=>{
+      if(b.initialTitle===await titleDigest(b.content))initial.add(b.id);
+    }));
+    for(const [i,block] of blocks.entries()){
       if(!isReaderNoteHeading(block,linked))continue;
-      result.push({id:block.id,text:block.content,sourceHeadingId:linked?null:block.sourceHeadingId??null,level:Number(block.subType![1])});
+      const item:ReaderNotesHeading={id:block.id,text:block.content,sourceHeadingId:block.sourceHeadingId??null,level:Number(block.subType![1])};
+      if(block.onDemand)item.onDemand=true;
+      // Only the index is filtered. A user paragraph, attachment, or an
+      // unrecognised block keeps the heading in view, even without plain text.
+      let hasContent=false;
+      for(let j=i+1;j<blocks.length;j++){
+        const next=blocks[j];
+        if(isReaderNoteHeading(next,linked))break;
+        // SiYuan drops both content and markdown for untouched writing lines.
+        // Image-only paragraphs still have Markdown, so keep those visible.
+        if(next.type==='p'&&!/[^\s\u200b\ufeff]/u.test(next.content)&&
+          (next.markdown===undefined||typeof next.markdown==='string'&&!/[^\s\u200b\ufeff]/u.test(next.markdown)))continue;
+        hasContent=true;
+        const text=next.content.replace(/[\s\u200b]+/gu,' ').trim();
+        if(text){item.excerpt=text.slice(0,110);break;}
+      }
+      if(!hasContent&&!block.onDemand&&(item.sourceHeadingId||initial.has(block.id)))item.emptySection=true;
+      result.push(item);
     }
     await this.currentLinkedNote(selected);
     return result;
+  }
+  // SiYuan removes empty Markdown lines. A zero-width placeholder creates a
+  // real editable paragraph without seeding the user's notes with prompts.
+  private writingLine(blockId:string){return '\n\u200b\n{: id="'+id(blockId)+'"}\n';}
+
+  ensureSectionNote(workspace:ReaderWorkspace,source:ReaderHeading,isCurrent:()=>boolean):Promise<string>{
+    const selected={...workspace},heading={...source};
+    return this.manage(async()=>{
+      const check=()=>{if(!isCurrent())throw Error('阅读位置或笔记已变化，请在当前节重试。');};
+      check();
+      if(selected.linkedNotesDocumentId===selected.sourceDocumentId)throw Error('只可在本篇默认笔记或新建笔记中创建章节。');
+      const root=await this.verifiedNoteRoot(selected);
+      if(selected.linkedNotesDocumentId!==undefined&&!notebookKind(selected,root))throw Error('只可在本篇默认笔记或新建笔记中创建章节。');
+      const operation=root.attrs[A.operation];
+      if(root.id!==readerNoteId(selected)||!/^[\da-f-]{36}$/i.test(operation))throw noteBindingChanged();
+      const target=(await this.sourceOutline(selected.sourceDocumentId)).find(h=>h.id===id(heading.id));
+      if(!target||target.text!==heading.text||!target.text.trim()||/[\r\n\0]/.test(target.text))
+        throw Error('原文章节已改变或标题为空，请刷新目录。');
+      const find=(blocks:NativeBlock[])=>{
+        const matches=blocks.filter(b=>b.sourceHeadingId===heading.id);
+        if(matches.length>1||matches.some(b=>!isReaderNoteHeading(b,false)))
+          throw Error('本节的笔记关联不唯一或标题层级已改变，请从目录选择。');
+        return matches[0];
+      };
+      const blocks=await this.noteChildren(root,!!selected.linkedNotesDocumentId),existing=find(blocks);
+      await this.checkNoteBinding(selected);check();
+      if(existing)return existing.id;
+      if(blocks.length>4998)throw Error('笔记空间不足，请先整理已有内容。');
+      const blockId=id(this.nextId()),line=id(this.nextId());
+      if(blockId===line)throw Error('笔记块身份重复。');
+      for(const key of [blockId,line]){
+        if(await this.kernel.call('/api/block/checkBlockExist',{id:key})!==false)throw Error('无法核实新笔记块身份。');
+      }
+      const data='## '+escapeHeading(target.text)+'\n{: id="'+blockId+'" '+A.operation+'="'+operation+'" '+
+        SOURCE_HEADING+'="'+target.id+'" '+NOTE_LEVEL+'="2" '+ON_DEMAND+'="1"}\n'+this.writingLine(line);
+      // Serialize with other Reader writes. Recheck user navigation and
+      // the note binding after native reads and just before the one append.
+      const latest=find(await this.noteChildren(root,!!selected.linkedNotesDocumentId));
+      await this.checkNoteBinding(selected);check();
+      if(latest)return latest.id;
+      try{await this.kernel.call('/api/block/appendBlock',{parentID:root.id,dataType:'markdown',data});}
+      catch{/* A lost receipt can still be reconciled by both preallocated IDs. */}
+      const after=await this.noteChildren(await this.verifiedNoteRoot(selected),!!selected.linkedNotesDocumentId);
+      const saved=find(after),body=saved&&after[after.indexOf(saved)+1];
+      if(!saved?.onDemand||saved.id!==blockId||body?.type!=='p'||body.id!==line)
+        throw Error('尚未核实本节笔记，请刷新笔记目录后重试。');
+      check();return saved.id;
+    });
   }
   private async structureSnapshot(w:ReaderWorkspace,doc:Document){
     if(w.linkedNotesDocumentId!==undefined)throw Error('只可整理本篇默认笔记。');
@@ -856,7 +966,7 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
       const origin = study ? undefined : sourceAnswer.origin;
       const marker = guide ? READER_GUIDE_NOTE_ATTR : study ? READER_REVIEW_ANSWER_ATTR : origin==='model' ? READER_MODEL_ANSWER_ATTR : READER_ANSWER_ATTR;
       const key = (guide ? 'reader-guide-note-v1-' : study ? 'reader-review-response-v1-' : origin==='model' ? 'reader-v1-model-answer-' : 'reader-v1-answer-') + keyDigest;
-      const wholeNote = study && linked && headingId===notesId;
+      const wholeNote = linked && headingId===notesId && (study || !!notebookKind(selected,noteRoot));
       const chapter = (blocks:NativeBlock[]) => {
         if (!wholeNote) return answerChapter(blocks,headingId,linked);
         if (blocks.some(b=>b.type==='h')) throw Error('笔记已包含标题，请重新选择要写入的章节。');

@@ -58,7 +58,10 @@ export const MAP_CANVAS_CSS=`
 .hermes-reader .reader-map-panel > .reader-map-bar:first-child {padding:6px 10px;gap:6px;}
 .hermes-reader .reader-has-canvas-notes [data-reader-map-mode=ai] {display:none;}
 .hermes-reader .reader-map-panel [data-reader-ai-map-picker] {font-size:0;gap:0;flex:1;min-width:90px;max-width:240px;padding:0;margin:0;}
-.hermes-reader .reader-map-panel [data-reader-ai-map-picker] select {font-size:12px;min-height:30px;background:transparent;border-color:transparent;}
+.hermes-reader .reader-map-panel [data-reader-ai-map-picker] select {font-size:12px;min-height:30px;background:transparent;border-color:transparent;text-overflow:ellipsis;padding-inline:5px;}
+.hermes-reader .reader-map-panel [data-reader-ai-map-picker]:not([hidden]) + .reader-spacer {display:none;}
+.hermes-reader .reader-map-actions {display:flex;gap:6px;flex:0 0 auto;max-width:100%;flex-wrap:wrap;justify-content:flex-end;margin-inline-start:auto;}
+.hermes-reader .reader-map-actions:not(:has(button:not([hidden]))) {display:none;}
 .hermes-reader [data-reader-map-zoom-controls] .reader-button {min-height:28px;border-color:transparent;background:transparent;}
 .hermes-reader .reader-map-view-menu {bottom:10px;right:10px;}
 .hermes-reader .reader-free-canvas ~ .reader-annotations [data-map-note-status] {max-width:calc(100% - 20px);}
@@ -161,7 +164,6 @@ export const MAP_CANVAS_CSS=`
 }
 .hermes-reader .reader-analysis-entry[open] [data-reader-background-label] {display:none;}
 .hermes-reader .reader-guide-empty :is(.reader-notes-guide-choice,[data-notes-guide-write],[data-notes-guide-review]) {display:none;}
-.hermes-reader .reader-notes-guide[open] {background:color-mix(in srgb,var(--reader-map-topic) 3%,var(--b3-theme-background));}
 .hermes-reader .reader-notes-guide[open] > summary strong {color:var(--reader-map-topic);}
 .hermes-reader .reader-notes-guide[open] [data-notes-guide-count] {margin-left:auto;}
 .hermes-reader .reader-notes-guide [data-notes-guide-questions] li::marker {color:var(--reader-map-topic);font-variant-numeric:tabular-nums;font-weight:600;}

@@ -60,7 +60,13 @@ export type StudioIssue = 'connection_refused'|'timeout'|'network'|'http_error';
 export function validatedStudioIssue(value:unknown):StudioIssue|undefined{
  return value==='connection_refused'||value==='timeout'||value==='network'||value==='http_error'?value:undefined;
 }
-export type ConnectionView = { studioIssue?:StudioIssue; id:string; kind:'serve'|'studio'|'legacy-api'; displayName:string; state:string; profile:string; installId:string|null; readWarning?:StudioReadWarning };
+const LOCAL_HERMES_ISSUES=['launcher_missing','launcher_failed','gateway_offline','gateway_read','timeout',
+ 'gateway_elevated','gateway_other_session','authorization','profile_mismatch','protocol'] as const;
+export type LocalHermesIssue=typeof LOCAL_HERMES_ISSUES[number];
+export function validatedLocalIssue(value:unknown):LocalHermesIssue|undefined{
+ return LOCAL_HERMES_ISSUES.find(issue=>issue===value);
+}
+export type ConnectionView = { localIssue?:LocalHermesIssue; studioIssue?:StudioIssue; id:string; kind:'serve'|'studio'|'legacy-api'; displayName:string; state:string; profile:string; installId:string|null; readWarning?:StudioReadWarning };
 export type ChatView = { chatId:string; connectionId:string; kind:'serve'|'studio'|'legacy-api'; profile:string; documentRootId:string; title:string; state:string; storedSessionId:string|null; installId:string|null };
 export const HERMES_HISTORY_SNAPSHOT_CAPABILITY = 'hermes-history-snapshot-v1';
 export type HermesHistorySnapshotMessage = { id:string; role:'user'|'assistant'|'system'; content:string };

@@ -1,6 +1,10 @@
 import type { StoragePort } from '../work/store.ts';
 import {parseNotesView,type ReaderViewMode,defaultReaderViewPreferences,parseReaderViewPreferences,type ReaderViewPreferences} from './view-mode.ts';
 export type ReaderRightTab = 'ai' | 'maps' | 'materials';
+// Store the last ordinary tool separately. Previous versions strictly validate both
+// the Work binding and the article UI and must still be able to open either.
+export type ReaderTool = ReaderRightTab | 'guide';
+export type GuideView = 'guide' | 'tools' | 'notes';
 export interface ReaderLayout {schemaVersion:1;leftRatio:number;rightWidth:number;rightCollapsed:boolean;notesOutlineCollapsed:boolean;mapExpanded:boolean}
 export interface ReaderScrollAnchor {blockId:string|null;offset:number;scrollTop:number}
 export type ReaderActiveResource = {kind:'auto'|'document'} | {kind:'pdf';attachmentDocumentId:string};
@@ -9,7 +13,7 @@ export interface ReaderWorkspaceUi {schemaVersion:1;workspaceId:string;activeRes
 export const defaultReaderLayout=():ReaderLayout=>({schemaVersion:1,leftRatio:53,rightWidth:360,rightCollapsed:false,notesOutlineCollapsed:true,mapExpanded:false});
 export const defaultWorkspaceUi=(workspaceId:string):ReaderWorkspaceUi=>({schemaVersion:1,workspaceId,activeResource:{kind:'auto'},pdfPosition:null,activeChatId:null,activeMapDocumentId:null,mapMode:'outline',activeAiMapDocumentId:null,sourcePosition:{blockId:null,offset:0,scrollTop:0},notesPosition:{blockId:null,offset:0,scrollTop:0},sourceChapterId:null,notesChapterId:null,rightTab:'ai'});
 const clamp=(value:number,min:number,max:number)=>Math.max(min,Math.min(max,value));
-export function readerGeometry(layout:ReaderLayout,tab:ReaderRightTab,width:number,compactToolsOpen=false){
+export function readerGeometry(layout:ReaderLayout,tab:ReaderTool,width:number,compactToolsOpen=false){
   // A newly mounted or hidden native tab may not have a measurable box yet.
   const contentWidth=Number.isFinite(width)&&width>0?width:1440;
   const compact=contentWidth<=960;
@@ -91,6 +95,18 @@ export class ReaderUiStore {
     const done=()=>{this.updates.delete(update);};
     void update.then(done,done);
     return update;
+  }
+  async loadGuideView(scope:string):Promise<GuideView|undefined>{
+    const key='reader-v1-guide-view-'+scope;
+    await this.writes.get(key);
+    const value=await this.storage.loadData(key);
+    if(value===undefined)return;
+    if(record(value)&&value.schemaVersion===1&&exactKeys(value,['schemaVersion','view'])&&
+      (value.view==='guide'||value.view==='tools'||value.view==='notes'))return value.view;
+    throw invalid();
+  }
+  saveGuideView(scope:string,view:GuideView){
+    return this.track(this.write('reader-v1-guide-view-'+scope,{schemaVersion:1,view}));
   }
   updateLayout(patch:Partial<ReaderLayout>):Promise<void>{
     return this.track(this.ready().then(()=>{

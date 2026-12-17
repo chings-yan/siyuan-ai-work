@@ -1,7 +1,7 @@
 import {isValidDocumentRootId} from '../core.ts';
 import type {ReaderTreeNode} from './contracts.ts';
 import type {ReaderKernelPort} from './kernel.ts';
-import type {SavedWorkMap} from './work-map-types.ts';
+import type {SavedWorkMap,AnnotatableMap} from './work-map-types.ts';
 
 export const MAP_NOTE_PREFIX='custom-hermes-reader-map-note-';
 export interface MapNote {id:string;parentId:string;text:string;revision:number}
@@ -21,7 +21,7 @@ export function mapNodeIndex(tree:ReaderTreeNode):Map<string,ReaderTreeNode>{
   const index=new Map<string,ReaderTreeNode>();
   const visit=(n:ReaderTreeNode)=>{if(index.has(n.id))throw bad();index.set(n.id,n);n.children.forEach(visit);};visit(tree);return index;
 }
-function checkedNotes(map:SavedWorkMap,notes:MapNote[]):MapNote[]{
+export function checkedNotes(map:AnnotatableMap,notes:MapNote[]):MapNote[]{
   if(notes.length>500||new TextEncoder().encode(JSON.stringify(notes)).length>256000)throw Error('本图笔记较多，请缩短单条笔记后再保存。');
   const base=mapNodeIndex(map.tree),index=new Map<string,MapNote>();
   for(const note of notes){checkedMapNote(note);if(base.has(note.id)||index.has(note.id))throw bad();index.set(note.id,note);}
@@ -66,7 +66,7 @@ export class NativeMapAnnotations {
 }
 
 /** Personal branches are a projection. The AI snapshot, evidence and labels are never rewritten. */
-export function annotatedMap(map:SavedWorkMap,notes:MapNote[]):ReaderTreeNode {
+export function annotatedMap(map:AnnotatableMap,notes:MapNote[]):ReaderTreeNode {
   checkedNotes(map,notes);const tree=structuredClone(map.tree),nodes=mapNodeIndex(tree);
   for(const note of notes)nodes.set(note.id,{id:note.id,text:note.text,sourceRefs:[],children:[]});
   for(const note of notes)nodes.get(note.parentId)!.children.push(nodes.get(note.id)!);

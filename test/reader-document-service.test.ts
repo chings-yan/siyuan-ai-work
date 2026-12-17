@@ -260,3 +260,31 @@ test('chapter plans share pure derived inputs only for the same snapshot and pla
    native.text='修订后正文。';assert.notEqual(analysisIndex(native),original);
  }finally{h.service.dispose();}
 });
+
+test('a PDF guide revision resends precisely the selected prepared page range, with no OCR or synthesis',async()=>{
+ const h=await fixture(),client=h.options.client();
+ h.options.client=()=>({...client,documentAgents:async()=>({data:{documentVersions:[1],analysisPlans:['learning-v4'],agents:[agent]}}),
+  startDocumentRun:async(b:any)=>{
+   const reply=await client.startDocumentRun(b),input=JSON.parse(b.text);
+   if(input.passages){
+    const result=JSON.parse(reply.data.output),p=input.passages[0];
+    result.guides=[{unit:p.page,questions:[{question:'哪一页？',answer:String(p.page),support:[{id:p.id,quote:p.text.slice(0,25)}]}]}];
+    reply.data.output=JSON.stringify(result);
+   }
+   return reply;
+  }});
+ try{
+  const job=await h.service.start(h.doc,true),before=await h.service.study(h.doc),section=before.chapters[2];
+  const expected=h.calls.map(b=>JSON.parse(b.text)).find(b=>b.passages?.[0].page===section.unit);
+  const n=h.calls.length;
+  await h.service.changeGuide(h.doc,{kind:'regenerate',unit:section.unit,current:job.jobId});
+  assert.equal(h.calls.length,n+1);
+  const actual=JSON.parse(h.calls.at(-1).text);
+  assert.deepEqual(actual.passages,expected.passages);
+  assert.ok(!actual.before&&!actual.after);
+  const after=await h.service.study(h.doc);
+  assert.notEqual(after.chapters[2].id,section.id);
+  assert.deepEqual(before.chapters[1],after.chapters[1]);
+  assert.deepEqual(await h.service.current(h.doc),job);
+ }finally{h.service.dispose();}
+});

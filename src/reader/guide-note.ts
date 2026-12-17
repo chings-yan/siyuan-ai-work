@@ -16,7 +16,8 @@ export async function guideNote(workId:string,jobId:string,title:string,chapter:
     for(const s of q.support)lines.push('原文依据：'+s.quote);
     lines.push('');
   }
-  lines.push('我的理解','用自己的话回答上面的核心问题：','', '我的疑问或应用','还有什么依据需要核对？它与我的经验有什么联系？','', '闭卷回忆','合上原文，解释一个核心概念和一条论证，再回 Reader「本章自测」核对。');
+  const reflection=chapter.questions.slice(0,2).find(q=>q.reflection)?.reflection;
+  lines.push('我的理解','用自己的话回答上面的核心问题：','',...(reflection?['换个条件想一想',reflection,'']:[]), '我的疑问或应用','还有什么依据需要核对？它与我的经验有什么联系？','', '闭卷回忆','合上原文，解释一个核心概念和一条论证，再回导读里抽卡核对。');
   const content=lines.join('\n');if(content.length>4000)throw Error('本章导读过长，请选择较短章节，未截断原文依据。');
   return {workId,operationId,cardIndex:0,content};
 }

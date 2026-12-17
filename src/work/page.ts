@@ -1200,7 +1200,7 @@ export class WorkPage {
         caption=derived.pdf?.primary?origin:`${origin} · 关联原文《${esc(derived.sourceTitle)}》`;
         if(actions.resolveMaterial&&actions.openPdfMaterial)open=button('read-pdf','阅读 PDF',attrs);
       }else{
-        const scope=derived.role==='reader-ai-map'?'本工作区 AI 导图':derived.role==='reader-outline-map'?'文章共享 · 原文大纲':'文章共享 · 阅读笔记';
+        const scope=derived.role==='reader-ai-map'?'本工作区 AI 导图':derived.role==='reader-outline-map'?'文章共享 · 目录图':'文章共享 · 阅读笔记';
         caption=`${origin} · ${scope} · 来源《${esc(derived.sourceTitle)}》`;
         if(actions.resolveMaterial&&(derived.role!=='reader-notes'||actions.openSharedNote))
           open=button('open-derived',derived.role==='reader-notes'?'打开共享笔记':'查看导图',attrs);

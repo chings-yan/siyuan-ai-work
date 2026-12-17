@@ -29,7 +29,7 @@ test('AI guide appends an editable scaffold once, reconciles a lost receipt and 
 });
 
 async function setup() {
-  const f = fixture(), library = f.library(), workspace = await library.createWorkspace(source, '阅读测试', operationA);
+  const f = fixture('outline'), library = f.library(), workspace = await library.createWorkspace(source, '阅读测试', operationA);
   const [first, second] = await library.notesOutline(workspace);
   await library.insertTemplate(workspace, first.id);
   const notes = () => [...f.blocks.values()].filter(b => b.root === workspace.notesDocumentId);
@@ -435,4 +435,20 @@ test('part and section writes stay inside their native heading boundaries after 
  const notes=f.notes(),index=notes.findIndex(b=>b.id===section.id);
  assert.equal(notes[index-1].id,f.writes[0].id);assert.equal(notes[index+1].id,f.writes[1].id);
  assert.equal(f.userBlock.content,'我的旧笔记，保留修改。');
+});
+
+test('a blank Reader notebook accepts an explicit answer once and stops allowing root appends after the first heading',async()=>{
+  const f=await setup();
+  const entry=await f.library.createNotebook(f.workspace,{kind:'blank',title:'手记',lines:[]},current);
+  const root=entry.documentId,selected=await f.library.setNoteSelection(f.workspace,root);
+  const before=structuredClone(f.notes());
+  await f.library.saveAnswerToChapter(selected,root,answer,current);
+  await f.reopen().saveAnswerToChapter(selected,root,answer,current);
+  assert.equal(f.writes.length,1);
+  assert.equal(f.blocks.get(f.writes[0].id)!.root,root);
+  const id='20261130000000-colhdr1';
+  f.blocks.set(id,{id,root,type:'h',subType:'h1',content:'问题',markdown:'# 问题',attrs:{id}});
+  await assert.rejects(f.library.saveAnswerToChapter(selected,root,{...answer,messageId:'54'},current),/标题/);
+  assert.equal(f.writes.length,1);
+  assert.deepEqual(f.notes(),before);
 });

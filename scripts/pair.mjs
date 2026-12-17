@@ -15,14 +15,18 @@ async function checkAncestors(path) {
   }
 }
 
-export async function setupBridgeToken({ tokenFile = resolveBridgeConfig().tokenFile, verifyPrivatePath: verify = verifyPrivatePath, restrictPrivatePath: restrict = restrictPrivatePath } = {}) {
-  await checkAncestors(tokenFile);
-  const directory = dirname(tokenFile);
+export async function preparePrivateParent(file, verify = verifyPrivatePath, restrict = restrictPrivatePath) {
+  await checkAncestors(file);
+  const directory = dirname(file);
   let createdDirectory = false;
   try { await lstat(directory); }
   catch (error) { if (error?.code !== 'ENOENT') throw error; createdDirectory = Boolean(await mkdir(directory,{recursive:true,mode:0o700})); }
   if (createdDirectory) await restrict(directory,true);
   await verify(directory,true);
+}
+
+export async function setupBridgeToken({ tokenFile = resolveBridgeConfig().tokenFile, verifyPrivatePath: verify = verifyPrivatePath, restrictPrivatePath: restrict = restrictPrivatePath } = {}) {
+  await preparePrivateParent(tokenFile,verify,restrict);
   let handle;
   try { handle = await open(tokenFile,constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,0o600); }
   catch (error) {

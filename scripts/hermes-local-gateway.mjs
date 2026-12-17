@@ -1,12 +1,14 @@
-import { installedHermes, nativeChannel } from './hermes-native-channel.mjs';
+import { discoverChannel, nativeChannel } from './hermes-native-channel.mjs';
 import { createGatewayClient } from './hermes-gateway-client.mjs';
 
 const connection = Object.freeze({id:'hermes-local',kind:'serve',profile:'default',displayName:'本机 Hermes'});
 const invalid = () => Object.assign(Error('无法核验本机 Hermes 身份'),{localState:'incompatible'});
+const localIssues = new Set(['launcher_missing','launcher_failed','gateway_offline','gateway_read','timeout',
+  'gateway_elevated','gateway_other_session','authorization','profile_mismatch','protocol']);
 const wsProtocol = 'hermes-gateway-v1';
 const allowed = /^\/api\/(?:model\/auxiliary|sessions\/[^/]+(?:\/(?:messages|mutation-snapshot))?)$/;
 
-export function localHermesGateway({ launcher = installedHermes(), channel = launcher && nativeChannel(launcher),
+export function localHermesGateway({ launcher, channel = launcher ? nativeChannel(launcher) : discoverChannel(),
   socketFactory = (url, protocols) => new WebSocket(url, protocols), fetchImpl = fetch, timeoutMs = 8000 } = {}) {
   if (!channel) return null;
   // Only the companion's owner process holds the channel. No credential or
@@ -61,7 +63,13 @@ export function localHermesGateway({ launcher = installedHermes(), channel = lau
       return {state:'ready',installId:live.installId};
     } catch(error) {
       if (error.localState === 'offline') channel.close();
-      return {state:['auth_failed','incompatible'].includes(error.localState)?error.localState:'offline'};
+      if (error.settingsFailure==='unsupported') return {state:'incompatible',localIssue:'protocol'};
+      if (error.settingsFailure==='auth_failed') return {state:'auth_failed',localIssue:'authorization'};
+      if (error.settingsFailure==='source_mismatch') return {state:'auth_failed',localIssue:'profile_mismatch'};
+      const state = ['auth_failed','incompatible'].includes(error.localState) ? error.localState : 'offline';
+      const localIssue = signal.aborted ? 'timeout' : localIssues.has(error.localIssue) ? error.localIssue :
+        state==='incompatible' ? 'protocol' : state==='auth_failed' ? 'authorization' : 'gateway_read';
+      return {state,localIssue};
     } finally { clearTimeout(timer);live?.client.close(); }
   }
   return {connection,open,probe:()=>inFlight ??= inspect().finally(()=>{inFlight=undefined;}),close:()=>channel.close()};

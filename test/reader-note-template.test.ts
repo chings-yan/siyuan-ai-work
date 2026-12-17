@@ -6,7 +6,7 @@ const marker = 'custom-hermes-reader-template-key';
 const owned = (blocks: Map<string, Block>, notes: string) => [...blocks.values()].filter(b => b.root === notes);
 
 test('new template is three adjacent editable paragraphs inside the chosen chapter and keeps edited keyed paragraphs', async () => {
-  const f = fixture(), library = f.library(), w = await library.createWorkspace(source, '笔记', operationA);
+  const f = fixture('outline'), library = f.library(), w = await library.createWorkspace(source, '笔记', operationA);
   const [first, second] = await library.notesOutline(w);
   await library.insertTemplate(w, first.id);
   const before = owned(f.blocks, w.notesDocumentId);
@@ -25,7 +25,7 @@ test('new template is three adjacent editable paragraphs inside the chosen chapt
 });
 
 test('missing paragraphs are filled alongside legacy unmarked and renamed keyed H3s without rewriting them', async () => {
-  const f = fixture(), library = f.library(), w = await library.createWorkspace(source, '笔记', operationA);
+  const f = fixture('outline'), library = f.library(), w = await library.createWorkspace(source, '笔记', operationA);
   const [, second] = await library.notesOutline(w);
   const blocks = [
     { id: '20261115000000-old0001', type: 'h', subType: 'h3', markdown: '### 核心观点', content: '核心观点', attrs: {} },
@@ -43,7 +43,7 @@ test('missing paragraphs are filled alongside legacy unmarked and renamed keyed 
 
 test('lost template receipts never replay writes, including native partial receipts', async () => {
   for (const partial of [false, true]) {
-    const f = fixture(), library = f.library(), w = await library.createWorkspace(source, '笔记', operationA);
+    const f = fixture('outline'), library = f.library(), w = await library.createWorkspace(source, '笔记', operationA);
     const [first] = await library.notesOutline(w), call = f.options.kernel.call;
     let writes = 0;
     f.options.kernel.call = async (path, body) => {
@@ -62,7 +62,7 @@ test('lost template receipts never replay writes, including native partial recei
 });
 
 test('unknown template journal states never authorize a fresh insertion', async () => {
-  const f = fixture(), library = f.library(), w = await library.createWorkspace(source, '笔记', operationA);
+  const f = fixture('outline'), library = f.library(), w = await library.createWorkspace(source, '笔记', operationA);
   const [first] = await library.notesOutline(w), key = 'reader-v1-template-' + w.notesDocumentId + '-' + first.id;
   f.disk.set(key, {schemaVersion:1, notesId:w.notesDocumentId, headingId:first.id, operation:operationA, state:'unrecognized', ids:['20261115000000-old0001']});
   await assert.rejects(library.insertTemplate(w, first.id), /日志/);

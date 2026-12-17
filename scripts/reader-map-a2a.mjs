@@ -3,7 +3,7 @@ import { MapFault, configuration, discover, rpc, mapPrompt, mapSourceKinds, revi
 import { operationFiles } from './reader-map-a2a-store.mjs';
 import { checkedPdfMapScope, checkedPdfPageSpans, mapPassages, isReviewVersion, reviewUsesNotes, reviewVersions } from './reader-map-passages.mjs';
 import { apiConnectionId } from './reader-api-identity.mjs';
-import {checkedAnalysisInput,documentAnalysisPrompt,checkedWholeContext} from './reader-document-analysis.mjs';
+import {analysisPlans,checkedAnalysisInput,documentAnalysisPrompt,checkedWholeContext} from './reader-document-analysis.mjs';
 import { apiCatalogChoices, readApiCatalog, readCompletionResult, ReaderApiFault, ReaderHermesFault, safeReadingText, selectApiAgent, sendCompletion } from './reader-model-completions.mjs';
 
 const AGENTS = '/reader/map-agents';
@@ -378,7 +378,7 @@ export function createReaderRunRoutes({ directory, capability, fetchImpl, timeou
         }
         agents.push(...apiChoices);
         data = { agents, defaultAgentId: agents.some(a => a.agentId === 'default') ? 'default' : null, qualityVersions: [2], mapSourceKinds:withDocument?[...mapSourceKinds,'pdf-document','article-document']:mapSourceKinds, reviewVersions,
-          ...(withDocument?{documentVersions:[1,2],analysisPlans:['balanced-v2','guided-v3','learning-v4']}:{}),
+          ...(withDocument?{documentVersions:[1,2],analysisPlans}:{}),
           ...(localAgentIdentity ? { localAgentIdentity } : {}), ...(localModel ? { localModel } : {}),
           ...(sources ? { sources } : {}), ...(diagnostics ? { diagnostics } : {}) };
       } else if (body.connectionId === apiConnectionId) {

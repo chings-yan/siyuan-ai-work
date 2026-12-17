@@ -6,7 +6,7 @@ import {notebook, operationA, source} from './helpers/reader-native-fixture.ts';
 const marker='custom-hermes-reader-pdf-citation';
 const linkedId='20261201000000-mynotes';
 async function fixture(){
-  const f=nativePdf(),library=f.library(),workspace=await library.createWorkspace(source,'阅读',operationA);
+  const f=nativePdf('outline'),library=f.library(),workspace=await library.createWorkspace(source,'阅读',operationA);
   const attachment=await library.bindPdfAttachment(workspace,new File(['%PDF-1.7\n%%EOF'],'观察 [记录](1).pdf',{type:'application/pdf'}));
   const reference={attachment,page:7};
   const blocks=(root:string)=>[...f.blocks.values()].filter(b=>b.root===root);

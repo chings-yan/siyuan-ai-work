@@ -22,6 +22,18 @@ function fixture(data=new Map<string,unknown>(),allNotes=new Map<string,MapNote[
  return {panel,dom,element,data,allNotes,click,input,get tree(){return tree!;},get editing(){return editing!;},get presentation(){return presentation!;},get saves(){return saves;},failSave:()=>{fail=true;},failDraft:()=>{failDraft=true;},close:()=>{panel.dispose();dom.window.close();}};
 }
 
+test('a preview and a foreign map do not duplicate the AI tab with disabled annotation controls',async()=>{
+ const h=fixture(),modes=h.element.querySelector<HTMLElement>('.reader-annotation-modes')!;
+ try{
+  h.panel.preview();
+  assert.equal(modes.hidden,true);
+  await h.panel.show({...map,sourceDocumentId:'other'});
+  assert.equal(modes.hidden,true);
+  await h.panel.show(map);
+  assert.equal(modes.hidden,false);
+  assert.equal(modes.querySelector('[data-map-notes-view=notes]')!.textContent,'图上批注');
+ }finally{h.close();}
+});
 test('AI node sprouts a personal branch, nested thoughts and edits; plain view leaves AI snapshot unchanged',async()=>{
  const h=fixture(),before=JSON.stringify(map);await h.panel.show(map);
  try{

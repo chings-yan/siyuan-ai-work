@@ -1395,6 +1395,14 @@ test('a pair with no prepared PDF exposes local preparation inline and returns t
  assert.equal(root.querySelector<HTMLElement>('.hermes-reader')!.dataset.readerView,'source-notes');
  assert.equal(root.querySelector<HTMLElement>('[data-reader-right]')!.hidden,true);
  assert.equal(root.querySelector('[data-notes-study]'),null);assert.deepEqual(reader.editors,editors);
+ h.click(root,'[data-reader-guide-move]');await tick();
+ const side=root.querySelector<HTMLElement>('[data-reader-panel=guide]')!;
+ assert.equal(side.hidden,false);
+ h.click(side,'[data-notes-guide-open]');await tick();
+ assert.ok(side.querySelector('[data-notes-study] [data-whole-prepare]'));
+ assert.equal(side.querySelector('[data-pdf-guide-back]')?.textContent,'返回导读');
+ h.click(side,'[data-pdf-guide-back]');await tick();
+ assert.ok(!side.hidden);assert.equal(starts,0);assert.deepEqual(reader.editors,editors);
 });
 
 test('reader toolbar changes the reading model in each layout without losing the open page or switching tabs',async()=>{
@@ -1441,4 +1449,314 @@ test('managed notes preview old and new headings before an explicit repair, with
  assert.match(q('structure-dialog').textContent!,/73. 序言/);assert.equal(writes,0);
  q('structure-cancel').click();assert.equal(writes,0);q('structure').click();await tick();
  q('structure-apply').click();await tick();assert.equal(writes,1);assert.equal(q('structure').hidden,true);
+});
+
+test('guide moves as one live view, leaves notes full height and remembers docking separately for each Work',async t=>{
+ const h=fixture();t.after(h.dispose);
+ let starts=0;
+ const doc={workId:W,sourceDocumentId:A,analysisVersion:2};
+ const snapshot={jobId:'j',readyBatches:1,totalBatches:1,complete:true,chapters:[
+  {id:'j-1',unit:1,title:'序言',ready:true,questions:[{question:'怎么核对原文？',answer:'对照原文。',id:'q',support:[]}]}]};
+ const analysis={subscribeSource:()=>()=>{},study:async()=>structuredClone(snapshot),subscribe:()=>()=>{},
+  activity:()=>undefined,start:async()=>{starts++;},dispose(){}};
+ Object.assign(h.feature,{articleWhole:{source:{readPreparedDocument:async()=>doc},analysis}});
+ const reader=await h.openReading(W,A),root=reader.element,editors=[...reader.editors];
+ const el=(selector:string)=>root.querySelector<HTMLElement>(selector)!;
+ const click=async(selector:string)=>{h.click(root,selector);await tick();};
+ const tab=(name:string)=>click('[data-reader-tab='+name+']');
+ const view=(name:string)=>click('button[data-reader-view='+name+']');
+ const guide=el('[data-reader-notes-guide]'),note=el('[data-reader-notes-editor] .protyle-content');
+ const inRight=()=>{
+  assert.equal(root.querySelectorAll('[data-reader-notes-guide]').length,1);
+  assert.equal(el('.reader-notes [data-reader-notes-guide]'),null);
+  assert.ok(el('[data-reader-panel=guide]').contains(guide));
+  assert.equal(el('[data-reader-panel=guide]').hidden,false);
+  assert.equal(el('[data-reader-tab=guide]').getAttribute('aria-selected'),'true');
+  assert.equal(el('[data-reader-analysis-tools]').hidden,true);
+ };
+ inRight();note.scrollTop=153;
+ await click('[data-notes-questions]');await click('[data-notes-guide-question]');
+ const answer=el('[data-notes-guide-answer]');assert.ok(answer.hasAttribute('open'));
+ await tab('ai');assert.ok(el('[data-reader-panel=guide]').hidden);assert.ok(!el('[data-reader-panel=ai]').hidden);
+ assert.equal(el('.reader-notes [data-reader-notes-guide]'),null);
+ await tab('guide');inRight();assert.ok(answer.hasAttribute('open'));
+ await click('[data-notes-guide-review]');assert.ok(guide.contains(el('[data-study-question]')));
+ await click('[data-study-close]');inRight();
+ await tab('ai');await click('[data-reader-study-guide-open]');inRight();
+ assert.ok(answer.hasAttribute('open'));assert.equal(root.querySelector('[data-reader-study-guide]'),null);
+ await click('[data-reader-guide-move]');
+ assert.ok(el('.reader-notes').contains(guide));assert.ok(!el('[data-reader-panel=ai]').hidden);
+ assert.equal(el('[data-reader-tab=guide]').hidden,true);
+ await click('[data-notes-guide-review]');assert.ok(guide.contains(el('[data-study-question]')));
+ assert.equal(el('[data-reader-panel=ai]').hidden,false);
+ await click('[data-study-close]');
+ await tab('materials');await click('[data-reader-collapse]');
+ await click('[data-reader-guide-move]');inRight();
+ assert.equal(el('[data-reader-collapse]').getAttribute('aria-expanded'),'true');
+ await view('source-map');assert.equal(el('[data-reader-panel=maps]').hidden,false);
+ await view('source-notes');assert.ok(el('.reader-notes').contains(guide));assert.ok(el('[data-reader-right]').hidden);
+ await click('[data-reader-guide-move]');inRight();
+ assert.ok(guide.contains(answer)&&answer.hasAttribute('open'));
+ assert.deepEqual(reader.editors,editors);assert.equal(note.scrollTop,153);
+ assert.equal((h.data.get('reader-work-v1-'+W) as any).rightTab,'materials','the legacy tab remains safe to restore');
+ await click('[data-reader-guide-move]');h.close(reader);
+ const reopened=h.restore({workspaceId:null,workId:W});await tick();
+ assert.ok(reopened.element.querySelector('.reader-notes [data-reader-notes-guide]'));
+ assert.equal(reopened.element.querySelector<HTMLElement>('[data-reader-panel=materials]')!.hidden,false);
+ const other=await h.openReading(V,A);
+ assert.ok(other.element.querySelector('[data-reader-panel=guide] [data-reader-notes-guide]'));
+ assert.equal(starts,0);
+});
+
+async function journey(t:TestContext,ambiguous=false,models?:ReaderFeatureOptions['ai']){
+ const h=fixture(models,{},!!models);t.after(h.dispose);
+ const headings=['第1章 起点','6.1 技术','6.2 历史','第2章 转折','7.1 门槛'].map((text,i)=>({
+  id:'20261216000000-head00'+i,text,level:i===0||i===3?1:2,
+  parentId:i===0||i===3?null:'20261216000000-head00'+(i<3?0:3)
+ }));
+ const notes=headings.map((e,i)=>({id:'20261216000000-note00'+i,sourceHeadingId:e.id,text:'我的笔记 '+i}));
+ if(ambiguous)notes.push({...notes[2],id:'20261216000000-note099'});
+ h.library.sourceOutline=async()=>headings;
+ h.library.notesOutline=async()=>notes;
+ let starts=0;
+ const jobId='c'.repeat(64);
+ const chapters=headings.map((e,i)=>({id:jobId+'-'+(i+1),title:e.parentId?headings[i<3?0:3].text+' › '+e.text:e.text,unit:i+1,ready:true,questions:[
+  {id:'q'+i,question:'为什么考察'+e.text+'？',answer:'概念｜通用技术影响多个行业。\n路径｜'+['开篇','设备改造','成本下降','组织调整','应用扩散'][i]+'先行。',reflection:'换一个场景再想想。',support:[{id:'D'+i,quote:'依据'+i}]}]}));
+ const analysis={subscribe:()=>()=>{},subscribeSource:()=>()=>{},study:async()=>structuredClone({jobId,readyBatches:1,totalBatches:1,complete:true,chapters}),
+  activity:()=>undefined,start:async()=>{starts++;},dispose(){}};
+ Object.assign(h.feature,{articleWhole:{source:{readPreparedDocument:async()=>({workId:W,sourceDocumentId:A,analysisVersion:2})},analysis}});
+ const reader=await h.openReading(W,A),root=reader.element;
+ const q=(s:string)=>root.querySelector<HTMLButtonElement>(s)!;
+ const click=async(s:string)=>{
+  h.click(root,s);await tick();
+  if(s==='[data-notes-guide-map]'){
+   for(let n=0;n<100&&!q('[data-guide-graph] .reader-canvas-world');n++)await new Promise(r=>setTimeout(r,5));
+  }
+ };
+ const step=(where:string)=>click('[data-reading-step="'+where+'"]');
+ const select=root.querySelector<HTMLSelectElement>('[data-reader-source-outline]')!;
+ const jump=async(i:number)=>{select.value=headings[i].id;select.dispatchEvent(new h.dom.window.Event('change'));await tick();};
+ const entry=(key:string)=>q('[data-reader-'+key+']');
+ const outline=()=>q('[data-knowledge-outline]').textContent!;
+ const note=()=>entry('notes-outline-toggle').textContent!;
+ return {h,reader,root,headings,notes,chapters,q,click,step,jump,select,outline,note,starts:()=>starts};
+}
+
+test('reading route crosses chapter boundaries, aligns bound notes by ID, and respects independent pins',async t=>{
+ const {headings,step,jump,select,outline,note,click,q}=await journey(t);
+ await jump(1);
+ assert.match(note(),/我的笔记 1/);
+ assert.match(outline(),/设备改造/);
+ await click('[data-reading-pin=notes]');await step('next');
+ assert.equal(select.value,headings[2].id);assert.match(outline(),/成本下降/);assert.match(note(),/我的笔记 1/);
+ await click('[data-reading-pin=guide]');await click('[data-reading-pin=notes]');
+ assert.match(note(),/我的笔记 2/);
+ await step('next-chapter');assert.equal(select.value,headings[3].id);
+ assert.match(note(),/我的笔记 3/);assert.match(outline(),/成本下降/);
+ await click('[data-reading-pin=guide]');assert.match(outline(),/组织调整/);
+ await step('next');assert.equal(select.value,headings[4].id);assert.ok(q('[data-reading-step=next]').disabled);
+ await step('previous');assert.equal(select.value,headings[3].id);
+ await step('previous-chapter');assert.equal(select.value,headings[0].id);assert.ok(q('[data-reading-step=previous]').disabled);
+});
+
+test('following skips duplicate note bindings and never tears down an active IME edit',async t=>{
+ const {h,step,jump,note,reader,q,select,headings}=await journey(t,true);
+ await jump(1);assert.match(note(),/我的笔记 1/);
+ await step('next');assert.match(note(),/我的笔记 1/);
+ const editor=reader.editors.find(e=>e.protyle.element===q('[data-reader-notes-editor]'));
+ q('[data-reader-notes-editor]').dispatchEvent(new h.dom.window.Event('compositionstart'));
+ await step('next');
+ assert.equal(select.value,headings[3].id);assert.match(note(),/我的笔记 1/);
+ assert.ok(editor&&reader.editors.includes(editor));
+});
+
+test('guide graph projects existing results by scope, follows the book, and returns with the original layout',async t=>{
+ const {reader,step,jump,click,q,starts,outline}=await journey(t);
+ await jump(1);
+ await click('button[data-reader-view=source-notes]');
+ await click('[data-notes-guide-map]');
+ const graph=()=>q('[data-guide-graph]').textContent!;
+ assert.match(graph(),/设备改造/);assert.doesNotMatch(graph(),/成本下降/);
+ await click('[data-graph-scope=chapter]');assert.match(graph(),/成本下降/);assert.doesNotMatch(graph(),/组织调整/);
+ await click('[data-graph-scope=book]');assert.match(graph(),/组织调整/);
+ await click('[data-graph-scope=section]');await step('next');
+ assert.match(graph(),/成本下降/);assert.doesNotMatch(graph(),/设备改造/);
+ await click('[data-graph-close]');
+ assert.equal(q('[data-guide-graph]'),null);assert.match(outline(),/成本下降/);
+ assert.equal(q('button[data-reader-view=source-notes]').getAttribute('aria-pressed'),'true');
+ assert.equal(reader.editors.length,2);assert.equal(starts(),0);
+});
+
+test('personal guide branches survive closing and widening the graph without entering notes or a model request',async t=>{
+ const {jump,click,q,h,starts}=await journey(t);
+ await jump(1);await click('[data-notes-guide-map]');
+ const map='[data-guide-graph] ';
+ await click(map+'[data-map-notes-view=notes]');
+ await click(map+'[data-reader-map-add-branch]');
+ const field=q(map+'textarea') as unknown as HTMLTextAreaElement;
+ field.value='我自己的判断';field.dispatchEvent(new h.dom.window.Event('input'));
+ await click(map+'[data-map-note-save]');await click('[data-graph-close]');
+ await click('[data-notes-guide-map]');await click('[data-graph-scope=book]');
+ assert.match(q('[data-guide-graph]').textContent!,/我自己的判断/);
+ assert.doesNotMatch(q('[data-reader-notes-editor]').textContent!,/我自己的判断/);
+ assert.equal(starts(),0);
+});
+
+test('chapter recap connects verified sections and adjacent questions, compares only the active bound note on demand',async t=>{
+ const {headings,notes,jump,click,q,select,starts}=await journey(t);
+ await jump(1);
+ const editor=q('[data-reader-notes-editor] .protyle-content');
+ editor.innerHTML='<div data-node-id="'+notes[1].id+'" data-type="NodeHeading" custom-hermes-reader-source-heading-id="'+headings[1].id+'"></div><div data-type="NodeParagraph"><div contenteditable="true">我的第一个理解</div></div><div data-type="NodeHeading"></div><div data-type="NodeParagraph"><div contenteditable="true">其他节的想法</div></div>';
+ await click('[data-knowledge-recap]');
+ const seen=new Set<string>();
+ for(let i=0;i<3;i++){
+   const front=q('[data-study-question]').textContent!;
+   assert.doesNotMatch(front,/第2章|门槛/);
+   assert.equal(q('[data-study-answer]').textContent,'');
+   assert.equal(q('[data-knowledge-compare]'),null);
+   seen.add(front);
+   await click('[data-study-reveal]');
+   const back=q('[data-study-answer]');
+   assert.match(back.textContent!,/依据/);
+   if(front.includes('技术')){
+     await click('[data-knowledge-compare]');
+     assert.match(back.textContent!,/我的第一个理解/);
+     assert.doesNotMatch(back.textContent!,/其他节的想法/);
+   }else assert.equal(q('[data-knowledge-compare]'),null);
+   await click(i===0?'[data-study-miss]':'[data-study-known]');
+ }
+ assert.equal(seen.size,3);
+ assert.match(q('[data-study-card]').textContent!,/待巩固 1/);
+ await click('[data-study-retry]');
+ assert.equal(q('[data-study-question]').textContent,[...seen][0]);
+ await click('[data-study-reveal]');await click('[data-study-known]');
+ assert.equal(q('[data-study-retry]'),null);
+ await click('[data-knowledge-related]');
+ assert.equal(select.value,headings[3].id);assert.equal(starts(),0);
+});
+
+test('journey follow cancels a late note remount after native note input',async t=>{
+ const {notes,jump,h,note,q}=await journey(t);
+ await jump(1);
+ let finish!:(value:typeof notes)=>void;
+ h.library.notesOutline=()=>new Promise(resolve=>{finish=resolve;});
+ await jump(2);
+ q('[data-reader-notes-editor]').dispatchEvent(new h.dom.window.Event('input'));
+ finish(notes);await tick();assert.match(note(),/我的笔记 1/);
+});
+
+
+test('journey starts in reading outline with honest evidence labels and preserves an explicit layout preference',async t=>{
+ const {jump,click,q,h}=await journey(t);
+ await jump(1);await click('[data-notes-guide-map]');
+ const map=()=>q('[data-guide-graph] .reader-map-canvas');
+ assert.equal(map().dataset.readerCanvasMode,'outline');
+ assert.equal(map().querySelector('[data-reader-canvas-card$="-quote0"] .reader-canvas-card-handle span')?.textContent,'原文依据');
+ assert.equal(map().querySelector('[data-reader-canvas-card$="-q0"] .reader-canvas-card-handle span')?.textContent,'核心问题');
+ const layout=map().querySelector('select')!;layout.value='tree';layout.dispatchEvent(new h.dom.window.Event('change'));
+ await click('[data-graph-close]');await click('[data-notes-guide-map]');
+ assert.equal(map().dataset.readerCanvasMode,'tree');
+});
+
+test('journey opens deep generation on this section in two panes without sending content',async t=>{
+ const ai=await aiFixture();await ai.work.registerWork(W);
+ ai.config={bridgeUrl:'http://127.0.0.1:8782',capabilityToken:''};
+ const {jump,click,q}=await journey(t,false,ai.serviceOptions);
+ await jump(2);await click('[data-reader-view=source-notes]');await click('[data-notes-guide-map]');
+ await click('[data-graph-deep]');
+ assert.equal(q('[data-guide-graph]'),null);
+ assert.equal(q('button[data-reader-view=source-map]').getAttribute('aria-pressed'),'true');
+ assert.equal(q('[data-reader-work-map-scope-select]').value,'chapter');
+ assert.match(q('[data-reader-work-map-scope]').textContent!,/6.2 历史/);
+ assert.equal(ai.calls.length,0);
+});
+
+test('journey clears the old editing target before adding a thought to another section',async t=>{
+ const {jump,click,q,step,h}=await journey(t);
+ await jump(1);await click('[data-notes-guide-map]');
+ const map='[data-guide-graph] ';
+ await click(map+'[data-map-notes-view=notes]');
+ await click(map+'[data-reader-map-add-branch]');
+ const text=q(map+'textarea') as unknown as HTMLTextAreaElement;
+ text.value='第一节的想法';text.dispatchEvent(new h.dom.window.Event('input'));
+ await click(map+'[data-map-note-save]');
+ assert.equal(q(map+'.reader-annotation-actions').hidden,false);
+ await step('next');
+ assert.equal(q(map+'.reader-annotation-actions').hidden,true);
+ assert.equal(q(map+'[data-reader-map-add-branch]').dataset.readerMapAddBranch,'section-3');
+ await step('previous');
+ assert.match(q(map+'.reader-canvas-world').textContent!,/第一节的想法/);
+});
+
+test('independent browsing and drawing cards never move the original or write a section; a guide preview targets its own section',async t=>{
+ const {h,q,jump,select,click,headings,notes,starts}=await journey(t);
+ const created:string[]=[],saved:string[]=[];
+ const sectionId='20261216000000-fresh01';
+ notes.splice(2,1);
+ h.library.ensureSectionNote=async(_,section,current)=>{
+   assert.ok(current());created.push(section.id);
+   notes.push({id:sectionId,sourceHeadingId:section.id,text:section.text});
+   return sectionId;
+ };
+ h.library.saveGuideNote=async(_,id)=>{saved.push(id);};
+ await jump(1);await click('[data-reading-pin=guide]');await click('[data-reading-range=next]');
+ assert.equal(select.value,headings[1].id);
+ await click('[data-notes-guide-review]');
+ assert.ok(q('[data-study-question]'));await click('[data-study-close]');
+ assert.deepEqual(created,[]);
+ const destination=()=>q('[data-reader-adopt-heading]') as unknown as HTMLSelectElement;
+ // Preparing the guide hashes its chapter ID with asynchronous WebCrypto.
+ // A fixed number of event loop turns can end before the worker returns.
+ const preview=async()=>{
+   assert.equal(destination(),null);
+   await click('[data-notes-guide-write]');
+   const deadline=Date.now()+3000;
+   while(!destination()){
+     assert.ok(Date.now()<deadline,'guide preview did not open');
+     await new Promise(resolve=>setTimeout(resolve,5));
+   }
+ };
+ await preview();
+ assert.match(destination().selectedOptions[0].textContent!,/新建本节笔记.*6.2 历史/);
+ await click('[data-reader-adopt-cancel]');assert.deepEqual(created,[]);
+ await preview();await click('[data-reader-adopt-confirm]');
+ assert.deepEqual(created,[headings[2].id]);assert.deepEqual(saved,[sectionId]);
+ await preview();
+ assert.equal(destination().value,sectionId);
+ assert.equal(select.value,headings[1].id);assert.equal(starts(),0);
+});
+
+test('old note picker can set aside untouched empty headings without losing renamed headings or reading position',async t=>{
+ const {h,q,root,jump,click,headings,notes,select}=await journey(t);
+ h.library.notesOutline=async()=>notes.map((n,i)=>({...n,emptySection:i!==2,text:i===3?'我的改名':headings[i].text}));
+ await jump(1);await click('[data-reader-notes-outline-toggle]');
+ const items=()=>Array.from(root.querySelectorAll('[data-reader-notes-heading]'),e=>e.textContent);
+ assert.deepEqual(items(),['6.2 历史','我的改名']);
+ await click('[data-note-scope=all]');assert.equal(items().length,5);
+ await click('[data-note-scope=compact]');assert.equal(items().length,2);
+ assert.equal(select.value,headings[1].id);
+ assert.equal(q('[data-reader-notes-editor]').hidden,false);
+});
+
+test('a section is created only on a direct click and a pending jump yields to composing or moving to a different chapter',async t=>{
+ const {h,root,headings,notes,jump,q,step}=await journey(t);
+ let sends=0,finish!:()=>void;
+ notes.splice(1,1);
+ h.library.ensureSectionNote=async(_,heading,current)=>{
+   sends++;assert.equal(heading.id,headings[1].id);assert.ok(current());
+   await new Promise<void>(resolve=>{finish=resolve;});
+   assert.equal(current(),false);
+   return notes[0].id;
+ };
+ await jump(1);
+ const button=q('[data-reader-section-note]'),editor=root.querySelector('[data-reader-notes-editor]')!;
+ assert.equal(button.textContent,'记本节');assert.equal(sends,0);
+ button.click();button.click();await tick();assert.equal(sends,1);
+ editor.dispatchEvent(new h.dom.window.Event('compositionstart'));
+ finish();await tick();
+ editor.dispatchEvent(new h.dom.window.Event('compositionend'));
+ button.click();await tick();assert.equal(sends,2);
+ await step('next');finish();await tick();
+ assert.match(q('[data-reader-notes-outline-toggle]').textContent!,/我的笔记 2/);
+ assert.equal(button.textContent,'本节笔记');
 });

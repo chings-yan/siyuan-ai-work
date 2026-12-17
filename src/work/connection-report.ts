@@ -1,5 +1,5 @@
 import {validatedConnections,type BridgeInspection} from './connection-settings.ts';
-import type {StudioReadWarning} from '../bridge.ts';
+import {validatedLocalIssue,type LocalHermesIssue,type StudioReadWarning} from '../bridge.ts';
 
 export type ConnectionKind = 'serve' | 'studio' | 'legacy-api';
 export type ConnectionState = 'ready' | 'offline' | 'auth_missing' | 'auth_failed' | 'incompatible' | 'install_mismatch' | 'install_changed' | 'connected' | 'configured';
@@ -7,14 +7,14 @@ export type CompanionCapability = 'hermes-connection-inspection-v1' | 'ekko-auth
 export type CompanionMetadata = {schemaVersion:1;bridgeVersion:string|null;capabilities:CompanionCapability[]};
 export type AuthorizationRecord = {source:'app-login-record';expiresAt:number};
 export type SaveOutcome = 'not-requested' | 'saved' | 'bridge-only' | 'failed' | 'unknown' | 'stale';
-export type InspectionCode = 'ok' | 'invalid_address' | 'health_unreachable' | 'health_invalid' | 'pairing_required' | 'pairing_rejected' | 'connections_http_error' | 'connections_invalid' | 'read_incomplete';
+export type InspectionCode = 'ok' | 'invalid_address' | 'health_unreachable' | 'health_invalid' | 'pairing_required' | 'pairing_rejected' | 'pairing_conflict' | 'recovery_unavailable' | 'recovery_offline' | 'origin_denied' | 'connections_http_error' | 'connections_invalid' | 'read_incomplete';
 export type ReadEvidence = {attempt:1|2;step:'health'|'connections';httpStatus:number|null};
-export type InspectionEvidence = {checkedAt:string;code:InspectionCode;reads:ReadEvidence[];companion:CompanionMetadata|null};
+export type InspectionEvidence = {localIssue?:LocalHermesIssue;checkedAt:string;code:InspectionCode;reads:ReadEvidence[];companion:CompanionMetadata|null};
 export type ReportContext = {pluginVersion:string;freshness:'current'|'previous'|'unconfirmed';candidateKind:ConnectionKind|null;confirmedKind:ConnectionKind|null;saveOutcome:SaveOutcome};
-export type ConnectionDiagnostic = {schemaVersion:1;pluginVersion:string|null;companion:CompanionMetadata|null;checkedAt:string|null;freshness:ReportContext['freshness'];completed:boolean;bridgeAuthenticated:boolean|null;code:InspectionCode|null;reads:ReadEvidence[];services:Array<{kind:ConnectionKind;state:ConnectionState;readWarning?:StudioReadWarning}>;candidateKind:ConnectionKind|null;confirmedKind:ConnectionKind|null;saveOutcome:SaveOutcome};
+export type ConnectionDiagnostic = {localIssue?:LocalHermesIssue;schemaVersion:1;pluginVersion:string|null;companion:CompanionMetadata|null;checkedAt:string|null;freshness:ReportContext['freshness'];completed:boolean;bridgeAuthenticated:boolean|null;code:InspectionCode|null;reads:ReadEvidence[];services:Array<{kind:ConnectionKind;state:ConnectionState;readWarning?:StudioReadWarning}>;candidateKind:ConnectionKind|null;confirmedKind:ConnectionKind|null;saveOutcome:SaveOutcome};
 
 const CAPABILITIES:readonly CompanionCapability[]=['hermes-connection-inspection-v1','ekko-authorization-record-v1','hermes-shared-session-v1','hermes-history-snapshot-v1','hermes-session-model-settings-v1','hermes-bot-rooms-v1'];
-const CODES:readonly InspectionCode[]=['ok','invalid_address','health_unreachable','health_invalid','pairing_required','pairing_rejected','connections_http_error','connections_invalid','read_incomplete'];
+const CODES:readonly InspectionCode[]=['ok','invalid_address','health_unreachable','health_invalid','pairing_required','pairing_rejected','pairing_conflict','recovery_unavailable','recovery_offline','origin_denied','connections_http_error','connections_invalid','read_incomplete'];
 const KINDS:readonly ConnectionKind[]=['serve','studio','legacy-api'];
 const SAVE_OUTCOMES:readonly SaveOutcome[]=['not-requested','saved','bridge-only','failed','unknown','stale'];
 const object=(value:unknown):value is Record<string,unknown>=>Boolean(value)&&typeof value==='object'&&!Array.isArray(value);
@@ -55,7 +55,10 @@ export function buildConnectionDiagnostic(inspection:BridgeInspection|null,conte
   if(!object(row)||(row.attempt!==1&&row.attempt!==2)||(row.step!=='health'&&row.step!=='connections'))continue;
   reads.push({attempt:row.attempt,step:row.step,httpStatus:typeof row.httpStatus==='number'&&Number.isInteger(row.httpStatus)&&row.httpStatus>=100&&row.httpStatus<=599?row.httpStatus:null});
  }
+ const localIssue=code==='recovery_offline'?validatedLocalIssue(evidence?.localIssue):
+  code==='ok'?connections.find(v=>v.localIssue)?.localIssue:undefined;
  return {
+  ...(localIssue?{localIssue}:{}),
   schemaVersion:1,
   pluginVersion:version(context.pluginVersion)?context.pluginVersion:null,
   companion:parseCompanionMetadata(evidence?.companion),

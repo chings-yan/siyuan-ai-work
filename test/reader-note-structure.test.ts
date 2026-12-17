@@ -8,7 +8,7 @@ const titles=['书前资料','序言','第一部分 观察','第1章 起点','�
 const expected=[1,1,1,2,3,2,1,2,1,1];
 const ids=titles.map((_,i)=>'20261214000000-head00'+i);
 function book(){
- const f=fixture();f.blocks.clear();
+ const f=fixture('outline');f.blocks.clear();
  titles.forEach((content,i)=>f.blocks.set(ids[i],{id:ids[i],root:source,type:'h',subType:'h1',content,markdown:'# '+content,attrs:{id:ids[i]}}));
  return f;
 }

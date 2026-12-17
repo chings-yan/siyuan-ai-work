@@ -28,7 +28,7 @@ test('empty outline handling still rejects malformed data, failed request, missi
 });
 
 test('empty native blocks preserve reopening, note headings and idempotent template insertion',async()=>{
-  const f=fixture(),lib=f.library(),w=await lib.createWorkspace(source,'精读',operationA);
+  const f=fixture('outline'),lib=f.library(),w=await lib.createWorkspace(source,'精读',operationA);
   const emptyBlocks=[
     {id:'20261115000000-empty01',type:'p',markdown:''},
     {id:'20261115000000-empty02',type:'tb',markdown:'---'},
@@ -129,7 +129,7 @@ test('two workspaces share the same native notes and persisted outline, reopenin
   assert.equal((await lib.loadOutlineMap(a)).generatedBy,null);
 });
 test('initial notes contain only mapped headings and explicit template insertion is idempotent',async()=>{
-  const f=fixture(),lib=f.library(),w=await lib.createWorkspace(source,'精读',operationA);const headings=await lib.notesOutline(w);
+  const f=fixture('outline'),lib=f.library(),w=await lib.createWorkspace(source,'精读',operationA);const headings=await lib.notesOutline(w);
   assert.deepEqual(headings.map(h=>h.text),['第一章','子节 <测试>']);assert.deepEqual(headings.map(h=>h.sourceHeadingId),[h1,h2]);
   let text=(await lib.verifySaved(w)).notes;assert.ok(!text.includes('核心观点'));await lib.insertTemplate(w,headings[0].id);await lib.insertTemplate(w,headings[0].id);
   text=(await lib.verifySaved(w)).notes;for(const title of ['核心观点','我的理解','摘录'])assert.equal(text.split(title).length-1,1);
@@ -277,7 +277,7 @@ test('malformed map title present before inspection is rejected rather than repa
 
 
 test('new shared notes keep source chapter order without an extra host numbering layer',async()=>{
- const f=fixture(),lib=f.library(),w=await lib.createWorkspace(source,'合成阅读',operationA);
+ const f=fixture('outline'),lib=f.library(),w=await lib.createWorkspace(source,'合成阅读',operationA);
  assert.equal(f.docs.get(w.notesDocumentId)!.attrs['custom-sy-heading-number'],'false');
  const hs=await lib.notesOutline(w);assert.deepEqual(hs.map(h=>h.text),['第一章','子节 <测试>']);
  assert.deepEqual(hs.map(h=>h.sourceHeadingId),[h1,h2]);
@@ -285,4 +285,72 @@ test('new shared notes keep source chapter order without an extra host numbering
  f.docs.get(w.notesDocumentId)!.attrs['custom-sy-heading-number']='true';
  await lib.loadWorkspace(w.workspaceId);
  assert.equal(f.docs.get(w.notesDocumentId)!.attrs['custom-sy-heading-number'],'true','never rewrite settings on an existing note');
+});
+
+test('the default note starts with one writing space; only requested source IDs are added, including after a lost receipt',async()=>{
+ const f=fixture(),lib=f.library(),w=await lib.createWorkspace(source,'读书',operationA);
+ const heads=await lib.sourceOutline(source);
+ assert.equal(heads.length,2);
+ assert.deepEqual((await lib.notesOutline(w)).map(h=>[h.text,h.sourceHeadingId]),[['随手记',null]]);
+ const first=[...f.blocks.values()].filter(b=>b.root===w.notesDocumentId);
+ assert.equal(first.length,2);assert.equal(first[1].type,'p');
+ first[1].content='我的观察';
+ const call=f.options.kernel.call;
+ let count=0;
+ f.options.kernel.call=async(path,body)=>{
+   const result=await call(path,body);
+   if(path==='/api/block/appendBlock'&&++count===1)throw Error('lost');
+   return result;
+ };
+ const add=()=>lib.ensureSectionNote(w,heads[1],()=>true);
+ const [id,retry]=await Promise.all([add(),add()]);assert.equal(id,retry);
+ assert.equal(count,1);
+ const reopened=f.library();
+ assert.equal(await reopened.ensureSectionNote(w,heads[1],()=>true),id);
+ assert.deepEqual((await reopened.notesOutline(w)).map(h=>[h.text,h.sourceHeadingId]),[['随手记',null],['子节 <测试>',h2]]);
+ assert.equal(first[1].content,'我的观察');
+ const same=await reopened.createWorkspace(source,'另一次阅读',operationB);
+ assert.equal(same.notesDocumentId,w.notesDocumentId);
+ assert.equal((await reopened.notesOutline(same)).length,2);
+ assert.equal(count,1);
+});
+
+test('section notes check the live source, association, view and native heading before any write',async()=>{
+ const f=fixture(),lib=f.library(),w=await lib.createWorkspace(source,'读书',operationA);
+ const [head]=await lib.sourceOutline(source);
+ await assert.rejects(lib.ensureSectionNote({...w,linkedNotesDocumentId:source},head,()=>true),/默认笔记/);
+ await assert.rejects(lib.ensureSectionNote(w,head,()=>false),/位置/);
+ await assert.rejects(lib.ensureSectionNote(w,{...head,text:'别处'},()=>true),/原文/);
+ const call=f.options.kernel.call;let active=true;
+ f.options.kernel.call=async(path,arg)=>{
+   if(path==='/api/block/checkBlockExist')active=false;
+   return call(path,arg);
+ };
+ await assert.rejects(lib.ensureSectionNote(w,head,()=>active),/位置/);
+ assert.equal((await lib.notesOutline(w)).length,1);
+ const id=await lib.ensureSectionNote(w,head,()=>true);
+ const block=f.blocks.get(id)!;
+ block.subType='h3';
+ await assert.rejects(lib.ensureSectionNote(w,head,()=>true),/层级/);
+ block.subType='h2';
+ const duplicate='20261115000000-another';
+ f.blocks.set(duplicate,{...block,id:duplicate,attrs:{...block.attrs,id:duplicate}});
+ await assert.rejects(lib.ensureSectionNote(w,head,()=>true),/不唯一/);
+});
+
+test('upgrading a book built with the full outline never rewrites a title, a draft or the original binding',async()=>{
+ const f=fixture('outline'),old=f.library(),w=await old.createWorkspace(source,'旧版资料',operationA);
+ const original=await old.notesOutline(w);
+ assert.ok(original.every(h=>h.emptySection));
+ await old.insertTemplate(w,original[0].id);
+ const blocks=clone([...f.blocks.values()]);
+ f.options.initialNotes='minimal';
+ const next=f.library(),another=await next.createWorkspace(source,'继续阅读',operationB);
+ assert.equal(another.notesDocumentId,w.notesDocumentId);
+ const headings=await next.notesOutline(another);
+ assert.ok(!headings[0].emptySection&&headings[1].emptySection);
+ const sourceRows=await next.sourceOutline(source);
+ assert.equal(await next.ensureSectionNote(another,sourceRows[0],()=>true),original[0].id);
+ assert.equal(await next.ensureSectionNote(another,sourceRows[1],()=>true),original[1].id);
+ assert.deepEqual([...f.blocks.values()].filter(b=>b.root===w.notesDocumentId),blocks.filter(b=>b.root===w.notesDocumentId));
 });

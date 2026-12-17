@@ -215,7 +215,8 @@ test('the compact Reader opens each tool from its rail and restores the saved wi
     const close=root.querySelector<HTMLButtonElement>('[data-reader-collapse]')!;
     assert.equal(widths().at(-1),60,'the compact rail stays 60px even if wide tools were folded');
     assert.equal(widths().reduce((a,b)=>a+b,0),596);
-    assert.deepEqual(tabs.map(b=>b.tabIndex),[0,0,0]);
+    assert.deepEqual(tabs.map(b=>b.dataset.readerTab),['guide','ai','maps','materials']);
+    assert.deepEqual(tabs.map(b=>b.tabIndex),[0,0,0,0]);
     assert.ok(tabs.every(b=>b.getAttribute('aria-expanded')==='false' && panel(b.dataset.readerTab!).hidden));
     tabs[0].focus();tabs[0].dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
     assert.equal(h.dom.window.document.activeElement,tabs[1]);
@@ -230,8 +231,9 @@ test('the compact Reader opens each tool from its rail and restores the saved wi
       assert.equal(h.dom.window.document.activeElement,tab);
       assert.equal(panel(tab.dataset.readerTab!).hidden,true);
     }
-    tabs[1].click();await tick();
-    tabs[1].dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+    const maps=tabs.find(b=>b.dataset.readerTab==='maps')!;
+    maps.click();await tick();
+    maps.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
     assert.equal(widths().at(-1),60);
     assert.deepEqual(h.data.get('reader-v1-layout'),layout,'temporary tool changes must not write wide preferences');
     width=1500;resize();
@@ -466,6 +468,8 @@ test('opening template can discover the first saved section after a previously e
 test('an older map node check cannot supersede a newer explicit source chapter',async()=>{
  const s=outlineStatus(false);s.map.tree.sourceRefs=[{kind:'block',documentId:source,blockId:'20261115090000-head001',digest:'a'.repeat(64)}];const h=harness({loadOutlineMap:async()=>s.map,inspectOutlineMap:async()=>s});
  await h.feature.openWorkspace(workspace().workspaceId);await tick();h.editors.forEach(row=>row.options.after?.(row.editor as any));await tick();const root=h.customs[0].element;root.querySelector<HTMLButtonElement>('[data-reader-tab="maps"]')!.click();await tick();const view=[...(h.feature as any).views.values()][0];let finish!:(v:any)=>void;
+ assert.equal(root.querySelector('[data-reader-map-mode="outline"]')!.textContent,'目录图');
+ assert.equal(root.querySelector<HTMLButtonElement>('[data-reader-map-notebook]')!.hidden,true);
  h.library.inspectOutlineMap=()=>new Promise(resolve=>finish=resolve);const navigation=view.map.map.locate(s.map.tree.sourceRefs[0]);await tick();const headings=[...s.headings,{id:'20261115090000-head002',parentId:null,level:1,text:'新选择章节'}];h.library.sourceOutline=async()=>headings;
  root.querySelector<HTMLButtonElement>('[data-reader-source-navigation-refresh]')!.click();await tick();const select=root.querySelector<HTMLSelectElement>('[data-reader-source-outline]')!;select.value=headings[1].id;select.dispatchEvent(new h.dom.window.Event('change'));await tick();finish({...s,headings});await navigation;await tick();assert.equal(view.ui.sourceChapterId,headings[1].id);h.feature.dispose();h.dom.window.close();
 });
@@ -637,13 +641,18 @@ test('a long book keeps menus light, exposes all options on keyboard focus and k
   const root=h.customs[0].element,select=root.querySelector<HTMLSelectElement>('[data-reader-source-outline]')!;
   const notes=()=>root.querySelectorAll('[data-reader-notes-heading]');
   assert.equal(notes().length,0);assert.equal(select.options.length,1);
-  assert.equal(root.querySelectorAll('[data-knowledge-heading]').length,4);
+  assert.equal(root.querySelectorAll('[data-reader-panel=guide] [data-knowledge-heading]').length,10);
+  root.querySelector<HTMLButtonElement>('[data-reader-guide-move]')!.click();await tick();
+  assert.equal(root.querySelectorAll('.reader-notes [data-knowledge-heading]').length,4);
   root.querySelector<HTMLButtonElement>('.reader-knowledge-paging button:last-child')!.click();
   assert.equal(root.querySelector('[data-knowledge-heading]')!.textContent,'第4章');
   select.focus();assert.equal(select.options.length,452);select.value=headings[402].id;
   select.dispatchEvent(new h.dom.window.Event('change'));await tick();select.blur();
   assert.equal(select.value,headings[402].id);assert.equal(select.options.length,2);
   assert.equal(root.querySelector('[data-knowledge-heading][aria-current]')!.textContent,'第402章');
+  root.querySelector<HTMLButtonElement>('[data-reader-guide-move]')!.click();await tick();
+  assert.equal(root.querySelector('[data-reader-panel=guide] [data-knowledge-heading][aria-current]')!.textContent,'第402章');
+  assert.equal(root.querySelectorAll('[data-knowledge-heading]').length,10);
   select.focus();assert.equal(select.value,headings[402].id);assert.equal(select.options.length,452);select.blur();
   const toggle=root.querySelector<HTMLButtonElement>('[data-reader-notes-outline-toggle]')!;
   toggle.click();await tick();assert.equal(notes().length,451);
@@ -690,4 +699,95 @@ test('unknown notes-view preference is preserved without changing prior three-co
   await assert.rejects(store.ready(),/布局数据/);assert.deepEqual(h.data.get('reader-v1-note-view'),malformed);
   assert.ok(!h.data.has('reader-v1-view'));assert.ok(!h.data.has('reader-v1-layout'));
  }finally{h.feature.dispose();h.dom.window.close();}
+});
+
+test('a folded guide opens fully in its own column and restores the compact preference above notes',async t=>{
+ const h=harness();t.after(()=>{h.feature.dispose();h.dom.window.close();});
+ await h.feature.openWorkspace(workspace().workspaceId);await tick();
+ const root=h.customs[0].element;
+ const button=(name:string)=>root.querySelector<HTMLButtonElement>('[data-'+name+']')!;
+ const move=button('reader-guide-move'),fold=button('notes-fold'),panel=button('notes-guide-panel');
+ const toggle=async()=>{move.click();await tick();assert.equal(h.dom.window.document.activeElement,move);};
+ assert.ok(fold.hidden);await toggle();
+ fold.click();assert.ok(!panel.hasAttribute('open'));
+ await toggle();assert.ok(fold.hidden&&panel.hasAttribute('open'));
+ await toggle();assert.ok(!fold.hidden&&!panel.hasAttribute('open'));
+ const ai=button('reader-tab=ai');
+ ai.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'Home',bubbles:true}));
+ assert.equal(h.dom.window.document.activeElement,ai,'skip hidden tab when docked above notes');
+});
+
+test('unexpected docking preferences do not block the editors or overwrite a newer format',async t=>{
+ const h=harness();t.after(()=>{h.feature.dispose();h.dom.window.close();});
+ const id=workspace().workspaceId,key='reader-v1-guide-view-article-'+id;
+ const future={schemaVersion:2,view:'columns'};h.data.set(key,future);
+ await h.feature.openWorkspace(id);await tick();
+ const root=h.customs[0].element;
+ root.querySelector<HTMLButtonElement>('[data-reader-guide-move]')!.click();await tick();
+ assert.deepEqual(h.data.get(key),future);
+ assert.ok(root.querySelector('.reader-notes [data-reader-notes-guide]'));
+ assert.equal(root.querySelector<HTMLElement>('[data-reader-storage-status]')!.hidden,false);
+ assert.equal(h.customs[0].editors.length,2);
+});
+
+test('compact is available directly in the notes header for 75 empty headings, including unnumbered and legacy titles',async()=>{
+  const headings=Array.from({length:75},(_,i)=>({id:'source'+i,text:'第'+(i+1)+'章',parentId:null,level:1}));
+  const h=harness({sourceOutline:async()=>headings,
+    notesOutline:async()=>headings.map((s,i)=>({id:'note'+i,text:i%2?s.text:'44. '+s.text,sourceHeadingId:s.id,level:2,emptySection:true}))});
+  try{
+    await h.feature.openWorkspace(workspace().workspaceId);await tick();
+    const root=h.customs[0].element;
+    const compact=root.querySelector<HTMLButtonElement>('.reader-note-header [data-reader-note-compact]')!;
+    assert.equal(compact.hidden,false);assert.equal(compact.textContent,'精简');
+    compact.click();await tick();
+    assert.equal(compact.getAttribute('aria-expanded'),'true');
+    const menu=root.querySelector<HTMLElement>('[data-reader-notes-heading-list]')!;
+    assert.match(menu.textContent!,/还没有写过的章节/);
+    assert.equal(menu.querySelectorAll('[data-reader-notes-heading]').length,0);
+    menu.querySelector<HTMLButtonElement>('[data-note-scope=all]')!.click();
+    assert.equal(menu.querySelectorAll('[data-reader-notes-heading]').length,75);
+    compact.click();await tick();
+    assert.equal(menu.querySelectorAll('[data-reader-notes-heading]').length,0);
+    compact.click();await tick();
+    assert.equal(root.querySelector<HTMLElement>('[data-reader-notes-outline-list]')!.hidden,true);
+    assert.equal(h.editors.length,2);
+  }finally{h.feature.dispose();h.dom.window.close();}
+});
+
+test('a preview is read-only, creation flushes the editor, and the new chapter anchor follows the first level',async()=>{
+  const a='20261115090000-head001',b='20261115090000-head002';
+  const outline=[{id:a,parentId:null,level:1,text:'第一章'},{id:b,parentId:a,level:2,text:'1.1 第一个例子'}];
+  let writes=0,flushed=false,chosen=false;
+  const h=harness({
+    sourceOutline:async()=>outline,
+    notesOutline:async()=>[{id:'20261115090000-note001',text:'第一章',sourceHeadingId:a}],
+    createNotebook:async(w,plan,isCurrent)=>{
+      assert.equal(flushed,true);assert.equal(isCurrent(),true);
+      assert.deepEqual(plan.lines,[{text:'第一章',level:1,sourceId:a}]);
+      writes++;
+      return {title:plan.title,kind:plan.kind,documentId:linkedNote};
+    },
+    setNoteSelection:async(w,id)=>{assert.equal(id,linkedNote);chosen=true;return {...w,linkedNotesDocumentId:linkedNote};},
+    noteSelection:async()=>chosen?{documentId:linkedNote,title:'章节手记',linked:true,defaultTitle:'默认',notebookKind:'outline'}:
+      {documentId:notes,title:'默认',linked:false,defaultTitle:'默认'},
+    ensureSectionNote:async()=>{throw Error('unexpected');}
+  });
+  try{
+    await h.feature.openWorkspace(workspace().workspaceId);await tick();
+    const root=h.customs[0].element;
+    const click=async(s:string)=>{root.querySelector<HTMLButtonElement>(s)!.click();await tick();};
+    h.editors[1].editor.flushPendingTransactions=async()=>{flushed=true;};
+    await click('[data-reader-notebook-new]');
+    assert.equal(root.querySelectorAll('[data-nb-kind]').length,4);
+    await click('[data-nb-kind=template]');
+    await click('[data-nb-cancel]');
+    assert.equal(writes,0);assert.equal(h.editors.length,2);
+    await click('[data-reader-notebook-new]');
+    await click('[data-nb-create]');
+    assert.equal(writes,1);assert.equal(h.editors[0].destroyed,0);
+    const select=root.querySelector<HTMLSelectElement>('[data-reader-source-outline]')!;
+    select.value=b;select.dispatchEvent(new h.dom.window.Event('change'));await tick();
+    assert.equal(root.querySelector('[data-reader-section-note]')!.textContent,'本章笔记');
+    assert.equal(root.querySelector('[data-reader-note-title]')!.textContent,'章节手记');
+  }finally{h.feature.dispose();h.dom.window.close();}
 });

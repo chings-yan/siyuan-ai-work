@@ -1,6 +1,6 @@
 import type {StoragePort} from '../work/store.ts';
 import type {ReaderTreeNode} from './contracts.ts';
-import type {SavedWorkMap,WorkMapPort} from './work-map-types.ts';
+import type {AnnotatableMap,WorkMapPort} from './work-map-types.ts';
 import {annotatedMap,checkedMapNote,mapNodeIndex,type MapNote,type MapNoteChange} from './map-annotations.ts';
 import {marked,markForReview,recallCards,RecallOverlay} from './map-review.ts';
 import type {ReaderMapEditing} from './mindmap.ts';
@@ -9,14 +9,16 @@ import {canvasStorageKey,canvasViewsKey,readCanvasViews,readCanvasRecord,type Ca
 interface Draft {id:string;parentId:string;text:string;previous:MapNote|null}
 interface Ui {schemaVersion:1;workId:string;mapId:string;operationId:string;showNotes:boolean;draft:Draft|null}
 interface Options {
-  element:HTMLElement;workId:string;sourceId:string;service:WorkMapPort;storage:StoragePort;
+  element:HTMLElement;workId:string;sourceId:string;service:Pick<WorkMapPort,'loadNotes'|'saveNote'>&{
+    load:(workId:string,mapId:string)=>Promise<AnnotatableMap>
+  };localGuide?:boolean;storage:StoragePort;
   render:(tree:ReaderTreeNode,editing?:ReaderMapEditing,focus?:string,presentation?:CanvasPresentation)=>void;
   locate:(node:ReaderTreeNode)=>void;
 }
 const reason=(e:unknown)=>e instanceof Error?e.message:String(e);
 const key=(id:string)=>'reader-map-annotations-ui-v1-'+id;
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
-function readUi(raw:unknown,map:SavedWorkMap):Ui{
+function readUi(raw:unknown,map:AnnotatableMap):Ui{
   if(raw===undefined)return {schemaVersion:1,workId:map.workId,mapId:map.mapDocumentId,operationId:map.operationId,showNotes:false,draft:null};
   if(!object(raw)||Object.keys(raw).length!==6||raw.schemaVersion!==1||raw.workId!==map.workId||raw.mapId!==map.mapDocumentId||raw.operationId!==map.operationId||typeof raw.showNotes!=='boolean')throw Error('图上笔记草稿尚不能核验，已停止覆盖。');
   if(raw.draft!==null){const d=raw.draft;
@@ -28,7 +30,7 @@ function readUi(raw:unknown,map:SavedWorkMap):Ui{
 }
 export class MapAnnotationsPanel {
   private readonly bar:HTMLElement;private readonly modes:HTMLElement;private readonly editor:HTMLElement;private readonly text:HTMLTextAreaElement;
-  private map?:SavedWorkMap;private ui?:Ui;private notes:MapNote[]=[];private selected?:string;private revision=0;
+  private map?:AnnotatableMap;private ui?:Ui;private notes:MapNote[]=[];private selected?:string;private revision=0;
   private canvas?:CanvasRecord;private editorOpen=false;
   private views?:CanvasViews;
   private projection?:ReaderTreeNode;
@@ -44,11 +46,16 @@ export class MapAnnotationsPanel {
   constructor(private readonly options:Options){
     const doc=options.element.ownerDocument;
     this.bar=doc.createElement('div');this.bar.className='reader-annotations';this.bar.hidden=true;
-    this.bar.innerHTML='<div class="reader-annotation-modes" role="group" aria-label="AI 导图笔记"><button type="button" class="reader-button" data-map-notes-view="plain" aria-pressed="true">AI 导图</button><button type="button" class="reader-button" data-map-notes-view="notes" aria-pressed="false">AI＋笔记</button></div><div class="reader-annotation-actions"><span data-map-note-selected>选择一个观点</span><button type="button" class="reader-button" data-map-note-add disabled>＋ 写想法</button><button type="button" class="reader-button" data-map-note-edit hidden>继续编辑</button><button type="button" class="reader-button" data-map-note-evidence hidden>原文依据 ↗</button><button type="button" class="reader-button" data-map-note-mark hidden>加入复习</button></div><div data-map-note-status role="status" aria-live="polite"></div>';
+    this.bar.innerHTML='<div class="reader-annotation-modes" role="group" aria-label="AI 导图笔记"><button type="button" class="reader-button" data-map-notes-view="plain" aria-pressed="true">AI 导图</button><button type="button" class="reader-button" data-map-notes-view="notes" aria-pressed="false" title="从观点拉出分支，把个人想法写在图上">图上批注</button></div><div class="reader-annotation-actions"><span data-map-note-selected>选择一个观点</span><button type="button" class="reader-button" data-map-note-add disabled>＋ 写想法</button><button type="button" class="reader-button" data-map-note-edit hidden>继续编辑</button><button type="button" class="reader-button" data-map-note-evidence hidden>原文依据 ↗</button><button type="button" class="reader-button" data-map-note-mark hidden>加入复习</button></div><div data-map-note-status role="status" aria-live="polite"></div>';
     const viewport=options.element.querySelector<HTMLElement>('[data-reader-map-viewport]')!;viewport.append(this.bar);
     this.selectedTitle=this.bar.querySelector('[data-map-note-selected]')!;
     this.selectionActions=this.bar.querySelector('.reader-annotation-actions')!;
     this.modes=this.bar.querySelector<HTMLElement>('.reader-annotation-modes')!;this.modes.hidden=true;options.element.querySelector('.reader-map-bar .reader-map-modes')!.after(this.modes);
+    if(options.localGuide){
+      this.modes.setAttribute('aria-label','导读图笔记');
+      this.modes.querySelector('[data-map-notes-view=plain]')!.textContent='导读图';
+      this.modes.querySelector('[data-map-notes-view=notes]')!.textContent='图＋笔记';
+    }
     this.deck=doc.createElement('button');this.deck.type='button';this.deck.className='reader-button';this.deck.dataset.mapNoteDeck='';this.deck.hidden=true;
     this.modes.after(this.deck);this.recall=new RecallOverlay(viewport,this.deck);
     this.deck.onclick=()=>this.review();this.button('mark').onclick=()=>this.review(this.selected);
@@ -76,7 +83,7 @@ export class MapAnnotationsPanel {
   }
   // Rebuild only when a validated native snapshot changes. A click must not
   // clone the whole graph, walk all parents or encode the entire notes payload.
-  private project(map:SavedWorkMap,notes:MapNote[]){
+  private project(map:AnnotatableMap,notes:MapNote[]){
     const tree=annotatedMap(map,notes);
     this.projection=tree;this.nodes=mapNodeIndex(tree);
     this.notes=notes;this.personal=new Set(notes.map(n=>n.id));
@@ -126,9 +133,9 @@ export class MapAnnotationsPanel {
   get composingText(){return this.composing;}
   async flush(){if(this.composing)throw Error('请先完成当前中文输入，再切换导图。');await this.writes;await this.pending;await this.reviewTask;await this.writes;if(this.draftError)throw this.draftError;if(this.layoutError)throw this.layoutError;if(this.viewsError)throw this.viewsError;}
   hide(){this.recall.close(false);this.deck.hidden=true;this.marks.clear();this.notes=[];this.nodes.clear();this.personal=new Set();this.projection=undefined;this.reviewError=undefined;this.options.element.classList.remove('reader-has-canvas-notes');++this.revision;this.bar.hidden=true;this.modes.hidden=true;this.editor.hidden=true;this.map=undefined;this.ui=undefined;this.canvas=undefined;this.views=undefined;this.selected=undefined;this.editorOpen=false;this.draftError=undefined;this.layoutError=undefined;this.viewsError=undefined;}
-  preview(){this.hide();this.bar.hidden=false;this.modes.hidden=false;this.modes.querySelectorAll<HTMLButtonElement>('button').forEach(b=>b.disabled=true);this.bar.querySelector<HTMLElement>('.reader-annotation-actions')!.hidden=true;this.say('保存 AI 导图后，即可从任意观点拉出自己的笔记分支。');}
-  async show(map:SavedWorkMap){
-    this.hide();const version=this.revision;this.bar.hidden=false;this.modes.hidden=false;this.say('正在读取图上笔记…');
+  preview(){this.hide();this.bar.hidden=false;this.modes.querySelectorAll<HTMLButtonElement>('button').forEach(b=>b.disabled=true);this.bar.querySelector<HTMLElement>('.reader-annotation-actions')!.hidden=true;this.say('保存 AI 导图后，即可从任意观点拉出自己的笔记分支。');}
+  async show(map:AnnotatableMap){
+    this.hide();const version=this.revision;this.bar.hidden=false;this.say('正在读取图上笔记…');
     this.bar.querySelector<HTMLElement>('.reader-annotation-actions')!.hidden=true;
     this.bar.querySelectorAll<HTMLButtonElement>('button').forEach(b=>b.disabled=true);this.modes.querySelectorAll<HTMLButtonElement>('button').forEach(b=>b.disabled=true);
     if(map.workId!==this.options.workId||map.sourceDocumentId!==this.options.sourceId){this.say('这张图属于其他资料，请先打开它的原文，再写图上笔记。');return;}
@@ -136,7 +143,10 @@ export class MapAnnotationsPanel {
       await this.writes;const [snapshot,raw,canvas,views,choices]=await Promise.all([this.options.service.loadNotes!(map.workId,map.mapDocumentId),this.options.storage.loadData(key(map.mapDocumentId)),this.options.storage.loadData(canvasStorageKey(map.mapDocumentId)),this.options.storage.loadData(canvasViewsKey(map.mapDocumentId)),marked(this.options.storage,map).then(ids=>({ids,error:undefined}),error=>({ids:[],error}))]);
       if(this.disposed||version!==this.revision)return;
       if(snapshot.workId!==map.workId||snapshot.mapDocumentId!==map.mapDocumentId||snapshot.sourceDocumentId!==map.sourceDocumentId)throw Error('笔记与当前导图不符。');
-      this.project(map,snapshot.notes);this.canvas=readCanvasRecord(canvas,map);this.views=readCanvasViews(views,map,canvas!==undefined);this.ui=readUi(raw,map);this.map=map;this.marks=new Set(choices.ids);this.reviewError=choices.error;this.options.element.classList.add('reader-has-canvas-notes');
+      this.project(map,snapshot.notes);this.canvas=readCanvasRecord(canvas,map);this.views=readCanvasViews(views,map,canvas!==undefined);
+      if(this.options.localGuide&&views===undefined&&canvas===undefined)this.views.mode='outline';
+      this.ui=readUi(raw,map);this.map=map;this.marks=new Set(choices.ids);this.reviewError=choices.error;this.options.element.classList.add('reader-has-canvas-notes');
+      this.modes.hidden=false;
       // A confirmed native write with a lost UI acknowledgement must not resurrect its draft.
       if(this.ui.draft){const d=this.ui.draft,n=this.notes.find(n=>n.id===d.id);if(n&&n.text===d.text&&n.revision===(d.previous?.revision??0)+1){this.ui.draft=null;this.writeUi();}}
       this.editorOpen=!!this.ui.draft;this.paint();if(this.reviewError)this.say(reason(this.reviewError),true);
@@ -159,7 +169,7 @@ export class MapAnnotationsPanel {
     }:undefined,focus??(draft?draft.id:undefined),this.canvas?{layout,mode,change:layout=>this.writeCanvas(layout,mode),selectMode:next=>{
       if(!this.views||this.busy||this.composing)return;this.views.mode=next;this.writeViews();this.paint();
     }}:undefined);
-    this.say(show?(this.notes.length?'我的笔记 '+this.notes.length+' 条 · ':'')+'拖动卡片整理 · 从 + 拉出想法'+(this.ui.draft&&!draft?' · 有草稿待继续':''):'AI 原图 · 切换「AI＋笔记」开始记录',false,!this.ui.draft);
+    this.say(show?(this.notes.length?'我的笔记 '+this.notes.length+' 条 · ':'')+'拖动卡片整理 · 从 + 拉出想法'+(this.ui.draft&&!draft?' · 有草稿待继续':''):this.options.localGuide?'基于已有导读 · 切换「图＋笔记」可拉出想法':'切换「图上批注」，从观点拉出自己的想法',false,!this.ui.draft);
     this.updateDeck();this.selection();this.editor.hidden=!draft;
     if(draft)this.text.focus();
   }

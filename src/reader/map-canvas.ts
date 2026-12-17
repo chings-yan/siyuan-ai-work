@@ -155,7 +155,7 @@ export class ReaderMapCanvas {
         const kind=(personal?'note':node.readingRole??'plain')+(node.sourceRefs.length?':evidence':'');
         const sample=samples.get(kind);
         if(sample){
-          const label=personal?undefined:mapLearningLabel(node.text,node.readingRole);
+          const label=personal?undefined:this.presentation?.caption?.(node.id)??mapLearningLabel(node.text,node.readingRole);
           groups.get(sample)!.set(c,label?.text??node.text);continue;
         }
         c.el=this.card(node,depth);samples.set(kind,c.el);groups.set(c.el,new Map());
@@ -223,7 +223,7 @@ export class ReaderMapCanvas {
     el.dataset.readerCanvasCard=node.id;el.dataset.readerNoteNode=node.id;el.dataset.selected='false';el.tabIndex=0;el.setAttribute('aria-label',node.text);
     const personal=this.editing?.personalIds?.has(node.id),role=node.readingRole;
     el.dataset.readerMapDepth=String(depth);if(role)el.dataset.readerMapNodeRole=role;if(personal)el.dataset.readerMapPersonal='true';
-    const part=personal?undefined:mapLearningLabel(node.text,role);
+    const part=personal?undefined:this.presentation?.caption?.(node.id)??mapLearningLabel(node.text,role);
     if(this.editing?.isMarked?.(node.id))el.setAttribute('data-in-review','');
     const accent=this.accent(node,depth);el.style.setProperty('--reader-node-accent','var(--reader-map-'+accent+')');
     const header=doc.createElement('div');header.className='reader-canvas-card-handle';header.dataset.readerCanvasHandle=node.id;

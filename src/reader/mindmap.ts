@@ -123,7 +123,7 @@ export class ReaderMindMap {
       if(this.instance.setLayout){
         const bar=this.element.ownerDocument.createElement('div');bar.className='reader-canvas-controls reader-outline-controls';
         const label=this.element.ownerDocument.createElement('div');label.className='reader-canvas-layout';label.textContent='布局 ';
-        const select=this.element.ownerDocument.createElement('select');select.setAttribute('aria-label','原文导图布局');select.dataset.readerOutlineLayout='';
+        const select=this.element.ownerDocument.createElement('select');select.setAttribute('aria-label','目录图布局');select.dataset.readerOutlineLayout='';
         for(const [value,text] of Object.entries({logicalStructure:'横向结构',organizationStructure:'纵向树状',catalogOrganization:'目录结构'})){const option=this.element.ownerDocument.createElement('option');option.value=value;option.textContent=text;select.append(option);}
         if(saved)select.value=saved.layout;
         select.onchange=()=>{if(this.disposed)return;this.instance?.setLayout?.(select.value);this.focusId=this.map.tree.id;};label.append(select);bar.append(label);this.element.append(bar);this.layoutControl=bar;

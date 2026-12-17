@@ -17,7 +17,7 @@ function nativeDocument(f:Native,id:string) {
   return [...f.blocks.values()].filter(b=>b.root===id);
 }
 async function workspaceWithNote() {
-  const f=fixture(), library=f.library();
+  const f=fixture('outline'), library=f.library();
   const workspace=await library.createWorkspace(source,'合成记录',operationA);
   f.docs.set(linkedId,{id:linkedId,notebookId:notebook,path:'/'+linkedId+'.sy',attrs:{id:linkedId,type:'doc',title:'我的合成笔记'}});
   const selection=f.docs.get(workspace.notesDocumentId)!.attrs;

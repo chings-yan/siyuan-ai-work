@@ -9,10 +9,10 @@ import { createProviderModelDiscovery } from './provider-model-discovery.mjs';
 import { createModelChatRoutes } from './chat-model-routes.mjs';
 import { bridgeMetadata } from './bridge-metadata.mjs';
 import { readFileSync, existsSync } from 'node:fs';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveBridgeConfig, loadBridgeEnvironment } from './bridge-config.mjs';
+import { resolveBridgeConfig, loadBridgeEnvironment, inlineBridgeCapability } from './bridge-config.mjs';
 import { readBindings, normalizeStudioSessions, normalizeStudioMessages, buildRunPayload, validateDocumentTitle, safeBinding, runStudioSocket, fetchStudioMessagesPaginated, fetchStudioMessagesSnapshot, fetchStudioSessionsPaginated, isUnresolvedStudioSession } from './studio-client.mjs';
 import { snapshotError, assertSnapshotActive, withSnapshotDeadline, captureHistorySnapshot, snapshotDisplayMessages } from './hermes-history-snapshot.mjs';
 import { connectionRegistry, readServeToken, probeServe, probeStudio, probeLegacy, assertLoopbackServeUrl } from './hermes-connections.mjs';
@@ -69,7 +69,8 @@ async function readBody(req) { let s = ''; for await (const c of req) s += c; if
 function pathId(id) { return encodeURIComponent(id); }
 
 function loadCapability() {
-  if (process.env.SIYUAN_BRIDGE_TOKEN && !process.env.SIYUAN_BRIDGE_TOKEN_FILE) return process.env.SIYUAN_BRIDGE_TOKEN;
+  const inline = inlineBridgeCapability();
+  if (inline) return inline;
   const file = resolveBridgeConfig().tokenFile;
   if (file && existsSync(file)) return readFileSync(file, 'utf8').trim();
   return process.env.SIYUAN_BRIDGE_TOKEN || '';
@@ -261,7 +262,16 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
     const origin = req.headers.origin;
     if (process.env.SIYUAN_BRIDGE_DIAGNOSTICS === '1' && req.url !== '/health') console.log(JSON.stringify({ event:'request_headers', ...requestHeaderProfile(req.headers) }));
     try {
-      if (req.url === '/health' && req.method === 'GET') { json(res, 200, { ok: true, service: 'siyuan-ai-collab-bridge' }, origin, origins); return; }
+      if (req.url === '/health' && req.method === 'GET') {
+        // The desktop launcher can verify the listener before using a pairing.
+        // This challenge is never a credential or an authorization for a route.
+        const nonce = req.headers['x-siyuan-desktop-challenge'];
+        if (!origin && typeof nonce === 'string' && /^[a-f0-9]{64}$/.test(nonce) && typeof capability === 'string' && capability.length >= 64) {
+          res.setHeader('X-Siyuan-Desktop-Proof', createHmac('sha256', capability).update('desktop-health-v1:' + nonce).digest('hex'));
+        }
+        json(res, 200, { ok: true, service: 'siyuan-ai-collab-bridge' }, origin, origins);
+        return;
+      }
       if (req.method === 'OPTIONS') { const a = authorize(req, capability, origins); if (!a.ok && a.code === 'origin_denied') { json(res, 403, { error: { code: a.code, message: 'Origin is not allowed' } }, origin, origins); return; } res.writeHead(204, corsHeaders(origin, origins)); res.end(); return; }
       const a = authorize(req, capability, origins); if (!a.ok) { json(res, a.status, { error: { code: a.code, message: a.code === 'origin_denied' ? 'Origin is not allowed' : 'Bridge capability required' } }, origin, origins); return; }
       if (await ekkoRoutes(req, res, { origin, origins, authorized: true })) return;
@@ -276,7 +286,7 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
             : connection.kind === 'studio' ? await probeStudio(studioBase, { fetchImpl, timeoutMs: probeTimeoutMs, tokenProvider: tokenProvider || (() => studioToken ?? loadStudioToken()) })
             : connection.kind === 'legacy-api' ? await probeLegacy(hermesBase, { fetchImpl, timeoutMs: probeTimeoutMs, tokenProvider: () => process.env.API_SERVER_KEY || '' })
             : { state: 'incompatible' };
-          return { id: connection.id, kind: connection.kind, displayName: connection.displayName || (isLocal(connection) ? '本机 Hermes' : connection.kind === 'serve' ? 'Hermes Serve' : connection.kind === 'studio' ? 'Hermes Studio' : 'Hermes 旧 API'), state: status.state, profile: connection.profile, installId: status.installId || null, ...(status.studioIssue ? {studioIssue:status.studioIssue}:{}), ...(connection.kind === 'studio' && status.state === 'ready' && status.readWarning === 'studio_sessions_unresolved' ? { readWarning: status.readWarning } : {}) };
+          return { id: connection.id, kind: connection.kind, displayName: connection.displayName || (isLocal(connection) ? '本机 Hermes' : connection.kind === 'serve' ? 'Hermes Serve' : connection.kind === 'studio' ? 'Hermes Studio' : 'Hermes 旧 API'), state: status.state, profile: connection.profile, installId: status.installId || null, ...(isLocal(connection) && status.localIssue ? {localIssue:status.localIssue}:{}), ...(status.studioIssue ? {studioIssue:status.studioIssue}:{}), ...(connection.kind === 'studio' && status.state === 'ready' && status.readWarning === 'studio_sessions_unresolved' ? { readWarning: status.readWarning } : {}) };
         }));
         json(res, 200, { data, meta: bridgeMetadata() }, origin, origins); return;
       }

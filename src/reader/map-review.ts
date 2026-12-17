@@ -1,17 +1,17 @@
 import type {StoragePort} from '../work/store.ts';
 import {annotatedMap, mapNodeIndex, type MapNoteSnapshot} from './map-annotations.ts';
-import type {SavedWorkMap} from './work-map-types.ts';
+import type {AnnotatableMap} from './work-map-types.ts';
 
-const key=(map:SavedWorkMap)=>'reader-map-review-v1-'+map.mapDocumentId;
-const record=(map:SavedWorkMap,ids:string[])=>({schemaVersion:1,workId:map.workId,mapDocumentId:map.mapDocumentId,
+const key=(map:AnnotatableMap)=>'reader-map-review-v1-'+map.mapDocumentId;
+const record=(map:AnnotatableMap,ids:string[])=>({schemaVersion:1,workId:map.workId,mapDocumentId:map.mapDocumentId,
   sourceDocumentId:map.sourceDocumentId,operationId:map.operationId,ids});
 const invalid=()=>Error('图上题卡与当前导图无法核对，已保留原记录。');
 
 // Persist references only. Native map annotations remain the single source of answers.
-export async function marked(storage:StoragePort,map:SavedWorkMap):Promise<string[]>{
+export async function marked(storage:StoragePort,map:AnnotatableMap):Promise<string[]>{
   return checkedIds(await storage.loadData(key(map)),map);
 }
-function checkedIds(raw:unknown,map:SavedWorkMap):string[]{
+function checkedIds(raw:unknown,map:AnnotatableMap):string[]{
   if(raw===undefined)return [];
   if(!raw||typeof raw!=='object'||Array.isArray(raw))throw invalid();
   const r=raw as Record<string,unknown>,{ids}=r;
@@ -21,7 +21,7 @@ function checkedIds(raw:unknown,map:SavedWorkMap):string[]{
   if(Object.keys(r).length!==Object.keys(ref).length||Object.entries(ref).some(([k,v])=>r[k]!==v))throw invalid();
   return [...ids];
 }
-export function recallCards(map:SavedWorkMap,snapshot:MapNoteSnapshot,ids:string[]){
+export function recallCards(map:AnnotatableMap,snapshot:MapNoteSnapshot,ids:string[]){
   if(snapshot.workId!==map.workId||snapshot.sourceDocumentId!==map.sourceDocumentId||snapshot.mapDocumentId!==map.mapDocumentId)throw invalid();
   const nodes=mapNodeIndex(annotatedMap(map,snapshot.notes)),notes=new Map(snapshot.notes.map(n=>[n.id,n]));
   return ids.flatMap(id=>{
@@ -30,7 +30,7 @@ export function recallCards(map:SavedWorkMap,snapshot:MapNoteSnapshot,ids:string
     return [{id,subject:parent.text,personal:notes.has(parent.id),answer:n.text}];
   });
 }
-export async function markForReview(storage:StoragePort,map:SavedWorkMap,id:string,add:boolean,verify:()=>Promise<MapNoteSnapshot>){
+export async function markForReview(storage:StoragePort,map:AnnotatableMap,id:string,add:boolean,verify:()=>Promise<MapNoteSnapshot>){
   const write=async()=>{
     const snapshot=await verify();
     if(!recallCards(map,snapshot,[id]).length)throw invalid();

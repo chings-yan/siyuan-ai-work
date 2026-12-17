@@ -57,7 +57,7 @@ export class ReaderPdfWholePanel {
     this.document=doc;
     this.unsubscribeAnalysis?.();this.unsubscribeAnalysis=this.options.service.analysis.subscribe(doc,a=>this.analysisChanged(a));
     this.q('budget').textContent='全文 '+doc.pageCount+' 页 · 正在核对分析计划…';
-    void this.options.service.analysis.describe(doc,!!this.options.prepareGuides).then(plan=>{if(this.disposed||this.document!==doc)return;this.q('budget').textContent='全文 '+doc.pageCount+' 页 · '+plan.sections+' 批阅读 + '+(plan.total-plan.sections)+' 次整合 · 最多 '+plan.concurrency+' 路处理；已完成步骤复用。';}).catch(()=>{if(!this.disposed&&this.document===doc)this.q('budget').textContent='选择阅读模型后可核对分析计划，已完成步骤会复用。';});
+    void this.options.service.analysis.describe(doc,!!this.options.prepareGuides).then(plan=>{if(this.disposed||this.document!==doc)return;this.q('budget').textContent='全文 '+doc.pageCount+' 页 · '+plan.sections+' 批阅读 + '+(plan.total-plan.sections&&'plan' in plan&&plan.plan==='outline-v5'?'约 ':'')+(plan.total-plan.sections)+' 次整合 · 最多 '+plan.concurrency+' 路处理；已完成步骤复用。';}).catch(()=>{if(!this.disposed&&this.document===doc)this.q('budget').textContent='选择阅读模型后可核对分析计划，已完成步骤会复用。';});
     this.q('coverage').textContent='已检查全部 '+doc.pageCount+' 页 · '+doc.characters.toLocaleString()+' 字符 · OCR '+doc.pages.filter(p=>p.method==='ocr').length+' 页 · 无可读文字 '+doc.noTextPages.length+' 页。OCR 的人名、数字和图表请对照原页。';
     this.q('text').textContent=doc.pages.filter(p=>p.text.trim()).slice(0,3).map(p=>'[PDF 第 '+p.page+' 页]\n'+p.text.slice(0,600)).join('\n\n')+'\n…（这里只预览开头，不代表处理范围）';
     this.q('preview').hidden=false;
@@ -147,7 +147,7 @@ export class ReaderPdfWholePanel {
     if(this.disposed||!this.document)return;
     this.analyzing=activity.state==='running';this.controls(this.analyzing);this.stopTimer();
     const show=()=>{if(this.disposed)return;const p=activity.progress,seconds=Math.floor((Date.now()-activity.startedAt)/1000);
-      this.status(activity.state==='running'?(p?(p.phase==='section'?(p.priority??'连续阅读'):'跨段整合')+' · 完成 '+p.completed+'/'+p.total:'正在核对阅读模型')+' · 后台继续 · '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0'):activity.state==='complete'?'全文分析完成，可使用导读、问答和导图。':activity.error??'已暂停，进度保留。',activity.state==='error');};
+      this.status(activity.state==='running'?(p?(p.phase==='section'?(p.priority??'连续阅读'):'跨段整合')+' · 完成 '+p.completed+'/'+p.total+(p.active>1?' · '+p.active+' 批并行':''):'正在核对阅读模型')+' · 后台继续 · '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0'):activity.state==='complete'?'全文分析完成，可使用导读、问答和导图。':activity.error??'已暂停，进度保留。',activity.state==='error');};
     show();if(this.analyzing)this.statusTimer=setInterval(show,1000);
     if(activity.state==='complete'){const doc=this.document;void this.options.service.ready(doc).then(value=>{if(!this.disposed&&this.document===doc){this.value=value??undefined;this.options.changed();}}).catch(e=>{if(!this.disposed)this.status(guideError(e),true);});}
   }

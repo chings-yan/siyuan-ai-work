@@ -1,3 +1,4 @@
+import type {NotebookKind,NotebookSummary,NotebookPlan} from './notebook.ts';
 import type {NoteStructurePlan} from './note-structure.ts';
 import type {ReaderPdfAttachment, ReaderPdfPageReference, StoredPdf} from './pdf-attachment.ts';
 export interface ReaderWorkspace {
@@ -17,6 +18,7 @@ export function readerNoteId(workspace:ReaderWorkspace):string {
   return workspace.linkedNotesDocumentId ?? workspace.notesDocumentId;
 }
 export interface ReaderNoteSelection {
+  notebookKind?:NotebookKind;
   documentId:string;
   title:string;
   defaultTitle:string;
@@ -26,7 +28,7 @@ export interface ReaderNoteSelection {
 export interface ReaderChapterAnswer { workId:string; chatId:string; sessionId:string; messageId:string; content:string; origin?:'model' }
 export interface ReaderReviewResponse { workId:string; operationId:string; cardIndex:number; content:string }
 export interface ReaderHeading { id: string; parentId: string | null; level: number; text: string }
-export interface ReaderNotesHeading { level?:number; id: string; text: string; sourceHeadingId: string | null }
+export interface ReaderNotesHeading { excerpt?:string; emptySection?:boolean; onDemand?:boolean; level?:number; id: string; text: string; sourceHeadingId: string | null }
 export type MapReadingRole='topic'|'claim'|'caveat'|'inference';
 export type MapReviewHint='causality'|'numbers'|'thin-evidence';
 export interface MapEvidencePassage {id:string;section:string;sectionIndex:number;context:string;quoteOffset:number}
@@ -76,9 +78,12 @@ export interface ReaderLibraryPort {
   savePdfPageReference?(workspace:ReaderWorkspace,headingId:string|null,reference:ReaderPdfPageReference,isCurrent:()=>boolean,verifyScope?:()=>Promise<void>):Promise<void>;
   readPdfPageReference?(workspace:ReaderWorkspace,blockId:string,href:string):Promise<ReaderPdfPageReference>;
   notesOutline(workspace: ReaderWorkspace): Promise<ReaderNotesHeading[]>;
+  ensureSectionNote?(workspace:ReaderWorkspace,source:ReaderHeading,isCurrent:()=>boolean):Promise<string>;
   previewNoteStructure?(workspace:ReaderWorkspace,document:Document):Promise<NoteStructurePlan>;
   applyNoteStructure?(workspace:ReaderWorkspace,document:Document,plan:NoteStructurePlan,isCurrent:()=>boolean):Promise<void>;
   noteSelection?(workspace:ReaderWorkspace):Promise<ReaderNoteSelection>;
+  listNotebooks?(workspace:ReaderWorkspace):Promise<NotebookSummary[]>;
+  createNotebook?(workspace:ReaderWorkspace,plan:NotebookPlan,isCurrent:()=>boolean):Promise<NotebookSummary>;
   setNoteSelection?(workspace:ReaderWorkspace,targetId:string|null,isCurrent?:()=>boolean):Promise<ReaderWorkspace>;
   saveAnswerToChapter?(workspace:ReaderWorkspace, headingId:string, answer:ReaderChapterAnswer, isCurrent:()=>boolean, verifyOrigin?:()=>Promise<void>):Promise<void>;
   saveReviewResponse?(workspace:ReaderWorkspace, headingId:string, response:ReaderReviewResponse, isCurrent:()=>boolean, verifyOrigin?:()=>Promise<void>):Promise<void>;

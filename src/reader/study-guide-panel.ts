@@ -1,9 +1,14 @@
+import {RecallDeck,recallScope} from './chapter-recall.ts';
+import type {KnowledgeContext} from './knowledge-outline.ts';
+import {GuideRevisionDialog} from './guide-revision-dialog.ts';
+import type {GuideChange} from './guide-revisions.ts';
 import {guideError} from './analysis-connection.ts';
 import {preparationLabel,prepareGuide} from './guide-preparation.ts';
-import {renderExplanation} from './learning-answer.ts';
+import {renderExplanation,renderReflection} from './learning-answer.ts';
 import type {AnalysisActivity,AnalysisDocument,ChapterGuide,GuideSnapshot,ReaderDocumentAnalysisService} from './document-analysis-service.ts';
 interface Options {
  inline?:boolean;
+ recall?:{context:()=>KnowledgeContext;excerpt:(source:string,id:string)=>string|undefined;related:(id:string)=>void};
  openConnection?:(source:HTMLElement)=>void;
  initial?:GuideSnapshot;
  beforeRecheck?:()=>Promise<void>;
@@ -13,17 +18,19 @@ interface Options {
  host:HTMLElement;analysis:ReaderDocumentAnalysisService;document:AnalysisDocument;review?:boolean;page?:number;chapterTitle?:string;chapterId?:string;close:()=>void;combined?:()=>void;openModel?:(source:HTMLElement)=>void;writeNote?:(chapterId:string)=>void}
 /** A chapter question and its supported argument are prepared together, then reused as a brief card. */
 export class ReaderStudyGuidePanel {
+ private deck?:RecallDeck;
+ private readonly regenerate?:GuideRevisionDialog;
  private readonly root:HTMLElement;private readonly unsubscribe:()=>void;private snapshot?:GuideSnapshot;
- private disposed=false;private revision=0;private selected='';private index=0;private review:boolean;private revealed=false;private answered=0;private submitting=false;
+ private disposed=false;private revision=0;private selected='';private index=0;private review:boolean;private submitting=false;
  private progressCount=-1;private timer?:ReturnType<typeof setInterval>;
  constructor(private readonly options:Options){
   this.review=!!options.review;const d=options.host.ownerDocument;this.root=d.createElement('section');this.root.className='reader-study-guide';this.root.dataset.readerStudyGuide='';
-  this.root.setAttribute('aria-label',options.inline&&this.review?'本章自测':'章节导读与自测');
-  this.root.innerHTML='<header><h3>章节导读与题卡</h3><button type="button" class="reader-button" data-study-close>返回阅读</button></header><p class="reader-source-caption">导读和自测题均来自原文。</p><div class="reader-study-actions"><button type="button" class="reader-button" data-study-prepare>准备导读与题卡</button><button type="button" class="reader-button" data-study-pause hidden>暂停</button><button type="button" class="reader-button" data-study-model>阅读模型</button></div><p class="reader-source-caption" data-study-budget></p><p role="status" aria-live="polite" data-study-status>正在打开导读…</p><label class="reader-study-choice">阅读章节<select class="reader-map-choice" data-study-chapter aria-label="阅读章节"></select></label><div class="reader-study-actions"><button type="button" class="reader-button" data-study-read>看核心问题与论点</button><button type="button" class="reader-button" data-study-review>本章自测</button></div><div class="reader-study-card" data-study-card></div><footer><button type="button" class="reader-button" data-study-combined>结合最新笔记复习</button><p class="reader-source-caption" data-study-notes>结合笔记会用原文和最新笔记重新出题。</p></footer>';
+  this.root.setAttribute('aria-label',options.inline&&this.review?'抽卡回顾':'章节导读与自测');
+  this.root.innerHTML='<header><h3>章节导读与题卡</h3><button type="button" class="reader-button" data-study-close>返回阅读</button></header><p class="reader-source-caption">导读和自测题均来自原文。</p><div class="reader-study-actions"><button type="button" class="reader-button" data-study-prepare>准备导读与题卡</button><button type="button" class="reader-button" data-study-pause hidden>暂停</button><button type="button" class="reader-button" data-study-model>阅读模型</button></div><p class="reader-source-caption" data-study-budget></p><p role="status" aria-live="polite" data-study-status>正在打开导读…</p><label class="reader-study-choice">阅读章节<select class="reader-map-choice" data-study-chapter aria-label="阅读章节"></select></label><div class="reader-study-actions"><button type="button" class="reader-button" data-study-read>看核心问题与论点</button><button type="button" class="reader-button" data-study-review>抽卡回顾</button></div><div class="reader-study-card" data-study-card></div><footer><button type="button" class="reader-button" data-study-combined>结合最新笔记复习</button><p class="reader-source-caption" data-study-notes>结合笔记会用原文和最新笔记重新出题。</p></footer>';
   this.q('card').setAttribute('aria-live','polite');
   if(options.inline){
     this.root.dataset.inlineStudy='';
-    this.root.querySelector('h3')!.textContent=this.review?'本章自测':'章节导读';
+    this.root.querySelector('h3')!.textContent=this.review?'抽卡回顾':'章节导读';
     this.q('close').textContent='返回笔记';
     this.q('read').textContent='返回导读';
     // Paired reading already has one guide and one set of preparation
@@ -45,7 +52,16 @@ export class ReaderStudyGuidePanel {
   const connection=this.button('连接设置','connection',()=>options.openConnection?.(connection));
   this.q('model').after(connection);connection.hidden=true;
   options.host.append(this.root);
-  const write=this.button('预览并插入笔记','writeNote',()=>{if(this.selected)options.writeNote?.(this.selected);});write.hidden=!options.writeNote;this.q('read').after(write);
+  if(!this.root.hasAttribute('data-quiz-only')){
+    this.regenerate=new GuideRevisionDialog({host:this.root,
+      choice:()=>({snapshot:this.snapshot,selected:this.selected,pdf:'documentVersion' in options.document}),
+      apply:change=>void this.prepare(change)});
+    this.q('prepare').after(this.regenerate.button);
+  }
+  const write=this.button('预览并插入笔记','writeNote',()=>{
+    const id=this.deck?.card?.section??this.selected;
+    if(id)options.writeNote?.(id);
+  });write.hidden=!options.writeNote;this.q('read').after(write);
   this.q<HTMLButtonElement>('close').onclick=options.close;
   this.q<HTMLButtonElement>('prepare').onclick=()=>void this.prepare();
   this.q<HTMLButtonElement>('pause').onclick=()=>options.analysis.pause(options.document);
@@ -65,7 +81,7 @@ export class ReaderStudyGuidePanel {
   // locally readable, but never authorize generation or a write.
   if(options.initial){
    this.display(options.initial);
-   this.root.dataset.studyRechecking='';
+   this.root.dataset.studyRechecking='';this.regenerate?.update(true,false);
    this.q('status').textContent='本页已备题卡 · 正在核对原文更新…';
    this.q<HTMLButtonElement>('prepare').disabled=true;
    this.q<HTMLButtonElement>('write-note').disabled=true;
@@ -82,23 +98,25 @@ export class ReaderStudyGuidePanel {
    const focused=b===b.ownerDocument.activeElement;
    action();
    if(focused&&!b.isConnected&&this.root.isConnected){
-    const next=this.q('card').querySelector<HTMLButtonElement>('button:not([hidden]):not(:disabled)');
+    const next=this.q('card').querySelector<HTMLButtonElement>('.reader-recall-actions button')??
+      this.q('card').querySelector<HTMLButtonElement>('button:not([hidden]):not(:disabled)');
     (next??this.q('close')).focus({preventScroll:true});
    }
   };
   return b;
  }
- private resetCard(){this.index=0;this.answered=0;this.revealed=false;}
+ private resetCard(){this.deck=undefined;this.index=0;}
  private currentChapter():ChapterGuide|undefined{return this.snapshot?.chapters.find(c=>c.id===this.selected);}
  private changed(a:AnalysisActivity){
   if(this.disposed)return;clearInterval(this.timer);this.timer=undefined;
   this.q<HTMLButtonElement>('prepare').disabled=a.state==='running'||this.rechecking;
+  this.regenerate?.update(this.submitting||this.rechecking,a.state==='running');
   this.q('connection').hidden=a.state!=='error'||!this.options.openConnection;
-  if(a.state==='running')this.q('prepare').hidden=true;this.q('pause').hidden=a.state!=='running';this.q<HTMLButtonElement>('model').disabled=a.state==='running';
+  if(a.state==='running')this.q('prepare').hidden=true;this.q('pause').hidden=a.state!=='running'||a.guideChange==='restore'||a.guideChange==='discard';this.q<HTMLButtonElement>('model').disabled=a.state==='running';
   if(this.root.hasAttribute('data-quiz-only'))return;
-  const show=()=>{const p=a.progress,seconds=Math.floor((Date.now()-a.startedAt)/1000);this.q('status').textContent=a.state==='running'?(p?(p.priority?p.priority+' · ':'')+'已完成 '+p.completed+'/'+p.total+' 步':'正在核对阅读模型')+' · 后台继续 · '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0'):a.state==='complete'?'分析完成，正在核对已备题卡。':a.error?guideError(a.error):'已暂停，已备章节仍可阅读。';};
+  const show=()=>{const p=a.progress,seconds=Math.floor((Date.now()-a.startedAt)/1000);this.q('status').textContent=a.state==='running'?(a.guideChange?'正在更新导读 · ':'')+(p?(p.priority?p.priority+' · ':'')+'已完成 '+p.completed+'/'+p.total+' 步'+(p.active>1?' · '+p.active+' 批并行':''):'正在核对阅读模型')+' · 后台继续 · '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0'):a.state==='complete'?'分析完成，正在核对已备题卡。':a.error?guideError(a.error):'已暂停，已备章节仍可阅读。';};
   show();if(a.state==='running')this.timer=setInterval(show,1000);
-  if(a.state!=='running'||a.progress?.phase==='section'&&this.progressCount!==a.progress.completed){this.progressCount=a.progress?.completed??0;void this.refresh();}
+  if(a.state!=='running'||!a.guideChange&&a.progress?.phase==='section'&&this.progressCount!==a.progress.completed){this.progressCount=a.progress?.completed??0;void this.refresh();}
  }
  private get rechecking(){return this.root.hasAttribute('data-study-rechecking');}
  private async refresh(){
@@ -118,7 +136,7 @@ export class ReaderStudyGuidePanel {
    if(this.disposed||revision!==this.revision)return;
    delete this.root.dataset.studyRechecking;
    this.options.invalidated?.();
-   this.snapshot=undefined;this.selected='';this.resetCard();
+   this.snapshot=undefined;this.selected='';this.resetCard();this.regenerate?.update(true,false);
    this.q('card').replaceChildren();this.q('chapter').replaceChildren();this.q('budget').textContent='';
    this.q<HTMLButtonElement>('write-note').disabled=true;
    this.q<HTMLButtonElement>('prepare').disabled=true;
@@ -139,7 +157,12 @@ export class ReaderStudyGuidePanel {
    const previous=this.currentChapter();
    // Do not destroy an open disclosure, keyboard focus or the reader's
    // progress when rechecking the very same questions.
-   const same=previous&&JSON.stringify(previous)===JSON.stringify(value.chapters.find(c=>c.id===previous.id));
+   const match=previous&&value.chapters.find(c=>c.id===previous.id);
+   const same=match&&value.jobId===this.snapshot?.jobId&&JSON.stringify(previous)===JSON.stringify(match)&&
+     (!this.deck||JSON.stringify(this.deck.scope)===JSON.stringify(recallScope(this.options.recall?.context(),value.chapters,match)));
+   if(previous&&value.complete&&value.jobId===this.snapshot?.jobId&&!same){
+     this.selected=value.chapters.find(c=>c.unit===previous.unit)?.id??'';
+   }
    this.snapshot=value;
    const select=this.q<HTMLSelectElement>('chapter');select.replaceChildren();
    for(const c of value.chapters){const opt=this.element('option',c.title+(c.ready?(c.questions.length?' · '+c.questions.length+' 题':' · 无自测题'):' · 待准备')) as HTMLOptionElement;opt.value=c.id;select.append(opt);}
@@ -159,18 +182,20 @@ export class ReaderStudyGuidePanel {
    select.value=this.selected;select.disabled=!value.chapters.length;
    const upgrade=value.complete&&value.learningVersion==='guided-v3';
    const state=this.options.analysis.activity(this.options.document)?.state;
+   this.regenerate?.update(this.submitting||this.rechecking,state==='running');
    const label=preparationLabel(value,state==='error');
    this.q('prepare').textContent=label;this.q('prepare').hidden=!label||state==='running';
    this.q('budget').textContent=value.jobId?'已准备 '+value.chapters.filter(c=>c.ready).length+' / '+value.chapters.length+' 节':'使用当前阅读模型按全文准备，完成的章节先开放。已有旧版分析保留；补充导读需要模型处理。';
-   if(upgrade)this.q('budget').textContent+=' 更新导读会重新调用当前阅读模型，旧结果保留。';
+   if(value.revisions?.pending)this.q('budget').textContent+=' · 上次生成尚未完成，仍可阅读当前版本。';
+   else if(upgrade)this.q('budget').textContent+=' 更新导读会重新调用当前阅读模型，旧结果保留。';
    const activity=this.options.analysis.activity(this.options.document);
    if(!activity||activity.state==='complete')this.q('status').textContent=value.jobId?'':activity?.state==='complete'?'原有分析已完成。点击「准备导读与题卡」可补充章节指引。':'还没有章节题卡。阅读前可先准备，过程中也能继续阅读。';
    if(same)this.q<HTMLButtonElement>('write-note').disabled=this.rechecking||!previous.ready||!previous.questions.length;
-   else this.card();
+   else{this.deck=undefined;this.card();}
  }
  private card(){
   const host=this.q('card'),c=this.currentChapter();host.replaceChildren();
-  if(this.options.inline)this.root.querySelector('h3')!.textContent=this.review?'本章自测':'章节导读';
+  if(this.options.inline)this.root.querySelector('h3')!.textContent=this.review?'抽卡回顾':'章节导读';
   this.q('read').setAttribute('aria-pressed',String(!this.review));this.q('review').setAttribute('aria-pressed',String(this.review));
   this.q<HTMLButtonElement>('write-note').disabled=this.rechecking||!c?.ready||!c.questions.length;
   this.q<HTMLButtonElement>('review').disabled=!c?.ready||!c.questions.length;
@@ -180,14 +205,14 @@ export class ReaderStudyGuidePanel {
   this.q('read').textContent='返回导读';
   this.q('review').hidden=quizOnly||!hasQuestions||this.review;
   this.q('write-note').hidden=quizOnly||!hasQuestions||!this.options.writeNote;
-  const done=this.review&&!!hasQuestions&&this.answered>=Math.min(3,c.questions.length);
-  if(quizOnly){
-    // Entering from the note already fixes the chapter. A book-level review
-    // keeps the picker so the reader can still move between chapters.
-    const fixed=!!this.options.chapterId&&hasQuestions;
-    this.q('chapter').closest('label')!.hidden=fixed;
-    this.root.querySelector('h3')!.textContent=fixed?'本章自测 · '+c.title:'本章自测';
-    this.q('close').hidden=done;
+  this.root.toggleAttribute('data-recalling',this.review);
+  if(this.review&&c){
+    this.deck??=new RecallDeck(recallScope(this.options.recall?.context(),this.snapshot!.chapters,c));
+    if(quizOnly)this.q('chapter').closest('label')!.hidden=!!this.options.chapterId&&this.deck.count>0;
+    if(this.deck.count){
+      this.recallCard(host,this.deck);
+      return;
+    }
   }
   if(!c){host.append(this.element('p',this.snapshot?.chapters.length?'无法唯一匹配当前章节，请在上方选择。':'准备后，每章的核心问题、论点与题卡会出现在这里。'));return;}
   if(!hasQuestions){
@@ -200,25 +225,87 @@ export class ReaderStudyGuidePanel {
    return;
   }
   if(this.index>=c.questions.length)this.index=0;
-  if(done){
-   host.append(this.element('h4','本轮完成'),this.element('p','已回顾 '+this.answered+' 个核心问题。试着用自己的话写下最重要的一点。'),this.button('返回阅读','done',this.options.close),this.button('再来一轮','continue',()=>{this.answered=0;this.revealed=false;this.card();}));return;
-  }
   const q=c.questions[this.index],question=this.element('h4',q.question);question.dataset.studyQuestion='';
-  const answer=this.element('div','');answer.dataset.studyAnswer='';answer.hidden=this.review&&!this.revealed;
+  const answer=this.element('div','');answer.dataset.studyAnswer='';
   renderExplanation(answer,q.answer);
   if(q.support.length){
-    const evidence=this.element(quizOnly?'div':'details','');
-    if(!quizOnly)evidence.append(this.element('summary','原文依据'));
+    const evidence=this.element('details','');
+    evidence.append(this.element('summary','原文依据'));
     evidence.setAttribute('aria-label','原文依据');
     for(const s of q.support)evidence.append(this.element('blockquote',s.quote));
     answer.append(evidence);
   }
-  const next=this.button(this.review&&this.answered+1>=Math.min(3,c.questions.length)?'完成本轮':this.index+1<c.questions.length?'下一题':'返回第一题','next',()=>{this.index=(this.index+1)%c.questions.length;this.answered++;this.revealed=false;this.card();});
-  next.hidden=this.review?!this.revealed:c.questions.length===1;
-  const reveal=this.button('查看答案','reveal',()=>{this.revealed=true;this.card();});reveal.hidden=!this.review||this.revealed;
-  host.append(this.element('small',this.review?'先试着自己回答 · '+(this.answered+1)+' / '+Math.min(3,c.questions.length):'核心问题 · '+(this.index+1)+' / '+c.questions.length),question,answer,reveal,next);
+  renderReflection(answer,q.reflection);
+  host.append(this.element('small','核心问题 · '+(this.index+1)+' / '+c.questions.length),question,answer);
+  if(c.questions.length>1)host.append(this.button(this.index+1<c.questions.length?'下一题':'返回第一题','next',()=>{
+    this.index=(this.index+1)%c.questions.length;this.card();
+  }));
  }
- private async prepare(){if(this.disposed||this.submitting||this.rechecking)return;this.submitting=true;this.q<HTMLButtonElement>('prepare').disabled=true;
+ private recallCard(host:HTMLElement,deck:RecallDeck){
+  const current=deck.card;
+  const progress=this.element('div','');progress.className='reader-recall-progress';
+  const heading=this.element('span',deck.scope.title);
+  const meter=this.element('span','');meter.setAttribute('aria-hidden','true');
+  for(let i=0;i<deck.count;i++){
+    const step=this.element('i','');
+    step.dataset.state=i<deck.completed?'done':i===deck.completed?'current':'future';meter.append(step);
+  }
+  progress.append(heading,meter,this.element('small',Math.min(deck.completed+1,deck.count)+' / '+deck.count));
+  const actions=this.element('div','');actions.className='reader-recall-actions';
+  const action=(label:string,key:string,run:()=>void)=>{
+    const button=this.button(label,key,()=>{
+      if(this.disposed||this.deck!==deck||!host.contains(button))return;
+      run();this.card();
+      this.options.host.scrollTop=0;
+    });
+    actions.append(button);return button;
+  };
+  host.append(progress);
+  if(!current){
+    host.append(this.element('h4','本轮完成'),this.element('p','记住了 '+(deck.count-deck.retryCount)+' 张 · 待巩固 '+deck.retryCount+' 张'));
+    if(deck.retryCount)action('再练 '+deck.retryCount+' 张','retry',()=>deck.draw(true));
+    action(deck.remaining?'继续抽卡 · 余 '+deck.remaining+' 张':'再抽一轮','continue',()=>deck.draw());
+    host.append(actions);
+    const next=deck.scope.related;
+    if(next&&this.options.recall&&this.options.inline){
+      const related=this.button(next.label+' →','related',()=>{
+        if(this.disposed)return;
+        this.options.close();this.options.recall?.related(next.id);
+      });
+      related.dataset.knowledgeRelated='';host.append(related);
+    }
+    return;
+  }
+  if(current.title!==deck.scope.title)host.append(this.element('small',current.title.split(' › ').at(-1)!));
+  const q=current.question,front=this.element('h4',q.question);front.dataset.studyQuestion='';
+  const back=this.element('div','');back.dataset.studyAnswer='';back.hidden=!deck.revealed;
+  host.append(front,back,actions);
+  if(!deck.revealed){
+    host.insertBefore(this.element('p','先用自己的话回答，再翻面核对。'),actions);
+    action('翻看答案','reveal',()=>deck.reveal());
+    return;
+  }
+  renderExplanation(back,q.answer,false);
+  for(const ref of q.support){
+    const quote=this.element('blockquote',ref.quote);quote.setAttribute('aria-label','原文依据');back.append(quote);
+  }
+  const source=current.sourceId,context=this.options.recall?.context();
+  if(source&&context?.noteReady&&context.currentId===source){
+    const matches=context.notes.filter(n=>n.sourceHeadingId===source);
+    if(matches.length===1){
+      const text=this.element('p','');
+      const compare=this.button('对照我的笔记','compare',()=>{
+        const excerpt=this.options.recall?.excerpt(source,matches[0].id);
+        text.textContent=excerpt?'你写道「'+excerpt+'」':'请先定位本节笔记，写下一句自己的理解。';
+      });
+      compare.dataset.knowledgeCompare='';compare.title='只查看本节已打开的笔记首段，不会发送给模型';
+      back.append(compare,text);
+    }
+  }
+  action('还没记住','miss',()=>deck.rate(false));
+  action('记住了','known',()=>deck.rate(true));
+ }
+ private async prepare(change?:GuideChange){if(this.disposed||this.submitting||this.rechecking)return;this.submitting=true;this.regenerate?.update(true,false);this.q<HTMLButtonElement>('prepare').disabled=true;
   try{
    if(this.root.hasAttribute('data-check-failed')){
      this.root.dataset.studyRechecking='';await this.refresh();return;
@@ -227,7 +314,7 @@ export class ReaderStudyGuidePanel {
    const focus=this.selected&&value.jobId&&!value.complete?{chapterId:this.selected}:
      {chapterTitle:this.options.chapterTitle,page:this.options.page};
    this.q('status').textContent='正在核对原文和阅读模型…';
-   await prepareGuide(this.options.analysis,this.options.document,value,focus,()=>!this.disposed);
+   await prepareGuide(this.options.analysis,this.options.document,value,focus,()=>!this.disposed,change);
   }catch(e){
     if(!this.disposed){
       if(this.options.analysis.activity(this.options.document)?.state==='paused')return;
@@ -235,7 +322,11 @@ export class ReaderStudyGuidePanel {
       this.q('connection').hidden=!this.options.openConnection;
     }
   }
-  finally{this.submitting=false;if(!this.disposed)this.q<HTMLButtonElement>('prepare').disabled=this.options.analysis.activity(this.options.document)?.state==='running';}
+  finally{this.submitting=false;if(!this.disposed){
+    const running=this.options.analysis.activity(this.options.document)?.state==='running';
+    this.regenerate?.update(this.rechecking,running);
+    this.q<HTMLButtonElement>('prepare').disabled=running;
+  }}
  }
- dispose(){if(this.disposed)return;this.disposed=true;++this.revision;this.unsubscribe();clearInterval(this.timer);this.root.remove();}
+ dispose(){if(this.disposed)return;this.disposed=true;this.regenerate?.close();++this.revision;this.unsubscribe();clearInterval(this.timer);this.root.remove();}
 }
