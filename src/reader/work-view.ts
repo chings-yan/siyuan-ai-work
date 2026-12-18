@@ -8,7 +8,9 @@ import type {FocusPort} from '../work/focus-timer.ts';
 import type {ReaderChatMode} from './ai-panel.ts';
 interface Options extends Omit<ReaderWorkspaceOptions,'workspaceId'|'workContext'>,ReaderWorkActions {workId:string;context:ReaderWorkContextPort;reading:ReaderWorkReading;openWork:(id:string)=>Promise<void>;pdfSources?:(ids:string[])=>Promise<ReadonlySet<string>>;focusTimer?:FocusPort}
 const reason=(e:unknown)=>e instanceof Error?e.message:String(e);
-interface ExplicitSource {isRequested:()=>boolean;validateSource?:()=>Promise<void>;material?:'document'|'pdf';expectedReading?:RecentWorkReading}
+interface ExplicitSource {
+ prefetch?:{existing:ReturnType<ReaderWorkReading['existing']>;scope?:Promise<ReaderWorkScope>};
+ isRequested:()=>boolean;validateSource?:()=>Promise<void>;material?:'document'|'pdf';expectedReading?:RecentWorkReading}
 interface Selection {sourceId:string;explicit?:ExplicitSource;done:Promise<void>}
 export class ReaderWorkView {
  private disposed=false;private view?:ReaderWorkspaceView;private scope?:ReaderWorkScope;private state?:ReaderWorkReadingState;
@@ -64,7 +66,11 @@ export class ReaderWorkView {
   if(!this.disposed&&this.entry===entry&&request.isRequested())this.view?.status('已打开指定的工作区资料。',false,true);
  }
  private async mount(current:()=>boolean){
-  const [scope,state]=await Promise.all([this.options.context.load(this.options.workId),this.options.reading.read(this.options.workId)]);if(!current())return;
+  const state=await this.options.reading.read(this.options.workId);if(!current())return;
+  if(state.activeSourceId&&this.options.context.loadSelection){
+   this.state=state;await this.select(state.activeSourceId);return;
+  }
+  const scope=await this.options.context.load(this.options.workId);if(!current())return;
   this.scope=scope;this.state=state;
   const source=state.activeSourceId;
   if(!source){
@@ -131,13 +137,17 @@ export class ReaderWorkView {
   let editors:typeof this.options.custom.editors=[];
   const owner=this,editorOwner={element:stage,get editors(){return editors;},set editors(value:typeof editors){editors=value;if(published)owner.options.custom.editors=value;}};
   try{
-   const workspace=await this.options.reading.open(this.options.workId,sourceId,current,requested()?.expectedReading);
+   const {reading,workId,context}=this.options;
+   const [{workspace,opening,state},scope]=await Promise.all([
+    reading.prepare(workId,sourceId,current,expected,requested()?.prefetch?.existing),
+    requested()?.prefetch?.scope??context.loadSelection?.(workId,sourceId)??context.load(workId)
+   ]);
    if(!current())return;
-   const scope=await this.options.context.load(this.options.workId),state=await this.options.reading.read(this.options.workId);if(!current())return;
    if(scope.work.id!==this.options.workId||!scope.materials.some(m=>m.documentId===sourceId))throw Error('当前资料与工作区的正式关联已变化，请重新选择。');
    stage.style.cssText='position:absolute;inset:0;visibility:hidden;pointer-events:none;width:100%;height:100%';root.append(stage);
-   candidate=new ReaderWorkspaceView({...this.options,custom:editorOwner,workspaceId:workspace.workspaceId,initialMaterial:requested()?.material,
-    workContext:{workId:this.options.workId,sourceId,title:scope.work.title,rightTab:state.rightTab,mapMode:state.mapMode,materials:scope.materials,
+   candidate=new ReaderWorkspaceView({...this.options,opening,custom:editorOwner,workspaceId:workspace.workspaceId,initialMaterial:requested()?.material,
+    workContext:{workId:this.options.workId,sourceId,operationId:state.bindings[sourceId].operationId,title:scope.work.title,rightTab:state.rightTab,mapMode:state.mapMode,materials:scope.materials,
+     loadMaterials:context.loadSelection?async()=>(await context.load(workId)).materials:undefined,
      chatMode:this.chatMode,onChatMode:mode=>{if(published)this.chatMode=mode;},
      flushWorkState:()=>this.options.reading.flush(this.options.workId),
      verifyMaterial:async()=>{
@@ -155,11 +165,11 @@ export class ReaderWorkView {
    await candidate.ready;if(!current())return;
    await this.view?.prepareNavigation();if(!current())return;
    const firstTaskId=this.options.context.taskIntegration!==false&&this.state?.activeSourceId===null?this.state.activeTaskId:undefined;
-   const selected=await this.options.reading.activate(this.options.workId,sourceId,workspace.workspaceId,current,firstTaskId,validate);if(!current())return;
+   const selected=await this.options.reading.activate(this.options.workId,sourceId,workspace.workspaceId,current,firstTaskId,validate,{workspace,operationId:state.bindings[sourceId].operationId});if(!current())return;
    this.view?.dispose();this.view=candidate;this.staged=undefined;this.scope=scope;this.state=selected;
    // Keep the ready native editors connected: detaching and reinserting resets browser scroll.
    for(const child of Array.from(root.childNodes))if(child!==stage)child.remove();stage.style.position='relative';stage.style.visibility='';stage.style.pointerEvents='';
-   published=true;this.options.custom.editors=editorOwner.editors;candidate.setReturnAction(this.returnAction);candidate.updateWorkTools(selected.rightTab,selected.mapMode);candidate.resize();this.options.onTitle?.(scope.work.title+' · 阅读');
+   published=true;candidate.publishOutlines();this.options.custom.editors=editorOwner.editors;candidate.setReturnAction(this.returnAction);candidate.updateWorkTools(selected.rightTab,selected.mapMode);candidate.resize();this.options.onTitle?.(scope.work.title+' · 阅读');
    if(this.options.focusTimer&&this.workId)candidate.mountFocusTimer(this.options.focusTimer);
   }finally{if(!published){candidate?.dispose();stage.remove();}if(this.staged===candidate)this.staged=undefined;}
  }

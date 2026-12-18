@@ -1,3 +1,4 @@
+import {ReadingThread,lensLabel} from './guide-thread.ts';
 import {RecallDeck,recallScope} from './chapter-recall.ts';
 import type {KnowledgeContext} from './knowledge-outline.ts';
 import {GuideRevisionDialog} from './guide-revision-dialog.ts';
@@ -20,6 +21,7 @@ interface Options {
 export class ReaderStudyGuidePanel {
  private deck?:RecallDeck;
  private readonly regenerate?:GuideRevisionDialog;
+ private readonly thread:ReadingThread;
  private readonly root:HTMLElement;private readonly unsubscribe:()=>void;private snapshot?:GuideSnapshot;
  private disposed=false;private revision=0;private selected='';private index=0;private review:boolean;private submitting=false;
  private progressCount=-1;private timer?:ReturnType<typeof setInterval>;
@@ -28,6 +30,9 @@ export class ReaderStudyGuidePanel {
   this.root.setAttribute('aria-label',options.inline&&this.review?'抽卡回顾':'章节导读与自测');
   this.root.innerHTML='<header><h3>章节导读与题卡</h3><button type="button" class="reader-button" data-study-close>返回阅读</button></header><p class="reader-source-caption">导读和自测题均来自原文。</p><div class="reader-study-actions"><button type="button" class="reader-button" data-study-prepare>准备导读与题卡</button><button type="button" class="reader-button" data-study-pause hidden>暂停</button><button type="button" class="reader-button" data-study-model>阅读模型</button></div><p class="reader-source-caption" data-study-budget></p><p role="status" aria-live="polite" data-study-status>正在打开导读…</p><label class="reader-study-choice">阅读章节<select class="reader-map-choice" data-study-chapter aria-label="阅读章节"></select></label><div class="reader-study-actions"><button type="button" class="reader-button" data-study-read>看核心问题与论点</button><button type="button" class="reader-button" data-study-review>抽卡回顾</button></div><div class="reader-study-card" data-study-card></div><footer><button type="button" class="reader-button" data-study-combined>结合最新笔记复习</button><p class="reader-source-caption" data-study-notes>结合笔记会用原文和最新笔记重新出题。</p></footer>';
   this.q('card').setAttribute('aria-live','polite');
+  this.thread=new ReadingThread(this.q('card'),row=>{
+    this.selected=row.id;this.q<HTMLSelectElement>('chapter').value=row.id;this.resetCard();this.card();
+  });
   if(options.inline){
     this.root.dataset.inlineStudy='';
     this.root.querySelector('h3')!.textContent=this.review?'抽卡回顾':'章节导读';
@@ -205,6 +210,7 @@ export class ReaderStudyGuidePanel {
   this.q('read').textContent='返回导读';
   this.q('review').hidden=quizOnly||!hasQuestions||this.review;
   this.q('write-note').hidden=quizOnly||!hasQuestions||!this.options.writeNote;
+  this.thread.update(this.review||quizOnly?undefined:this.snapshot,this.selected);
   this.root.toggleAttribute('data-recalling',this.review);
   if(this.review&&c){
     this.deck??=new RecallDeck(recallScope(this.options.recall?.context(),this.snapshot!.chapters,c));
@@ -236,7 +242,7 @@ export class ReaderStudyGuidePanel {
     answer.append(evidence);
   }
   renderReflection(answer,q.reflection);
-  host.append(this.element('small','核心问题 · '+(this.index+1)+' / '+c.questions.length),question,answer);
+  host.append(this.element('small',lensLabel(q.lens)+' · '+(this.index+1)+' / '+c.questions.length),question,answer);
   if(c.questions.length>1)host.append(this.button(this.index+1<c.questions.length?'下一题':'返回第一题','next',()=>{
     this.index=(this.index+1)%c.questions.length;this.card();
   }));

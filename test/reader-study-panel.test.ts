@@ -172,3 +172,22 @@ test('standalone chapter guide shares the regeneration scope picker, inline quiz
   finally{quiz.dispose();}
  }finally{panel.dispose();f.dom.window.close();}
 });
+
+test('deep guide explicitly scopes the reader view and clears it when switching to the whole book',async()=>{
+ const f=fixture(),changes:any[]=[];
+ const snapshot={jobId:'base',learningVersion:'outline-v5',complete:true,readyBatches:1,totalBatches:1,chapters:[chapter]};
+ const service={...f.service,study:async()=>snapshot,changeGuide:async(_:unknown,c:unknown)=>{changes.push(c);}};
+ const panel=new ReaderStudyGuidePanel({host:f.host,analysis:service as any,document:{} as any,close:()=>{}});
+ try{
+  await tick();const click=(s:string)=>f.host.querySelector<HTMLButtonElement>(s)!.click();
+  click('[data-guide-regenerate]');click('[data-guide-scope=deep]');
+  const view=f.host.querySelector<HTMLTextAreaElement>('[data-guide-view]')!;
+  assert.equal(view.hidden,false);view.value='我的判断';
+  assert.match(f.host.querySelector('[data-guide-impact]')!.textContent!,/两次/);
+  click('[data-guide-scope=all]');assert.equal(view.hidden,true);assert.equal(view.value,'');
+  click('[data-guide-scope=deep]');view.value='我的判断';
+  assert.equal(changes.length,0);
+  click('[data-guide-confirm]');await tick();
+  assert.deepEqual(changes,[{kind:'regenerate',current:'base',unit:1,discussion:'我的判断'}]);
+ }finally{panel.dispose();f.dom.window.close();}
+});

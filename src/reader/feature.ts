@@ -92,7 +92,7 @@ export class ReaderFeature {
     if(options.workContext&&(options.ai||options.openModelChat)){
       this.articleContext=options.ai?.context??new ReaderAiContext(options.workContext,undefined,options.document,this.pdfText,()=>this.pdfWhole,()=>this.articleWhole);
     }
-    if(options.workContext)this.workReading=new ReaderWorkReading({storage:options.storage,context:options.workContext,library:options.library});
+    if(options.workContext)this.workReading=new ReaderWorkReading({storage:options.storage,context:options.workContext,library:options.library,positions:id=>this.store.positionIds(id)});
     if(options.workContext)this.epubImports=new ReaderEpubImports({storage:options.storage,context:options.workContext,dom:options.document});
     if(this.workReading && options.workContext && options.library.bindPdfAttachment){
       const reading=this.workReading;
@@ -131,7 +131,7 @@ export class ReaderFeature {
     if(this.articleContext instanceof ReaderAiContext&&this.workMaps&&options.ai){
       const context=this.articleContext;
       const source={readPreparedDocument:(workId:string,sourceId:string,opts?:{signal?:AbortSignal})=>context.readArticleDocument(workId,sourceId,opts),
-        checkDocumentBinding:async(doc:import('./document-analysis-service.ts').ReaderArticleDocument,opts?:{signal?:AbortSignal})=>{const fresh=await context.readArticleDocument(doc.workId,doc.sourceDocumentId,opts);if(fresh.digest!==doc.digest||fresh.fileName!==doc.fileName)throw Error('原文在分析期间已变化，请重新读取，已有进度保留。');}};
+        checkDocumentBinding:context.checkArticleDocument.bind(context)};
       this.articleWhole=new ReaderArticleWhole(source,new ReaderDocumentAnalysisService({storage:options.storage,config:options.ai.config,article:source,preferredAgent:id=>this.workMaps!.preferredAgent(id)}));
     }
     this.doc=options.document??document;this.store=new ReaderUiStore(options.storage);
@@ -220,6 +220,16 @@ export class ReaderFeature {
     if(this.disposed||this.unloading)return;
     const entry={sourceId:source?.sourceId};this.workEntries.set(workId,entry);
     const current=()=>!this.disposed&&!this.unloading&&this.workEntries.get(workId)===entry;
+    // Start only reads while SiYuan prepares a new tab. No creation or
+    // activation can happen until the right native tab wins the race.
+    const prefetch=source&&this.options.library.openSnapshot&&this.workReading&&
+      ![...this.pending.keys()].some(c=>c.data?.workId===workId)
+      ?{existing:this.workReading.existing(workId,source.sourceId,current,source.expectedReading),
+        scope:this.options.workContext.loadSelection?.(workId,source.sourceId)}:undefined;
+    if(prefetch){
+      void prefetch.existing.catch(()=>{});
+      void prefetch.scope?.catch(()=>{});
+    }
     try{
       const tab=await this.focusTab(null,'Reader',workId);
       if(!current())return;
@@ -236,7 +246,7 @@ export class ReaderFeature {
           if(stillHere())await origin.open(stillHere);
         }};
         await view.openSource(source.sourceId,returnAction,{
-          validateSource:source.validateSource,
+          prefetch,validateSource:source.validateSource,
           material:source.material,
           expectedReading:source.expectedReading,
           isRequested:()=>!this.disposed&&!this.unloading&&this.workEntries.get(workId)?.sourceId===source.sourceId,
@@ -277,7 +287,7 @@ export class ReaderFeature {
     };
     const [source,workspace]=await Promise.all([
       (context.assertReviewSource??context.assertSource).call(context,workId,expected.sourceId),
-      this.options.library.loadWorkspace(expected.workspaceId,expected.operationId),
+      this.options.library.loadWorkspace(expected.workspaceId,expected.operationId,expected.sourceId),
     ]);
     if(source.documentId!==expected.sourceId||workspace.workspaceId!==expected.workspaceId||workspace.sourceDocumentId!==expected.sourceId)
       throw Error('阅读记录与当前工作区的资料不符，请刷新首页。');

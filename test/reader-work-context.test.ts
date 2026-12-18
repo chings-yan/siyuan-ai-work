@@ -106,3 +106,14 @@ test('a Reader with task integration disabled lists all materials and leaves his
  assert.deepEqual(scope.tasks,[]);assert.deepEqual(scope.issues,[]);assert.equal(list[0].taskCount,null);
  assert.deepEqual(calls,[]);assert.deepEqual(h.data,initial);
 });
+
+test('the native selected path checks one pair of roots, including revoked references and notebook moves',async()=>{
+ const h=fixture(),rows=new Map([[W,{path:'/'+W+'.sy',box:N}],[C,{path:'/'+W+'/'+C+'.sy',box:N}],[X,{path:'/'+X+'.sy',box:F}]]);
+ const ctx=new ReaderWorkContext({...h,readablePaths:async ids=>new Map(ids.map(id=>[id,rows.get(id)!]))});
+ h.host.listDescendantDocuments=async()=>{throw Error('should not enumerate all chapters');};
+ assert.equal((await ctx.assertReviewSource(W,C)).kind,'child');
+ assert.equal((await ctx.assertReviewSource(W,X)).kind,'reference');
+ h.clearReferences();await assert.rejects(ctx.assertReviewSource(W,X));
+ rows.get(C)!.box=F;await assert.rejects(ctx.assertReviewSource(W,C));
+ rows.delete(W);await assert.rejects(ctx.assertReviewSource(W,C));
+});

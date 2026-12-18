@@ -88,14 +88,45 @@ export class ReaderAiContext implements ReaderAiContextPort {
   }
 
   captureRawDocument(workId:string,sourceId:string){return new ReaderAiContext(this.context,this.kernel,this.dom,this.pdf,this.whole).capture(workId,sourceId,'document');}
+  private async articleBody(sourceId:string){
+    const v=await this.kernel.call('/api/block/getBlockKramdown',{id:sourceId});
+    if(!object(v)||v.id!==sourceId||typeof v.kramdown!=='string')throw Error('原生正文身份或格式不符');
+    return v.kramdown;
+  }
+  private async articleIdentity(workId:string,sourceId:string,expectedTitle?:string){
+    const [source,material]=await Promise.all([this.original(sourceId),this.material(workId,sourceId,expectedTitle)]);
+    return {title:material.title,epub:!!source.attrs['custom-hermes-epub-sha256']};
+  }
   async readArticleDocument(workId:string,sourceId:string,options?:{signal?:AbortSignal}):Promise<ReaderArticleDocument>{
-    options?.signal?.throwIfAborted();const {title}=await this.material(workId,sourceId),source=await this.original(sourceId);
-    const read=async()=>{const v=await this.kernel.call('/api/block/getBlockKramdown',{id:sourceId});if(!object(v)||v.id!==sourceId||typeof v.kramdown!=='string')throw Error('原生正文身份或格式不符');return v.kramdown;};
-    const raw=await read(),text=articleText(raw,!!source.attrs['custom-hermes-epub-sha256']);
+    options?.signal?.throwIfAborted();
+    const {title,epub}=await this.articleIdentity(workId,sourceId);
+    const raw=await this.articleBody(sourceId),text=articleText(raw,epub);
     if(!text.trim()||text.length>4_000_000)throw Error('原文为空或超过整本分析预算（400 万字符），未发送截断内容。');
-    if(await read()!==raw)throw Error('原文仍在保存或已变化，请稍后重新分析。');
-    await this.original(sourceId);await this.material(workId,sourceId,title);options?.signal?.throwIfAborted();
-    const digest=await sha256Text(text);return Object.freeze({analysisVersion:2 as const,workId,sourceDocumentId:sourceId,sha256:digest,digest,fileName:title,text});
+    if(await this.articleBody(sourceId)!==raw||(await this.articleIdentity(workId,sourceId,title)).epub!==epub)
+      throw Error('原文仍在保存或已变化，请稍后重新分析。');
+    options?.signal?.throwIfAborted();
+    const digest=await sha256Text(text);
+    const document=Object.freeze({analysisVersion:2 as const,workId,sourceDocumentId:sourceId,sha256:digest,digest,fileName:title,text});
+    this.checkedArticles.add(document);
+    return document;
+  }
+  private readonly checkedArticles=new WeakSet<ReaderArticleDocument>();
+  async checkArticleDocument(doc:ReaderArticleDocument,options?:{signal?:AbortSignal}){
+    const changed=()=>Error('原文在分析期间已变化，请重新读取，已有进度保留。');
+    const {workId,sourceDocumentId:sourceId,fileName}=doc;
+    if(!this.checkedArticles.has(doc)){
+      const fresh=await this.readArticleDocument(workId,sourceId,options);
+      if(fresh.digest!==doc.digest||fresh.sha256!==doc.sha256||fresh.text!==doc.text||fresh.fileName!==fileName)throw changed();
+      return;
+    }
+    // A frozen article already supplies the first complete comparison value.
+    // Re-read the entire native body, bounded by fresh ownership checks. Do
+    // not retain another copy of the book or trust the root's modified time.
+    options?.signal?.throwIfAborted();
+    const {epub}=await this.articleIdentity(workId,sourceId,fileName);
+    const raw=await this.articleBody(sourceId);
+    if(articleText(raw,epub)!==doc.text||(await this.articleIdentity(workId,sourceId,fileName)).epub!==epub)throw changed();
+    options?.signal?.throwIfAborted();
   }
   private async blockRoot(source: ReaderNativeDocument, blockId: string) {
     const info = await this.kernel.call('/api/block/getBlockInfo', {id: blockId, notebook: source.notebookId});

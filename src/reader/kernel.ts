@@ -83,7 +83,7 @@ export class ReaderKernel implements ReaderKernelPort {
         while(true){const chunk=await reader.read();if(signal.aborted)throw Error('原生请求已失效');if(chunk.done)break;bytes+=chunk.value.byteLength;if(bytes>(this.options.maxResponseBytes??2*1024*1024))throw Error('原生响应超出完整性预算');text+=decoder.decode(chunk.value,{stream:true});}
         text+=decoder.decode();const value:unknown=JSON.parse(text);
         if(!object(value)||value.code!==0||!Object.hasOwn(value,'data'))throw Error(object(value)&&typeof value.msg==='string'?`思源拒绝操作：${value.msg}`:'思源原生响应格式错误');
-        if(path==='/api/query/sql'&&(value.truncated!==false||typeof value.limit!=='number'||!Array.isArray(value.data)))throw Error('思源索引结果不完整，已停止操作');
+        if(path==='/api/query/sql'&&(value.truncated!==false||typeof value.limit!=='number'||!Number.isSafeInteger(value.limit)||value.limit<0||!Array.isArray(value.data)||value.limit>0&&value.data.length>value.limit))throw Error('思源索引结果不完整，已停止操作');
         return value.data;
       } finally {try{void reader.cancel().catch(()=>{});reader.releaseLock();}catch{/* timeout may leave a read pending */}}
     });

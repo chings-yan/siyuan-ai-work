@@ -51,8 +51,11 @@ export class ReaderWorkDocuments {
   return sources;
  }
  async readableDocuments(ids: string[],readIndex:ReaderKernelPort['call']=this.kernel.call.bind(this.kernel)): Promise<Set<string>> {
+  return new Set((await this.readablePaths(ids,readIndex)).keys());
+ }
+ async readablePaths(ids:string[],readIndex:ReaderKernelPort['call']=this.kernel.call.bind(this.kernel)){
   const candidates = [...new Set(ids.filter(isValidDocumentRootId))];
-  const readable = new Set<string>();
+  const readable = new Map<string,{path:string;box:string}>();
   if (!candidates.length) return readable;
   await readIndex('/api/sqlite/flushTransaction');
   for (let start = 0; start < candidates.length; start += batchSize) {
@@ -66,7 +69,7 @@ export class ReaderWorkDocuments {
     if (!row || !requested.has(row.id) || readable.has(row.id) || !isValidDocumentRootId(row.box) ||
         typeof row.path !== 'string' || !row.path.startsWith('/') || !row.path.endsWith(`/${row.id}.sy`) ||
         !row.path.slice(1, -3).split('/').every(isValidDocumentRootId)) throw Error('资料的 Reader 身份无法核验');
-    readable.add(row.id);
+    readable.set(row.id,{path:row.path,box:row.box});
    }
   }
   return readable;

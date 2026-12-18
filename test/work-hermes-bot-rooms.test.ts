@@ -61,3 +61,46 @@ test('an unavailable local writer prevents submission and reports an explicitly 
   f.state.writerBusy=true;await assert.rejects(p.send(first,msg,()=>true),{code:'work_bot_not_dispatched'});assert.equal(f.state.sendCalls,0);
   f.state.writerBusy=false;await p.send(first,msg,()=>true);assert.equal(f.state.sendCalls,1);
 });
+
+test('ordinary document links never share storage with Work, even with the same root and exact room',async()=>{
+  const {data,port}=fixture();
+  const documents=new Set([W,V]);
+  const doc=(documentRootId:string)=>createWorkBotRoomPort({
+    workId:null,documentRootId,current:()=>true,hasDocument:async id=>documents.has(id),
+    storage:{loadData:key=>structuredClone(data.get(key)),saveData:(key,value)=>{data.set(key,structuredClone(value));}},
+    withWriter:run=>run(),client:{
+      botRooms:async()=>({source:{connectionId:'serve-local',installId:'install1',profile:'default'},rooms:[first,second]}),
+      openBotRoom:async()=>detail(first),sendBotRoom:async()=>assert.fail('do not send'),
+    },
+  });
+  await port(W).link(first,()=>true);
+  const before=structuredClone(data.get('work-hermes-bot-rooms-v1-'+W));
+  assert.deepEqual(await doc(W).listLinked(),[]);
+  await doc(W).link(first,()=>true);await doc(W).link(first,()=>true);
+  await doc(V).link(second,()=>true);
+  assert.deepEqual(await doc(W).listLinked(),[first]);
+  assert.deepEqual(await doc(V).listLinked(),[second]);
+  await doc(W).unlink(first,()=>true);
+  assert.deepEqual(await doc(W).listLinked(),[]);
+  assert.deepEqual(await port(W).listLinked(),[first]);
+  assert.deepEqual(data.get('work-hermes-bot-rooms-v1-'+W),before);
+  documents.delete(V);
+  await assert.rejects(doc(V).open(second));
+  await assert.rejects(doc(V).send(second,{messageId:'8441d687-2c88-46e9-aaaa-868f93541fe1',text:'不要发送'},()=>true),{code:'work_bot_not_dispatched'});
+  documents.add(V);
+  const key='document-hermes-bot-rooms-v1-'+V;
+  const corrupted={...data.get(key) as object,documentRootId:W};
+  data.set(key,corrupted);
+  await assert.rejects(doc(V).unlink(second,()=>true));
+  assert.deepEqual(data.get(key),corrupted);
+});
+
+test('discovery orders rooms by recent activity without persisting directory metadata or opening messages',async()=>{
+  const f=fixture(),p=f.port(W);
+  f.state.rooms=[Object.assign({},first,{updatedAt:10,memberCount:2}),Object.assign({},second,{updatedAt:20,memberCount:4})];
+  const rooms=await p.discover();
+  assert.deepEqual(rooms,[f.state.rooms[1],f.state.rooms[0]]);
+  await p.link(rooms[0],()=>true);
+  assert.deepEqual(await p.listLinked(),[second]);
+  assert.equal(f.state.openCalls,0);assert.equal(f.state.sendCalls,0);
+});

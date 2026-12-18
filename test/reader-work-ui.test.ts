@@ -1760,3 +1760,110 @@ test('a section is created only on a direct click and a pending jump yields to c
  assert.match(q('[data-reader-notes-outline-toggle]').textContent!,/我的笔记 2/);
  assert.equal(button.textContent,'本节笔记');
 });
+
+test('reopening mounts both editors in pages from one verified snapshot, then rechecks before publication',async t=>{
+ const h=fixture();t.after(h.dispose);
+ const first=await h.openReading(W,A);h.close(first);await tick();
+ const actions:string[][]=[],mount=h.sdk.createProtyle;
+ h.sdk.createProtyle=(el,options)=>{actions.push(options.action??[]);return mount(el,options);};
+ h.library.readPdfAttachment=async()=>null;
+ h.library.bindPdfAttachment=async()=>{throw Error('not invoked');};
+ let snapshots=0,checks=0;
+ const load=h.library.loadWorkspace;
+ h.library.openSnapshot=async id=>{
+  snapshots++;
+  const workspace=await load(id);
+  return {workspace,note:{documentId:workspace.notesDocumentId,title:'阅读笔记',defaultTitle:'阅读笔记',linked:false},noPdf:true};
+ };
+ h.library.loadWorkspace=async(...args)=>{checks++;return load(...args);};
+ await h.feature.openWorkSource(W,A);await tick();
+ assert.equal(snapshots,1);assert.equal(checks,1);
+ assert.deepEqual(actions,[[],[]]);
+ const pdf=h.active(W).element.querySelector<HTMLButtonElement>('[data-reader-pdf-action]')!;
+ assert.equal(pdf.textContent,'绑定 PDF');
+ assert.equal(pdf.disabled,false);
+ // A normal window refocus must not fall back to two inventory scans.
+ h.library.noteSelection=async()=>{throw Error('unexpected second lookup');};
+ h.dom.window.dispatchEvent(new h.dom.window.Event('focus'));await tick();
+ assert.equal(snapshots,2);assert.equal(checks,1);
+ const reader=h.active(W);h.close(reader);await tick();
+ h.library.loadWorkspace=async(...args)=>({...await load(...args),linkedNotesDocumentId:X});
+ await assert.rejects(h.feature.openWorkSource(W,A));
+ assert.equal(h.active(W).editors.length,0);
+});
+
+test('a direct opening delays the full material picker inventory until the materials tab is used',async t=>{
+ const h=fixture();t.after(h.dispose);
+ const scope=await h.context.load(W);
+ let full=0;
+ h.context.loadSelection=async()=>({...scope,materials:scope.materials.filter(m=>m.documentId===A)});
+ h.context.load=async()=>{full++;return scope;};
+ await h.feature.openWorkSource(W,A);await tick();
+ const root=h.active(W).element;
+ assert.equal(full,0);
+ h.click(root,'[data-reader-tab=materials]');await tick();
+ assert.equal(full,1);
+ assert.equal(root.querySelectorAll('.reader-work-material-overview button').length,scope.materials.length);
+});
+
+test('an existing source may prefetch while a work tab opens, but a failed tab never creates a workspace',async t=>{
+ const h=fixture();t.after(h.dispose);
+ const first=await h.openReading(W,A);h.close(first);await tick();
+ let reads=0,creates=0;
+ const create=h.library.createWorkspace;
+ h.library.createWorkspace=(...a)=>{creates++;return create(...a);};
+ h.library.openSnapshot=async id=>{
+   reads++;const workspace=await h.library.loadWorkspace(id);
+   return {workspace,note:{documentId:workspace.notesDocumentId,title:'笔记',defaultTitle:'笔记',linked:false},noPdf:true};
+ };
+ h.sdk.openTab=async()=>{await tick();throw Error('tab failed');};
+ await assert.rejects(h.feature.openWorkSource(W,A),/tab failed/);
+ assert.equal(reads,1);
+ await assert.rejects(h.feature.openWorkSource(W,B),/tab failed/);
+ assert.equal(creates,0);
+});
+
+test('document-start positions use the smaller initial window, a recycled first visible block keeps its identity',async()=>{
+ const {readingAnchor}=await import('../src/reader/reading-position.ts');
+ const dom=new JSDOM('<section><div class="protyle-wysiwyg"><div data-node-id="'+A+'" data-node-index="0"></div></div></section>');
+ const scroller=dom.window.document.querySelector('section')!,first=scroller.querySelector<HTMLElement>('[data-node-id]')!;
+ first.getBoundingClientRect=()=>({top:0,bottom:30,height:30} as DOMRect);
+ assert.equal(readingAnchor(scroller).anchor.blockId,null);
+ first.dataset.nodeIndex='470';
+ assert.equal(readingAnchor(scroller).anchor.blockId,A);
+ first.dataset.nodeIndex='0';scroller.scrollTop=10;
+ assert.equal(readingAnchor(scroller).anchor.blockId,A);
+ dom.window.close();
+});
+
+test('parallel analysis progress reads only one preview at a time, then refreshes the newest',async t=>{
+ const h=fixture();t.after(h.dispose);
+ const doc={workId:W,sourceDocumentId:A,analysisVersion:2},pending:(()=>void)[]=[];
+ let notify:(a:any,d:typeof doc)=>void=()=>{},reads=0;
+ const analysis={subscribeSource:(_:string,__:string,fn:typeof notify)=>{notify=fn;return ()=>{};},mayHaveGuide:async()=>false,
+  study:async()=>{reads++;await new Promise<void>(resolve=>pending.push(resolve));return {readyBatches:0,totalBatches:3,complete:false,chapters:[]};},
+  subscribe:()=>()=>{},activity:()=>undefined,dispose(){}};
+ (h.feature as any).articleWhole={source:{readPreparedDocument:async()=>doc},analysis};
+ const c=await h.openReading(W,A);await tick();
+ const send=(completed:number)=>notify({state:'running',startedAt:1,progress:{phase:'section',completed,total:6}},doc);
+ send(1);send(2);send(3);await tick();
+ assert.equal(reads,1);pending.shift()!();await tick();assert.equal(reads,2);
+ send(4);h.close(c);pending.shift()!();await tick();assert.equal(reads,2);
+});
+
+test('a warm reading window is bounded, disposable, and specific to the verified root and anchor',async t=>{
+ const {rememberReadingWindow,takeReadingWindow}=await import('../src/reader/reading-position.ts');
+ const dom=new JSDOM('<div class="protyle-wysiwyg"></div>');t.after(()=>dom.window.close());
+ const body=dom.window.document.querySelector('div')!,owner={};
+ const id=(n:number)=>'20261201110000-b'+String(n).padStart(6,'0');
+ for(let i=0;i<120;i++){const node=dom.window.document.createElement('div');node.dataset.nodeId=id(i);body.append(node);}
+ rememberReadingWindow(owner,A,body.children[72] as HTMLElement);
+ assert.equal(takeReadingWindow({},A,id(72)),undefined);
+ assert.equal(takeReadingWindow(owner,B,id(72)),undefined);
+ assert.equal(takeReadingWindow(owner,A,id(70)),undefined);
+ const range=takeReadingWindow(owner,A,id(72))!;
+ assert.deepEqual(range,{rootId:A,startId:id(64),endId:id(96),scrollTop:0});
+ assert.equal(takeReadingWindow(owner,A,id(72)),undefined);
+ rememberReadingWindow(owner,A,body.children[0] as HTMLElement);
+ assert.equal(takeReadingWindow(owner,A,id(0))?.startId,id(0));
+});

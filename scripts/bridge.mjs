@@ -144,7 +144,7 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
   const ekkoRoutes = createEkkoRouteHandler({ fetchImpl, ...ekko });
   const registry = () => localGateway ? [...connections.connections,localGateway.connection] : connections.connections;
   const isLocal = connection => Boolean(localGateway && connection?.id === localGateway.connection.id);
-  const botRoomRoutes = createHermesBotRoomRoutes({ connections, capability, gatewayFactory, fetchImpl,
+  const botRoomRoutes = createHermesBotRoomRoutes({ connections, localGateway, capability, gatewayFactory, fetchImpl,
     timeoutMs: probeTimeoutMs, directory: join(dirname(bindingsFile), 'hermes-bot-room-pending') });
   // Keep the original journal so an operation can be claimed just once across maps and reviews.
   const apiSettings = createReaderApiSettings(join(dirname(bindingsFile), 'reader-api'), () => [capability, process.env.HERMES_READER_A2A_TOKEN].filter(Boolean));

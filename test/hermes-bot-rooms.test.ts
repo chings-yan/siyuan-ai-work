@@ -287,3 +287,65 @@ test('multiline display names retain their identity and remain usable as Work UI
   const view=(await h.open(listed.body.rooms[1].ref)).body;
   assert.equal(view.room.members[0].name,'Writer Team');assert.equal(view.events[0].author,'Agent A');assert.equal(view.room.ref.roomId,'beta');
 });
+
+test('opening a room retains the public discussion link for a late member response without returning routing coordinates',async t=>{
+  const h=await fixture(t);
+  const ref=(await h.list()).body.rooms[0].ref;
+  const post=(seq:number)=>({...makeEvent('alpha',seq,'提问'+seq),kind:'message.user',actor:{kind:'user',id:'desktop'}});
+  h.events[0]=[post(1),post(2),{...makeEvent('alpha',3,'第一问的迟到回复'),payload:{
+    text:'第一问的迟到回复',discussion_event_id:'msg-1',thread_id:'routing-only',task_id:'task-only'}}];
+  h.rooms[0].latest_seq=3;
+  const opened=await h.open(ref);assert.equal(opened.status,200);
+  assert.equal(opened.body.events[2].discussionId,'msg-1');
+  assert.doesNotMatch(JSON.stringify(opened.body.events),/routing-only|task-only/);
+});
+
+test('the built-in Hermes Gateway binds and reopens without a Serve token, rejects a new identity and never falls back on send',async t=>{
+ const directory=await mkdtemp(join(tmpdir(),'native-bot-rooms-'));
+ const servers:Server[]=[];const calls:string[]=[];
+ const room=makeRoom('readers');let install=installId, denied=false;
+ const gateway={
+  connection:{id:'hermes-local',kind:'serve',profile:'default'},
+  async open(expected:string|undefined,signal:AbortSignal){
+   signal.throwIfAborted();calls.push('open');
+   if(denied)throw Object.assign(Error('sensitive'),{localState:'auth_failed'});
+   if(expected&&expected!==install)throw Object.assign(Error('wrong'),{localState:'incompatible'});
+   return {installId:install,profilePath:'private-local-profile',origin:'http://127.0.0.1:57293',client:{
+    close(){calls.push('close');},
+    botCapabilities:async()=>({protocol_version:2,driver:true,authority_gateway_id:'install:'+install,methods:['groups.list','groups.state','groups.log','groups.send']}),
+    botRooms:async()=>({rooms:[room],next_offset:null}),
+    botRoom:async()=>({room,driver_status:{working:false}}),
+    botRoomLog:async()=>({events:[makeEvent('readers',1,'仅限本群')],cursor:1,latest_seq:1,has_more:false,authority:{gateway_id:authority,epoch:1}}),
+    botRoomSend:async()=>{calls.push('send');throw Object.assign(Error('rejected'),{admittedNothing:true});}
+   }};
+  }
+ };
+ t.after(async()=>{for(const s of servers){s.closeAllConnections(); await new Promise<void>(resolve=>s.close(()=>resolve()));}await rm(directory,{recursive:true,force:true});});
+ async function start(capability:string,manual=false){
+  const connections={defaultConnectionId:'serve-local',connections:[{id:'serve-local',kind:'serve',baseUrl:'http://127.0.0.1:9119',profile:'default',tokenFile:manual?join(directory,'missing-token'):''}]};
+  const {server}=createBridgeServer({capability,localGateway:gateway,connections,bindingsFile:join(directory,'bindings.json'),
+   fetchImpl:async()=>{calls.push('wrong-transport');throw Error('no Serve requests');}});
+  servers.push(server);const origin=await listen(server);
+  return async (path='',body?:any)=>{
+   const res=await fetch(origin+'/hermes-bots/rooms'+path,{method:body?'POST':'GET',headers:{'x-siyuan-collab-token':capability,'content-type':'application/json'},body:body?JSON.stringify(body):undefined});
+   const text=await res.text();assert.doesNotMatch(text,/private-local-profile|57293|sensitive/);return JSON.parse(text);
+  };
+ }
+ const first=await start(cap),index=await first();
+ assert.equal(index.source?.connectionId,'hermes-local');
+ const ref=index.rooms[0].ref;
+ const next=await start(cap);assert.deepEqual((await next()).rooms[0].ref,ref);
+ assert.equal((await next('/open',{ref})).events[0].text,'仅限本群');
+ const manual=await start(cap,true);
+ assert.equal((await manual()).error.code,'hermes_bots_unconfigured');
+ assert.equal((await manual('?source=hermes-local')).rooms[0].ref.accessId,ref.accessId);
+ assert.equal((await manual('/open',{ref})).events.length,1);
+ const send=(r=ref)=>next('/send',{ref:r,messageId:id1,text:'only this'});
+ assert.equal((await send()).error.code,'hermes_bots_send_refused');
+ assert.equal((await send({...ref,roomId:'elsewhere'})).error.code,'hermes_bots_stale');
+ const changed=await start('b'.repeat(64));
+ assert.equal((await changed('/open',{ref})).error.code,'hermes_bots_stale');
+ install='new-install';assert.equal((await send()).error.code,'hermes_bots_stale');
+ denied=true;assert.equal((await send()).error.code,'hermes_bots_auth');
+ assert.equal(calls.filter(c=>c==='send').length,1);assert.ok(!calls.includes('wrong-transport'));
+});

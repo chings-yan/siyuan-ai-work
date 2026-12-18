@@ -145,6 +145,12 @@ export class ReaderUiStore {
       return this.write('reader-v1-view',this.view);
     }));
   }
+  // An optional hint for batching fresh ownership checks on a warm reopen.
+  positionIds(workspaceId:string){
+    const ui=this.workspaces.get(workspaceId);
+    if(!ui)return [];
+    return [ui.sourcePosition.blockId,ui.notesPosition.blockId].filter(id);
+  }
   loadWorkspace(workspaceId:string):Promise<ReaderWorkspaceUi>{
     if(!id(workspaceId))return Promise.reject(invalid());
     const current=this.workspaces.get(workspaceId);if(current)return Promise.resolve(structuredClone(current));

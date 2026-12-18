@@ -378,7 +378,7 @@ export function createReaderRunRoutes({ directory, capability, fetchImpl, timeou
         }
         agents.push(...apiChoices);
         data = { agents, defaultAgentId: agents.some(a => a.agentId === 'default') ? 'default' : null, qualityVersions: [2], mapSourceKinds:withDocument?[...mapSourceKinds,'pdf-document','article-document']:mapSourceKinds, reviewVersions,
-          ...(withDocument?{documentVersions:[1,2],analysisPlans}:{}),
+          ...(withDocument?{documentVersions:[1,2],analysisPlans,guideDiscussion:1}:{}),
           ...(localAgentIdentity ? { localAgentIdentity } : {}), ...(localModel ? { localModel } : {}),
           ...(sources ? { sources } : {}), ...(diagnostics ? { diagnostics } : {}) };
       } else if (body.connectionId === apiConnectionId) {

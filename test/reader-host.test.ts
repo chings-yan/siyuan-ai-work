@@ -105,3 +105,27 @@ test('source role inspection can reopen a source with more than 200 independent 
   });
   assert.deepEqual((await new SiYuanReaderHost(query).findRoleDocuments(source)).map(d=>d.id),ids);
 });
+
+test('the read-only opening index rejects moved, duplicate and cross-root payloads and foreign anchors',async()=>{
+ const {openingIndex,checkAnchor}=await import('../src/reader/opening-index.ts');
+ const {READER_ATTRS:A}=await import('../src/reader/types.ts');
+ const payload='20261114090000-proof01';
+ const make=()=>({...root(child),proof:payload,owner:child,parent:child,location:'/'+child+'.sy',notebook:box,kind:'c',body:'example'});
+ let rows:any[]=[root(source),make()];
+ const api=async(p:string)=>p.endsWith('/sql')?rows:p.endsWith('batchGetBlockAttrs')?{
+  [child]:{id:child,type:'doc',[A.role]:'reader-workspace',[A.payloadBlock]:payload},
+  [source]:{id:source,type:'doc'},[payload]:{id:payload,'custom-hermes-reader-payload':'reader-workspace-v1'}
+ }:null;
+ const kernel={call:api,read:{version:async()=>'3.8.10'}} as any;
+ rows[0].anchor0=source;
+ const index=await openingIndex(kernel,source,child,[payload]);
+ assert.equal(index?.anchorRoots.get(payload),source);
+ await assert.rejects(openingIndex(kernel,source,child,["' invalid"]));
+ assert.equal(index?.payloads.get(child),'example');
+ for(const bad of [{owner:source},{location:'/'+source+'.sy'},{parent:source},{kind:'p'},{proof:source},{root_id:source},{path:'/'+source+'.sy'}]){
+   rows=[root(source),{...make(),...bad}];await assert.rejects(openingIndex(kernel,source,child));
+ }
+ rows=[root(source),make(),make()];await assert.rejects(openingIndex(kernel,source,child));
+ rows=[{id:payload,root_id:child}];await checkAnchor(kernel,child,payload);
+ await assert.rejects(checkAnchor(kernel,source,payload));
+});

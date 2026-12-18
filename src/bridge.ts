@@ -156,10 +156,10 @@ const safeNewError:Record<string,string> = {
   reader_hermes_unverified:'Hermes 的生成结果无法核验，请核对原请求',
   reader_hermes_unsupported:'此 Hermes 版本没有提供所选阅读模型的生成接口',
   reader_hermes_unavailable:'Hermes 的生成请求尚未确认，请在原请求中核对结果',
-  hermes_bots_unconfigured:'请在配套 Bridge 中连接支持 Bot 群聊的 Hermes Serve',
-  hermes_bots_offline:'Hermes 群聊服务当前未连接，请确认本机 Serve 已启动',
-  hermes_bots_auth:'Hermes 未授予这个连接访问群聊的权限，请核对 Serve 连接',
-  hermes_bots_unsupported:'当前 Hermes 网关未提供群聊能力，请核对 Serve 版本',
+  hermes_bots_unconfigured:'请在「Hermes 连接」中连接本机 Hermes 或已配置的 Hermes Serve',
+  hermes_bots_offline:'Hermes 群聊服务未连接，请打开 Hermes 后重新查找',
+  hermes_bots_auth:'Hermes 尚未授权访问群聊，请核对当前连接',
+  hermes_bots_unsupported:'当前 Hermes 网关未提供群聊能力，请核对 Hermes 版本',
   hermes_bots_stale:'群聊或连接身份已变化，请重新查找并核对关联',
   hermes_bots_invalid:'群聊请求无效，请核对所选房间和消息',
   hermes_bots_timeout:'Hermes 群聊请求超时，请重新核对当前房间',
@@ -439,7 +439,7 @@ export class HermesBridgeClient {
       return await this.request(path,{signal:controller.signal,...(body?{method:'POST',body:JSON.stringify(body)}:{})});
     }finally{clearTimeout(timeout);scope?.removeEventListener('abort',abort);}
   }
-  botRooms(){return this.groupRequest('/hermes-bots/rooms');}
+  botRooms(preferLocal=false){return this.groupRequest('/hermes-bots/rooms'+(preferLocal?'?source=hermes-local':''));}
   openBotRoom(ref:BotRoomRef){return this.groupRequest('/hermes-bots/rooms/open',{ref});}
   sendBotRoom(ref:BotRoomRef,message:BotRoomMessage){return this.groupRequest('/hermes-bots/rooms/send',{ref,messageId:message.messageId,text:message.text});}
   private async readerApiRequest(path:'/reader/api-settings'|'/reader/api-providers'|typeof readerModelsRoute,

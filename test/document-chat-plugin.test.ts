@@ -109,6 +109,8 @@ process.on('exit',()=>rmSync(temp,{recursive:true,force:true}));
 const tick=()=>new Promise(resolve=>setTimeout(resolve,5));
 async function until(predicate:()=>boolean){for(let i=0;i<100&&!predicate();i++)await tick();assert.ok(predicate(),'expected asynchronous operation to start');}
 function gate(){let release!:()=>void;const promise=new Promise<void>(resolve=>release=resolve);return {promise,release};}
+const botSource={connectionId:'serve-local',profile:'default',installId:'fictional-install'};
+const botChoices=['club-1','club-2'].map((roomId,i)=>({name:'阅读小组',ref:{...botSource,roomId,authorityGatewayId:'install:fictional-install',authorityEpoch:1,accessId:String(i+1).repeat(64)}}));
 async function fixture(data=new Map<string,any>(),earlyDraft=''){
  const dom=new JSDOM('<body><div id="dock"></div><div id="editor" class="protyle"><input class="protyle-title__input" value="虚构文档"><div class="protyle-wysiwyg"></div></div></body>');
  Object.assign(globalThis,{document:dom.window.document,window:dom.window,MutationObserver:dom.window.MutationObserver});
@@ -145,6 +147,16 @@ async function fixture(data=new Map<string,any>(),earlyDraft=''){
  const server=createServer(async(req,res)=>{
   let text='';for await(const chunk of req)text+=chunk;
   const body=text?JSON.parse(text):{},path=req.url!,doc=String(req.headers['x-siyuan-document-root']||'');calls.push({path,doc,body});
+  if(path==='/hermes-bots/rooms'){
+   await delay.bind?.promise;
+   return json(res,{source:botSource,rooms:botChoices});
+  }
+  if(path==='/hermes-bots/rooms/open'){
+   await delay.history?.promise;
+   const room=botChoices.find(r=>r.ref.roomId===body.ref.roomId);
+   return json(res,{room:{...room,members:[]},events:[{id:'e1',seq:1,kind:'message.member',author:'阅读助手',text:'群聊内容 '+room?.ref.roomId,createdAt:1}],historyTruncated:false,canSend:true,pending:null});
+  }
+  if(path==='/hermes-bots/rooms/send')return json(res,{state:'accepted',messageId:body.messageId});
   if(path==='/ekko/connection')return json(res,{connection:{id:'ekko-a',deviceId:'device-a',accountUserId:7,accountName:'虚构账号',state:'connected'}});
   if(path.startsWith('/ekko/rooms?'))return json(res,{rooms:[{id:'room-a',name:'虚构房间'},{id:'room-b',name:'另一房间'}],total:2,hasMore:false});
   if(path.endsWith('/events')){const id=path.split('/')[3];roomStreams.set(id,[...(roomStreams.get(id)||[]),res]);res.setHeader('Content-Type','text/event-stream');res.write(': keepalive\n\n');return;}
@@ -935,5 +947,133 @@ test('full iteration room ordinary answer uses exact message workflow and retain
   f.root.querySelector<HTMLButtonElement>('[data-ekko-action="adopt-answer"]')!.click();await until(()=>!!f.dom.window.document.querySelector('[data-adoption-action="prepare"]'));f.dom.window.document.querySelector<HTMLButtonElement>('[data-adoption-action="prepare"]')!.click();await until(()=>!!f.dom.window.document.querySelector('[data-adoption-action="confirm"]'));
   assert.equal(source.messageId,message.id);assert.equal(source.content,message.content);assert.equal(source.documentId,A);assert.doesNotMatch(source.conversationKey,/fictional-token/);assert.match(source.conversationKey,/ekko-answer-v1/);
   f.roomStreams.get('room-a')!.at(-1)!.write('event: room.message\ndata: '+JSON.stringify({...message,content:'修订回答'})+'\n\n');await until(()=>f.root.querySelector('[data-ekko-messages]')?.textContent?.includes('修订回答')===true);f.dom.window.document.querySelector<HTMLButtonElement>('[data-adoption-action="confirm"]')!.click();await tick();assert.equal(writes,0);assert.match(f.dom.window.document.querySelector('[data-workbench-answer-adoption]')?.textContent||'',/变化/);assert.equal(composer.value,'独立房间草稿');assert.equal(f.calls.filter(c=>c.path.endsWith('/messages')&&c.doc).length,0);
+ }finally{f.close();}
+});
+
+function botDock(f:Awaited<ReturnType<typeof fixture>>){
+ const q=(selector:string)=>f.root.querySelector<HTMLElement>(selector);
+ const action=(id:string,room='')=>q((room?'[data-bot-room-id="'+room+'"] ':'')+'[data-bot-room-action="'+id+'"]');
+ const options=()=>[...f.root.querySelectorAll<HTMLOptionElement>('[data-thread-selector] [data-bot-room-option]')];
+ function menu(){
+  q('[data-action=chat-actions-menu]')!.click();
+  const button=q('[data-chat-menu] [data-action=associate-hermes-room]');
+  assert.ok(button,'the dock + menu needs an existing Hermes room action alongside EKKO');
+  button.click();
+ }
+ function enter(){
+  const select=f.root.querySelector<HTMLSelectElement>('[data-thread-selector]')!;
+  select.value=options()[0].value;
+  select.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));
+ }
+ return {q,action,options,menu,enter,calls:()=>f.calls.filter(c=>c.path.startsWith('/hermes-bots/'))};
+}
+test('Hermes room dock binds one exact document group, keeps the chat draft, restores and unlinks locally',async()=>{
+ const data=new Map(), f=await fixture(data);
+ try{
+  f.draft('保留原对话草稿');
+  const {menu,q,action,options,calls}=botDock(f), chat=f.p.activeThreadId;
+  assert.equal(calls().length,0);
+  menu();await until(()=>!!action('link','club-2'));
+  assert.match(q('[data-hermes-bot-rooms]')!.textContent!,/文档/);
+  assert.equal(q('[data-chat-menu]')?.hidden,true);
+  const bind=action('link','club-2')!;bind.click();bind.click();
+  await until(()=>!!action('open','club-2')&&options().length===1);
+  assert.ok(calls().every(c=>c.path==='/hermes-bots/rooms'&&!c.doc));
+  assert.deepEqual(data.get('document-hermes-bot-rooms-v1-'+A)?.rooms,[botChoices[1]]);
+  assert.doesNotMatch(f.root.innerHTML,/2{64}/);
+  action('close')!.click();
+  assert.equal(f.p.activeThreadId,chat);assert.equal(f.input.value,'保留原对话草稿');
+  await f.navigate(B);await tick();assert.equal(options().length,0);
+ }finally{f.close();}
+ const g=await fixture(data);
+ try{
+  const {options,q,enter,action,calls}=botDock(g);
+  await until(()=>options().length===1);
+  assert.match(options()[0].text,/阅读小组/);assert.equal(calls().length,0);
+  enter();await until(()=>!!q('[data-bot-room-draft]'));
+  assert.match(q('[data-bot-room-history]')!.textContent!,/群聊内容 club-2/);
+  const field=q('[data-bot-room-draft]') as HTMLTextAreaElement;
+  field.value='只发这段';field.dispatchEvent(new g.dom.window.Event('input'));
+  action('send')!.click();await until(()=>!!q('[data-bot-room-draft]'));
+  const sent=calls().filter(c=>c.path.endsWith('/send'));
+  assert.equal(sent.length,1);assert.equal(sent[0].doc,'');
+  assert.deepEqual(sent[0].body,{ref:botChoices[1].ref,text:'只发这段',messageId:sent[0].body.messageId});
+  action('back')!.click();await until(()=>!!action('unlink'));
+  const count=calls().length;
+  action('unlink')!.click();action('confirm-unlink')!.click();
+  await until(()=>!options().length&&!data.get('document-hermes-bot-rooms-v1-'+A)?.rooms.length);
+  assert.equal(calls().length,count);
+  assert.deepEqual(g.openedDocuments,[]);
+ }finally{g.close();}
+});
+test('Hermes room dock opens a Work association directly from the selector without a second link',async()=>{
+ const key='work-hermes-bot-rooms-v1-'+W, link={schemaVersion:1,workId:W,rooms:[botChoices[0]]};
+ const f=await fixture(new Map([[key,link]]));try{
+  f.marks.add(W);await f.p.workStore.registerWork(W);await f.navigate(W);
+  const {options,enter,q,action}=botDock(f);
+  await until(()=>options().length===1);
+  enter();await until(()=>!!q('[data-bot-room-history]'));
+  assert.match(q('[data-hermes-bot-rooms]')!.textContent!,/工作区/);
+  assert.match(q('[data-bot-room-history]')!.textContent!,/club-1/);
+  action('close')!.click();assert.deepEqual(f.data.get(key),link);
+  assert.equal(f.data.has('document-hermes-bot-rooms-v1-'+W),false);
+ }finally{f.close();}
+});
+test('Hermes room dock shortcut cannot finish a pending binding in the next document',async()=>{
+ const f=await fixture();try{
+  const {q,action,calls,options}=botDock(f);
+  const button=q('[data-messages] [data-action=bind-hermes-room]');
+  assert.ok(button,'the empty state needs a visible binding shortcut');
+  button.click();await until(()=>!!action('link'));
+  f.delay.bind=gate();action('link')!.click();
+  await until(()=>calls().length===2);
+  await f.navigate(B);f.delay.bind.release();await tick();
+  assert.equal(q('[data-hermes-bot-rooms]'),null);
+  assert.equal(options().length,0);
+  assert.equal([...f.data.keys()].some(key=>key.includes('hermes-bot-rooms')),false);
+ }finally{f.close();}
+});
+test('Hermes room dock resolves a child browsed from Home before the focus timer is armed',async()=>{
+ const f=await fixture();try{
+  f.paths.set(B,`/${W}/${B}.sy`);f.marks.add(W);await f.p.workStore.registerWork(W);
+  f.enableNavigation();await f.p.workController.openDocumentFromPage(B,null,()=>true);
+  assert.equal(f.p.workController.focusWorkForDocument(B),null);
+  const {menu,options,q,action}=botDock(f);
+  menu();await until(()=>!!action('link'));
+  assert.match(q('[data-hermes-bot-rooms]')!.textContent!,/工作区/);
+  action('link')!.click();await until(()=>options().length===1);
+  assert.deepEqual(f.data.get('work-hermes-bot-rooms-v1-'+W)?.rooms,[botChoices[0]]);
+  assert.equal(f.data.has('document-hermes-bot-rooms-v1-'+B),false);
+  assert.equal(f.p.workController.focusWorkForDocument(B),null);
+  action('close')!.click();
+  await f.p.workController.openDocumentFromPage(A,null,()=>true);
+  f.p.renderThreads(f.root);
+  assert.equal(options().length,0);
+  await f.p.workController.openDocumentFromPage(B,null,()=>true);
+  f.p.renderThreads(f.root);
+  await until(()=>options().length===1);
+  assert.equal(f.p.workController.focusWorkForDocument(B),null);
+ }finally{f.close();}
+});
+test('Hermes room dock keeps an unsent response on return but does not share it across owners or after unbinding',async()=>{
+ const rooms=[botChoices[0]];
+ const data=new Map([A,B].map(documentRootId=>['document-hermes-bot-rooms-v1-'+documentRootId,{schemaVersion:1,workId:null,documentRootId,rooms}]));
+ const f=await fixture(data);try{
+  const {options,q,action,enter,menu,calls}=botDock(f);
+  const field=()=>q('[data-bot-room-draft]') as HTMLTextAreaElement;
+  const type=(value:string)=>{field().value=value;field().dispatchEvent(new f.dom.window.Event('input'));};
+  async function open(){await until(()=>options().length===1);enter();await until(()=>!!field());}
+  await open();type('甲的思考');action('close')!.click();
+  await open();assert.equal(field().value,'甲的思考');
+  await f.navigate(B);await open();assert.equal(field().value,'');
+  type('乙的思考');
+  await f.navigate(A);await open();assert.equal(field().value,'甲的思考');
+  await f.navigate(B);await open();assert.equal(field().value,'乙的思考');
+  action('back')!.click();await until(()=>!!action('unlink'));
+  action('unlink')!.click();action('confirm-unlink')!.click();await until(()=>!options().length);
+  action('close')!.click();menu();await until(()=>!!action('link'));
+  action('link','club-1')!.click();await until(()=>!!action('open'));
+  action('open')!.click();await until(()=>!!field());assert.equal(field().value,'');
+  assert.ok(!calls().some(c=>c.path.endsWith('/send')));
  }finally{f.close();}
 });

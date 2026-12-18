@@ -1,5 +1,6 @@
 import { isValidDocumentRootId } from '../core.ts';
 import type { StoragePort } from './store.ts';
+import { roomScopeFields, validRoomScope, type RoomScope } from './room-store.ts';
 
 /** Gateway-issued identity. Names and the currently selected ordinary chat are not identities. */
 export type BotRoomRef = {
@@ -7,24 +8,27 @@ export type BotRoomRef = {
   authorityEpoch:number; roomId:string; accessId:string;
 };
 export type BotRoomChoice = {ref:BotRoomRef; name:string};
+export type BotRoomListing = BotRoomChoice & {updatedAt?:number; memberCount?:number};
 export type BotRoomMessage = {messageId:string; text:string};
 export type BotRoomMember = {id:string; profile:string; handle:string; name:string; target?:{kind:'local'|'peer'; profile:string; installationId?:string}};
-export type BotRoomEvent = {id:string; seq:number; kind:string; author:string; text:string; createdAt:number; clientMessageId?:string};
+export type BotRoomEvent = {id:string; seq:number; kind:string; author:string; text:string; createdAt:number; clientMessageId?:string; discussionId?:string};
 export type BotRoomDetail = {
   room:BotRoomChoice & {members:BotRoomMember[]}; events:BotRoomEvent[]; historyTruncated:boolean;
   canSend:boolean; readOnlyReason?:string; pending:BotRoomMessage|null;
 };
-type BotRoomLinks = {schemaVersion:1; workId:string; rooms:BotRoomChoice[]};
+type BotRoomLinks = RoomScope & {schemaVersion:1; rooms:BotRoomChoice[]};
 type Ports = {
-  workId:string; current:()=>boolean; hasWork:(id:string)=>Promise<boolean>; storage:StoragePort;
+  current:()=>boolean; storage:StoragePort; onLinksChanged?:()=>void;
   withWriter?:<T>(run:()=>Promise<T>)=>Promise<T>;
-  client:{botRooms():Promise<unknown>; openBotRoom(ref:BotRoomRef):Promise<unknown>; sendBotRoom(ref:BotRoomRef,message:BotRoomMessage):Promise<unknown>};
-};
+  preferLocal?:boolean;
+  client:{botRooms(preferLocal?:boolean):Promise<unknown>; openBotRoom(ref:BotRoomRef):Promise<unknown>; sendBotRoom(ref:BotRoomRef,message:BotRoomMessage):Promise<unknown>};
+} & ({workId:string; hasWork:(id:string)=>Promise<boolean>} |
+     {workId:null; documentRootId:string; hasDocument:(id:string)=>Promise<boolean>});
 const object = (v:unknown):v is Record<string,unknown> => Boolean(v && typeof v==='object' && !Array.isArray(v));
 const label = (v:unknown,max=512):v is string => typeof v==='string' && !!v.trim() && v.length<=max && !/[\x00-\x1f\x7f]/.test(v);
 const name = (v:unknown):v is string => typeof v==='string' && !!v.trim() && [...v].length<=200;
 const invalid = () => new Error('Hermes 群聊的身份或返回格式无法核对，请刷新房间');
-const changed = () => new Error('工作区、房间关联或连接已改变，请重新进入群聊');
+const changed = () => new Error('文档、工作区或房间绑定已改变，请重新进入群聊');
 const identifier = (v:unknown):v is string => typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v);
 const positive = (v:unknown):v is number => typeof v==='number'&&Number.isSafeInteger(v)&&v>0;
 const refFields = ['connectionId','profile','installId','authorityGatewayId','roomId','accessId','authorityEpoch'] as const;
@@ -45,12 +49,34 @@ function choices(v:unknown):BotRoomChoice[] {
   if(new Set(rows.map(row=>botRoomRefKey(row.ref))).size!==rows.length)throw invalid();
   return rows;
 }
-export function parseWorkBotRoomLinks(v:unknown,workId:string):BotRoomLinks {
-  if(!isValidDocumentRootId(workId))throw changed();
-  if(v===undefined||v==='')return {schemaVersion:1,workId,rooms:[]};
-  if(!object(v)||v.schemaVersion!==1||v.workId!==workId||Object.keys(v).length!==3||!Array.isArray(v.rooms)||
+function listings(v:unknown):BotRoomListing[] {
+  const rows=choices(v);
+  return rows.map((room,i)=>{
+    const {updatedAt,memberCount}=(v as Record<string,unknown>[])[i];
+    return {...room,
+      ...(positive(updatedAt)&&updatedAt<=8.64e15?{updatedAt}:{}),
+      ...(typeof memberCount==='number'&&Number.isSafeInteger(memberCount)&&memberCount>=0?{memberCount}:{})};
+  }).sort((a,b)=>(b.updatedAt??0)-(a.updatedAt??0));
+}
+function storageKey(scope:RoomScope){
+  if(!validRoomScope(scope)||!isValidDocumentRootId(scope.workId??scope.documentRootId))throw changed();
+  return scope.workId===null?'document-hermes-bot-rooms-v1-'+scope.documentRootId:'work-hermes-bot-rooms-v1-'+scope.workId;
+}
+function parseLinks(v:unknown,scope:RoomScope):BotRoomLinks {
+  const fields=roomScopeFields(scope);
+  if(v===undefined||v==='')return {schemaVersion:1,...fields,rooms:[]};
+  if(!object(v)||v.schemaVersion!==1||v.workId!==scope.workId||!validRoomScope(v)||
+     v.documentRootId!==scope.documentRootId||Object.keys(v).length!==(scope.workId===null?4:3)||!Array.isArray(v.rooms)||
      !v.rooms.every(row=>object(row)&&Object.keys(row).length===2&&object(row.ref)&&Object.keys(row.ref).length===refFields.length))throw invalid();
-  return {schemaVersion:1,workId,rooms:choices(v.rooms)};
+  return {schemaVersion:1,...fields,rooms:choices(v.rooms)};
+}
+export function parseWorkBotRoomLinks(v:unknown,workId:string) {
+  const scope={workId};storageKey(scope);
+  return parseLinks(v,scope);
+}
+/** The dock lists local names only. Opening a room rechecks both the owner and the full signed reference. */
+export async function listBotRoomLinks(storage:StoragePort,scope:RoomScope){
+  return parseLinks(await storage.loadData(storageKey(scope)),scope).rooms;
 }
 const uuid = (v:unknown):v is string=>typeof v==='string'&&/^[a-f\d]{8}-[a-f\d]{4}-[1-8][a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/i.test(v);
 // Gateway groups.send follows Python str.strip and measures the UTF-8 payload.
@@ -69,6 +95,7 @@ function isMember(v:unknown):v is BotRoomMember {
 }
 function isEvent(v:unknown):v is BotRoomEvent {
   return object(v)&&label(v.id)&&positive(v.seq)&&label(v.kind)&&typeof v.author==='string'&&typeof v.text==='string'&&
+    (v.discussionId===undefined||v.kind==='message.member'&&identifier(v.discussionId))&&
     (v.clientMessageId===undefined||v.kind==='message.user'&&uuid(v.clientMessageId))&&
     typeof v.createdAt==='number'&&Number.isSafeInteger(v.createdAt)&&v.createdAt>=0;
 }
@@ -85,15 +112,24 @@ function detailFrom(value:unknown,ref:BotRoomRef):BotRoomDetail {
     ...(value.readOnlyReason?{readOnlyReason:value.readOnlyReason}:{}),pending:value.pending};
 }
 export function createWorkBotRoomPort(options:Ports) {
-  const {workId,storage,client}=options, key='work-hermes-bot-rooms-v1-'+workId;
+  const {storage,client}=options, key=storageKey(options), scope=roomScopeFields(options);
   const check=(visible?:()=>boolean)=>{if(!options.current() || (visible && !visible()))throw changed();};
-  const checkWork=async(visible?:()=>boolean)=>{
-    check(visible);if(!isValidDocumentRootId(workId)||!await options.hasWork(workId))throw changed();check(visible);
+  const checkOwner=async(visible?:()=>boolean)=>{
+    check(visible);
+    const exists=options.workId===null?await options.hasDocument(options.documentRootId):await options.hasWork(options.workId);
+    if(!exists)throw changed();
+    check(visible);
   };
   const read=async(visible?:()=>boolean)=>{
-    await checkWork(visible);
-    const state=parseWorkBotRoomLinks(await storage.loadData(key),workId);check(visible);
+    await checkOwner(visible);
+    const state=parseLinks(await storage.loadData(key),scope);check(visible);
     return state;
+  };
+  const save=async(state:BotRoomLinks,visible:()=>boolean)=>{
+    check(visible);
+    await storage.saveData(key,state);
+    options.onLinksChanged?.();
+    check(visible);
   };
   const bound=(state:BotRoomLinks,room:BotRoomChoice)=>state.rooms.find(r=>botRoomRefKey(r.ref)===botRoomRefKey(room.ref));
   const requireLink=async(room:BotRoomChoice,visible?:()=>boolean)=>{
@@ -103,14 +139,14 @@ export function createWorkBotRoomPort(options:Ports) {
     if(options.withWriter)return options.withWriter(run);
     if(!globalThis.navigator?.locks)throw Error('当前宿主缺少群聊关联写入锁，仍可查看已有房间');
     return navigator.locks.request(key,{mode:'exclusive',ifAvailable:true},async lock=>{
-      if(!lock)throw Error('另一个窗口正在操作此工作区的群聊，请稍后重试');return run();
+      if(!lock)throw Error('另一个窗口正在操作房间，请稍后重试');return run();
     });
   };
   const openRemote=async(ref:BotRoomRef)=>detailFrom(await client.openBotRoom(ref),ref);
   const discover=async(visible?:()=>boolean)=>{
-      await checkWork(visible);const result=await client.botRooms();check(visible);
+      await checkOwner(visible);const result=await client.botRooms(options.preferLocal);check(visible);
       if(!object(result)||!object(result.source))throw invalid();
-      const source=result.source, rows=choices(result.rooms);
+      const source=result.source, rows=listings(result.rooms);
       if(!label(source.connectionId)||!label(source.installId)||!label(source.profile)||
         !rows.every(r=>r.ref.connectionId===source.connectionId&&r.ref.installId===source.installId&&r.ref.profile===source.profile))throw invalid();
       return rows;
@@ -132,14 +168,15 @@ export function createWorkBotRoomPort(options:Ports) {
         const state=await read(visible);
         const existing=bound(state,registered);
         if(existing?.name===registered.name)return;
-        const rooms=existing?state.rooms.map(r=>r===existing?registered:r):[...state.rooms,registered];
-        await storage.saveData(key,{...state,rooms});check(visible);
+        const link=choice(registered); // Live timestamps and member counts belong to the directory only.
+        const rooms=existing?state.rooms.map(r=>r===existing?link:r):[...state.rooms,link];
+        await save({...state,rooms},visible);
       });
     },
     unlink:async(room:BotRoomChoice,visible:()=>boolean)=>exclusive(async()=>{
       const state=await read(visible), existing=bound(state,choice(room));
       if(!existing)throw changed();
-      await storage.saveData(key,{...state,rooms:state.rooms.filter(r=>r!==existing)});check(visible);
+      await save({...state,rooms:state.rooms.filter(r=>r!==existing)},visible);
     }),
     send:async(room:BotRoomChoice,message:BotRoomMessage,visible:()=>boolean)=>{
       let dispatched=false;

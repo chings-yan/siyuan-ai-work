@@ -5,7 +5,7 @@ import { READER_ATTRS as A, READER_ROLES, type ReaderIdentityIssue, type ReaderI
 const singletonRoles: ReaderRole[] = ['reader-container', 'reader-notes', 'reader-attachment', 'reader-outline-map'];
 
 /** 只报告已观察到的身份；缺失、失败和冲突均不会创建、改写或删除文档。 */
-export async function inspectReaderSource(host: ReaderReadHost, sourceId: string): Promise<ReaderInspection> {
+export async function inspectReaderSource(host: Pick<ReaderReadHost,'version'|'readDocument'|'findRoleDocuments'>, sourceId: string): Promise<ReaderInspection> {
   const scope = { sourceDocumentId: sourceId, inventoryScope: 'open-notebooks' as const };
   const issues: ReaderIdentityIssue[] = [];
   const issue = (code: ReaderIdentityIssue['code'], ...documentIds: string[]) => { issues.push({ code, documentIds }); };

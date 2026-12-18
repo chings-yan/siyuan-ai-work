@@ -1,3 +1,4 @@
+import {assertNoteWorkspace} from './note-selection.ts';
 import type {StoragePort} from '../work/store.ts';
 import type {ReaderLibraryPort,ReaderWorkspace} from './contracts.ts';
 import type {ReaderWorkContextPort} from './work-context.ts';
@@ -14,7 +15,7 @@ export interface RecentWorkReading {
  pdf?:ReaderPdfLocation;
 }
 type Patch=Partial<Pick<ReaderWorkReadingState,'activeTaskId'|'rightTab'|'mapMode'>>;
-interface Options {storage:StoragePort;context:ReaderWorkContextPort;library:ReaderLibraryPort;withWriter?:<T>(workId:string,run:()=>Promise<T>)=>Promise<T>}
+interface Options {positions?:(workspaceId:string)=>string[];storage:StoragePort;context:ReaderWorkContextPort;library:ReaderLibraryPort;withWriter?:<T>(workId:string,run:()=>Promise<T>)=>Promise<T>}
 const id=(v:unknown):v is string=>typeof v==='string'&&/^\d{14}-[a-z0-9]{7}$/.test(v);
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const exact=(v:Record<string,unknown>,keys:string[])=>Object.keys(v).length===keys.length&&Object.keys(v).every(k=>keys.includes(k));
@@ -55,6 +56,36 @@ export class ReaderWorkReading {
   if(Object.keys(patch).some(k=>!['activeTaskId','rightTab','mapMode'].includes(k)))throw invalid();
   await this.save({...await this.read(workId),...patch});
  });}
+ // This path only stages an existing binding. Publication still goes through
+ // activate() under the Work writer lock after both native editors are ready.
+ async existing(workId:string,sourceId:string,current:()=>boolean,expected?:RecentWorkReading){
+  const {library}=this.options;
+  if(library.openSnapshot){
+   const state=await this.read(workId),binding=state.bindings[sourceId];
+   if(!current())throw Error('阅读页面已关闭或发生变化');
+   if(expected&&(expected.workId!==workId||expected.sourceId!==sourceId||state.activeSourceId!==sourceId||
+      binding?.workspaceId!==expected.workspaceId||binding?.operationId!==expected.operationId))throw Error('上次阅读记录已变化，请返回首页刷新。');
+   if(binding?.workspaceId){
+    const opening=await library.openSnapshot(binding.workspaceId,binding.operationId,sourceId,this.options.positions?.(binding.workspaceId));
+    const {workspace}=opening;
+    if(workspace.workspaceId!==binding.workspaceId||workspace.sourceDocumentId!==sourceId||!id(workspace.notesDocumentId))throw invalid();
+    return {workspace,opening,state};
+   }
+  }
+ }
+ async prepare(workId:string,sourceId:string,current:()=>boolean,expected?:RecentWorkReading,
+     pending?:ReturnType<ReaderWorkReading['existing']>){
+  const previous=await (pending??this.existing(workId,sourceId,current,expected));
+  if(!current())throw Error('阅读页面已关闭或发生变化');
+  if(previous)return previous;
+  const {library}=this.options;
+  const workspace=await this.open(workId,sourceId,current,expected);
+  const state=await this.read(workId),binding=state.bindings[sourceId];
+  if(!current()||binding?.workspaceId!==workspace.workspaceId)throw Error('待打开阅读记录归属已变化');
+  const opening=await library.openSnapshot?.(binding.workspaceId,binding.operationId,sourceId);
+  if(opening)assertNoteWorkspace(workspace,opening.workspace);
+  return {workspace,opening,state};
+ }
  open(workId:string,sourceId:string,isCurrent:()=>boolean,expected?:RecentWorkReading):Promise<ReaderWorkspace>{return this.mutate(workId,async()=>{
   const check=()=>{if(!isCurrent())throw Error('阅读页面已关闭或发生变化，未切换资料');};
   check();const source=await this.options.context.assertSource(workId,sourceId);check();
@@ -68,12 +99,20 @@ export class ReaderWorkReading {
   check();await this.options.context.assertSource(workId,sourceId);check();
   binding.workspaceId=workspace.workspaceId;await this.save(state);check();return workspace;
  });}
- activate(workId:string,sourceId:string,workspaceId:string,isCurrent:()=>boolean,firstTaskId?:string|null,validate?:()=>Promise<void>):Promise<ReaderWorkReadingState>{return this.mutate(workId,async()=>{
+ activate(workId:string,sourceId:string,workspaceId:string,isCurrent:()=>boolean,firstTaskId?:string|null,validate?:()=>Promise<void>,staged?:{workspace:ReaderWorkspace;operationId:string}):Promise<ReaderWorkReadingState>{return this.mutate(workId,async()=>{
   const check=()=>{if(!isCurrent())throw Error('阅读页面已关闭或发生变化，未确认切换');};check();
-  const state=await this.read(workId),binding=state.bindings[sourceId];check();
+  const {library,context}=this.options;
+  const [state,source,snapshot]=await Promise.all([
+   this.read(workId),(context.assertReviewSource??context.assertSource).call(context,workId,sourceId),
+   staged?library.loadWorkspace(workspaceId,staged.operationId,sourceId):undefined
+  ]);
+  const binding=state.bindings[sourceId];check();
   if(!binding||binding.workspaceId!==workspaceId)throw Error('待打开阅读记录归属已变化');
-  const native=await this.options.library.loadWorkspace(workspaceId,binding.operationId);check();if(native.sourceDocumentId!==sourceId)throw Error('阅读记录与资料归属不符');
-  await this.options.context.assertSource(workId,sourceId);check();
+  if(staged&&binding.operationId!==staged.operationId)throw invalid();
+  const native=snapshot??await library.loadWorkspace(workspaceId,binding.operationId);
+  check();
+  if(native.sourceDocumentId!==sourceId||source.documentId!==sourceId)throw Error('阅读记录与资料归属不符');
+  if(staged)assertNoteWorkspace(staged.workspace,native);
   await validate?.();check();
   const selected={...state,activeSourceId:sourceId,updatedAt:new Date().toISOString()};
   if(state.activeSourceId===null&&firstTaskId!==undefined)selected.activeTaskId=firstTaskId;

@@ -1,4 +1,5 @@
 import {recallScope} from './chapter-recall.ts';
+import {ReadingThread,lensLabel,THREAD_CSS} from './guide-thread.ts';
 import {GuideRevisionDialog,GUIDE_REVISION_CSS} from './guide-revision-dialog.ts';
 import type {GuideChange} from './guide-revisions.ts';
 import type {GuideSelection} from './guide-graph-panel.ts';
@@ -25,6 +26,7 @@ export class ReaderNotesGuide {
   private switcher?:HTMLElement;
   private showTree=true;
   private snapshot?:GuideSnapshot;
+  private readonly thread:ReadingThread;
   private selected='';
   private pinned=false;
   private pinnedSource?:string|null;
@@ -55,6 +57,10 @@ export class ReaderNotesGuide {
     this.root=options.host.ownerDocument.createElement('details');this.root.className='reader-notes-guide';this.root.dataset.notesGuidePanel='';this.root.open=true;
     this.root.innerHTML='<summary><strong>核心问题带读</strong><span data-notes-guide-count></span></summary><div class="reader-notes-guide-body"><div class="reader-notes-guide-choice"><span>带读章节</span><select class="reader-map-choice" data-notes-guide-chapter aria-label="带读章节"></select></div><p data-notes-guide-status role="status"></p><ol data-notes-guide-questions></ol><div class="reader-notes-guide-actions"><button type="button" class="reader-button" data-notes-guide-open>查看完整导读</button><button type="button" class="reader-button" data-notes-guide-review data-knowledge-recap>本章抽卡</button><button type="button" class="reader-button" data-notes-guide-refresh>同步进度</button></div></div>';
     options.host.append(this.root);options.host.hidden=false;
+    this.thread=new ReadingThread(this.q('status'),row=>{
+      this.showQuestions();this.browseGuide(row);
+      this.root.querySelector('.reader-notes-guide-body')!.scrollTop=0;
+    });
     const write=this.el('button','预览并插入笔记') as HTMLButtonElement;write.type='button';write.className='reader-button';write.dataset.notesGuideWrite='';write.hidden=!options.writeNote;
     write.onclick=()=>{if(!write.disabled&&this.selected)options.writeNote?.(this.selected);};this.root.querySelector('.reader-notes-guide-actions')!.prepend(write);
     const menu=this.q<HTMLSelectElement>('chapter');
@@ -415,6 +421,7 @@ export class ReaderNotesGuide {
     review.textContent=context?.pdf?'页段抽卡':'本章抽卡';
     this.task();
     this.options.graph?.(this.graphSelection(),false);
+    this.thread.update(this.snapshot,this.selected);
     const chapter=row,list=this.q('questions');
     const changed=this.page?.chapter!==chapter?.id||this.page?.job!==this.snapshot?.jobId||!chapter;
     if(changed)this.page=chapter?{chapter:chapter.id,job:this.snapshot?.jobId,limit:3}:undefined;
@@ -467,12 +474,18 @@ export class ReaderNotesGuide {
     list.replaceChildren();
     for(const question of questions.slice(0,limit)){
       const item=this.el('li',''),title=this.el('summary',question.question);title.dataset.notesGuideQuestion='';
+      if(question.lens){
+        // Keep the lens and question on the same side of the disclosure
+        // arrow, even in a narrow three-column layout.
+        const text=this.el('span',''),label=this.el('span',lensLabel(question.lens));
+        label.className='reader-guide-lens';text.append(label,question.question);title.replaceChildren(text);
+      }
       const answer=this.el('details','') as HTMLDetailsElement;answer.dataset.notesGuideAnswer=question.id;answer.open=expanded.has(question.id);answer.append(title);renderExplanation(answer,question.answer,false);
+      renderReflection(answer,question.reflection);
       for(const support of question.support){
         const quote=this.el('blockquote',support.quote);
         quote.setAttribute('aria-label','原文依据');answer.append(quote);
       }
-      renderReflection(answer,question.reflection);
       item.append(answer);list.append(item);
     }
     if(this.outline&&this.page&&questions.length>limit){
@@ -489,7 +502,7 @@ export class ReaderNotesGuide {
   dispose(){if(this.disposed)return;this.disposed=true;this.regenerate?.close();this.closeInline();this.footer?.remove();this.switcher?.remove();this.root.remove();}
 }
 
-export const READER_NOTES_GUIDE_CSS=KNOWLEDGE_CSS+GUIDE_REVISION_CSS+`
+export const READER_NOTES_GUIDE_CSS=KNOWLEDGE_CSS+THREAD_CSS+GUIDE_REVISION_CSS+`
 .hermes-reader .reader-explanation {display:grid;grid-template-columns:max-content 1fr;gap:12px;align-items:start;margin:14px 0;font-size:14px;line-height:1.7;}
 .hermes-reader .reader-explanation dt {font-weight:600;font-size:11px;line-height:1.7;padding:2px 7px;border-radius:7px;color:var(--reader-map-topic);background:color-mix(in srgb,currentColor 8%,transparent);}
 .hermes-reader .reader-explanation :is([data-kind="论证"],[data-kind="路径"]) {color:var(--reader-map-claim);}

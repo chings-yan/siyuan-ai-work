@@ -45,6 +45,18 @@ export function roomPendingStore(directory) {
   }
 
   return {
+    // Native tickets are single-use. Keep a stable signing key in the Bridge's existing private store.
+    nativeSigningKey() {
+      return access(true, db => {
+        db.exec(`CREATE TABLE IF NOT EXISTS native_room_key (
+          slot INTEGER PRIMARY KEY CHECK(slot=1), secret BLOB NOT NULL CHECK(length(secret)=32)
+        );
+        INSERT OR IGNORE INTO native_room_key VALUES(1, randomblob(32));`);
+        const key = db.prepare('SELECT secret FROM native_room_key WHERE slot=1').get()?.secret;
+        if (!(key instanceof Uint8Array) || key.length !== 32) throw knownError('hermes_bots_storage');
+        return key;
+      });
+    },
     read(scope) {
       return access(false, db => {
         const row = db.prepare('SELECT event_id,body FROM pending WHERE scope=?').get(scope);

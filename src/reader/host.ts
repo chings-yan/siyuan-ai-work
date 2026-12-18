@@ -19,7 +19,7 @@ export function supportsReaderVersion(version: string): boolean {
 }
 
 type IndexedDocument = { id: string; box: string; path: string };
-function indexed(value: unknown): IndexedDocument {
+export function indexedDocument(value: unknown): IndexedDocument {
   if (!record(value) || !isValidDocumentRootId(value.id) || value.root_id !== value.id || value.type !== 'd' || !isValidDocumentRootId(value.box) || typeof value.path !== 'string') throw invalid();
   const { id, box, path } = value as IndexedDocument;
   if (!path.startsWith('/') || !path.endsWith(`/${id}.sy`) || !path.slice(1, -3).split('/').every(isValidDocumentRootId)) throw invalid();
@@ -85,7 +85,7 @@ export class SiYuanReaderHost implements ReaderReadHost {
     await this.read('/api/sqlite/flushTransaction');
     const value = await this.read('/api/query/sql', { stmt });
     if (!Array.isArray(value) || value.length >= limit) throw invalid();
-    const rows = value.map(indexed);
+    const rows = value.map(indexedDocument);
     if (new Set(rows.map(row => row.id)).size !== rows.length) throw invalid();
     return rows;
   }
@@ -126,7 +126,9 @@ export class SiYuanReaderHost implements ReaderReadHost {
     // A changing multi-page inventory cannot authorize creation of another shared Reader role.
     if (rows.length >= pageSize && JSON.stringify(rows) !== JSON.stringify(await readIndex())) throw invalid();
     const documents: ReaderNativeDocument[] = [];
-    for (const row of rows) documents.push(await this.verify(row));
+    for (let i = 0; i < rows.length; i += 4) {
+      documents.push(...await Promise.all(rows.slice(i, i + 4).map(row => this.verify(row))));
+    }
     return documents;
   }
 

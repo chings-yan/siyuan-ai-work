@@ -17,6 +17,14 @@ export interface ReaderWorkspace {
 export function readerNoteId(workspace:ReaderWorkspace):string {
   return workspace.linkedNotesDocumentId ?? workspace.notesDocumentId;
 }
+export interface ReaderOpening {
+  workspace:ReaderWorkspace;
+  note:ReaderNoteSelection;
+  noPdf:boolean;
+  anchorRoots?:ReadonlyMap<string,string>;
+  initialSourceOutline?:()=>Promise<ReaderHeading[]>;
+  initialOutline?:()=>Promise<ReaderNotesHeading[]>;
+}
 export interface ReaderNoteSelection {
   notebookKind?:NotebookKind;
   documentId:string;
@@ -70,7 +78,8 @@ export interface ReaderLibraryPort {
   searchNotes?(workspace:ReaderWorkspace,query:string):Promise<{items:ReaderSourceCandidate[];hasMore:boolean}>;
   /** Caller persists the same operationId before creation and reuses it for every retry. */
   createWorkspace(sourceId: string, title: string, operationId: string, options?: {remember?:boolean}): Promise<ReaderWorkspace>;
-  loadWorkspace(workspaceId: string, expectedOperationId?:string): Promise<ReaderWorkspace>;
+  openSnapshot?(workspaceId:string,operationId:string,sourceId:string,anchors?:string[]):Promise<ReaderOpening>;
+  loadWorkspace(workspaceId: string, expectedOperationId?:string, sourceId?:string): Promise<ReaderWorkspace>;
   sourceOutline(sourceId: string): Promise<ReaderHeading[]>;
   readPdfAttachment?(sourceId:string):Promise<ReaderPdfAttachment|null>;
   readPdfForAi?(sourceId:string):Promise<StoredPdf>;
@@ -96,6 +105,7 @@ export interface ReaderLibraryPort {
   refreshOutlineMap(workspace:ReaderWorkspace,request:ReaderOutlineRefreshRequest):Promise<ReaderOutlineMap>;
   listAiMaps(workspace:ReaderWorkspace):Promise<ReaderAiMapSummary[]>;
   loadAiMap(workspace:ReaderWorkspace,mapDocumentId:string):Promise<ReaderAiMap>;
+  verifyEditorAnchor?(root:string,blockId:string):Promise<void>;
   verifySourceBlock(sourceId:string,blockId:string):Promise<void>;
   verifySaved(workspace: ReaderWorkspace): Promise<{source: string; notes: string}>;
 }

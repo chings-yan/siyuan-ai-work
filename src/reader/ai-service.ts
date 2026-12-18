@@ -1,3 +1,5 @@
+import {linkedSessionIds,sessionSummaries} from '../hermes-session-list.ts';
+import type {HermesBotRoomPort} from '../work/hermes-bot-room-panel.ts';
 import {articleQuestionEvidence} from './article-whole.ts';
 import {BridgeError,BridgeRunRejectedError,checkedBridgeUrl,createBridgeClient,type BridgeConfig,type ChatView,type ConnectionView,type HermesHistorySnapshot,type HermesHistorySnapshotMessage} from '../bridge.ts';
 import type {ChatLink,PendingOperation,WorkStore} from '../work/store.ts';
@@ -9,7 +11,7 @@ import type {ReaderAnswerSource} from './answer-sources.ts';
 import {adoptionDigest} from '../work/answer-adoption.ts';
 import {pdfQuestionEvidence,type ReaderPdfQuestionEvidence} from './pdf-question.ts';
 
-export type ReaderAiClient=Pick<ReturnType<typeof createBridgeClient>,'listConnections'|'createChat'|'chatForChat'|'historySnapshotForChat'|'statusForChat'|'streamChatForChat'|'stopChat'>;
+export type ReaderAiClient=Pick<ReturnType<typeof createBridgeClient>,'listConnections'|'createChat'|'chatForChat'|'historySnapshotForChat'|'statusForChat'|'streamChatForChat'|'stopChat'> & Partial<Pick<ReturnType<typeof createBridgeClient>,'listCandidates'|'listChats'|'bindChat'>>;
 export interface ReaderAiConnectionChoice extends ConnectionView {pairingNamespace:string}
 export interface ReaderAiConnectionCatalog {
  choices:ReaderAiConnectionChoice[];
@@ -17,11 +19,13 @@ export interface ReaderAiConnectionCatalog {
 }
 type Config=Pick<BridgeConfig,'bridgeUrl'|'capabilityToken'>;
 export interface ReaderAiOptions {
+ preferredConnection?:(choices:ReaderAiConnectionChoice[])=>ConnectionView|undefined;
+ botRooms?:(workId:string,current:()=>boolean,signal:AbortSignal,preferLocal:boolean)=>HermesBotRoomPort;
  store:ReaderAiStore;work:ReturnType<WorkStore['checkedChatPort']>;
  pending:Pick<WorkStore,'listPending'|'setPending'|'clearPending'>;context:ReaderAiContextPort;config:()=>Config;
  client?:(config:BridgeConfig,root:string)=>ReaderAiClient;
 }
-export interface ReaderAiActivity {answerSources:Record<string,string>;pdfSources:Record<string,ReaderPdfQuestionEvidence[]>;busy:boolean;partial:string;notice:string;messages:HermesHistorySnapshotMessage[];canStop:boolean}
+export interface ReaderAiActivity {earlier?:number;answerSources:Record<string,string>;pdfSources:Record<string,ReaderPdfQuestionEvidence[]>;busy:boolean;partial:string;notice:string;messages:HermesHistorySnapshotMessage[];canStop:boolean}
 interface Activity extends ReaderAiActivity {controller?:AbortController;runId?:string;config?:Config;materialUserRows:Set<string>;singleField?:boolean}
 const fault=(message:string)=>new Error(message);
 const same=(a:unknown,b:unknown):boolean=>{
@@ -52,10 +56,22 @@ export class ReaderAiService {
  subscribe(fn:(workId:string)=>void):()=>void{this.listeners.add(fn);return ()=>this.listeners.delete(fn);}
  private emit(workId:string){if(!this.disposed)for(const fn of this.listeners)fn(workId);}
  private activity(id:string):Activity{let a=this.activities.get(id);if(!a){a={busy:false,partial:'',notice:'',messages:[],canStop:false,answerSources:{},pdfSources:{},materialUserRows:new Set()};this.activities.set(id,a);}return a;}
- view(id:string):ReaderAiActivity{
+ /** Limit only the rendered transcript. History checks and pending-run reconciliation
+  * always use the complete snapshot, including the non-displayed system records. */
+ view(id:string,limit?:number):ReaderAiActivity{
   const a=this.activity(id);
-  return {busy:a.busy,partial:a.partial,notice:a.notice,canStop:a.canStop,answerSources:{...a.answerSources},pdfSources:structuredClone(a.pdfSources),
-   messages:a.messages.map(m=>({...m,content:m.role==='user'?readerDisplayQuestion(m.content,a.materialUserRows.has(m.id),a.singleField===true):m.content}))};
+  const status={busy:a.busy,partial:a.partial,notice:a.notice,canStop:a.canStop};
+  if(limit===0)return {...status,messages:[],answerSources:{},pdfSources:{}};
+  const rows=limit===undefined?a.messages:a.messages.filter(row=>row.role!=='system');
+  const start=limit===undefined?0:Math.max(0,rows.length-limit);
+  const messages=rows.slice(start).map(m=>({...m,content:m.role==='user'?readerDisplayQuestion(m.content,a.materialUserRows.has(m.id),a.singleField===true):m.content}));
+  if(limit===undefined)return {...status,messages,answerSources:{...a.answerSources},pdfSources:structuredClone(a.pdfSources)};
+  const answerSources:ReaderAiActivity['answerSources']={},pdfSources:ReaderAiActivity['pdfSources']={};
+  for(const {id} of messages){
+   if(a.answerSources[id])answerSources[id]=a.answerSources[id];
+   if(a.pdfSources[id])pdfSources[id]=structuredClone(a.pdfSources[id]);
+  }
+  return {...status,messages,earlier:start,answerSources,pdfSources};
  }
  async state(workId:string){return this.options.store.read(workId);}
  private async work(workId:string){if(this.disposed)throw fault('Reader AI 已关闭');if(!(await this.options.work.listWorks()).includes(workId))throw fault('Work 正式关系已变化，请返回工作区重新选择');}
@@ -116,6 +132,96 @@ export class ReaderAiService {
   }
   check();await this.mutate(workId,s=>{check();const latest=s.chats.find(x=>x.id===c.id);if(!latest||latest.lifecycle==='deleted-local'||latest.pairingNamespace!==c.pairingNamespace||latest.origin!==c.origin||!same(latest.connection,c.connection)||latest.storedSessionId!==null&&latest.storedSessionId!==remote.storedSessionId)throw fault('本地会话绑定已变化');latest.storedSessionId=remote.storedSessionId;latest.bindingState=remote.state as 'pending'|'ready';});check();
   const updated=await this.chat(workId,c.id,true);await this.formal(workId,updated);return updated;
+ }
+ preferredConnection(choices:ReaderAiConnectionChoice[]){return this.options.preferredConnection?.(choices);}
+ get botRooms(){return this.options.botRooms;}
+ /** The Desktop directory is opt-in. Never fetch transcripts while enumerating titles. */
+ async existingSessions(workId:string,choice:ReaderAiConnectionChoice){
+  await this.work(workId);
+  const config=this.configuration(),pairing=await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken!);
+  if(pairing!==choice.pairingNamespace)throw fault('连接已变化，请刷新后重新选择。');
+  checkedReaderConnection(choice);
+  const result=await this.request(workId,config,b=>{
+   if(!b.listCandidates)throw fault('当前连接不支持读取已有会话。');
+   return b.listCandidates(choice.id);
+  });
+  const rows=sessionSummaries(result?.data);
+  return {rows,partial:result.readWarning==='studio_sessions_unresolved'};
+ }
+ async directorySessions(workId:string,choice:ReaderAiConnectionChoice){
+  const config=this.configuration();
+  const [result,state,linked]=await Promise.all([this.existingSessions(workId,choice),this.state(workId),
+   linkedSessionIds(()=>this.options.work.listAllChatsReadOnly(),workId,workId,choice,config.bridgeUrl)]);
+  this.current(config);
+  const local=new Map(state.chats.filter(c=>c.connection.id===choice.id&&c.connection.kind===choice.kind&&
+   c.pairingNamespace===choice.pairingNamespace&&c.connection.installId===choice.installId&&c.connection.profile===choice.profile)
+   .map(c=>[c.storedSessionId,c.lifecycle]));
+  return {linksUnavailable:!linked,partial:result.partial,rows:result.rows.map(row=>({
+   ...row,linked:local.has(row.id)?local.get(row.id)!=='deleted-local':!!linked?.has(row.id),archived:local.get(row.id)==='archived'
+  }))};
+ }
+ /** Only an explicit choice can attach an existing session. Reconcile a lost receipt by
+  * looking up the exact remote binding, never by creating a new conversation. */
+ async bindExisting(workId:string,choice:ReaderAiConnectionChoice,sessionId:string,current:()=>boolean):Promise<ReaderAiChat>{
+  const config=this.configuration();
+  const check=()=>{this.current(config);if(!current())throw fault('阅读页或所选连接已变化，请重新选择会话。');};
+  check();
+  const fresh=(await this.connections(workId)).find(c=>c.id===choice.id);check();
+  if(!fresh||!same(choice,fresh))throw fault('连接或配对已变化，请刷新后重新选择。');
+  const connection=checkedReaderConnection(fresh);
+  const [directory,local,links,pending]=await Promise.all([
+   this.existingSessions(workId,choice),this.state(workId),this.options.work.listAllChatsReadOnly(),this.options.pending.listPending(),
+  ]);
+  check();
+  const candidate=directory.rows.find(row=>row.id===sessionId);
+  if(!candidate)throw fault('此会话已不在当前连接中，请刷新列表。');
+  const matches=(c:ReaderAiChat)=>c.connection.id===choice.id&&c.storedSessionId===sessionId;
+  const previous=local.chats.find(matches);
+  if(previous&&(previous.pairingNamespace!==choice.pairingNamespace||previous.origin!==config.bridgeUrl||!same(previous.connection,connection)))
+   throw fault('此会话的原连接已变化，请核对原配对。');
+  if(previous?.lifecycle==='deleted-local')throw fault('此会话已从阅读页移除，可在工作区的「会话」中查看。');
+  if(!previous&&local.chats.length>=200)throw fault('阅读会话数量已达上限，请在工作区查看此会话。');
+  const linked=links.filter(link=>link.connectionId===choice.id&&link.adapter===choice.kind&&link.profile===choice.profile&&
+   link.installId===choice.installId&&link.storedSessionId===sessionId);
+  if(linked.length>1||linked.some(link=>link.workId!==workId||link.documentRootId!==workId))
+   throw fault('此会话已关联其他工作区或文档，请从原关联处打开。');
+  const prior=linked[0];
+  if(pending.some(item=>item.kind==='chat'&&item.workId===workId&&item.state==='unknown'&&
+   (item.id==='chat:'+prior?.chatId||['connectionId='+choice.id,'documentRootId='+workId,'storedSessionId='+sessionId].every(key=>item.details.split(/\s+/).includes(key)))))
+   throw fault('已有一笔关联待核对，请先在工作区确认原会话。');
+  const existing=await this.request(workId,config,b=>{
+   if(!b.listChats)throw fault('当前连接不支持核对已有会话。');
+   return b.listChats(connection.id);
+  });
+  check();
+  const remote=existing.data.filter(row=>row.storedSessionId===sessionId&&row.connectionId===choice.id);
+  if(remote.length>1||prior&&prior.chatId!==remote[0]?.chatId||previous&&previous.id!==remote[0]?.chatId)
+   throw fault('本地与 Hermes 的会话关联不一致，请核对原绑定。');
+  const id=remote[0]?.chatId??crypto.randomUUID();
+  const chat:ReaderAiChat=previous??{id,connection,origin:config.bridgeUrl,pairingNamespace:choice.pairingNamespace,
+   storedSessionId:sessionId,bindingState:'ready',lifecycle:'active',title:prior?.title??candidate.title,lastScope:null,draft:'',run:null};
+  if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)||!chat.title||chat.title.length>512||/[\0\r\n]/.test(chat.title)||
+     chat.bindingState!=='ready'||prior&&!same(prior,readerChatLink(workId,chat))||
+     !previous&&local.chats.some(c=>c.id===id))throw fault('此会话需要从工作区的原关联打开。');
+  const bound=remote[0]??(await this.request(workId,config,b=>{
+   if(!b.bindChat)throw fault('当前连接不支持关联已有会话。');
+   return b.bindChat(id,connection.id,sessionId,candidate.title);
+  })).chat;
+  check();this.checkView(workId,chat,bound);
+  if(!prior)await this.options.work.linkChat(readerChatLink(workId,chat),check);
+  await this.formal(workId,chat);check();
+  return this.mutate<ReaderAiChat>(workId,state=>{
+   check();
+   const row=state.chats.find(c=>c.id===id||matches(c));
+   if(row){
+    if(!same(row,previous))throw fault('此会话已变化，请重新打开。');
+   }else{
+    if(previous)throw fault('此会话已移除。');
+    state.chats.push(chat);
+   }
+   if(chat.lifecycle==='active')state.activeChatId=id;
+   return chat;
+  });
  }
  async create(workId:string,connectionId:string,selection?:ReaderAiConnectionChoice):Promise<ReaderAiChat>{
   await this.work(workId);const config=this.configuration(),pairingNamespace=await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken!);this.current(config);

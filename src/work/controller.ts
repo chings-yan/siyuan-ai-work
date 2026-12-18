@@ -80,8 +80,19 @@ export class WorkController {
   get currentWorkId(): string | null { return this.workId; }
   /** A chat retained from another document is not an owner for this document's focus timer. */
   focusWorkForDocument(id:string):string|null {
-    return !this.disposed && !this.isTransitioning && this.resumeAllowed && !this.choiceWorkIds.length &&
+    return this.isTransitioning ? null : this.resumeWorkForDocument(id);
+  }
+  private resumeWorkForDocument(id:string):string|null {
+    return !this.disposed && this.resumeAllowed && !this.choiceWorkIds.length &&
       id===this.documentId && id===this.activeDocumentId ? this.workId : null;
+  }
+  private preparedOwner?: { navigation: number; documentId: string; workId: string };
+  /** Opening a child from Home can establish a chat owner without starting focus or saving resume. */
+  resolvedWorkForDocument(id:string):string|null {
+    const owner = this.preparedOwner;
+    if (!this.disposed && owner?.navigation === this.navigationVersion && owner.documentId === id &&
+        owner.workId === this.workId) return owner.workId;
+    return this.resumeWorkForDocument(id);
   }
   private get restoringCurrentWork(): boolean { return [...this.restoringWorks.values()].includes(this.workId || ''); }
   get isTransitioning(): boolean { return this.transition !== 0 || this.restoringCurrentWork; }
@@ -169,6 +180,7 @@ export class WorkController {
     if (owner) {
       if (owner !== this.workId) await this.selectWork(owner, false, sequence, () => guard?.beforeSceneChange(owner));
       check();
+      this.preparedOwner = {navigation: sequence, documentId, workId: owner};
       return owner;
     }
     await this.flushResume();check();
@@ -614,11 +626,15 @@ export class WorkController {
     const check=()=>{this.checkDocumentNavigation(sequence);if(!isCurrent())throw new Error('页面已变化，请重新打开所选文档');};
     check();const finishTransition=this.beginTransition(sequence);
     try {
-      if(!(await this.options.host.getDocumentPath(documentId)))throw new Error('文档不存在或暂不可读取');
+      const path=await this.options.host.getDocumentPath(documentId);
+      if(!path)throw new Error('文档不存在或暂不可读取');
       check();
       const focus=focusBlockId&&await this.options.host.getDocumentRoot(focusBlockId)===documentId?focusBlockId:null;
       check();
       // Opening Home's captured document only browses; native ownership and explicit chat preparation remain authoritative.
+      // Reuse the path for the local picker only. An actual room operation still checks every candidate.
+      if(this.workId && resolveCandidates(path,[this.workId],[]).length)
+        this.preparedOwner={navigation:sequence,documentId,workId:this.workId};
       await this.openDocumentKeepingWork(documentId,focus,sequence,check);
     } finally {finishTransition();}
   }

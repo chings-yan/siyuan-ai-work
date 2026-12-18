@@ -21,6 +21,7 @@ export interface ReaderWorkActions {
 export interface ReaderWorkContextPort {
  readonly taskIntegration?:boolean;
  list():Promise<ReaderWorkSummary[]>;
+ loadSelection?(workId:string,sourceId:string):Promise<ReaderWorkScope>;
  load(workId:string,options?:{tasks?:boolean}):Promise<ReaderWorkScope>;
  assertSource(workId:string,sourceId:string):Promise<ReaderWorkMaterial>;
  assertReviewSource?(workId:string,sourceId:string):Promise<ReaderWorkMaterial>;
@@ -34,6 +35,7 @@ interface Options {
  taskReader:Pick<NativeTaskReader,'getTask'>;
  taskLinks:Pick<DocumentTaskLinks,'list'>;
  descendants?:(workId:string)=>Promise<string[]>;
+ readablePaths?:(ids:string[])=>Promise<Map<string,{path:string;box:string}>>;
 }
 const reason=(error:unknown)=>error instanceof Error?error.message:String(error);
 const checkId=(id:string)=>{if(!isValidDocumentRootId(id))throw Error('工作区或资料标识无效');};
@@ -51,15 +53,14 @@ export class ReaderWorkContext implements ReaderWorkContextPort {
   }));
  }
  private async work(workId:string):Promise<WorkRecord>{
-  checkId(workId);const record=await this.options.service.readWork(workId);
-  if(!record||record.id!==workId||!(await this.options.store.listWorks()).includes(workId))throw Error('工作区不存在或正式关联已变化，请从首页重新选择');
+  checkId(workId);const [record,list]=await Promise.all([this.options.service.readWork(workId),this.options.store.listWorks()]);
+  if(!record||record.id!==workId||!list.includes(workId))throw Error('工作区不存在或正式关联已变化，请从首页重新选择');
   return record;
  }
  private async readerAncestor(path:string,getAttrs=this.options.host.getAttrs.bind(this.options.host)):Promise<boolean>{
   if(!path.startsWith('/')||!path.endsWith('.sy'))throw Error('资料路径无法核验');
   const parts=path.slice(1,-3).split('/');parts.forEach(checkId);
-  for(const id of parts)if((await getAttrs(id))[READER_ATTRS.role])return true;
-  return false;
+  return (await Promise.all(parts.map(id=>getAttrs(id)))).some(a=>a[READER_ATTRS.role]);
  }
  private async materials(workId:string,selectedId?:string):Promise<ReaderWorkScope>{
   const work=await this.work(workId),{host,service}=this.options,issues:string[]=[];
@@ -114,7 +115,23 @@ export class ReaderWorkContext implements ReaderWorkContextPort {
  }
  assertSource(workId:string,sourceId:string):Promise<ReaderWorkMaterial>{return this.source(workId,sourceId);}
  // A review checks one article repeatedly while freezing its sources. Work pickers still hydrate their full lists.
- assertReviewSource(workId:string,sourceId:string):Promise<ReaderWorkMaterial>{return this.source(workId,sourceId,sourceId);}
+ async assertReviewSource(workId:string,sourceId:string):Promise<ReaderWorkMaterial>{
+  if(!this.options.readablePaths)return this.source(workId,sourceId,sourceId);
+  return (await this.loadSelection(workId,sourceId)).materials[0];
+ }
+ async loadSelection(workId:string,sourceId:string):Promise<ReaderWorkScope>{
+  const {readablePaths,host,service}=this.options;
+  if(!readablePaths)return this.load(workId);
+  checkId(workId);checkId(sourceId);
+  // Recheck both paths and their ancestors in one flushed query. Only
+  // unrelated roots need the external-reference list.
+  const [work,paths,title]=await Promise.all([this.work(workId),readablePaths([workId,sourceId]),host.getDocumentTitle(sourceId)]);
+  const root=paths.get(workId),selected=paths.get(sourceId);
+  if(!root||!selected||!title)throw Error('工作区或资料已变化，请重新选择。');
+  const child=selected.box===root.box&&selected.path.startsWith(root.path.slice(0,-3)+'/');
+  if(sourceId!==work.id&&!child&&!(await service.listExternalDocuments(workId)).includes(sourceId))throw Error('资料已移动或解除引用，请重新选择。');
+  return {work,materials:[{documentId:sourceId,title,kind:sourceId===work.id?'root':child?'child':'reference',taskIds:[]}],tasks:[],issues:[]};
+ }
  async reference(workId:string,sourceId:string,isCurrent:()=>boolean):Promise<void>{
   checkId(sourceId);
   const check=()=>{if(!isCurrent())throw Error('当前工作区或页面已变化，未继续引用');};

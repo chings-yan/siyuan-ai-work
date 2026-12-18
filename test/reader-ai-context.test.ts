@@ -49,3 +49,12 @@ test('adjacent imported illustrations are captions, while real reference links r
   f.text+='\n\n'+link;await assert.rejects(f.capture(),/引用|链接|附件/);
  }
 });
+
+test('a frozen, checked article is compared with one fresh native body per step, never a cached authorization',async()=>{
+ const f=fixture(),reader=new ReaderAiContext(f.context,f.kernel);
+ const source=await reader.readArticleDocument(W,S);assert.equal(f.reads,2);
+ await reader.checkArticleDocument(source);assert.equal(f.reads,3);
+ await assert.rejects(reader.checkArticleDocument({...source,text:'伪造传入内容'}),/变化/);
+ f.text='字数相似的另一份内容。';await assert.rejects(reader.checkArticleDocument(source),/变化/);
+ const end=f.reads;f.available=false;await assert.rejects(reader.checkArticleDocument(source),/工作区/);assert.equal(f.reads,end);
+});

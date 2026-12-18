@@ -23,8 +23,8 @@ export class GuideRevisionDialog {
     const pending=snapshot?.revisions?.pending;
     this.button.hidden=running||!snapshot?.complete||!snapshot.jobId;
     this.button.disabled=blocked;
-    this.button.textContent=pending?'继续生成导读…':'重新生成导读…';
-    this.button.title=pending?'继续上次生成或放弃进度':'选择生成范围或切换历史版本';
+    this.button.textContent=pending?'继续生成导读…':'重新生成 / 深读…';
+    this.button.title=pending?'继续上次生成或放弃进度':'本节重读、双视角深读或重新生成全文导读';
     if(this.button.hidden||blocked)this.close();
   }
   close(){
@@ -49,9 +49,11 @@ export class GuideRevisionDialog {
     dialog.innerHTML=`<h3></h3>
       <div class="reader-revision-scope" role="group" aria-label="生成范围">
         <button type="button" data-guide-scope="unit"></button>
+        <button type="button" data-guide-scope="deep">双视角深读</button>
         <button type="button" data-guide-scope="all">全文</button>
       </div>
       <strong data-guide-target></strong>
+      <textarea data-guide-view hidden aria-label="我的判断（选填）" rows="2" maxlength="200" placeholder="我的判断（选填） · 试着写下一句你想检验的想法"></textarea>
       <p data-guide-impact></p>
       <div class="reader-revision-history" hidden>
         <label>历史版本<select aria-label="导读历史版本" class="reader-map-choice"></select></label>
@@ -73,20 +75,27 @@ export class GuideRevisionDialog {
     q('h3').textContent=title;
     unit.textContent=single;
     unit.disabled=!selectedRow;
+    const deep=q<HTMLButtonElement>('[data-guide-scope=deep]'),view=q<HTMLTextAreaElement>('[data-guide-view]');
+    deep.disabled=unit.disabled;
+    deep.title='围绕'+single+'独立解读两次，先还原论证，再检验适用边界';
     unit.title=selectedRow?.title??'请先选择要重新生成的章节';
-    const choose=(local:boolean)=>{
+    const choose=(local:boolean,discuss=false)=>{
       const target=pending?pending.unit:local&&selectedRow?selectedRow.unit:null;
       const scope=target===null?'全文':single;
-      unit.setAttribute('aria-pressed',String(target!==null));all.setAttribute('aria-pressed',String(target===null));
+      const discussing=!!pending?.deep||discuss&&target!==null;
+      deep.setAttribute('aria-pressed',String(discussing));
+      view.hidden=!discussing||!!pending;if(view.hidden)view.value='';
+      unit.setAttribute('aria-pressed',String(target!==null&&!discussing));all.setAttribute('aria-pressed',String(target===null));
       q('[data-guide-target]').textContent=target===null?
         '整份资料 · '+chapters.length+(pdf?' 个页段':' 节')+' · '+snapshot.totalBatches+' 批':label(target);
-      impact.textContent=pending?'先核对上次请求，再继续未完成的部分。当前导读仍可阅读。':
+      impact.textContent=pending?(pending.deep?'继续双视角深读。':'')+'先核对上次请求，再继续未完成的部分。当前导读仍可阅读。':
+        discussing?'只读'+single+'。同一模型每批独立解读两次，分别还原作者的思路、检验适用边界。可能产生两次费用。选填的判断仅随第二个视角发送，随导读版本保存。不会读取笔记或群聊。':
         (target===null?'将全文分批发送给当前阅读模型':'只将'+single+'原文发送给当前阅读模型')+
         '，重新生成导读和自测题，可能产生费用。不会读取或改写笔记。旧版及图上想法可从历史版本查看。';
-      confirm.textContent=pending?'继续生成':'重新生成'+scope;
-      confirm.onclick=()=>apply(pending?{kind:'resume',current,id:pending.id}:{kind:'regenerate',current,unit:target});
+      confirm.textContent=pending?'继续生成':discussing?'开始深读':'重新生成'+scope;
+      confirm.onclick=()=>apply(pending?{kind:'resume',current,id:pending.id}:{kind:'regenerate',current,unit:target,...(discussing?{discussion:view.value.replace(/[\u0000-\u001f\u007f]+/gu,' ').trim()}:{})});
     };
-    unit.onclick=()=>choose(true);all.onclick=()=>choose(false);
+    unit.onclick=()=>choose(true);deep.onclick=()=>choose(true,true);all.onclick=()=>choose(false);
     choose(!!selectedRow);
     if(pending){
       unit.parentElement!.hidden=true;discard.hidden=false;
@@ -103,7 +112,7 @@ export class GuideRevisionDialog {
       for(const [i,edition] of revisions.versions.entries()){
         const option=d.createElement('option');
         option.value=edition.id;
-        option.textContent=(edition.id===current?'当前 · ':'')+(i===0?'初始导读':'版本 '+(i+1)+' · '+label(edition.unit));
+        option.textContent=(edition.id===current?'当前 · ':'')+(i===0?'初始导读':'版本 '+(i+1)+(edition.deep?' · 双视角深读 · ':' · ')+label(edition.unit));
         select.prepend(option);
       }
       select.value=current;restore.disabled=true;
@@ -111,10 +120,12 @@ export class GuideRevisionDialog {
       select.onchange=()=>{
         restore.disabled=select.value===current;
         confirm.disabled=!restore.disabled;
-        if(restore.disabled)choose(unit.getAttribute('aria-pressed')==='true');
+        const discussing=deep.getAttribute('aria-pressed')==='true';
+        view.hidden=!restore.disabled||!discussing;
+        if(restore.disabled)choose(discussing||unit.getAttribute('aria-pressed')==='true',discussing);
         else impact.textContent='切换后会显示该版本的导读、自测题和图上想法。不会调用模型，可以随时切回。';
       };
-      for(const b of [unit,all])b.addEventListener('click',()=>{
+      for(const b of [unit,all,deep])b.addEventListener('click',()=>{
         select.value=current;restore.disabled=true;confirm.disabled=false;
       });
       restore.onclick=()=>apply({kind:'restore',current,id:select.value});
@@ -147,6 +158,8 @@ export const GUIDE_REVISION_CSS=`
 .hermes-reader .reader-revision-scope button {flex:1;font:inherit;font-size:13px;line-height:28px;color:inherit;background:transparent;border:0;border-radius:8px;cursor:pointer;}
 .hermes-reader .reader-revision-scope button[aria-pressed=true] {background:var(--b3-theme-background);box-shadow:var(--reading-raised);font-weight:600;color:var(--reading-tint);}
 .hermes-reader .reader-revision-scope button:disabled {opacity:.45;cursor:default;}
+.hermes-reader .reader-revision-dialog [data-guide-view] {display:block;box-sizing:border-box;width:100%;margin-top:10px;border:1px solid var(--reading-edge);border-radius:10px;padding:9px 11px;background:var(--reading-wash);font:inherit;font-size:13px;line-height:1.6;color:inherit;resize:vertical;}
+.hermes-reader .reader-revision-dialog [data-guide-view]:focus-visible {outline:2px solid var(--reading-tint);outline-offset:1px;}
 .hermes-reader .reader-revision-dialog strong {display:block;font-size:14px;overflow-wrap:anywhere;}
 .hermes-reader .reader-revision-dialog p {font-size:13px;line-height:1.65;color:var(--b3-theme-on-surface);margin:6px 0 0;}
 .hermes-reader .reader-revision-history,.hermes-reader .reader-revision-actions,.hermes-reader .reader-revision-history label {display:flex;gap:8px;align-items:center;}

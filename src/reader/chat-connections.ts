@@ -6,7 +6,7 @@ interface Options {
  root:HTMLElement;
  workId:string;
  service:ReaderAiService;
- changed:()=>void;
+ changed:(reloadSessions?:boolean)=>void;
  isVisible?:()=>boolean;
  openConnectionSettings?:(source:HTMLElement)=>void;
 }
@@ -53,7 +53,7 @@ export class ReaderChatConnections {
   this.refreshButton=root.querySelector('[data-reader-ai-refresh]')!;
   this.status=root.querySelector('[data-reader-ai-connection-status]')!;
   this.settings=root.querySelector('[data-reader-ai-settings]')!;
-  this.refreshButton.onclick=()=>void this.refresh();
+  this.refreshButton.onclick=()=>void this.refresh(true);
   this.settings.onclick=()=>options.openConnectionSettings?.(this.settings);
   this.select.onchange=()=>{
    const choice=this.selected;
@@ -64,6 +64,7 @@ export class ReaderChatConnections {
   root.ownerDocument.addEventListener('visibilitychange',this.visibilityChanged);
  }
  get selected(){return this.choices.find(c=>c.id===this.select.value);}
+ get isChecking(){return this.checking;}
  get canCreate(){return !this.checking&&!!this.selected;}
  private visible(){const {root,isVisible}=this.options;return !this.disposed&&root.isConnected&&!root.ownerDocument.hidden&&!root.hidden&&(isVisible?.()??true);}
  private onFocus=()=>{if(this.visible())void this.refresh();};
@@ -80,17 +81,23 @@ export class ReaderChatConnections {
   this.settings.hidden=!message||!this.options.openConnectionSettings;
  }
  private apply(catalog:ReaderAiConnectionCatalog){
-  this.choices=catalog.choices;
+  // Keep the selected identity stable during focus checks. An in-progress
+  // directory read must not be restarted just because focus returned.
+  this.choices=catalog.choices.map(c=>this.choices.find(old=>sameTarget(old,c)&&old.displayName===c.displayName)??c);
   const previous=this.preferred;
   const local=this.choices.find(c=>c.id==='hermes-local'&&c.kind==='serve'&&c.profile==='default'&&c.installId);
   const lostStudio=!this.explicit&&previous?.kind==='studio'&&previous.pairingNamespace===local?.pairingNamespace&&
     catalog.unavailable.some(row=>row.id===previous.id&&row.kind==='studio'&&row.state==='offline');
-  const choice=previous?this.choices.find(c=>sameTarget(c,previous))??(lostStudio?local:undefined):local??this.choices[0];
+  // The initial route follows the Workbench only when the complete identity
+  // matches. An explicit selection or a changed pairing keeps its own guard.
+  const dock=this.options.service.preferredConnection?.(this.choices);
+  const shared=dock&&this.choices.find(c=>c.id===dock.id&&c.kind===dock.kind&&c.profile===dock.profile&&c.installId===dock.installId);
+  const choice=previous?this.choices.find(c=>sameTarget(c,previous))??(lostStudio?local:undefined):shared??local??this.choices[0];
   const doc=this.select.ownerDocument;
   const items=this.choices.map(c=>{const o=doc.createElement('option');o.value=c.id;o.textContent=c.displayName+' · '+c.profile;return o;});
   if(!choice){
    const prompt=doc.createElement('option');prompt.value='';prompt.disabled=true;
-   prompt.textContent=items.length?'请选择新会话连接':'暂无已就绪连接';items.unshift(prompt);
+   prompt.textContent=items.length?'请选择 Hermes 连接':'暂无已就绪连接';items.unshift(prompt);
   }
   this.select.replaceChildren(...items);this.select.value=choice?.id??'';
   if(choice){this.preferred=choice;this.notice('');return;}
@@ -100,9 +107,15 @@ export class ReaderChatConnections {
   const rows=matching.length?matching:supported.length?supported:catalog.unavailable;
   this.notice(rows.map(serviceAdvice).join('\n')||'Bridge 已响应，尚未列出可新建聊天的 Hermes 服务。');
  }
- async refresh(){
+ private refreshLabel='刷新连接';
+ showDirectory(show:boolean){
+  this.refreshLabel=show?'刷新列表':'刷新连接';
+  this.refreshButton.title=show?'重新读取连接和已有会话':'检查 Hermes 连接';
+  if(!this.checking)this.refreshButton.textContent=this.refreshLabel;
+ }
+ async refresh(reloadSessions=false){
   if(this.checking||!this.visible())return;
-  this.clearTimer();this.checking=true;this.refreshButton.disabled=true;this.select.disabled=true;
+  this.clearTimer();this.checking=true;this.refreshButton.textContent='检查中…';this.refreshButton.disabled=true;this.select.disabled=true;
   this.options.changed();
   try{
    const catalog=await this.options.service.connectionCatalog(this.options.workId);
@@ -116,8 +129,8 @@ export class ReaderChatConnections {
   }finally{
    this.checking=false;
    if(!this.disposed){
-    this.refreshButton.disabled=false;this.select.disabled=!this.choices.length;
-    this.options.changed();
+    this.refreshButton.textContent=this.refreshLabel;this.refreshButton.disabled=false;this.select.disabled=!this.choices.length;
+    this.options.changed(reloadSessions);
     if(this.selected)this.delay=30_000;
     else if(this.visible()){
      this.timer=this.win.setTimeout(()=>void this.refresh(),this.delay);

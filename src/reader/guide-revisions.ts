@@ -1,14 +1,14 @@
-import {analysisBatches,type AnalysisBatch} from '../../scripts/reader-document-analysis.mjs';
+import {analysisBatches,type AnalysisBatch,type Discussion} from '../../scripts/reader-document-analysis.mjs';
 import {adoptionDigest} from '../work/answer-adoption.ts';
 import {hash,operation,record} from './work-map-types.ts';
 
 /** A revision replaces just the requested guide rows. The original analysis,
  * its merge results and all prior section receipts remain independently usable. */
 export type GuideChange=
-  | {kind:'regenerate';current:string;unit:number|null}
+  | {kind:'regenerate';current:string;unit:number|null;discussion?:string}
   | {kind:'resume'|'discard'|'restore';current:string;id:string};
-export interface GuideVersion {id:string;unit:number|null}
-interface Run extends GuideVersion {parent:string;model:string;nonce:string}
+export interface GuideVersion {id:string;unit:number|null;deep?:boolean}
+interface Run {id:string;unit:number|null;parent:string;model:string;nonce:string;discussion?:string}
 export interface GuideHistory {schema:1;base:string;current:string;versions:Run[];pending:Run|null}
 export interface GuideVersions {current:string;versions:GuideVersion[];pending:GuideVersion|null}
 
@@ -16,7 +16,8 @@ export const guideHistoryKey=(base:string)=>'reader-guide-versions-v1-'+base;
 const damaged=()=>Error('导读版本记录无法核对，已保留原记录。');
 const stale=()=>Error('导读版本或进度已变化，请重新查看后再操作。');
 const unitValid=(unit:unknown)=>unit===null||typeof unit==='number'&&Number.isSafeInteger(unit)&&unit>0;
-const revisionId=(base:string,r:Omit<Run,'id'>)=>adoptionDigest(JSON.stringify(['guide-v1',base,r.parent,r.model,r.nonce,r.unit]));
+const validView=(v:unknown)=>typeof v==='string'&&v.length<=200&&!/[\u0000-\u001f\u007f]/u.test(v);
+const revisionId=(base:string,r:Omit<Run,'id'>)=>adoptionDigest(JSON.stringify(['guide-v1',base,r.parent,r.model,r.nonce,r.unit,...(r.discussion===undefined?[]:[r.discussion])]));
 
 export async function readGuideHistory(base:string,value:unknown):Promise<GuideHistory>{
   if(value===undefined)return {schema:1,base,current:base,versions:[],pending:null};
@@ -24,7 +25,8 @@ export async function readGuideHistory(base:string,value:unknown):Promise<GuideH
     !hash(value.current)||!Array.isArray(value.versions)||!(value.pending===null||record(value.pending)))throw damaged();
   const seen=new Set([base]);
   const checked=async(r:unknown)=>{
-    if(!record(r)||Object.keys(r).length!==5||!hash(r.id)||!hash(r.parent)||!seen.has(r.parent)||seen.has(r.id)||
+    if(!record(r)||Object.keys(r).length!==(Object.hasOwn(r,'discussion')?6:5)||
+      Object.hasOwn(r,'discussion')&&(r.unit===null||!validView(r.discussion))||!hash(r.id)||!hash(r.parent)||!seen.has(r.parent)||seen.has(r.id)||
       !hash(r.model)||!operation(r.nonce)||!unitValid(r.unit)||r.id!==await revisionId(base,r as unknown as Run))throw damaged();
     seen.add(r.id);
   };
@@ -39,7 +41,7 @@ export async function readGuideHistory(base:string,value:unknown):Promise<GuideH
 
 export function guideVersions(h:GuideHistory):GuideVersions|undefined{
   if(!h.versions.length&&!h.pending)return;
-  const info=({id,unit}:Run)=>({id,unit});
+  const info=({id,unit,discussion}:Run)=>({id,unit,...(discussion!==undefined?{deep:true}:{})});
   return {current:h.current,versions:[{id:h.base,unit:null},...h.versions.map(info)],pending:h.pending&&info(h.pending)};
 }
 
@@ -51,7 +53,9 @@ export async function beginRevision(h:GuideHistory,change:GuideChange,model:stri
     return h.pending;
   }
   if(h.pending||change.kind!=='regenerate'||!unitValid(change.unit))throw stale();
-  const run={parent:h.current,model,nonce:crypto.randomUUID(),unit:change.unit};
+  if(change.discussion!==undefined&&(!validView(change.discussion)||change.unit===null))throw stale();
+  const run={parent:h.current,model,nonce:crypto.randomUUID(),unit:change.unit,
+    ...(change.discussion!==undefined?{discussion:change.discussion}:{})};
   return {...run,id:await revisionId(h.base,run)};
 }
 
@@ -65,8 +69,9 @@ export function switchRevision(h:GuideHistory,change:GuideChange):GuideHistory{
 /** Walk the selected branch once. Newer section results shadow older ones;
  * a whole-book version ends the lookup. No network or old model is needed. */
 export function guideSources(h:GuideHistory){
-  const units=new Map<number,GuideVersion>();
-  let whole:GuideVersion={id:h.base,unit:null},next=h.current;
+  type Source=Pick<Run,'unit'|'id'|'discussion'>;
+  const units=new Map<number,Source>();
+  let whole:Source={id:h.base,unit:null},next=h.current;
   for(let i=h.versions.length-1;i>=0&&next!==h.base;i--){
     const r=h.versions[i];
     if(r.id!==next)continue;
@@ -84,7 +89,7 @@ export function guideUnits(batch:AnalysisBatch){
 
 /** Preserve the original batch index for multi-batch sections and PDF page
  * ranges. A single-section request never includes neighbours or the book TOC. */
-export function guideBatch(batch:AnalysisBatch,unit:number|null):AnalysisBatch{
+export function guideBatch(batch:AnalysisBatch,unit:number|null,upgrade=false):AnalysisBatch{
   if(unit===null)return batch;
   const first=batch.passages[0];
   if('page' in first){
@@ -93,5 +98,13 @@ export function guideBatch(batch:AnalysisBatch,unit:number|null):AnalysisBatch{
   }
   const passages=batch.passages.filter(p=>'sectionIndex' in p&&p.sectionIndex===unit);
   if(!passages.length)throw stale();
-  return batch.outline?{passages,outline:analysisBatches(passages,'outline-v5')[0].outline}:{passages};
+  return batch.outline||upgrade?{passages,outline:analysisBatches(passages,'outline-v5')[0].outline}:{passages};
+}
+
+
+/** The author pass is blind to the reader's view. Journal keys and ordering
+ * are identical on initial dispatch, receipt recovery and offline replay. */
+export function guidePasses(index:number,view?:string):{key:string;discussion?:Discussion}[]{
+  if(view===undefined)return [{key:'s'+index}];
+  return [{key:'s'+index,discussion:{lens:'explain'}},{key:'c'+index,discussion:{lens:'challenge',view}}];
 }

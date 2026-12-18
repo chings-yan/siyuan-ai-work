@@ -135,8 +135,11 @@ export class ReaderPdfView {
     }).finally(()=>{if(this.pendingRead===pending)this.pendingRead=undefined;});
     this.pendingRead=pending;return pending;
   }
-  start(){
+  start(noPdf=false){
     const initial=this.options.initialMaterial;
+    if(noPdf&&initial!=='pdf'&&this.options.state().activeResource.kind!=='pdf'){
+      this.accept(null);this.setMode('document');return;
+    }
     if(this.options.library.readPdfAttachment){
       this.setMode(this.mode);void this.restore(initial);
     }else if(initial==='pdf'||(initial!=='document'&&this.options.state().activeResource.kind==='pdf')){

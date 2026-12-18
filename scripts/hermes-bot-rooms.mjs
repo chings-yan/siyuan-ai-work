@@ -15,8 +15,8 @@ const NOTICES = new Map([
   ['room.continued', '讨论已继续'], ['room.routed', '讨论已分配'], ['room.assignment', '已分配给成员'],
 ]);
 const ERRORS = {
-  unconfigured: [503, '未配置当前 Hermes Serve 或其会话令牌。'],
-  offline: [503, '无法连接到已配置的 Hermes Serve。'],
+  unconfigured: [503, '当前 Hermes 连接未配置群聊访问。'],
+  offline: [503, '无法连接到 Hermes 群聊服务。'],
   auth: [403, 'Hermes 拒绝了本次群聊访问。'],
   unsupported: [501, '当前 Hermes 网关未提供兼容的 Bots 群聊接口。'],
   stale: [409, '群聊的连接、身份或权限已变化，请刷新群聊列表。'],
@@ -128,6 +128,7 @@ function displayEvent(event, members, ref) {
   const uuid = event.payload.thread_id;
   const proven = event.kind === 'message.user' && validIntent(uuid, text) && acceptedEvent(event, ref, { messageId:uuid, text });
   return { id: event.event_id, seq: event.seq, kind: event.kind, author:label(author, 'Hermes'), text, createdAt: timestamp(event.created_at),
+    ...(event.kind === 'message.member' && id(event.payload.discussion_event_id) ? {discussionId:event.payload.discussion_event_id} : {}),
     ...(proven ? {clientMessageId:uuid} : {}) };
 }
 
@@ -212,8 +213,9 @@ async function inputFor(req, operation) {
   return parsed;
 }
 
-export function createHermesBotRoomRoutes({ connections, capability, gatewayFactory, fetchImpl, timeoutMs, directory }) {
+export function createHermesBotRoomRoutes({ connections, localGateway, capability, gatewayFactory, fetchImpl, timeoutMs, directory }) {
   const pending = roomPendingStore(directory);
+  let nativeKey;
   return async (req, res, url, json) => {
     if (!(url.pathname === BASE || url.pathname.startsWith(BASE + '/'))) return false;
     const op = new Map([[BASE, 'list'], [BASE + '/open', 'open'], [BASE + '/send', 'send']]).get(url.pathname);
@@ -226,23 +228,46 @@ export function createHermesBotRoomRoutes({ connections, capability, gatewayFact
     const cancelled = new Promise((_, reject) => signal.addEventListener('abort', () => { client?.close(); reject(signal.reason); }, {once:true}));
     res.once('close', abort);
     const run = async () => {
-      if (url.search) throw problem('invalid');
+      const preferLocal = op === 'list' && url.search === '?source=hermes-local';
+      if (url.search && !preferLocal) throw problem('invalid');
       const input = await inputFor(req, op);
-      const connection = activeConnection(connections);
-      const token = await readServeToken(connection);
+      // Select once on discovery. An existing binding can only use its original transport.
+      const native = input.ref ? input.ref.connectionId === 'hermes-local' : preferLocal ||
+        (localGateway && !connections.connections.some(c => c.kind === 'serve' && c.tokenFile));
+      if (native && (!localGateway?.open || localGateway.connection?.id !== 'hermes-local' ||
+          localGateway.connection.profile !== 'default')) throw problem(input.ref ? 'stale' : 'unconfigured');
+      const connection = native ? localGateway.connection : activeConnection(connections);
+      const token = native ? (nativeKey ??= await pending.nativeSigningKey()) : await readServeToken(connection);
       if (!token) throw problem('unconfigured');
-      const seal = scope => sign(scope, token, capability, connection);
+      const seal = scope => sign(scope, token, capability, native ? {baseUrl:'hermes-local'} : connection);
       if (input.ref && (input.ref.connectionId !== connection.id || input.ref.profile !== connection.profile ||
           !timingSafeEqual(Buffer.from(input.ref.accessId,'hex'), Buffer.from(seal(input.ref),'hex')))) throw problem('stale');
       signal.throwIfAborted();
-      const installId = await installIdentity(connection, fetchImpl, signal);
+      let installId;
+      if (native) {
+        // open() verifies the native ticket, runtime owner, install and profile. The resulting socket
+        // stays pinned for all group RPCs. Never route a failed native operation to a Serve endpoint.
+        try {
+          const live = await localGateway.open(input.ref?.installId, signal);
+          client = live.client;
+          installId = live.installId;
+        } catch (error) {
+          if (error.localState === 'auth_failed' || error.settingsFailure === 'auth_failed') throw problem('auth');
+          if (error.localState === 'incompatible') throw problem(input.ref ? 'stale' : 'unsupported');
+          throw error;
+        }
+        if (signal.aborted) { client.close(); signal.throwIfAborted(); }
+        if (!id(installId)) throw problem('protocol');
+      } else {
+        installId = await installIdentity(connection, fetchImpl, signal);
+      }
       if (input.ref && installId !== input.ref.installId) throw problem('stale');
       signal.throwIfAborted();
-      client = gatewayFactory({ connection, token, profile: connection.profile, fetchImpl });
+      if (!native) client = gatewayFactory({ connection, token, profile: connection.profile, fetchImpl });
       let capabilities;
       try { capabilities = await client.botCapabilities(signal); }
       catch (error) {
-        if (error.roomFailure || signal.aborted) throw error;
+        if (native || error.roomFailure || signal.aborted) throw error;
         // Browsers' WebSocket interface conceals the upgrade's HTTP status. This
         // protected, read-only Serve route distinguishes rejected tokens from outages.
         const check = await fetchImpl(new URL('/api/host/identity', connection.baseUrl), {
@@ -258,6 +283,11 @@ export function createHermesBotRoomRoutes({ connections, capability, gatewayFact
       const source = { connectionId: connection.id, profile: connection.profile, installId };
       const stillOnSource = async () => {
         signal.throwIfAborted();
+        if (native) {
+          if (localGateway.connection !== connection || connection.id !== source.connectionId || connection.profile !== source.profile)
+            throw problem('stale');
+          return;
+        }
         const current = activeConnection(connections);
         if (JSON.stringify(current) !== JSON.stringify(connection) || await readServeToken(current) !== token) throw problem('stale');
         signal.throwIfAborted();

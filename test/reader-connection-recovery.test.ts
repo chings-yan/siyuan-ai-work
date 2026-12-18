@@ -137,3 +137,29 @@ test('a replacement pairing with the same service ID requires a new selection; e
  const state=await f.ai.state(W);assert.equal(state.activeChatId,original.id);assert.equal(state.chats[0].draft,'保留这条合成草稿');
  assert.deepEqual(f.creates,[original.id]);assert.deepEqual(f.calls,[]);
 });
+
+test('Reader starts on the same ready connection as the Dock and preserves an explicit change on focus',async t=>{
+ const f=await fixture();t.after(()=>f.ai.dispose());
+ const local={...serve,id:'hermes-local',installId:'other-install'};
+ const ai=new ReaderAiService({...f.serviceOptions,store:f.store,preferredConnection:()=>studio,
+  client:(config,root)=>({...f.serviceOptions.client(config,root),listConnections:async()=>({data:[local,studio]})})});
+ const ui=mount(t,ai);
+ await until(()=>ui.select.options.length===2,'both services loaded');
+ assert.equal(ui.select.value,studio.id);
+ ui.select.value=local.id;ui.select.dispatchEvent(new ui.dom.window.Event('change'));
+ ui.dom.window.dispatchEvent(new ui.dom.window.Event('focus'));
+ await until(()=>!ui.select.disabled,'identity rechecked');
+ assert.equal(ui.select.value,local.id);
+ assert.deepEqual(f.creates,[]);
+});
+
+test('an unrelated installation with the same connection ID does not inherit the Dock preference',async t=>{
+ const f=await fixture();t.after(()=>f.ai.dispose());
+ const local={...serve,id:'hermes-local',installId:'other-install'};
+ const ai=new ReaderAiService({...f.serviceOptions,store:f.store,preferredConnection:()=>serve,
+  client:(config,root)=>({...f.serviceOptions.client(config,root),listConnections:async()=>({data:[{...serve,installId:'new-install'},local]})})});
+ const ui=mount(t,ai);
+ await until(()=>ui.select.options.length===2,'both services loaded');
+ assert.equal(ui.select.value,local.id);
+ assert.deepEqual(f.creates,[]);
+});

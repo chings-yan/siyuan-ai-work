@@ -306,3 +306,103 @@ test('replaying a remote pending event never consumes an independently edited lo
   f.click('refresh'); await setImmediate(); f.click('retry-send'); await setImmediate();
   assert.equal(f.input()?.value, '保留我未提交的草稿');
 });
+
+test('a large room directory searches locally and keeps the exact selected group even with duplicate titles',async t=>{
+  const candidates=Array.from({length:35},(_,i)=>({name:i===33?'周末读书会':'项目组',ref:{...second.ref,roomId:'test-room-'+i}}));
+  let picked:BotRoomChoice|undefined;
+  const f=fixture(t,{discover:async()=>candidates,link:async choice=>{picked=choice;}});
+  await setImmediate();f.click('discover');await setImmediate();
+  const input=f.dialog.querySelector<HTMLInputElement>('input[type=search]');
+  assert.ok(input);
+  const search=(term:string)=>{input.value=term;input.dispatchEvent(new f.dom.window.Event('input'));};
+  search('没有这个群');
+  assert.equal(f.action('link'),null);
+  search('读书');
+  assert.equal(f.dialog.querySelectorAll('[data-bot-room-id]').length,1);
+  assert.ok(f.row('test-room-33'));
+  search('TEST-room-34');f.click('link');await setImmediate();
+  assert.deepEqual(picked,candidates[34]);
+  assert.equal(f.calls.includes('open'),false);
+});
+
+function discussion() {
+  const record=thread();
+  record.events=[
+    ['message.user','读者','上一轮的问题？'],
+    ['message.member','阅读教练','旧的问题？'],
+    ['message.user','读者','延时开放带来了更多借阅。'],
+    ['message.member','阅读教练','## 思路一\n先看总量，再看分布。'],
+    ['room.activity','管理员','群聊动态？'],
+    ['message.member','评审','**对照**\n周六可能少了十二册。\n\n**如果周总数不变，你会怎么判断？**'],
+  ].map(([kind,author,text],i)=>({kind,author,text,id:'m'+i,seq:i+1,createdAt:0}));
+  return record;
+}
+test('reading a recent exchange keeps speakers distinct, quotes the real question into a draft only and can return to the source',async t=>{
+  const f=fixture(t,{open:async()=>discussion()});await setImmediate();f.click('open');await setImmediate();
+  f.type('我还需要看周六的数据。');
+  const calls=f.calls.slice();f.click('read-turns');
+  const text=()=>f.dialog.querySelector('[data-reading-turn]')?.textContent??'';
+  assert.match(text(),/读者.*延时开放.*阅读教练.*思路一.*评审.*如果周总数不变/s);
+  assert.doesNotMatch(text(),/上一轮的问题|群聊动态|##|\*\*/);
+  assert.equal(f.action('next-turn')!.disabled,true);
+  f.click('previous-turn');assert.match(text(),/上一轮的问题/);
+  assert.doesNotMatch(text(),/周总数/);f.click('next-turn');
+  f.click('quote-question');
+  assert.match(f.input()!.value,/我还需要看周六的数据。.*如果周总数不变，你会怎么判断？/s);
+  assert.doesNotMatch(f.input()!.value,/旧的问题|群聊动态/);
+  f.click('show-log');
+  assert.match(f.dialog.querySelector('.sac-bot-messages')?.textContent||'',/\*\*对照\*\*/);
+  assert.deepEqual(f.calls,calls);
+});
+test('reading view never invents a missing reader, carries a question forward or turns hidden markup into controls',async t=>{
+  const r=discussion(); r.historyTruncated=true; r.canSend=false;
+  r.events=[...r.events.slice(3),{id:'m9',seq:9,kind:'message.user',author:'读者',text:'<img src=x> 我仍需核实。',createdAt:0}];
+  const f=fixture(t,{open:async()=>r});await setImmediate();f.click('open');await setImmediate();f.click('read-turns');
+  const view=()=>f.dialog.querySelector('[data-reading-turn]')!;
+  assert.match(view().textContent!,/<img src=x>/);
+  assert.doesNotMatch(view().textContent!,/周总数/);assert.equal(view().querySelector('img'),null);
+  assert.equal(f.action('quote-question'),null);
+  f.click('previous-turn');assert.match(view().textContent!,/周总数/);
+  assert.doesNotMatch(view().textContent!,/读者/);assert.equal(f.action('quote-question'),null);
+});
+
+test('a late member response follows the original question and an out-of-window reply stays separate',async t=>{
+  const r=discussion();
+  r.events.push({id:'late',seq:7,kind:'message.member',author:'另一位成员',text:'只回应第一轮。',discussionId:'m0',createdAt:0});
+  r.events.push({id:'earlier',seq:8,kind:'message.member',author:'旁听者',text:'对应更早的发言。',discussionId:'outside',createdAt:0});
+  const f=fixture(t,{open:async()=>r});await setImmediate();f.click('open');await setImmediate();f.click('read-turns');
+  const current=()=>f.dialog.querySelector('[data-reading-turn]')!.textContent!;
+  assert.match(current(),/更早的发言/);assert.doesNotMatch(current(),/延时开放/);
+  f.click('previous-turn');assert.match(current(),/延时开放/);assert.doesNotMatch(current(),/只回应第一轮/);
+  f.click('previous-turn');assert.match(current(),/上一轮的问题.*只回应第一轮/s);
+});
+
+test('long group posts offer section jumps and readable comparisons, and quote the selected question before a handoff',async t=>{
+  const r=discussion();
+  r.events[5].text=[
+    '# 核对每周借阅','多看几个周末。'.repeat(120),
+    '## 两种解释','| 解释 | 核对方法 |','| :--- | ---: |','| 错峰 | 看一周的总量 |','| 增长 | <img src=x> |',
+    '**如果把周末也算上，会多借几本书？**','### 复查','**怎样排除假期的影响？**',
+    '@统计员 **你能更新记录吗？**','附注：以归还日期为准。'
+  ].join('\n');
+  const f=fixture(t,{open:async()=>r});await setImmediate();f.click('open');await setImmediate();f.click('read-turns');
+  const view=f.dialog.querySelector<HTMLElement>('.sac-bot-reading')!;
+  const nav=f.dialog.querySelector<HTMLSelectElement>('[aria-label="跳到发言或小节"]')!;
+  assert.ok(nav);assert.match(nav.textContent!,/评审.*两种解释.*复查/s);
+  const idx=Array.from(nav.options).findIndex(x=>x.text.includes('两种解释'));
+  assert.ok(idx>0);nav.selectedIndex=idx;nav.dispatchEvent(new f.dom.window.Event('change'));
+  assert.equal(f.doc.activeElement?.textContent,'两种解释');
+  assert.equal(view.querySelectorAll('table th').length,2);assert.equal(view.querySelectorAll('table td').length,4);
+  assert.equal(view.querySelector('img'),null);
+  const quotes=view.querySelectorAll<HTMLButtonElement>('[data-bot-room-action=quote-question]');
+  assert.equal(quotes.length,2);
+  quotes[1].click();quotes[1].click();assert.equal(f.input()?.value,'「怎样排除假期的影响？」\n');
+  f.click('previous-turn');assert.equal(f.dialog.querySelector('[aria-label="跳到发言或小节"]'),null);
+  assert.equal(f.calls.includes('send'),false);
+});
+
+test('instructions for other members, fenced examples and quoted text are not suggestions for the reader',async t=>{
+  const r=thread();r.events[0].text=['~~~','**示例问题？**','~~~','> **原话？**','@伙伴，你接手吗？','**请下一位成员回答？**'].join('\n');
+  const f=fixture(t,{open:async()=>r});await setImmediate();f.click('open');await setImmediate();f.click('read-turns');
+  assert.equal(f.action('quote-question'),null);
+});

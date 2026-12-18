@@ -24,6 +24,12 @@ function anchorBlock(scroller:HTMLElement,top:number){
 }
 export function readingAnchor(scroller:HTMLElement):{anchor:ReaderScrollAnchor;node?:HTMLElement;top:number}{
   const top=scroller.getBoundingClientRect().top,node=anchorBlock(scroller,top);
+  // Only the native start-of-document markers prove that scrollTop=0
+  // means the beginning. A virtualized middle page can also start at zero.
+  if(node&&node===node.parentElement?.firstElementChild&&node.parentElement?.classList.contains('protyle-wysiwyg')&&
+     scroller.scrollTop===0&&(node.dataset.nodeIndex==='0'||node.dataset.eof==='1')){
+    return {top,node,anchor:{blockId:null,offset:0,scrollTop:0}};
+  }
   return {top,node,anchor:{blockId:node?.dataset.nodeId??null,offset:node?node.getBoundingClientRect().top-top:0,scrollTop:Math.max(0,scroller.scrollTop)}};
 }
 
@@ -59,4 +65,29 @@ export function visibleChapter(scroller:HTMLElement,point:ReturnType<typeof read
     result=heading;
   }
   return result;
+}
+
+// Session-only hint for Protyle's dynamic scroll API. Keep no text, DOM or
+// ownership decisions. An absent hint uses the normal context load.
+type ReadingWindow={anchor:string;startId:string;endId:string};
+const windows=new WeakMap<object,Map<string,ReadingWindow>>();
+const valid=(id?:string):id is string=>!!id&&/^\d{14}-[a-z0-9]{7}$/.test(id);
+export function rememberReadingWindow(owner:object,root:string,node:HTMLElement){
+  const body=node.parentElement,anchor=node.dataset.nodeId;
+  if(!body?.classList.contains('protyle-wysiwyg')||body.childElementCount<24||!valid(anchor))return;
+  let first:Element=node,last:Element=node;
+  for(let i=0;i<8&&first.previousElementSibling;i++)first=first.previousElementSibling;
+  for(let i=0;i<24&&last.nextElementSibling;i++)last=last.nextElementSibling;
+  const startId=(first as HTMLElement).dataset.nodeId,endId=(last as HTMLElement).dataset.nodeId;
+  if(!valid(startId)||!valid(endId)||startId===endId)return;
+  let recent=windows.get(owner);
+  if(!recent){recent=new Map();windows.set(owner,recent);}
+  recent.delete(root);recent.set(root,{anchor,startId,endId});
+  if(recent.size>24)recent.delete(recent.keys().next().value!);
+}
+export function takeReadingWindow(owner:object,root:string,anchor:string){
+  const recent=windows.get(owner),hint=recent?.get(root);
+  if(!recent||hint?.anchor!==anchor)return;
+  recent.delete(root);
+  return {rootId:root,startId:hint.startId,endId:hint.endId,scrollTop:0};
 }

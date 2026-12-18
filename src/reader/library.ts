@@ -5,6 +5,7 @@ import {NOTE_LEVEL,SOURCE_HEADING,ON_DEMAND,noteLevels,prepareTitleUpdates,type 
 import { isValidDocumentRootId } from '../core.ts';
 import { CheckedPluginStorage } from '../work/plugin-storage.ts';
 import type { StoragePort } from '../work/store.ts';
+import {openingIndex,checkAnchor} from './opening-index.ts';
 import { inspectReaderSource } from './documents.ts';
 import { supportsReaderVersion } from './host.ts';
 import { NOTE_TEMPLATE, NOTE_TEMPLATE_ATTR } from './note-template.ts';
@@ -14,7 +15,7 @@ import {captureReviewNotes} from './review-notes.ts';
 import {verifyNativeExcerpt} from './source-excerpt.ts';
 import {fingerprintPdf, MissingPdfAsset, parsePdfBinding, pdfAssetUrl, pdfMetadata, pdfPageHref, pendingPrimaryPdf, readPdfMetadata, stagePdf, unavailablePrimaryPdf, PDF_CITATION_ATTR, PDF_LINK_ATTR, PDF_PAYLOAD,
   type PdfBinding, type ReaderPdfAttachment, type ReaderPdfPageReference, type StoredPdf} from './pdf-attachment.ts';
-import {verifyPrimaryPdfSource} from './pdf-primary-source.ts';
+import {PDF_ORIGIN,verifyPrimaryPdfSource} from './pdf-primary-source.ts';
 import {answerBlockDom, answerChapter, parseReaderAnswerSave, parseReviewAnswerSave, prepareAnswerSave, prepareReviewAnswerSave, READER_ANSWER_AFTER, READER_ANSWER_ATTR, READER_MODEL_ANSWER_ATTR, READER_REVIEW_ANSWER_ATTR, type ReaderAnswerSave, type ReaderReviewAnswerSave} from './answer-note.ts';
 import type {ReaderReviewResponse} from './contracts.ts';
 import {READER_GUIDE_NOTE_ATTR} from './answer-note.ts';
@@ -22,7 +23,7 @@ import { READER_ATTRS as A, type ReaderNativeDocument, type ReaderSourceIdentity
 import { hasWorkMapPayload, NativeWorkMapArchive, workMapOwner } from './work-map-archive.ts';
 import {NativeMapAnnotations,type MapNoteChange} from './map-annotations.ts';
 import { validateWorkMapPreview, type SavedWorkMap, type WorkMapArchive, type WorkMapPreview, type WorkMapSummary } from './work-map-types.ts';
-import {readerNoteId, type ReaderChapterAnswer, type ReaderAiMap, type ReaderAiMapSummary, type ReaderSourceCandidate, type ReaderHeading, type ReaderLibraryPort, type ReaderNoteSelection, type ReaderNotesHeading, type ReaderOutlineMap, type ReaderOutlineRefreshRequest, type ReaderOutlineStatus, type ReaderTreeNode, type ReaderWorkspace} from './contracts.ts';
+import {readerNoteId, type ReaderChapterAnswer, type ReaderAiMap, type ReaderAiMapSummary, type ReaderSourceCandidate, type ReaderHeading, type ReaderOpening, type ReaderLibraryPort, type ReaderNoteSelection, type ReaderNotesHeading, type ReaderOutlineMap, type ReaderOutlineRefreshRequest, type ReaderOutlineStatus, type ReaderTreeNode, type ReaderWorkspace} from './contracts.ts';
 
 const PAYLOAD=A.payloadBlock, MARKER='custom-hermes-reader-payload';
 const INIT=NOTES_INIT_ATTR;
@@ -106,8 +107,8 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
     const value=await this.kernel.call('/api/notebook/lsNotebooks');
     if(!object(value)||!Array.isArray(value.notebooks)||!value.notebooks.length||value.notebooks.some(n=>!object(n)||!isValidDocumentRootId(n.id)||n.closed!==false))throw Error('请先打开全部笔记本，才能完整核查并创建 Reader 共享文档');
   }
-  private async inspection(sourceId:string):Promise<ReaderSourceIdentity|null>{
-    const result=await inspectReaderSource(this.kernel.read,sourceId);
+  private async inspection(sourceId:string,inventory:Parameters<typeof inspectReaderSource>[0]=this.kernel.read):Promise<ReaderSourceIdentity|null>{
+    const result=await inspectReaderSource(inventory,sourceId);
     if(result.state==='resolved')return result.source;
     if(result.state==='missing'&&!result.missingRoles.includes('source')){
       if((await this.kernel.read.findRoleDocuments(sourceId)).length)throw Error('Reader 身份不完整，请先恢复原创建操作；不会补建第二套文档');return null;
@@ -130,12 +131,15 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
     if(proof&&(attrs.id!==blockId||attrs[A.operation]!==proof.operationId))throw Error('AI 导图载荷块的原生创建凭证不符');
     if(attrs[MARKER]!==kind)throw Error('Reader 载荷标记不兼容');
     const blocks=await this.children(root.id);if(!blocks.some(b=>b.id===blockId&&b.type==='c'))throw Error('Reader 载荷必须是当前文档的受控代码块');
-    const match=/^```json\s*\n([\s\S]*?)\n```(?:\s*\{:[\s\S]*\})?\s*$/.exec((await this.blockText(blockId)).trim());
+    return this.decodePayload(await this.blockText(blockId));
+  }
+  private decodePayload(raw:string):unknown{
+    const match=/^```json\s*\n([\s\S]*?)\n```(?:\s*\{:[\s\S]*\})?\s*$/.exec(raw.trim());
     if(!match)throw Error('Reader 载荷格式错误，未覆盖已有内容');
     try{return JSON.parse(match[1]);}catch{throw Error('Reader JSON 载荷损坏，未覆盖已有内容');}
   }
-  private async readSourceRecord(identity:ReaderSourceIdentity,readingPrimary=false):Promise<SourceRecord>{
-    const value=await this.payload(await this.document(identity.containerId),'reader-source-v1');
+  private async readSourceRecord(identity:ReaderSourceIdentity,readingPrimary=false,indexed?:string):Promise<SourceRecord>{
+    const value=indexed!==undefined?this.decodePayload(indexed):await this.payload(await this.document(identity.containerId),'reader-source-v1');
     if(!object(value)||value.schemaVersion!==1||value.state!=='ready'||value.sourceDocumentId!==identity.sourceDocumentId||value.containerId!==identity.containerId||value.notesDocumentId!==identity.notesDocumentId||value.outlineMapDocumentId!==identity.outlineMapDocumentId)throw Error('Reader 共享载荷与原生身份不符');
     // During recovery the root may already carry its role while the final shared pointer is still pending.
     if(value.attachmentDocumentId!==identity.attachmentDocumentId){
@@ -424,21 +428,43 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
       return {note,outline,outlineTitle:title(doc.attrs.title||outline.title)};
     }catch(error){return {note,outline:null,issue:error instanceof Error?error.message:String(error)};}
   }
-  private async workspaceSnapshot(workspaceId:string,expectedOperationId?:string):Promise<{workspace:ReaderWorkspace;canonical:ReaderNativeDocument}>{
-    await this.supported();const doc=await this.document(workspaceId),a=doc.attrs;
+  private async workspaceSnapshot(workspaceId:string,expectedOperationId?:string,sourceHint?:string,anchors?:string[]){
+    // Never share this inventory between openings, writes, or the final activation check.
+    const index=sourceHint?await openingIndex(this.kernel,sourceHint,workspaceId,anchors):undefined;
+    const observed=index?.docs;
+    if(!index)await this.supported();
+    const known=index?await this.inspection(id(sourceHint),index.inventory):undefined;
+    const doc=observed?observed.get(workspaceId):await this.document(workspaceId);
+    if(!doc)throw Error('Reader Workspace 归属不可核实');
+    const a=doc.attrs;
     if(doc.id!==workspaceId||a.id!==workspaceId||a.type!=='doc'||a[A.role]!=='reader-workspace'||a[A.workspace]!==workspaceId||a[A.schema]!=='1')throw Error('Reader Workspace 身份不符');
     if(expectedOperationId!==undefined&&a[A.operation]!==expectedOperationId)throw Error('Reader 阅读记录创建操作与 Work 归属不符');
-    const identity=await this.inspection(id(a[A.source]));if(!identity||!identity.workspaces.some(w=>w.workspaceId===workspaceId))throw Error('Reader Workspace 归属不可核实');
-    const record=await this.readSourceRecord(identity),value=await this.payload(doc,'reader-workspace-v1');
+    const identity=observed?known:await this.inspection(id(a[A.source]));
+    if(!identity||identity.sourceDocumentId!==a[A.source]||!identity.workspaces.some(w=>w.workspaceId===workspaceId))throw Error('Reader Workspace 归属不可核实');
+    const [record,value]=await Promise.all([
+      this.readSourceRecord(identity,false,index?.payloads.get(identity.containerId)),
+      index?this.decodePayload(index.payloads.get(workspaceId)??''):this.payload(doc,'reader-workspace-v1')
+    ]);
     if(!object(value)||value.schemaVersion!==1||value.state!=='ready'||value.workspaceId!==workspaceId||value.sourceDocumentId!==identity.sourceDocumentId||value.defaultAgent!==null)throw Error('Reader Workspace 载荷身份或格式不符');
-    const source=await this.original(identity.sourceDocumentId),canonical=await this.canonicalNote(identity);
+    const source=observed?.get(identity.sourceDocumentId)??await this.original(identity.sourceDocumentId);
+    if(source.attrs[A.role]||source.attrs[NOTEBOOK_ATTR])throw Error('Reader 角色文档不能作为新的原文');
+    const canonical=observed?.get(identity.notesDocumentId)??await this.canonicalNote(identity);
+    assertCanonicalNote(identity,canonical.attrs);
     const linkedNotesDocumentId=canonical.attrs[LINKED_NOTES_ATTR];
-    return {workspace:{schemaVersion:1,workspaceId,sourceDocumentId:source.id,containerId:identity.containerId,notesDocumentId:identity.notesDocumentId,
+    const workspace:ReaderWorkspace={schemaVersion:1,workspaceId,sourceDocumentId:source.id,containerId:identity.containerId,notesDocumentId:identity.notesDocumentId,
       ...(linkedNotesDocumentId?{linkedNotesDocumentId}:{}),outlineMapDocumentId:id(record.outlineMapDocumentId),title:title(doc.attrs.title||value.title),
-      sourceTitle:title(source.attrs.title||'原文'),defaultAgent:null,state:'ready'},canonical};
+      sourceTitle:title(source.attrs.title||'原文'),defaultAgent:null,state:'ready'};
+    const noPdf=!identity.attachmentDocumentId&&!Object.hasOwn(record,'pdfBinding')&&!Object.values(PDF_ORIGIN).some(k=>Object.hasOwn(source.attrs,k));
+    return {workspace,canonical,noPdf,anchorRoots:index?.anchorRoots};
   }
-  async loadWorkspace(workspaceId:string,expectedOperationId?:string):Promise<ReaderWorkspace>{
-    return (await this.workspaceSnapshot(workspaceId,expectedOperationId)).workspace;
+  async openSnapshot(workspaceId:string,operationId:string,sourceId:string,anchors?:string[]):Promise<ReaderOpening>{
+    const {workspace,canonical,noPdf,anchorRoots}=await this.workspaceSnapshot(workspaceId,operationId,sourceId,anchors);
+    const note=await this.describeNote(workspace,canonical);
+    const initialOutline=note.linked?undefined:()=>this.noteHeadings(workspace,canonical);
+    return {workspace,note,noPdf,anchorRoots,initialOutline,initialSourceOutline:()=>this.readOutline(sourceId)};
+  }
+  async loadWorkspace(workspaceId:string,expectedOperationId?:string,sourceId?:string):Promise<ReaderWorkspace>{
+    return (await this.workspaceSnapshot(workspaceId,expectedOperationId,sourceId)).workspace;
   }
   private async checkNoteBinding(owner:NoteBinding):Promise<void>{
     const attrs=await this.attrs(owner.notesDocumentId);
@@ -556,7 +582,10 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
   }
   private async remember(workspaceId:string):Promise<void>{const old=await this.storage.loadData('reader-v1-recent');if(old!==undefined&&old!==''&&(!object(old)||old.schemaVersion!==1||!Array.isArray(old.workspaceIds)||old.workspaceIds.some(v=>!isValidDocumentRootId(v))))throw Error('Reader 最近工作区索引损坏');const ids=object(old)?old.workspaceIds as string[]:[];await this.save('reader-v1-recent',{schemaVersion:1,workspaceIds:[workspaceId,...ids.filter(x=>x!==workspaceId)].slice(0,100)});}
   async sourceOutline(sourceId:string):Promise<ReaderHeading[]>{
-    await this.original(sourceId);const outline=await this.kernel.call('/api/outline/getDocOutline',{id:sourceId});
+    await this.original(sourceId);return this.readOutline(sourceId);
+  }
+  private async readOutline(sourceId:string):Promise<ReaderHeading[]>{
+    const outline=await this.kernel.call('/api/outline/getDocOutline',{id:sourceId});
     // SiYuan 3.8.10 returns successful data:null for a valid document with no headings.
     if(outline===null)return [];if(!Array.isArray(outline))throw Error('原生大纲格式错误');
     const heads:{id:string;parentId:string|null;level:number}[]=[];
@@ -687,7 +716,11 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
     return blocks;
   }
   async notesOutline(workspace:ReaderWorkspace):Promise<ReaderNotesHeading[]>{
-    const selected={...workspace},root=await this.verifiedNoteRoot(selected),linked=selected.linkedNotesDocumentId!==undefined;
+    const selected={...workspace};
+    return this.noteHeadings(selected,await this.verifiedNoteRoot(selected));
+  }
+  private async noteHeadings(selected:ReaderWorkspace,root:ReaderNativeDocument):Promise<ReaderNotesHeading[]>{
+    const linked=selected.linkedNotesDocumentId!==undefined;
     const result:ReaderNotesHeading[]=[];
     const blocks=await this.noteChildren(root,linked);
     const initial=new Set<string>();
@@ -908,6 +941,7 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
     // Provenance is a saved claim, not a runtime assertion that an Agent was verified here.
     return map as unknown as ReaderAiMap;
   }
+  verifyEditorAnchor(root:string,anchor:string){return checkAnchor(this.kernel,root,anchor);}
   async verifySourceBlock(sourceId:string,blockId:string):Promise<void>{await this.original(sourceId);await this.belongs(blockId,sourceId);}
   async locateReviewQuote(workspace:ReaderWorkspace,side:'source'|'notes',quote:string,document:Document):Promise<string> {
     if ((side!=='source' && side!=='notes') || typeof quote!=='string' || !quote.trim() || quote.length>1024) {

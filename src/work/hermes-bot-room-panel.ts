@@ -1,12 +1,13 @@
 import { markPluginRoot, scopePluginStyles } from '../plugin-identity.ts';
 import { trapDialogKey } from './dialog-focus.ts';
+import { readingTurns, renderReadingTurn } from './room-reading.ts';
 import {
-  botRoomRefKey, botRoomStoredText, validBotRoomText, type BotRoomChoice, type BotRoomDetail, type BotRoomMessage,
+  botRoomRefKey, botRoomStoredText, validBotRoomText, type BotRoomChoice, type BotRoomDetail, type BotRoomListing, type BotRoomMessage,
 } from './hermes-bot-rooms.ts';
 
 export type HermesBotRoomPort = {
   listLinked(): Promise<BotRoomChoice[]>;
-  discover(): Promise<BotRoomChoice[]>;
+  discover(): Promise<BotRoomListing[]>;
   open(room: BotRoomChoice): Promise<BotRoomDetail>;
   link(room: BotRoomChoice, current: () => boolean): Promise<void>;
   unlink(room: BotRoomChoice, current: () => boolean): Promise<void>;
@@ -15,6 +16,7 @@ export type HermesBotRoomPort = {
 type Options = {
   port: HermesBotRoomPort;
   current: () => boolean;
+  dock?: { reader?: boolean; document: boolean; title: string; initialRoom?: BotRoomChoice; settings: () => void; drafts: Map<string,string> };
   onClose?: () => void;
   invoker?: HTMLElement | null;
   signal?: AbortSignal;
@@ -41,9 +43,10 @@ const messageKinds = new Set(['message', 'message.user', 'message.member']);
 
 /** The host owns the Work/Bridge scope. Each navigation also invalidates the previous room's operations. */
 export function mountHermesBotRooms(host: HTMLElement, options: Options): () => void {
-  const doc = host.ownerDocument, { port } = options;
+  const doc = host.ownerDocument, { port, dock } = options;
+  const owner = dock?.document ? '本文档' : '本工作区';
   const invoker = options.invoker ?? doc.activeElement as HTMLElement | null;
-  const drafts = new Map<string, string>();
+  const drafts = dock?.drafts ?? new Map<string, string>();
   const attempts = new Map<string, BotRoomMessage & { fromDraft: boolean }>(), sending = new Set<string>();
   const sameMessage = (a: BotRoomMessage | undefined | null, b: BotRoomMessage) => a?.messageId === b.messageId && a.text === b.text;
   let revision = 0, disposed = false, expired = false;
@@ -56,29 +59,47 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
     return result;
   }
 
-  const overlay = el('div', undefined, 'sac-bot-rooms');
+  const overlay = el('div', undefined, dock ? 'sac-bot-dock' : 'sac-bot-rooms');
   overlay.dataset.hermesBotRooms = '';
   markPluginRoot(overlay, options.pluginName);
   const style = el('style', scopePluginStyles(PANEL_CSS, options.pluginName));
   const dialog = el('section', undefined, 'sac-bot-dialog');
-  dialog.setAttribute('role', 'dialog'); dialog.setAttribute('aria-modal', 'true'); dialog.setAttribute('aria-label', 'Hermes Bot 群聊');
-  const header = el('header'), title = el('h2', 'Hermes Bot 群聊');
-  const close = el('button', '关闭'); close.type = 'button'; close.dataset.botRoomAction = 'close';
-  header.append(title, close);
+  dialog.setAttribute('role', dock ? 'region' : 'dialog');
+  if (!dock) dialog.setAttribute('aria-modal', 'true');
+  const header = el('header'), title = el('h2', dock?.reader ? 'Hermes 群聊' : dock ? 'Hermes 房间' : 'Hermes Bot 群聊');
+  dialog.setAttribute('aria-label', title.textContent!);
+  const close = el('button', dock?.reader ? '返回问答' : dock ? '返回对话' : '关闭'); close.type = 'button'; close.dataset.botRoomAction = 'close';
+  const heading = el('div'); heading.append(title);
+  if (dock) {
+    const label = el('small', (dock.document ? '文档' : '工作区') + ' · ' + dock.title);
+    label.title = label.textContent!; heading.append(label);
+  }
+  header.append(heading, close);
   const feedback = el('p', undefined, 'sac-bot-feedback'); feedback.setAttribute('role', 'status');
   const body = el('div', undefined, 'sac-bot-body');
   dialog.append(header, feedback, body); overlay.append(style, dialog); host.append(overlay);
 
+  function release() {
+    // A submitted message belongs to the Bridge journal. Never restore it as a fresh editable draft.
+    if (!dock) drafts.clear();
+    else for (const [key,attempt] of attempts) {
+      if (attempt.fromDraft && drafts.get(key) === attempt.text) drafts.delete(key);
+    }
+    attempts.clear(); sending.clear(); linked = [];
+  }
   function finish(restore: boolean) {
     if (disposed) return;
-    disposed = true; revision++; drafts.clear(); attempts.clear(); sending.clear(); linked = [];
+    disposed = true; revision++; release();
     options.signal?.removeEventListener('abort', abort); overlay.remove();
+    const focus = restore && invoker?.isConnected && options.current();
     options.onClose?.();
-    if (restore && invoker?.isConnected && options.current()) invoker.focus({ preventScroll: true });
+    if (focus) invoker?.focus({ preventScroll: true });
   }
   const abort = () => finish(false);
   close.onclick = () => finish(true);
-  dialog.addEventListener('keydown', event => trapDialogKey(event, dialog, false, () => finish(true)));
+  dialog.addEventListener('keydown', event => {
+    if (!event.isComposing && (!dock || event.key === 'Escape')) trapDialogKey(event, dialog, false, () => finish(true));
+  });
   options.signal?.addEventListener('abort', abort, { once: true });
 
   function notice(value?: Notice) {
@@ -89,7 +110,7 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
     const hadFocus = body.contains(doc.activeElement);
     const top = el('div', undefined, 'sac-bot-page-heading');
     const h = el('h3', heading); h.tabIndex = -1; top.append(h);
-    body.replaceChildren(top); body.scrollTop = 0;
+    body.replaceChildren(top); body.scrollTop = 0; delete body.dataset.conversation;
     body.setAttribute('aria-busy', String(working)); notice();
     if (hadFocus) h.focus({ preventScroll: true });
     return top;
@@ -99,8 +120,8 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
   function check(ticket: number): boolean {
     if (live(ticket)) return true;
     if (!disposed && !expired && revision === ticket) {
-      expired = true; revision++; drafts.clear(); attempts.clear(); sending.clear(); linked = [];
-      page('群聊已关闭'); notice({ text: '工作区或连接已切换，请从当前工作区重新打开群聊。', error: true }); close.focus();
+      expired = true; revision++; release();
+      page('群聊已关闭'); notice({ text: '文档、工作区或连接已切换，请重新打开群聊。', error: true }); close.focus();
     }
     return false;
   }
@@ -119,78 +140,128 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
       el('p', '托管网关 ' + authorityGatewayId + ' · 托管版本 ' + authorityEpoch + ' · 群聊 ' + roomId));
     return detail;
   }
-  function roomRow(room: BotRoomChoice, actions: HTMLButtonElement[]) {
+  const shortDate = new Intl.DateTimeFormat('zh-CN', {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+  function roomRow(room: BotRoomListing, actions: HTMLButtonElement[]) {
     const row = el('li', undefined, 'sac-bot-row'); row.dataset.botRoomId = room.ref.roomId;
-    const info = el('div'); info.append(el('strong', room.name), el('small', room.ref.profile + ' · ' + room.ref.roomId), identity(room));
+    const info = el('div'); info.append(el('strong', room.name));
+    if (dock) {
+      const details = identity(room);
+      const summary = details.querySelector('summary')!;
+      summary.textContent = room.updatedAt
+        ? (room.memberCount === undefined ? '' : room.memberCount + ' 位成员 · ') + shortDate.format(room.updatedAt) + ' 更新'
+        : room.ref.profile + ' · ' + room.ref.roomId;
+      summary.title = room.ref.profile + ' · ' + room.ref.roomId;
+      if (room.updatedAt && duplicateNames.has(room.name)) info.append(el('small', summary.title));
+      info.append(details);
+    } else info.append(el('small', room.ref.profile + ' · ' + room.ref.roomId), identity(room));
     const controls = el('div', undefined, 'sac-bot-actions'); controls.append(...actions);
     row.append(info, controls); return row;
   }
-  const back = () => button('back', '返回已关联群聊', () => { void directory(); });
+  const duplicateNames = new Set<string>();
+  function roomList(rooms: BotRoomListing[], actions: (room: BotRoomChoice) => HTMLButtonElement[]) {
+    const seen = new Set<string>();
+    duplicateNames.clear();
+    for (const {name} of rooms) { if (seen.has(name)) duplicateNames.add(name); seen.add(name); }
+    const list = el('ul', undefined, 'sac-bot-list');
+    const empty = el('p', '没有匹配的房间，试试其他名称或房间 ID。', 'sac-bot-hint');
+    const more = button('more', '显示更多', () => draw(limit + 30));
+    let limit = 30, filtered = rooms;
+    function draw(count: number) {
+      limit = count;
+      list.replaceChildren(...filtered.slice(0, limit).map(room => roomRow(room, actions(room))));
+      empty.hidden = filtered.length > 0;
+      more.hidden = filtered.length <= limit;
+    }
+    if (rooms.length > 5) {
+      const input = el('input'); input.type = 'search'; input.placeholder = '搜索房间名称或 ID';
+      input.setAttribute('aria-label', input.placeholder);
+      input.oninput = () => {
+        const query = input.value.trim().toLowerCase();
+        filtered = rooms.filter(r => r.name.toLowerCase().includes(query) || r.ref.roomId.toLowerCase().includes(query));
+        draw(30);
+      };
+      body.append(input);
+    }
+    body.append(list, empty, more);
+    draw(30);
+  }
+  const back = () => button('back', dock ? '房间列表' : '返回已关联群聊', () => { void directory(); });
+  const directoryTitle = dock ? '已绑定' : '本工作区已关联的群聊';
+  const discoverTitle = dock?.reader ? '选择已有群聊' : dock ? '选择要绑定的房间' : '关联已有群聊';
+  function connectionHelp() {
+    if (dock) body.append(button('settings', 'Hermes 连接设置', () => { finish(false); dock.settings(); }));
+  }
 
-  async function directory(result?: Notice) {
+  async function directory(result?: Notice, firstVisit = false) {
     const ticket = ++revision;
-    page('本工作区已关联的群聊', true);
-    notice({ text: '正在读取本工作区的群聊关联…' });
+    page(directoryTitle, true);
+    notice({ text: '正在读取' + owner + '的房间…' });
     try {
       const rooms = await port.listLinked();
       if (!check(ticket)) return;
       linked = rooms;
-      const top = page('本工作区已关联的群聊');
-      top.append(button('discover', '关联已有群聊', () => { void discover(); }));
+      if (dock && firstVisit && !rooms.length) return discover();
+      const top = page(directoryTitle);
+      top.append(button('discover', dock ? '＋ 绑定房间' : discoverTitle, () => { void discover(); }));
       if (rooms.length) {
-        const list = el('ul', undefined, 'sac-bot-list');
-        for (const room of rooms) list.append(roomRow(room, [
-          button('open', '进入群聊', () => { void open(room); }),
-          button('unlink', '移除关联', () => confirmUnlink(room)),
-        ]));
-        body.append(list);
-      } else body.append(el('p', '本工作区尚未关联 Hermes Bot 群聊。'));
+        roomList(rooms, room => [
+          button('open', dock ? '进入' : '进入群聊', () => { void open(room); }),
+          button('unlink', dock ? '解绑' : '移除关联', () => confirmUnlink(room)),
+        ]);
+      } else body.append(el('p', owner + '尚未关联 Hermes Bot 群聊。'));
       notice(result);
     } catch (error) {
       if (!check(ticket)) return;
-      page('本工作区已关联的群聊').append(button('refresh', '重新读取关联', () => { void directory(); }));
+      page(directoryTitle).append(button('refresh', '重新读取关联', () => { void directory(); }));
       notice({ text: messageOf(error), error: true });
     }
   }
   async function discover() {
     const ticket = ++revision;
-    page('关联已有群聊', true).append(back()); notice({ text: '正在读取当前 Hermes 连接可访问的群聊…' });
+    page(discoverTitle, true).append(back()); notice({ text: '正在读取当前 Hermes 连接可访问的群聊…' });
     try {
       const rooms = await port.discover();
       if (!check(ticket)) return;
-      const top = page('关联已有群聊'); top.append(back());
+      const top = page(discoverTitle);
+      if (!dock || linked.length) top.append(back());
       const existing = new Set(linked.map(room => botRoomRefKey(room.ref)));
       const candidates = rooms.filter(room => !existing.has(botRoomRefKey(room.ref)));
       if (!candidates.length) {
-        body.append(el('p', rooms.length ? '可访问的群聊均已关联到本工作区。' : '当前连接没有可关联的群聊。可在 Hermes Desktop 中检查群聊和档案。'));
+        body.append(el('p', rooms.length ? '可访问的群聊均已关联到' + owner + '。' : '当前连接没有可关联的群聊。请在 Hermes 的同一档案中检查群聊。仅保存在旧版桌面端的群聊无法绑定。'));
+        if (!rooms.length) connectionHelp();
       } else {
-        const list = el('ul', undefined, 'sac-bot-list');
-        for (const room of candidates) list.append(roomRow(room, [button('link', '关联到本工作区', () => { void changeLink(room, true); })]));
-        body.append(list);
+        if (dock?.reader) body.append(el('p', '绑定到本工作区，进入时不会发送原文或笔记。', 'sac-bot-hint'));
+        else if (dock) body.append(el('p', '绑定到' + owner + '，之后可从会话列表直接进入。绑定时不会发送文档内容。', 'sac-bot-hint'));
+        roomList(candidates, room => [button('link', dock?.reader ? '绑定并进入' : dock ? '绑定' : '关联到本工作区', () => { void changeLink(room, true); })]);
       }
       body.append(button('refresh', '重新查找', () => { void discover(); }));
     } catch (error) {
       if (!check(ticket)) return;
-      page('关联已有群聊').append(back()); notice({ text: messageOf(error), error: true });
+      page(discoverTitle).append(back()); notice({ text: messageOf(error), error: true });
       body.append(button('refresh', '重新查找', () => { void discover(); }));
+      connectionHelp();
     }
   }
   function confirmUnlink(room: BotRoomChoice) {
     revision++;
-    page('移除群聊关联');
-    body.append(el('p', '从本工作区移除“' + room.name + '”的关联？群聊和消息仍保存在 Hermes。'), identity(room));
+    page('解除房间绑定');
+    body.append(el('p', '从' + owner + '解绑“' + room.name + '”？群聊和消息仍保存在 Hermes。'), identity(room));
     const actions = el('div', undefined, 'sac-bot-actions');
     actions.append(button('cancel-unlink', '取消', () => { void directory(); }),
-      button('confirm-unlink', '确认移除关联', () => { void changeLink(room, false); })); body.append(actions);
+      button('confirm-unlink', '确认解绑', () => { void changeLink(room, false); })); body.append(actions);
   }
   async function changeLink(room: BotRoomChoice, add: boolean) {
     const ticket = ++revision;
-    page(room.name, true); notice({ text: add ? '正在核对群聊并保存关联…' : '正在移除本工作区的关联…' });
+    page(room.name, true); notice({ text: add ? '正在核对并绑定房间…' : '正在解除绑定…' });
     try {
       if (add) await port.link(room, () => live(ticket));
-      else await port.unlink(room, () => live(ticket));
+      else {
+        await port.unlink(room, () => live(ticket));
+        drafts.delete(botRoomRefKey(room.ref));
+      }
       if (!check(ticket)) return;
-      await directory({ text: add ? '已关联“' + room.name + '”。' : '已移除“' + room.name + '”的工作区关联。' });
+      if (add && dock?.reader) return open(room);
+      await directory({ text: (add ? '已绑定“' : '已解绑“') + room.name + '”。' });
     } catch (error) {
       if (check(ticket)) await directory({ text: messageOf(error), error: true });
     }
@@ -213,8 +284,15 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
         retire(key, attempt); result = { text: '已在群聊记录中核对到原消息。' };
       }
       const top = page(detail.room.name);
-      top.append(back(), button('refresh', '刷新群聊', () => { void open(room); }));
-      body.append(identity(detail.room), memberList(detail), history(detail), composer(room, detail));
+      top.append(back(), button('refresh', dock ? '刷新' : '刷新群聊', () => { void open(room); }));
+      if (dock) {
+        body.dataset.conversation = '';
+        const group = el('details', undefined, 'sac-bot-roster');
+        group.append(el('summary', '群成员 · ' + detail.room.members.length), memberList(detail), identity(detail.room));
+        body.append(group);
+      } else body.append(identity(detail.room), memberList(detail));
+      const compose = composer(room, detail);
+      body.append(history(detail, compose.querySelector('textarea')), compose);
       const log = body.querySelector<HTMLElement>('.sac-bot-messages');
       if (log) log.scrollTop = reading ?? log.scrollHeight;
       notice(result);
@@ -241,7 +319,7 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
     }
     return section;
   }
-  function history(detail: BotRoomDetail) {
+  function history(detail: BotRoomDetail, field: HTMLTextAreaElement | null) {
     const section = el('section', undefined, 'sac-bot-section'); section.dataset.botRoomHistory = '';
     section.append(el('h4', '消息记录'));
     if (detail.historyTruncated) section.append(el('p', '这里显示部分记录，可在 Hermes Desktop 查看完整群聊。', 'sac-bot-hint'));
@@ -256,6 +334,48 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
           const time = el('time', when.toLocaleString('zh-CN')); time.dateTime = when.toISOString(); byline.append(time);
         }
         item.append(byline, el('p', event.text || '此记录没有可显示的文本。')); list.append(item);
+      }
+      const turns = readingTurns(detail.events);
+      if (turns.length && detail.events.some(e => e.kind === 'message.member')) {
+        const bar = el('div', undefined, 'sac-bot-turn-bar');
+        const view = el('div', undefined, 'sac-bot-reading');
+        view.tabIndex = 0; view.setAttribute('aria-label', '本轮讨论');
+        let index = turns.length - 1, scroll = 0;
+        function log() {
+          view.hidden = true; list.hidden = false; view.replaceChildren();
+          const read = button('read-turns', '接着读', () => {
+            scroll = list.scrollTop; index = turns.length - 1; turn();
+          });
+          read.title = '从最近一次发言开始，按轮查看不同成员的回应';
+          bar.replaceChildren(el('small', '最近消息'), read);
+          list.scrollTop = scroll;
+        }
+        function turn() {
+          list.hidden = true; view.hidden = false;
+          const items = turns[index];
+          const prev = button('previous-turn','上一轮',()=>{index--;turn();});
+          const next = button('next-turn','下一轮',()=>{index++;turn();});
+          prev.disabled = index === 0; next.disabled = index === turns.length - 1;
+          const count = el('small', turns.length === 1 ? '最近一轮' : (index+1)+' / '+turns.length);
+          bar.replaceChildren(...(turns.length === 1 ? [count] : [prev,count,next]),button('show-log','消息记录',log));
+          const jump = renderReadingTurn(view,items,field ? question => {
+            const quote = button('quote-question','引用问题到草稿',()=>{
+              const line = '「'+question+'」';
+              if (!field.value.includes(line)) {
+                const value = (field.value ? field.value+'\n\n' : '')+line+'\n';
+                if (!validBotRoomText(value)) { notice({text:'草稿太长，请先缩短内容。',error:true}); return; }
+                field.value = value; field.dispatchEvent(new doc.defaultView!.Event('input', {bubbles:true}));
+              }
+              field.style.height = Math.max(field.offsetHeight,field.scrollHeight+2)+'px';
+              field.focus(); field.setSelectionRange(field.value.length,field.value.length);
+            });
+            quote.title = question;
+            return quote;
+          } : undefined);
+          if (jump) bar.append(jump);
+          view.scrollTop = 0; view.focus({preventScroll:true});
+        }
+        section.append(bar,view); log();
       }
       section.append(list);
     } else section.append(el('p', detail.historyTruncated ? '本次读取范围内没有可显示的消息。' : '群聊暂无消息。'));
@@ -333,7 +453,11 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
   }
 
   if (options.signal?.aborted) abort();
-  else if (check(revision)) { close.focus({ preventScroll: true }); void directory(); }
+  else if (check(revision)) {
+    close.focus({ preventScroll: true });
+    if (dock?.initialRoom) void open(dock.initialRoom);
+    else void directory(undefined, true);
+  }
   return abort;
 }
 
@@ -343,7 +467,7 @@ const PANEL_CSS = `
 .sac-bot-dialog>header,.sac-bot-page-heading,.sac-bot-actions,.sac-bot-byline{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .sac-bot-dialog>header{padding:14px 18px;border-bottom:1px solid var(--b3-border-color,#ddd)}
 .sac-bot-dialog h2,.sac-bot-dialog h3,.sac-bot-dialog h4,.sac-bot-dialog p{margin:0}
-.sac-bot-dialog h2{flex:1;font-size:19px}.sac-bot-dialog h3{flex:1 1 190px;font-size:16px}.sac-bot-dialog h4{font-size:14px;margin-bottom:7px}
+.sac-bot-dialog>header>div{flex:1;min-width:0}.sac-bot-dialog h2{font-size:19px}.sac-bot-dialog h3{flex:1 1 190px;font-size:16px}.sac-bot-dialog h4{font-size:14px;margin-bottom:7px}
 .sac-bot-dialog button,.sac-bot-dialog textarea{box-sizing:border-box;max-width:100%;font:inherit;color:inherit;border:1px solid var(--b3-border-color,#ddd);border-radius:6px;background:var(--b3-theme-surface,#f6f6f6);padding:5px 10px}
 .sac-bot-dialog button,.sac-bot-dialog summary{cursor:pointer}.sac-bot-dialog button:disabled{opacity:.55;cursor:default}
 .sac-bot-dialog button:focus-visible,.sac-bot-dialog summary:focus-visible,.sac-bot-dialog textarea:focus-visible{outline:2px solid var(--b3-theme-primary,#3676bc);outline-offset:2px}
@@ -352,6 +476,9 @@ const PANEL_CSS = `
 .sac-bot-page-heading{margin-bottom:12px}.sac-bot-body>p,.sac-bot-body>.sac-bot-actions{margin:10px 0}
 .sac-bot-dialog .sac-bot-feedback{margin:10px 18px 0}.sac-bot-feedback:empty{display:none}.sac-bot-feedback[role=alert]{color:var(--b3-theme-error,#ad3131)}
 .sac-bot-list,.sac-bot-members,.sac-bot-messages{list-style:none;margin:0;padding:0}
+.sac-bot-body input[type=search]{box-sizing:border-box;display:block;width:100%;font:inherit;border:1px solid var(--b3-border-color,#ddd);border-radius:8px;padding:6px 9px;margin:6px 0 12px;background:var(--b3-theme-surface,#f6f6f6);color:inherit}
+.sac-bot-body input[type=search]:focus{outline:2px solid var(--b3-theme-primary,#3676bc)}
+.sac-bot-body>[hidden]{display:none!important}
 .sac-bot-row{display:flex;gap:12px;flex-wrap:wrap;align-items:start;padding:11px 0;border-top:1px solid var(--b3-border-color,#ddd)}
 .sac-bot-row>div:first-child{flex:1 1 165px;min-width:0}
 .sac-bot-dialog small,.sac-bot-identity,.sac-bot-byline time,.sac-bot-hint{font-size:12px;color:var(--b3-theme-on-surface,#666)}
@@ -363,4 +490,58 @@ const PANEL_CSS = `
 .sac-bot-messages p,.sac-bot-retained blockquote{white-space:pre-wrap}
 .sac-bot-compose label{display:block;font-weight:600}.sac-bot-compose textarea{display:block;width:100%;min-height:64px;resize:vertical;margin:6px 0;font-weight:400;background:var(--b3-theme-background,#fff)}
 .sac-bot-retained blockquote{margin:6px 0 9px;border-left:3px solid var(--b3-border-color,#ddd);padding-left:10px}
+.sac-bot-turn-bar{display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin-bottom:4px}
+.sac-bot-turn-bar button{font-size:12px;padding:4px 6px;min-height:26px}
+.sac-bot-turn-bar button:last-of-type{margin-left:auto;color:var(--b3-theme-primary);background:var(--b3-theme-primary-lightest,var(--b3-theme-surface))}
+.sac-bot-turn-bar .sac-bot-jump{width:100%;min-width:0;box-sizing:border-box;font-size:12px;padding:4px 7px;border-radius:7px;color:inherit;background:var(--b3-theme-surface,#f6f6f6);border:0;cursor:pointer;text-overflow:ellipsis}
+.sac-bot-reading{max-height:min(42vh,390px);overflow:auto;overscroll-behavior:contain;user-select:text;-webkit-user-select:text;line-height:1.7;font-size:14px}
+.sac-bot-reading article{padding:10px 4px;white-space:pre-wrap}
+.sac-bot-reading article+article{border-top:1px solid var(--b3-border-color,#ddd)}
+.sac-bot-reading article>strong{color:var(--b3-theme-primary);font-size:12px}
+.sac-bot-reading article[data-reader-post]{background:var(--b3-theme-surface,#f6f6f6);border-radius:9px;padding:9px 12px;margin-bottom:6px}
+.sac-bot-reading article[data-reader-post]+article{border:0}
+.sac-bot-reading h5{font-size:14px;line-height:1.6;margin:8px 0 4px}
+.sac-bot-reading article p{margin:5px 0}
+.sac-bot-reading :is(h5,strong):focus{outline:none;background:var(--b3-theme-primary-lightest,var(--b3-theme-surface))}
+.sac-bot-comparison{overflow:auto;max-width:100%;margin:10px 0}
+.sac-bot-comparison table{width:100%;border-spacing:0;font-size:13px;text-align:left;line-height:1.55}
+.sac-bot-comparison :is(th,td){padding:6px;min-width:5em;white-space:normal;vertical-align:top;border-bottom:1px solid var(--b3-border-color,#ddd)}
+.sac-bot-comparison th{background:var(--b3-theme-surface,#f6f6f6);font-weight:600}
+.sac-bot-reading button{margin:3px 0;color:var(--b3-theme-primary)}
+.sac-bot-dock .sac-bot-reading{max-height:none}
+.sac-bot-dock .sac-bot-turn-bar{flex:none;flex-wrap:wrap}
+.sac-bot-dock .sac-bot-turn-bar button{padding:3px 6px}
+.hwb-chat:has(>.sac-bot-dock)>:not(.sac-bot-dock){display:none!important}
+.sac-bot-dock{display:flex;flex:1 1 0;min-height:0}
+.sac-bot-dock .sac-bot-dialog{width:100%;max-height:none;border:none;box-shadow:none;border-radius:0;font-size:13px}
+.sac-bot-dock .sac-bot-dialog>header{padding:4px 3px 10px}
+.sac-bot-dock header small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sac-bot-dock h2{font-size:16px;font-weight:650}
+.sac-bot-dock .sac-bot-page-heading{gap:4px;margin-bottom:8px}
+.sac-bot-dock h3{font-size:14px;flex-basis:104px}
+.sac-bot-dock button{font-size:12px;font-weight:500;border:0;border-radius:7px;padding:5px 9px;min-height:28px}
+.sac-bot-dock button:hover{filter:brightness(.95)}
+.sac-bot-dock button:disabled{cursor:default}
+.sac-bot-dock button:is([data-bot-room-action=open],[data-bot-room-action=discover]){color:var(--b3-theme-primary);background:var(--b3-theme-primary-lightest,var(--b3-theme-surface))}
+.sac-bot-dock button:is([data-bot-room-action=unlink],[data-bot-room-action=back],[data-bot-room-action=settings]){color:var(--b3-theme-on-surface);background:transparent}
+.sac-bot-dock button[data-bot-room-action=confirm-unlink]{color:var(--b3-theme-error)}
+.sac-bot-dock .sac-bot-body{padding:12px 3px 3px;flex:1 1 auto}
+.sac-bot-dock .sac-bot-row{align-items:center;gap:6px;padding:12px 0}
+.sac-bot-dock .sac-bot-row>div:first-child{flex-basis:118px}
+.sac-bot-dock .sac-bot-identity summary{max-width:100%;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.sac-bot-dock .sac-bot-actions{gap:2px}
+.sac-bot-dock .sac-bot-feedback{margin:8px 3px 0;font-size:12px;max-height:24%;overflow:auto}
+.sac-bot-dock [data-conversation]{display:flex;flex-direction:column}
+.sac-bot-dock [data-conversation]>:not([data-bot-room-history]){flex:none}
+.sac-bot-dock .sac-bot-roster{font-size:12px;color:var(--b3-theme-on-surface);max-height:24cqh;overflow:auto}
+.sac-bot-dock :is(.sac-bot-roster,[data-bot-room-history]) h4{display:none}
+.sac-bot-dock .sac-bot-section{margin-top:7px;padding-top:7px}
+.sac-bot-dock [data-bot-room-history]{display:flex;flex-direction:column;flex:1 1 0;min-height:134px}
+.sac-bot-dock .sac-bot-messages{max-height:none;user-select:text;-webkit-user-select:text}
+.sac-bot-dock .sac-bot-byline{color:var(--b3-theme-primary);font-size:12px}
+.sac-bot-dock .sac-bot-messages p{font-size:14px;margin-top:5px;line-height:1.65}
+.sac-bot-dock .sac-bot-compose{margin-top:8px;padding-top:8px}
+.sac-bot-dock .sac-bot-compose label{font-size:12px;font-weight:500}
+.sac-bot-dock .sac-bot-compose textarea{font-size:14px;line-height:1.5;min-height:48px;max-height:max(60px,22cqh);border-radius:9px}
+.sac-bot-dock .sac-bot-compose button{float:right}
 `;
