@@ -95,10 +95,13 @@ test('Studio HTTP requests read the latest token and retry one 401 without expos
   const file = join(dir, 'token');
   await writeFile(file, 'first-secret', 'utf8');
   const calls: Array<[string | URL, RequestInit]> = [];
-  let attempt = 0;
+  let attempt = 0, challengesReleased = 0;
   const { server } = createBridgeServer({ capability:'c'.repeat(64), studioBase:'http://studio', bindingsFile:join(dir, 'bindings.json'), fetchImpl:async (url: string | URL, init: RequestInit = {}) => {
     calls.push([url, init]);
-    if (++attempt === 1) { await writeFile(file, 'second-secret', 'utf8'); return new Response('{}', { status:401 }); }
+    if (++attempt === 1) {
+      await writeFile(file, 'second-secret', 'utf8');
+      return new Response(new ReadableStream({ cancel(){ challengesReleased++; } }), { status:401 });
+    }
     return new Response(JSON.stringify({ sessions: [] }), { status:200, headers:{'content-type':'application/json'} });
   }});
   const previous = process.env.HERMES_STUDIO_TOKEN_FILE;
@@ -108,6 +111,7 @@ test('Studio HTTP requests read the latest token and retry one 401 without expos
     const response = await fetch(`http://127.0.0.1:${port}/studio/sessions`, { headers:{'X-Siyuan-Collab-Token':'c'.repeat(64), 'X-Siyuan-Document-Root':ROOT} });
     assert.equal(response.status, 200);
     assert.deepEqual(calls.map(([, init]) => (init.headers as Record<string,string>).Authorization), ['Bearer first-secret', 'Bearer second-secret', 'Bearer second-secret']);
+    assert.equal(challengesReleased, 1);
     assert.equal(JSON.stringify(await response.json()).includes('first-secret'), false);
   } finally { if (previous === undefined) delete process.env.HERMES_STUDIO_TOKEN_FILE; else process.env.HERMES_STUDIO_TOKEN_FILE = previous; await rm(dir, { recursive:true, force:true }); }
 });
@@ -229,4 +233,87 @@ test('locally created Studio ID with colons keeps its raw binding for history an
   const stream=await fetch(`${base}/chat/stream`,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({message:'新消息'})});
   assert.equal(stream.status,200);assert.match(await stream.text(),/run\.completed/);
   assert.equal(runs,1);assert.equal(calls.length,1,'colon ID must never fall through to the old API');
+});
+
+test('Studio directory projects by page while binding still reads the final page and observes every unresolved duplicate', async () => {
+  // @ts-expect-error runtime ESM helper has no declaration
+  const { readStudioDirectory } = await import('../scripts/studio-client.mjs');
+  const old = { id: 'old', title: 'Index', profile: 'default', messages: ['secret'] };
+  const canonical = { id: 'new', title: 'Canonical', profile: 'default', messages: ['private'] };
+  const fetchIndex = async () => ({ sessions: [old, { id:'other', profile:'other' }, {...old, title:'not first'}] });
+  for (const requestedId of [undefined, 'other', 'old', 'new', 'missing']) {
+    const calls: number[] = [];
+    const fetchPage = async (offset: number) => {
+      calls.push(offset);
+      const sessions = offset ? [{id:'new'}, {...canonical, title:'duplicate'}] :
+        [{...old, title:'canonical duplicate'}, {id:'other', profile:'default'}, canonical];
+      return { sessions, offset, limit: 200, hasMore: offset === 0 };
+    };
+    const result = await readStudioDirectory({ fetchIndex, fetchPage, requestedId });
+    assert.deepEqual(calls, [0,200]);
+    assert.equal(result.readWarning, 'studio_sessions_unresolved');
+    assert.doesNotMatch(JSON.stringify(result), /secret|private|duplicate/);
+    assert.deepEqual(result.data.map((r:any)=>[r.id,r.title]),
+      [['old','Index'],['new','Canonical']].filter(([id]) => requestedId === undefined || id === requestedId));
+  }
+  await assert.rejects(readStudioDirectory({fetchIndex, requestedId:'old', fetchPage: async () => {throw Error('late page failed');}}));
+});
+
+test('legacy streaming forwards all bytes in order and cancels a stalled upstream on disconnect', { timeout: 6000 }, async t => {
+  const cap='d'.repeat(64);
+  const dir=await mkdtemp(join(tmpdir(),'bridge-stream-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  let notified!:()=>void;
+  const aborted=new Promise<void>(resolve=>{notified=resolve;});
+  const payload='data: 字符串\n\n'.repeat(8192);
+  const bytes=new TextEncoder().encode(payload);
+  let reads=0;
+  const {server}=createBridgeServer({capability:cap,bindingsFile:join(dir,'bindings.json'),
+    fetchImpl:async (raw:string|URL,init:RequestInit)=>{
+      if (!String(raw).endsWith('/chat/stream')) return Response.json({title:'siyuan:'+ROOT+':test'});
+      assert.ok(init.signal);
+      init.signal.addEventListener('abort',notified,{once:true});
+      const first=++reads===1;
+      return new Response(new ReadableStream({
+        start(controller){
+          controller.enqueue(bytes.slice(0,7));
+          if (first) {controller.enqueue(bytes.slice(7));controller.close();}
+          else init.signal?.addEventListener('abort',()=>controller.error(Error('cancelled')),{once:true});
+        }
+      }),{headers:{'Content-Type':'text/event-stream'}});
+    }});
+  const port=await listenForFetch(t,server);
+  const call=()=>fetch(`http://127.0.0.1:${port}/sessions/test/chat/stream`,{method:'POST',headers:{
+    'X-Siyuan-Collab-Token':cap,'X-Siyuan-Document-Root':ROOT},body:JSON.stringify({message:'问题'})});
+  const first=await call();
+  assert.equal(first.status,200);
+  assert.equal(await first.text(),payload);
+  const stalled=await call();
+  assert.equal(stalled.status,200);
+  await stalled.body!.cancel();
+  await aborted;
+  assert.equal(reads,2);
+});
+
+test('concurrent desktop readers share only an in-flight connection probe after authorization',async t=>{
+  const token='f'.repeat(64);
+  let calls=0,requests=0;
+  let release!:()=>void,allReceived!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const arrived=new Promise<void>(resolve=>{allReceived=resolve;});
+  const {server}=createBridgeServer({capability:token,connections:{connections:[]},localGateway:{
+    connection:{id:'local',kind:'serve',profile:'default'},
+    probe:async()=>{const n=++calls;await gate;return {state:'ready',installId:'fixture-'+n};}
+  }});
+  const port=await listenForFetch(t,server);
+  const url='http://127.0.0.1:'+port+'/connections';
+  const get=async()=>{const res=await fetch(url,{headers:{'X-Siyuan-Collab-Token':token}});assert.equal(res.status,200);return (await res.json()).data[0].installId;};
+  const invalid=await fetch(url);
+  assert.equal(invalid.status,401);await invalid.text();assert.equal(calls,0);
+  server.on('request',()=>{if(++requests===8)setImmediate(allReceived);});
+  const pending=Promise.all(Array.from({length:8},get));
+  const timeout=setTimeout(release,4000);
+  try{await Promise.race([arrived,pending]);}finally{clearTimeout(timeout);release();}
+  assert.deepEqual(await pending,Array(8).fill('fixture-1'));assert.equal(calls,1);
+  assert.equal(await get(),'fixture-2');assert.equal(calls,2);
 });

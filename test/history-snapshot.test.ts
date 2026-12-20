@@ -205,3 +205,62 @@ test('ordinary history projection never promotes duplicate or invalid IDs into r
   for(const id of [0,-1,1.5,Number.MAX_SAFE_INTEGER+1,NaN,{},null,'',' ','line\nbreak'])input.push({id,role:'assistant',content:'kept'});
   const projected=bridgeMessagesToChat(input);assert.equal(projected.length,input.length-1);assert.ok(projected.every(message=>!Object.hasOwn(message,'id')));assert.equal(projected[0].content,'first');
 });
+
+test('long paged history keeps stable order across output batches and checks hidden metadata on the last page',async()=>{
+  const text='导读 🌏\n"'.repeat(100);
+  for(const changed of [false,true]){
+    const f=await fixture({response:({count,url}:any)=>{
+      const offset=Number(url.searchParams.get('offset'));
+      const messages=Array.from({length:Math.min(200,205-offset)},(_,i)=>row(offset+i+1,text));
+      if(offset===200)messages[4]={...row(205,'hidden','tool'),timestamp:changed&&count===4?2:1};
+      return Response.json(page(messages,offset,205));
+    }});
+    try{
+      const response=await f.call();
+      assert.equal(response.status,changed?409:200);
+      const body=await response.json();
+      if(changed)assert.equal(body.error.code,'history_snapshot_changed');
+      else assert.deepEqual(body.snapshot.messages,Array.from({length:204},(_,i)=>({id:String(i+1),role:'assistant',content:text})));
+      assert.equal(f.reads,4);
+    }finally{await f.close();}
+  }
+});
+
+test('display-only Studio history drops hidden fields page by page while preserving first-occurrence deduplication',async()=>{
+  const fetchPage=async(offset:number)=>offset===0
+    ?page([row(1,'hidden','tool'),row(2,'读书')],0,4,2)
+    :page([row(1,'must stay hidden'),row(3,'笔记','user')],2,4,2);
+  const full=await studio.fetchStudioMessagesPaginated({sessionId:'session-1',limit:2,fetchPage});
+  const display=await studio.fetchStudioMessagesPaginated({sessionId:'session-1',limit:2,fetchPage,displayOnly:true});
+  assert.deepEqual(display.messages,studio.normalizeStudioMessages(full.messages,'session-1').data);
+  assert.deepEqual(display.messages.map((m:any)=>m.id),['2','3']);
+});
+
+test('snapshot discards incomplete page streams and compares display projection independently',async()=>{
+  for(const incomplete of [true,false]){
+    let passes=0;
+    await assert.rejects(()=>withSnapshotDeadline((signal:AbortSignal)=>captureHistorySnapshot({
+      source:{},signal,verifyUnchanged:async()=>assert.fail('unverified history'),
+      readComplete:async(_:AbortSignal,consume:Function)=>{
+        consume([row(1)],[{id:'1',role:'assistant',content:String(++passes)}]);
+        return {pages:incomplete?2:1};
+      },
+    })),{code:incomplete?'history_snapshot_unverified':'history_snapshot_changed'});
+  }
+});
+
+test('Serve compares every hidden source row across pages before returning a projected history',async()=>{
+  const f=await fixture({kind:'serve',response:({count,url}:any)=>{
+    const offset=Number(url.searchParams.get('offset'));
+    const messages=offset?[row(501,'same')]:Array.from({length:500},(_,i)=>row(i+1,'hidden','tool'));
+    if(count===3)messages[499].timestamp++;
+    return Response.json({session_id:'session-1',profile:'original',messages,
+      pagination:{offset,limit:500,order:'oldest',returned:messages.length}});
+  }});
+  try{
+    const result=await f.call();
+    assert.equal(result.status,409);
+    assert.equal((await result.json()).error.code,'history_snapshot_changed');
+    assert.equal(f.reads,4);
+  }finally{await f.close();}
+});

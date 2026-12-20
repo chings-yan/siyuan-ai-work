@@ -460,7 +460,7 @@ export class ReaderWorkMapsPanel {
     const article=draft&&!canReplace?draft.sourceTitle:this.options.workspace.sourceTitle;
     this.say('scope',shown?(draft&&!this.sameOrigin(draft)?'当前打开《'+this.options.workspace.sourceTitle+'》 · 此次范围来自':'发送范围 · 当前原文')+'《'+article+'》'+shown+
       (scope?.kind==='selection'&&!lockedInputs?' · '+scope.excerpt.text:''):
-      pdf?pdf.label:selector.value==='chapter'?'请在左侧“本篇章节”选择要使用的原文章节。':'请在左侧原文的同一段正文或标题内选择文字。');
+      pdf?pdf.label:selector.value==='chapter'?'请在“本篇章节”选择要使用的原文章节。':'请在当前原文的同一段正文或标题内选择文字。');
     this.say('destination', draft && !canReplace ? '此次生成来源 · ' + generationTarget(draft.agent) :
       selected && scope ? generationDestination(selected, '当前原文'+shown) :
       selected ? '接收模型 · ' + generationTarget(selected) : '');

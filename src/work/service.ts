@@ -25,19 +25,41 @@ export type WorkHost = {
   getDocumentTitle(id: string): Promise<string>;
 };
 
+// Avoid a native request and its entire response graph for every row at
+// once. Preserve the catalog order even when requests finish out of order.
+export async function readWorkRows<T,R>(items: T[], limit: number, load: (item:T)=>Promise<R>): Promise<R[]> {
+  const rows = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(Array.from({length:Math.min(limit,items.length)},async()=>{
+    while(next<items.length){
+      const i=next++;
+      try{rows[i]=await load(items[i]);}catch(error){next=items.length;throw error;}
+    }
+  }));
+  return rows;
+}
+
 export class WorkService {
   private externalLinks: Promise<void> = Promise.resolve();
   constructor(private readonly host: WorkHost, private readonly store: WorkStore) {}
-  private async roleBlocks(workId: string, role: string): Promise<{ id: string; attrs: Record<string, string> }[]> {
+  private async roleBlocks(workId: string, ...roles: string[]) {
     const ids = await this.host.getChildren(workId);
-    const rows = await Promise.all(ids.map(async id => ({ id, attrs: await this.host.getAttrs(id) })));
-    return rows.filter(row => row.attrs['custom-ai-work-role'] === role);
+    const rows = await readWorkRows(ids,8,async id=>{
+      const attrs=await this.host.getAttrs(id);
+      return roles.includes(attrs['custom-ai-work-role']) ? {id,attrs} : undefined;
+    });
+    return rows.filter(row=>row!==undefined);
   }
   async readWork(workId: string): Promise<WorkRecord | null> {
-    if (!isValidDocumentRootId(workId)) return null;
+    return (await this.readCatalogWork(workId)).work;
+  }
+  /** The catalog uses a single role scan for both the work and its references. */
+  async readCatalogWork(workId:string):Promise<{work:WorkRecord|null;external:string[]}> {
+    if (!isValidDocumentRootId(workId)) return {work:null,external:[]};
     const attrs = await this.host.getAttrs(workId);
-    if (attrs['custom-ai-work-v0'] !== '1') return null;
-    const goals = await this.roleBlocks(workId, 'goal');
+    if (attrs['custom-ai-work-v0'] !== '1') return {work:null,external:[]};
+    const rows = await this.roleBlocks(workId, 'goal','external-ref');
+    const goals = rows.filter(row=>row.attrs['custom-ai-work-role']==='goal');
     if (goals.length > 1) throw new WorkGoalError(workId, goals.length);
     const markdown = goals.length ? await this.host.getBlockMarkdown(goals[0].id) : '';
     const goal = markdown.replace(/\n\{:[^}]*\}\s*$/u, '').replace(/^\*\*目标\*\*：/u, '').trim();
@@ -45,7 +67,9 @@ export class WorkService {
     const stored = attrs['custom-ai-work-status'] || 'active';
     if (!isStoredStatus(stored)) throw new Error('Work 状态未知，请核对原文档属性');
     const status = stored === 'paused' && attrs[plannedAttribute] === '1' ? 'planned' : stored;
-    return { id: workId, title: await this.host.getDocumentTitle(workId), goal, status };
+    const external=rows.filter(row=>row.attrs['custom-ai-work-role']==='external-ref')
+      .map(row=>row.attrs['custom-ai-work-document-id']).filter(isValidDocumentRootId);
+    return {work:{id:workId,title:await this.host.getDocumentTitle(workId),goal,status},external};
   }
   async createFromDocument(input: { documentId: string; goal: string; approved: boolean }): Promise<WorkRecord> {
     if (!input.approved) throw new Error('请先确认将当前文档设为 Work');
@@ -113,8 +137,7 @@ export class WorkService {
     if ((await this.readWork(workId))?.status !== status) throw new Error('Work 状态未能读回');
   }
   async listExternalDocuments(workId: string): Promise<string[]> {
-    if (!(await this.readWork(workId))) return [];
-    return (await this.roleBlocks(workId, 'external-ref')).map(x => x.attrs['custom-ai-work-document-id']).filter(isValidDocumentRootId);
+    return (await this.readCatalogWork(workId)).external;
   }
   async linkExternalDocument(workId: string, documentId: string, approved: boolean, checkCurrent:()=>void=()=>{}, validateTarget?:()=>Promise<void>): Promise<void> {
     const next = this.externalLinks.then(() => this.writeExternalDocumentLink(workId,documentId,approved,checkCurrent,validateTarget));

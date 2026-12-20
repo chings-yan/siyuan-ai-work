@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import {ReaderAiPanel} from '../src/reader/ai-panel.ts';
+import {ReaderAiService,type ReaderAiClient} from '../src/reader/ai-service.ts';
 import {fixture,W,S,T} from './helpers/reader-ai-fixture.ts';
 const tick=async()=>{for(let i=0;i<24;i++)await new Promise<void>(r=>setTimeout(r,2));};
 async function mounted(){const f=await fixture(),dom=new JSDOM('<main></main>',{pretendToBeVisual:true}),root=dom.window.document.querySelector('main')!;let source=S,confirmText='';const panel=new ReaderAiPanel({element:root,workId:W,service:f.ai,source:()=>({id:source,title:'合成资料'}),beforeCapture:async()=>{},confirm:text=>{confirmText=text;return true;}});await tick();return {...f,dom,root,panel,set source(v:string){source=v;},get confirmText(){return confirmText;}};}
@@ -19,3 +20,37 @@ test('archive can be restored; local delete explicitly retains remote history an
 test('material changes before native capture completes never submit a stale context',async()=>{const f=await mounted();try{
  click(f.root,'[data-reader-ai-new]');await tick();let release!:()=>void;f.panel.dispose();const panel=new ReaderAiPanel({element:f.root,workId:W,service:f.ai,source:()=>({id:f.source||S,title:'资料'}),beforeCapture:()=>new Promise(r=>{release=r;})});await tick();const input=f.root.querySelector('textarea')!;input.value='旧资料问题';input.dispatchEvent(new f.dom.window.Event('input'));click(f.root,'[data-reader-ai-send]');await tick();panel.dispose();release();await tick();assert.equal(f.calls.length,0);assert.equal((await f.ai.state(W)).chats[0].draft,'旧资料问题');
  }finally{f.ai.dispose();f.dom.window.close();}});
+
+test('Reader token bursts preserve completed rows and avoid rereading the Work chat list',async()=>{
+ const f=await fixture(),{id}=await f.ai.create(W,'serve-local');
+ await f.ai.draft(W,id,'第一次');await f.ai.send(W,id,S,'document');
+ let delta!:(text:string)=>void,release!:()=>void;
+ const gate=new Promise<void>(resolve=>{release=resolve;});
+ const ai=new ReaderAiService({...f.serviceOptions,store:f.store,client:(config,root)=>{
+  const base=f.serviceOptions.client(config,root);
+  return {...base,streamChatForChat:async(id,input,context,emit)=>{
+   delta=text=>emit({event:'message.delta',delta:text});
+   return base.streamChatForChat(id,input,context,emit);
+  }} as ReaderAiClient;
+ }});
+ f.gate=()=>gate;
+ const dom=new JSDOM('<main></main>',{pretendToBeVisual:true}),root=dom.window.document.querySelector('main')!;
+ const panel=new ReaderAiPanel({element:root,workId:W,service:ai,source:()=>({id:S,title:'合成资料'})});
+ let sending:Promise<void>|undefined;
+ try{
+  await tick();await ai.draft(W,id,'第二次');
+  sending=ai.send(W,id,S,'document');await tick();
+  const row=root.querySelector('.reader-ai-message-assistant');
+  assert.ok(row);
+  let reads=0;
+  const state=ai.state.bind(ai);ai.state=async work=>{reads++;return state(work);};
+  for(let i=0;i<100;i++)delta('字');
+  await tick();
+  assert.equal(reads,0);
+  assert.equal(root.querySelector('.reader-ai-message-assistant'),row);
+  assert.equal(root.querySelector('.reader-ai-stream')?.textContent,'字'.repeat(100));
+  release();await sending;await tick();
+  assert.equal(root.querySelector('.reader-ai-stream'),null);
+  assert.equal(root.querySelectorAll('.reader-ai-message-assistant').length,2);
+ }finally{release();await sending;panel.dispose();ai.dispose();f.ai.dispose();dom.window.close();}
+});

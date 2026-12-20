@@ -15,7 +15,7 @@ import {projectFocus,WorkFocusTimer} from '../src/work/focus-timer.ts';
 import type {CatalogWork} from '../src/work/catalog.ts';
 const W='20261119000000-work001',V='20261119000000-work002',A='20261119000000-source1',B='20261119000000-source2',X='20261119000000-extern1';
 const tick=async()=>{for(let i=0;i<24;i++)await new Promise<void>(resolve=>setImmediate(resolve));};
-function fixture(ai?:ReaderFeatureOptions['ai'],workActions:ReaderWorkActions & Pick<ReaderFeatureOptions,'pdfSources'|'focusTimer'|'openModelChat'|'readModelAnswer'>={},generationSettings=false,taskIntegration=true){
+function fixture(ai?:ReaderFeatureOptions['ai'],workActions:ReaderWorkActions & Pick<ReaderFeatureOptions,'openWorkTodos'|'pdfSources'|'focusTimer'|'openModelChat'|'readModelAnswer'>={},generationSettings=false,taskIntegration=true){
  const dom=new JSDOM('<html><head></head><body></body></html>',{pretendToBeVisual:true}),data=new Map<string,unknown>(),native=new Map<string,ReaderWorkspace>(),operations=new Map<string,ReaderWorkspace>();
  const measure=dom.window.HTMLElement.prototype.getBoundingClientRect;
  dom.window.HTMLElement.prototype.getBoundingClientRect=function(){
@@ -635,7 +635,7 @@ test('the Work map scope follows native source selection and clears when the rea
   const label=reader.element.querySelector('[data-reader-work-map-scope]')!;
   assert.match(label.textContent!,/只取这一段/);
   highlight('notes','同屏笔记不作为原文。');
-  assert.doesNotMatch(label.textContent!,/只取这一段|同屏笔记/);assert.match(label.textContent!,/左侧原文/);
+  assert.doesNotMatch(label.textContent!,/只取这一段|同屏笔记/);assert.match(label.textContent!,/当前原文/);
  }finally{h.dispose();}
 });
 
@@ -803,9 +803,10 @@ test('an explicit read request focuses a restored first chooser only after its o
   const doc=h.dom.window.document,launcher=doc.createElement('button');
   doc.body.append(launcher);launcher.focus();
   const reader=h.restore({workspaceId:null,workId:V});reader.element.classList.add('fn__none');await tick();
-  const chooser=reader.element.querySelector('[data-reader-work-materials]');assert.ok(chooser);
+  assert.equal(reader.element.querySelector('[data-reader-work-materials]'),null,'a hidden restore defers its first chooser');
   assert.equal(doc.activeElement,launcher);
   await h.feature.openWork(V);await tick();assert.equal(doc.activeElement,launcher);
+  const chooser=reader.element.querySelector('[data-reader-work-materials]');assert.ok(chooser);
   reader.element.classList.remove('fn__none');
   assert.equal(doc.activeElement,launcher);
   await h.feature.openWork(V);await tick();
@@ -1563,7 +1564,7 @@ test('following skips duplicate note bindings and never tears down an active IME
  const {h,step,jump,note,reader,q,select,headings}=await journey(t,true);
  await jump(1);assert.match(note(),/我的笔记 1/);
  await step('next');assert.match(note(),/我的笔记 1/);
- const editor=reader.editors.find(e=>e.protyle.element===q('[data-reader-notes-editor]'));
+ const editor=reader.editors.find(e=>e.protyle.element===q('[data-reader-notes-editor] > [data-reader-native]'));
  q('[data-reader-notes-editor]').dispatchEvent(new h.dom.window.Event('compositionstart'));
  await step('next');
  assert.equal(select.value,headings[3].id);assert.match(note(),/我的笔记 1/);
@@ -1866,4 +1867,66 @@ test('a warm reading window is bounded, disposable, and specific to the verified
  assert.equal(takeReadingWindow(owner,A,id(72)),undefined);
  rememberReadingWindow(owner,A,body.children[0] as HTMLElement);
  assert.equal(takeReadingWindow(owner,A,id(0))?.startId,id(0));
+});
+
+test('a background Work restores its saved book on reveal, or only the requested book on explicit entry',async t=>{
+ const h=fixture();t.after(h.dispose);
+ const original=await h.openReading(W,A);
+ const data=structuredClone(original.data);
+ h.close(original);await tick();
+ const versions=h.library.version;
+ let checks=0;
+ h.library.version=async()=>{checks++;return versions();};
+ const restored=h.restore(data);restored.element.classList.add('fn__none');await tick();
+ assert.equal(checks,0);assert.equal(restored.editors.length,0);
+ restored.element.classList.remove('fn__none');await tick();
+ assert.equal(checks,1);assert.equal(restored.editors.length,2);assert.equal(h.editors.at(-2)!.root,A);
+ h.close(restored);await tick();
+ const before=h.editors.length;
+ const target=h.restore(data);target.element.hidden=true;await tick();
+ assert.equal(checks,1);assert.equal(target.editors.length,0);
+ await h.feature.openWorkSource(W,B);await tick();
+ assert.equal(checks,2);assert.equal(target.editors.length,2);
+ assert.equal(h.editors.length,before+2);assert.equal(h.editors.at(-2)!.root,B);
+ target.element.hidden=false;await tick();
+ assert.equal(h.editors.length,before+2);assert.equal(h.active(W),target);
+});
+
+
+test('Reader layout follows a Work across articles and restores independently from another Work reading the same source',async t=>{
+ const h=fixture();t.after(h.dispose);
+ const one=await h.openReading(W,A),two=await h.openReading(V,A);
+ const order=(reader:ReaderCustom)=>reader.element.querySelector<HTMLElement>('[data-reader-columns]')!.dataset.readerOrder;
+ const width=(reader:ReaderCustom)=>reader.element.querySelector('[data-reader-divider=right]')!.getAttribute('aria-valuenow');
+ h.click(one.element,'[data-reader-view="source-notes"]');await tick();
+ h.click(one.element,'[data-reader-swap="0"]');await tick();
+ assert.equal(order(one),'notes source');assert.equal(order(two),'source notes tools');
+ two.element.querySelector('[data-reader-divider=right]')!.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'ArrowLeft'}));await tick();
+ assert.equal(width(two),'380');
+ await h.feature.openWorkSource(W,B);await tick();
+ assert.equal(order(one),'notes source');
+ assert.equal(order(two),'source notes tools');assert.equal(width(two),'380');
+ h.close(one);h.close(two);await tick();
+ const again=h.restore(one.data),other=h.restore(two.data);await tick();
+ assert.equal(order(again),'notes source');assert.equal(order(other),'source notes tools');
+ assert.equal(width(other),'380');
+ h.click(again.element,'[data-reader-view="three-column"]');await tick();
+ assert.equal(width(again),'360');
+ for(const key of ['reader-v1-layout','reader-v1-view','reader-v1-note-view'])assert.equal(h.data.has(key),false);
+});
+
+test('native Work todos use one menu entry and save pending notes without restoring external task controls',async t=>{
+ const calls:string[]=[];
+ const h=fixture(undefined,{
+   openWorkTodos:async(id,current)=>{assert.ok(current());calls.push('todos '+id);},
+   openWorkTasks:async()=>{calls.push('unexpected external tasks');}
+ },false,false);t.after(h.dispose);
+ const reader=await h.openReading(V,A),root=reader.element;
+ reader.editors[1].flushPendingTransactions=async()=>{calls.push('save');};
+ assert.equal(root.querySelectorAll('[data-reader-open-work-tasks]').length,1);
+ assert.equal(root.querySelector('[data-reader-work-task-button]'),null);
+ h.click(root,'.reader-toolbar-menu [data-reader-open-work-tasks]');await tick();
+ assert.deepEqual(calls,['save','todos '+V]);
+ h.click(root,'[data-reader-select-source]');await tick();
+ assert.equal(root.querySelector('[data-reader-work-task]'),null);
 });

@@ -80,7 +80,7 @@ export class ReaderWorkspacePicker {
       if(source.value.sourceDocumentId!==sourceId||source.value.workspaces.some(w=>w.sourceDocumentId!==sourceId))throw Error('资料与工作区归属不一致');
       this.list('[data-reader-workspaces-current]',source.value.workspaces,'本篇暂无可恢复的工作区。');validSource=true;
     }catch(error){this.query('[data-reader-workspaces-current]').textContent='本篇工作区暂不可读取。';errors.push(message(error));}
-    if(recent.status==='fulfilled')this.list('[data-reader-workspaces-other]',recent.value.filter(w=>w.sourceDocumentId!==sourceId),'还没有其他资料的工作区。选择新资料请使用左栏“选择资料”。');
+    if(recent.status==='fulfilled')this.list('[data-reader-workspaces-other]',recent.value.filter(w=>w.sourceDocumentId!==sourceId),'还没有其他资料的工作区。选择新资料请使用原文栏的“选择资料”。');
     else{this.query('[data-reader-workspaces-other]').textContent='其他工作区暂不可读取。';errors.push(message(recent.reason));}
     try{
       if(pending.status==='rejected')throw pending.reason;

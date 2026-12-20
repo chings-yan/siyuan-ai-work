@@ -22,6 +22,8 @@ export async function fixture(options:{confirmed?:boolean;initialData?:Map<strin
  let C:any;try{const require=createRequire(import.meta.url);delete require.cache[require.resolve(bundle)];C=require(bundle).default;}finally{(Module as any)._load=original;}
  const p:any=new C(),data=new Map(options.initialData);p.loadData=async(k:string)=>data.get(k);p.saveData=async(k:string,v:any)=>data.set(k,structuredClone(v));
  let activeDoc=W;p.currentDocumentId=()=>activeDoc;p.workHost.getAttrs=async()=>({'custom-ai-work-v0':'1'});p.currentFocusBlockId=()=>null;p.workHost.getDocumentTitle=async(id:string)=>id===W?'冻结 Work 文档':'任务实际文档';p.workHost.getDocumentPath=async(id:string)=>`/${id}.sy`;p.workHost.listDescendantDocuments=async()=>[];p.workService.listExternalDocuments=async()=>[];p.workService.readWork=async(id:string)=>({id,title:id===W?'冻结 Work':'其他 Work',goal:'',status:'active'});
+ // The real catalog scans the root's role blocks once. This fixture has no goal or external references.
+ p.workHost.getChildren=async()=>[];
  await p.workStore.registerWork(W);p.workController.workId=W;p.workController.documentId=W;
  const root=doc.querySelector<HTMLElement>('#dock')!;p.render(root);await p.onWorkChanged(W);await tick();
  const pageRoot=doc.querySelector<HTMLElement>('#work-home')!;

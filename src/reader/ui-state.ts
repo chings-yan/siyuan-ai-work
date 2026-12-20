@@ -5,6 +5,13 @@ export type ReaderRightTab = 'ai' | 'maps' | 'materials';
 // the Work binding and the article UI and must still be able to open either.
 export type ReaderTool = ReaderRightTab | 'guide';
 export type GuideView = 'guide' | 'tools' | 'notes';
+export type ReaderPane = 'source'|'notes'|'tools';
+type PaneOrders=Record<ReaderViewMode,ReaderPane[]>;
+const presetOrders:PaneOrders={
+  'three-column':['source','notes','tools'],
+  'source-map':['source','tools'],
+  'source-notes':['source','notes']
+};
 export interface ReaderLayout {schemaVersion:1;leftRatio:number;rightWidth:number;rightCollapsed:boolean;notesOutlineCollapsed:boolean;mapExpanded:boolean}
 export interface ReaderScrollAnchor {blockId:string|null;offset:number;scrollTop:number}
 export type ReaderActiveResource = {kind:'auto'|'document'} | {kind:'pdf';attachmentDocumentId:string};
@@ -63,42 +70,97 @@ function workspaceValue(value:unknown,workspaceId:string):ReaderWorkspaceUi{
   if(!record(value)||!exactKeys(value,['schemaVersion','workspaceId','activeResource','pdfPosition','activeChatId','activeMapDocumentId','mapMode','activeAiMapDocumentId','sourcePosition','notesPosition','sourceChapterId','notesChapterId','rightTab'])||value.schemaVersion!==1||value.workspaceId!==workspaceId||!resource(value.activeResource)||!pdfPosition(value.pdfPosition)||!(value.activeChatId===null||typeof value.activeChatId==='string')||!nullableId(value.activeMapDocumentId)||!nullableId(value.activeAiMapDocumentId)||!['outline','ai'].includes(String(value.mapMode))||!anchor(value.sourcePosition)||!anchor(value.notesPosition)||!nullableId(value.sourceChapterId)||!nullableId(value.notesChapterId)||!['ai','maps','materials'].includes(String(value.rightTab)))throw invalid();
   return structuredClone(value) as unknown as ReaderWorkspaceUi;
 }
-/** Shared by every Reader tab; ordered physical writes prevent older snapshots winning. */
+function paneOrder(mode:ReaderViewMode,value:unknown):ReaderPane[]{
+  const panes=presetOrders[mode];
+  if(!panes||!Array.isArray(value)||value.length!==panes.length||!panes.every(pane=>value.includes(pane)))throw invalid();
+  return [...value];
+}
+function readOrders(value:unknown):PaneOrders{
+  if(!record(value)||!exactKeys(value,Object.keys(presetOrders)))throw invalid();
+  return {
+    'three-column':paneOrder('three-column',value['three-column']),
+    'source-map':paneOrder('source-map',value['source-map']),
+    'source-notes':paneOrder('source-notes',value['source-notes'])
+  };
+}
+class SharedReaderUi {
+  readonly workspaces=new Map<string,ReaderWorkspaceUi>();
+  readonly workspaceLoads=new Map<string,Promise<ReaderWorkspaceUi>>();
+  readonly writes=new Map<string,Promise<void>>();
+  readonly updates=new Map<Promise<void>,string|undefined>();
+}
+/** Views share article positions and ordered writes. Layout listeners belong only
+ * to the tabs displaying the same Work (or the same standalone workspace). */
 export class ReaderUiStore {
   layout=defaultReaderLayout();
   view=defaultReaderViewPreferences();
   notesView=parseNotesView(undefined);
+  private orders={...presetOrders};
   get mode():ReaderViewMode{return this.notesView.enabled?'source-notes':this.view.mode;}
+  get order():ReaderPane[]{return [...this.orders[this.mode]];}
   private loading?:Promise<void>;
-  private readonly workspaces=new Map<string,ReaderWorkspaceUi>();
-  private readonly workspaceLoads=new Map<string,Promise<ReaderWorkspaceUi>>();
-  private readonly writes=new Map<string,Promise<void>>();
-  private readonly updates=new Set<Promise<void>>();
+  private readonly shared:SharedReaderUi;
   private readonly listeners=new Set<()=>void>();
-  constructor(private readonly storage:StoragePort){}
-  ready():Promise<void>{return this.loading??=Promise.all([
-    Promise.resolve().then(()=>this.storage.loadData('reader-v1-layout')),
-    Promise.resolve().then(()=>this.storage.loadData('reader-v1-view')),
-    Promise.resolve().then(()=>this.storage.loadData('reader-v1-note-view'))
-  ]).then(([layout,view,pair])=>{this.notesView=parseNotesView(pair);this.layout=layoutValue(layout);this.view=parseReaderViewPreferences(view);});}
+  constructor(private readonly storage:StoragePort,private readonly parent?:ReaderUiStore,readonly scope?:string){
+    this.shared=parent?.shared??new SharedReaderUi();
+  }
+  get readingWindowOwner():object{return this.shared;}
+  forLayout(kind:'work'|'article',identity:string){
+    if((kind!=='work'&&kind!=='article')||!id(identity))throw invalid();
+    return new ReaderUiStore(this.storage,this.parent??this,kind+'-'+identity);
+  }
+  ready():Promise<void>{return this.loading??=this.loadArrangement();}
+  private async loadArrangement(){
+    if(!this.parent){
+      const [layout,view,pair,orders]=await Promise.all([
+        this.storage.loadData('reader-v1-layout'),this.storage.loadData('reader-v1-view'),
+        this.storage.loadData('reader-v1-note-view'),this.storage.loadData('reader-v1-pane-order')
+      ]);
+      this.notesView=parseNotesView(pair);this.layout=layoutValue(layout);this.view=parseReaderViewPreferences(view);
+      if(orders!==undefined)this.orders=readOrders(orders);
+      return;
+    }
+    const key='reader-v1-layout-'+this.scope;
+    // An immediate reopen can race the last split's change before its write
+    // reaches the queue. Wait only for changes to this particular layout.
+    const changes:Promise<void>[]=[];
+    for(const [update,scope] of this.shared.updates)if(scope===this.scope)changes.push(update);
+    if(changes.length)await Promise.allSettled(changes);
+    await this.shared.writes.get(key);
+    const value=await this.storage.loadData(key);
+    if(value===undefined){
+      await this.parent.ready();
+      this.layout={...this.parent.layout};
+      this.view={...this.parent.view};
+      this.notesView={...this.parent.notesView};
+      return;
+    }
+    if(!record(value)||!exactKeys(value,['schemaVersion','scope','layout','view','notesView','orders'])||
+      value.schemaVersion!==1||value.scope!==this.scope||!record(value.layout)||!record(value.view)||
+      !record(value.notesView)||typeof value.view.mode!=='string'||typeof value.view.mapSurface!=='string')throw invalid();
+    this.orders=readOrders(value.orders);
+    this.layout=layoutValue(value.layout);
+    this.view=parseReaderViewPreferences(value.view);
+    this.notesView=parseNotesView(value.notesView);
+  }
   subscribe(listener:()=>void):()=>void{this.listeners.add(listener);return()=>this.listeners.delete(listener);}
   private write(key:string,value:unknown):Promise<void>{
     const snapshot=structuredClone(value);
     // A failed verification fences later writes to this key, including the unload flush.
-    const pending=(this.writes.get(key)??Promise.resolve()).then(async()=>{await this.storage.saveData(key,snapshot);});
-    this.writes.set(key,pending);
-    void pending.then(()=>{if(this.writes.get(key)===pending)this.writes.delete(key);},()=>{/* retain failed fence */});
+    const pending=(this.shared.writes.get(key)??Promise.resolve()).then(async()=>{await this.storage.saveData(key,snapshot);});
+    this.shared.writes.set(key,pending);
+    void pending.then(()=>{if(this.shared.writes.get(key)===pending)this.shared.writes.delete(key);},()=>{/* retain failed fence */});
     return pending;
   }
-  private track(update:Promise<void>):Promise<void>{
-    this.updates.add(update);
-    const done=()=>{this.updates.delete(update);};
+  private track(update:Promise<void>,layoutScope?:string):Promise<void>{
+    this.shared.updates.set(update,layoutScope);
+    const done=()=>{this.shared.updates.delete(update);};
     void update.then(done,done);
     return update;
   }
   async loadGuideView(scope:string):Promise<GuideView|undefined>{
     const key='reader-v1-guide-view-'+scope;
-    await this.writes.get(key);
+    await this.shared.writes.get(key);
     const value=await this.storage.loadData(key);
     if(value===undefined)return;
     if(record(value)&&value.schemaVersion===1&&exactKeys(value,['schemaVersion','view'])&&
@@ -108,61 +170,94 @@ export class ReaderUiStore {
   saveGuideView(scope:string,view:GuideView){
     return this.track(this.write('reader-v1-guide-view-'+scope,{schemaVersion:1,view}));
   }
-  updateLayout(patch:Partial<ReaderLayout>):Promise<void>{
-    return this.track(this.ready().then(()=>{
-      this.layout=layoutValue({...this.layout,...patch});this.listeners.forEach(fn=>fn());
-      return this.write('reader-v1-layout',this.layout);
-    }));
+  private saveArrangement(...changed:('layout'|'view'|'notesView'|'orders')[]):Promise<void>{
+    this.listeners.forEach(fn=>fn());
+    if(this.scope)return this.write('reader-v1-layout-'+this.scope,{
+      schemaVersion:1,scope:this.scope,layout:this.layout,view:this.view,notesView:this.notesView,orders:this.orders
+    });
+    // Unscoped clients still use the original, independently validated files.
+    const keys={layout:'reader-v1-layout',view:'reader-v1-view',notesView:'reader-v1-note-view',orders:'reader-v1-pane-order'};
+    return Promise.all(changed.map(field=>this.write(keys[field],this[field]))).then(()=>{});
   }
-  /** Separate from the v1 geometry so an older plugin can still restore its three-column layout. */
+  private changeArrangement(change:()=>Promise<void>|undefined){
+    return this.track(this.ready().then(change),this.scope);
+  }
+  updateLayout(patch:Partial<ReaderLayout>):Promise<void>{
+    return this.changeArrangement(()=>{
+      this.layout=layoutValue({...this.layout,...patch});
+      return this.saveArrangement('layout');
+    });
+  }
   updateNotesRatio(ratio:number){
-    return this.track(this.ready().then(()=>{
+    return this.changeArrangement(()=>{
       this.notesView=parseNotesView({...this.notesView,ratio});
-      this.listeners.forEach(fn=>fn());
-      return this.write('reader-v1-note-view',this.notesView);
-    }));
+      return this.saveArrangement('notesView');
+    });
   }
   setMode(mode:ReaderViewMode):Promise<void>{
-    return this.track(this.ready().then(async()=>{
+    return this.changeArrangement(()=>{
       if(this.mode===mode)return;
-      const enabled=mode==='source-notes';
-      const writes:Promise<void>[]=[];
+      const changed:('view'|'notesView')[]=[];
       if(mode!=='source-notes'&&this.view.mode!==mode){
         this.view=parseReaderViewPreferences({...this.view,mode});
-        writes.push(this.write('reader-v1-view',this.view));
+        changed.push('view');
       }
+      const enabled=mode==='source-notes';
       if(this.notesView.enabled!==enabled){
         this.notesView=parseNotesView({...this.notesView,enabled});
-        writes.push(this.write('reader-v1-note-view',this.notesView));
+        changed.push('notesView');
       }
-      this.listeners.forEach(fn=>fn());
-      await Promise.all(writes);
-    }));
+      return this.saveArrangement(...changed);
+    });
   }
   updateView(patch:Partial<ReaderViewPreferences>):Promise<void>{
-    return this.track(this.ready().then(()=>{
-      this.view=parseReaderViewPreferences({...this.view,...patch});this.listeners.forEach(fn=>fn());
-      return this.write('reader-v1-view',this.view);
-    }));
+    return this.changeArrangement(()=>{
+      this.view=parseReaderViewPreferences({...this.view,...patch});
+      return this.saveArrangement('view');
+    });
+  }
+  updateOrder(order:ReaderPane[]):Promise<void>{
+    return this.changeArrangement(()=>{
+      const mode=this.mode,next=paneOrder(mode,order);
+      if(next.every((pane,index)=>this.orders[mode][index]===pane))return;
+      this.orders[mode]=next;
+      return this.saveArrangement('orders');
+    });
+  }
+  resetArrangement():Promise<void>{
+    return this.changeArrangement(()=>{
+      const mode=this.mode;
+      this.orders[mode]=presetOrders[mode];
+      if(mode==='source-notes'){
+        this.notesView={...this.notesView,ratio:parseNotesView(undefined).ratio};
+        return this.saveArrangement('orders','notesView');
+      }
+      if(mode==='source-map'){
+        this.view={...this.view,sourceMapRatio:defaultReaderViewPreferences().sourceMapRatio};
+        return this.saveArrangement('orders','view');
+      }
+      this.layout={...defaultReaderLayout(),notesOutlineCollapsed:this.layout.notesOutlineCollapsed};
+      return this.saveArrangement('orders','layout');
+    });
   }
   // An optional hint for batching fresh ownership checks on a warm reopen.
   positionIds(workspaceId:string){
-    const ui=this.workspaces.get(workspaceId);
+    const ui=this.shared.workspaces.get(workspaceId);
     if(!ui)return [];
     return [ui.sourcePosition.blockId,ui.notesPosition.blockId].filter(id);
   }
   loadWorkspace(workspaceId:string):Promise<ReaderWorkspaceUi>{
     if(!id(workspaceId))return Promise.reject(invalid());
-    const current=this.workspaces.get(workspaceId);if(current)return Promise.resolve(structuredClone(current));
-    let pending=this.workspaceLoads.get(workspaceId);
+    const current=this.shared.workspaces.get(workspaceId);if(current)return Promise.resolve(structuredClone(current));
+    let pending=this.shared.workspaceLoads.get(workspaceId);
     if(!pending){
       pending=Promise.resolve().then(()=>this.storage.loadData('reader-v1-ui-'+workspaceId)).then(value=>{
         const result=workspaceValue(value,workspaceId);
-        this.workspaces.set(workspaceId,result);
+        this.shared.workspaces.set(workspaceId,result);
         return result;
       });
-      this.workspaceLoads.set(workspaceId,pending);
-      void pending.then(()=>{this.workspaceLoads.delete(workspaceId);},()=>{/* preserve failed loads until reload */});
+      this.shared.workspaceLoads.set(workspaceId,pending);
+      void pending.then(()=>{this.shared.workspaceLoads.delete(workspaceId);},()=>{/* preserve failed loads until reload */});
     }
     return pending.then(value=>structuredClone(value));
   }
@@ -170,17 +265,17 @@ export class ReaderUiStore {
     if(!id(workspaceId))throw invalid();
     const key='reader-v1-ui-'+workspaceId;
     // Another window can save a new position. A failed local write never confirms its optimistic page.
-    await this.writes.get(key);
+    await this.shared.writes.get(key);
     return workspaceValue(await this.storage.loadData(key),workspaceId);
   }
   updateWorkspace(workspaceId:string,patch:Partial<ReaderWorkspaceUi>):Promise<void>{
     return this.track(this.loadWorkspace(workspaceId).then(()=>{
-      const value=workspaceValue({...this.workspaces.get(workspaceId),...patch},workspaceId);this.workspaces.set(workspaceId,value);
+      const value=workspaceValue({...this.shared.workspaces.get(workspaceId),...patch},workspaceId);this.shared.workspaces.set(workspaceId,value);
       return this.write('reader-v1-ui-'+workspaceId,value);
     }));
   }
   async flush():Promise<void>{
-    const result=await Promise.allSettled([this.loading,...this.updates,...this.writes.values()]);
+    const result=await Promise.allSettled([this.loading,...this.shared.updates.keys(),...this.shared.writes.values()]);
     for(const item of result)if(item.status==='rejected')throw item.reason;
   }
 }

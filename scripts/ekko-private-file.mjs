@@ -10,7 +10,9 @@ export function ekkoConnectionFile(env = process.env) {
 
 function runPowerShell(script, path) {
   const setup = `Import-Module (Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\Modules\\Microsoft.PowerShell.Security\\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop;`;
-  const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', setup + script], { encoding: 'utf8', windowsHide: true, timeout: 10_000, env: { ...process.env, SIYUAN_EKKO_ACL_PATH: path } });
+  // A worker shares the app's cwd. Never search that directory for the ACL tool.
+  const exe = join(process.env.SYSTEMROOT, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const result = spawnSync(exe, ['-NoProfile', '-NonInteractive', '-Command', setup + script], { encoding: 'utf8', windowsHide: true, timeout: 10_000, env: { ...process.env, SIYUAN_EKKO_ACL_PATH: path } });
   if (result.status !== 0 || result.error) throw new Error('EKKO private file permission check failed');
   return result.stdout.trim();
 }

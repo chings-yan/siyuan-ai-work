@@ -1,23 +1,16 @@
 import { createServer } from 'node:http';
-import { createEkkoRouteHandler } from './ekko-routes.mjs';
-import { createHermesBotRoomRoutes } from './hermes-bot-rooms.mjs';
-import { createReaderRunRoutes, readerCatalogState } from './reader-map-a2a.mjs';
-import { discoverServeReader } from './reader-hermes-serve.mjs';
-import { discoverStudioReader } from './reader-hermes-studio.mjs';
+import { pipeline } from 'node:stream/promises';
 import { createReaderApiSettings, handleReaderApiSettings } from './reader-api-settings.mjs';
-import { createProviderModelDiscovery } from './provider-model-discovery.mjs';
-import { createModelChatRoutes } from './chat-model-routes.mjs';
 import { bridgeMetadata } from './bridge-metadata.mjs';
 import { readFileSync, existsSync } from 'node:fs';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveBridgeConfig, loadBridgeEnvironment, inlineBridgeCapability } from './bridge-config.mjs';
-import { readBindings, normalizeStudioSessions, normalizeStudioMessages, buildRunPayload, validateDocumentTitle, safeBinding, runStudioSocket, fetchStudioMessagesPaginated, fetchStudioMessagesSnapshot, fetchStudioSessionsPaginated, isUnresolvedStudioSession } from './studio-client.mjs';
+import { readBindings, readStudioDirectory, normalizeStudioMessages, buildRunPayload, validateDocumentTitle, safeBinding, runStudioSocket, fetchStudioMessagesPaginated, fetchStudioMessagesSnapshot } from './studio-client.mjs';
 import { snapshotError, assertSnapshotActive, withSnapshotDeadline, captureHistorySnapshot, snapshotDisplayMessages } from './hermes-history-snapshot.mjs';
 import { connectionRegistry, readServeToken, probeServe, probeStudio, probeLegacy, assertLoopbackServeUrl } from './hermes-connections.mjs';
 import { createSessionRunCoordinator } from './hermes-session-runs.mjs';
-import { readSessionModelSettings, updateSessionModelSettings } from './hermes-model-settings.mjs';
 import { localHermesGateway } from './hermes-local-gateway.mjs';
 import { createGatewayClient } from './hermes-gateway-client.mjs';
 import { readChatBindings, mutateChatBindings, mutateLegacyBindings, assertChatScope, validChatId } from './bridge-chat-store.mjs';
@@ -65,7 +58,44 @@ function json(res, status, body, origin, origins) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...corsHeaders(origin, origins) });
   res.end(JSON.stringify(body));
 }
-async function readBody(req) { let s = ''; for await (const c of req) s += c; if (s.length > 2_000_000) throw new Error('request too large'); return s ? JSON.parse(s) : {}; }
+// Only called after the complete history has passed validation. Serialize
+// bounded batches so a slow reader cannot queue a second copy of the book.
+async function historyJson(res, origin, origins, { snapshot, data, session_id, ...pagination }) {
+  const rows = snapshot ? snapshot.messages : data;
+  let start = '{"data":[', end = ']}';
+  if (snapshot) {
+    const { messages, ...metadata } = snapshot;
+    start = '{"snapshot":' + JSON.stringify(metadata).slice(0, -1) + ',"messages":[';
+    end = ']}}';
+  } else if (session_id !== undefined) {
+    start = '{"session_id":' + JSON.stringify(session_id) + ',"data":[';
+    end = '],' + JSON.stringify(pagination).slice(1);
+  }
+  function* batches() {
+    let batch = start;
+    for (let i = 0; i < rows.length; i++) {
+      batch += (i ? ',' : '') + JSON.stringify(rows[i]);
+      if (batch.length >= 32_768) { yield batch; batch = ''; }
+    }
+    yield batch + end;
+  }
+  res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...corsHeaders(origin, origins) });
+  await pipeline(batches(), res);
+}
+
+async function readBody(req) {
+  // Decode across transport boundaries, keeping the existing UTF-16 limit.
+  req.setEncoding('utf8');
+  let text = '';
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    if (text.length + chunk.length > 2_000_000) {
+      req.resume();
+      throw new Error('request too large');
+    }
+    text += chunk;
+  }
+  return text ? JSON.parse(text) : {};
+}
 function pathId(id) { return encodeURIComponent(id); }
 
 function loadCapability() {
@@ -140,32 +170,51 @@ async function pingServe(connection, token, signal) {
   });
 }
 
+// One initialization per server, including racing requests. Keep route
+// journals and subscriptions shared, but do not retain unused tool stacks.
+function lazyRoute(load) {
+  let pending;
+  return async (...args) => {
+    const route = await (pending ??= load().catch(error => { pending = undefined; throw error; }));
+    return route(...args);
+  };
+}
+
 export function createBridgeServer({ localGateway, fetchImpl = fetch, capability = loadCapability(), hermesBase = (process.env.HERMES_API_URL || 'http://127.0.0.1:8642').replace(/\/$/, ''), studioBase = (process.env.HERMES_STUDIO_URL || 'http://127.0.0.1:8748').replace(/\/$/, ''), studioToken, tokenProvider, probeTimeoutMs = 5_000, snapshotTimeoutMs = 10_000, modelSettingsTimeoutMs = 10_000, modelDiscoveryTimeoutMs = 10_000, modelChatTimeoutMs = 180_000, studioRun = runStudioSocket, bindingsFile = resolveBridgeConfig().bindingsFile, bindingsV2File = process.env.SIYUAN_BRIDGE_BINDINGS_V2_FILE || join(dirname(bindingsFile), 'siyuan-ai-collab-bindings-v2.json'), origins = DEFAULT_ORIGINS, ekko = {}, connections = connectionRegistry(), gatewayFactory = ({ connection, token }) => ({ ...createGatewayClient({ baseUrl: connection.baseUrl, token, profile: connection.profile, fetchImpl }), ping: ({ signal } = {}) => pingServe(connection, token, signal) }) } = {}) {
-  const ekkoRoutes = createEkkoRouteHandler({ fetchImpl, ...ekko });
+  const ekkoOptions = { fetchImpl, ...ekko };
+  const ekkoRoutes = lazyRoute(async () => (await import('./ekko-routes.mjs')).createEkkoRouteHandler(ekkoOptions));
   const registry = () => localGateway ? [...connections.connections,localGateway.connection] : connections.connections;
   const isLocal = connection => Boolean(localGateway && connection?.id === localGateway.connection.id);
-  const botRoomRoutes = createHermesBotRoomRoutes({ connections, localGateway, capability, gatewayFactory, fetchImpl,
-    timeoutMs: probeTimeoutMs, directory: join(dirname(bindingsFile), 'hermes-bot-room-pending') });
+  const botRoomRoutes = lazyRoute(async () => (await import('./hermes-bot-rooms.mjs')).createHermesBotRoomRoutes({
+    connections, localGateway, capability, gatewayFactory, fetchImpl,
+    timeoutMs: probeTimeoutMs, directory: join(dirname(bindingsFile), 'hermes-bot-room-pending') }));
   // Keep the original journal so an operation can be claimed just once across maps and reviews.
   const apiSettings = createReaderApiSettings(join(dirname(bindingsFile), 'reader-api'), () => [capability, process.env.HERMES_READER_A2A_TOKEN].filter(Boolean));
-  const providerModelDiscovery = createProviderModelDiscovery({ apiSettings, fetchImpl, timeoutMs: modelDiscoveryTimeoutMs });
-  const modelChatRoutes = createModelChatRoutes({ apiSettings, capability, fetchImpl, timeoutMs: modelChatTimeoutMs });
-  const nativeCatalog = async (kind, secrets, withDetails = false) => {
-    const configured = registry().filter(c => ['studio', 'serve'].includes(c.kind) && (!kind || c.kind === kind));
-    const results = await Promise.allSettled(configured.map(async connection => {
-      const options = { fetchImpl, capability, secrets, timeoutMs: modelDiscoveryTimeoutMs };
-      if (connection.kind === 'studio') return discoverStudioReader(connection, { ...options, studioBase: connection.baseUrl ?? studioBase,
-        tokenProvider: tokenProvider || (() => studioToken ?? loadStudioToken()) });
-      return discoverServeReader(connection, { ...options, gatewayFactory, withDetails, localGateway:isLocal(connection) ? localGateway : undefined });
-    }));
-    const catalogs = results.map(result => result.status === 'fulfilled' ? result.value : { state: 'unknown', agents: [] });
-    const agents = catalogs.flatMap(c => c.agents);
-    if (new Set(agents.map(a => a.identity)).size !== agents.length) return { state: 'invalid', agents: [] };
-    return { state: readerCatalogState(catalogs.map(c => c.state)), agents,
-      diagnostics: catalogs.flatMap(c => c.diagnostic ? [c.diagnostic] : []) };
-  };
-  const readerRunRoutes = createReaderRunRoutes({ directory: join(dirname(bindingsFile), 'reader-map-runs'),
-    capability, fetchImpl, timeoutMs: probeTimeoutMs, apiSettings, nativeCatalog });
+  const providerModelDiscovery = lazyRoute(async () => (await import('./provider-model-discovery.mjs'))
+    .createProviderModelDiscovery({ apiSettings, fetchImpl, timeoutMs: modelDiscoveryTimeoutMs }));
+  const modelChatRoutes = lazyRoute(async () => (await import('./chat-model-routes.mjs'))
+    .createModelChatRoutes({ apiSettings, capability, fetchImpl, timeoutMs: modelChatTimeoutMs }));
+  const { HERMES_READER_A2A_URL, HERMES_READER_A2A_AGENTS, HERMES_READER_A2A_TOKEN } = process.env;
+  const readerRunRoutes = lazyRoute(async () => {
+    const { createReaderRunRoutes, readerCatalogState } = await import('./reader-map-a2a.mjs');
+    const nativeCatalog = async (kind, secrets, withDetails = false) => {
+      const configured = registry().filter(c => ['studio', 'serve'].includes(c.kind) && (!kind || c.kind === kind));
+      const results = await Promise.allSettled(configured.map(async connection => {
+        const options = { fetchImpl, capability, secrets, timeoutMs: modelDiscoveryTimeoutMs };
+        if (connection.kind === 'studio') return (await import('./reader-hermes-studio.mjs')).discoverStudioReader(connection, { ...options, studioBase: connection.baseUrl ?? studioBase,
+          tokenProvider: tokenProvider || (() => studioToken ?? loadStudioToken()) });
+        return (await import('./reader-hermes-serve.mjs')).discoverServeReader(connection, { ...options, gatewayFactory, withDetails, localGateway:isLocal(connection) ? localGateway : undefined });
+      }));
+      const catalogs = results.map(result => result.status === 'fulfilled' ? result.value : { state: 'unknown', agents: [] });
+      const agents = catalogs.flatMap(c => c.agents);
+      if (new Set(agents.map(a => a.identity)).size !== agents.length) return { state: 'invalid', agents: [] };
+      return { state: readerCatalogState(catalogs.map(c => c.state)), agents,
+        diagnostics: catalogs.flatMap(c => c.diagnostic ? [c.diagnostic] : []) };
+    };
+    return createReaderRunRoutes({ directory: join(dirname(bindingsFile), 'reader-map-runs'),
+      env: { HERMES_READER_A2A_URL, HERMES_READER_A2A_AGENTS, HERMES_READER_A2A_TOKEN },
+      capability, fetchImpl, timeoutMs: probeTimeoutMs, apiSettings, nativeCatalog });
+  });
   const activeChats = new Set();
   const sessionRuntime = new Map();
   const runs = createSessionRunCoordinator({ bindingsV2File, bindingsFile });
@@ -211,10 +260,40 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
   const publicChat = binding => ({ chatId: binding.chatId, connectionId: binding.connectionId, kind: binding.kind, profile: binding.profile, documentRootId: binding.documentRootId, title: binding.title, state: binding.state, storedSessionId: binding.storedSessionId, installId: binding.installId });
   const messageId = message => message?.id == null ? (message?.row_id == null ? null : String(message.row_id)) : String(message.id);
   const anchorOf = message => ({ messageId: messageId(message), sha256: createHash('sha256').update(JSON.stringify(message)).digest('hex') });
-  const checkAnchor = (binding, messages) => {
-    if (!binding.anchor) return;
-    const matched = messages.find(message => messageId(message) === binding.anchor.messageId);
-    if (!matched || anchorOf(matched).sha256 !== binding.anchor.sha256) throw chatError(409, 'history_anchor_mismatch', 'Hermes 历史锚点不匹配');
+  // Anchor hashes cover the full RPC projection, including private metadata.
+  // Keep that projection page-local and publish nothing until the read ends.
+  const inspectHistory = async (gateway, sessionId, { anchor, onMessages, onSnapshotPage } = {}) => {
+    let matched, last, pages = 0, count = 0;
+    const inspect = messages => {
+      if (anchor && !matched) {
+        const candidate = messages.find(message => messageId(message) === anchor.messageId);
+        if (candidate) matched = anchorOf(candidate);
+      }
+      if (messages.length) last = messages.at(-1);
+      onMessages?.(messages);
+      count += messages.length;
+      pages++;
+    };
+    if (typeof gateway.visitHistory === 'function') {
+      const result = await gateway.visitHistory(sessionId, (messages, records) => {
+        inspect(messages);
+        onSnapshotPage?.(records, messages);
+      }, { captureSnapshotRecords: Boolean(onSnapshotPage) });
+      if (!pages || result?.pages !== pages || result.count !== count) throw snapshotError();
+    } else {
+      // Older adapters may provide either snapshot pages or a single read.
+      const history = onSnapshotPage ? await gateway.history(sessionId, { captureSnapshotRecords: true, onSnapshotPage })
+        : await gateway.history(sessionId);
+      if (!Array.isArray(history?.messages)) throw snapshotError();
+      inspect(history.messages);
+      if (onSnapshotPage) {
+        if (history.count !== count) throw snapshotError();
+        if (history.snapshotPages !== undefined) pages = history.snapshotPages;
+        else onSnapshotPage(history.snapshotRecords, history.messages);
+      }
+    }
+    if (anchor && (!matched || matched.sha256 !== anchor.sha256)) throw chatError(409, 'history_anchor_mismatch', 'Hermes 历史锚点不匹配');
+    return { last, pages };
   };
   const saveChat = (chatId, update) => mutateChatBindings(bindingsV2File, current => {
     const existing = current[chatId];
@@ -240,6 +319,26 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
       return await (method === 'gateway.ping' ? gateway.ping({ signal }) : gateway.list());
     } finally { signal.removeEventListener('abort', close); close(); }
   } });
+  // A restored desktop can request the same expensive catalog concurrently
+  // from several readers. Share only the in-flight, read-only probe for this
+  // exact connection. Never cache errors, credentials or a previous install.
+  // Session operations below still verify the upstream identity independently.
+  const pendingStatus = new WeakMap();
+  const inspectConnection = async connection => {
+    const status = connection.kind === 'serve' ? await probeConnection(connection)
+      : connection.kind === 'studio' ? await probeStudio(studioBase, { fetchImpl, timeoutMs: probeTimeoutMs, tokenProvider: tokenProvider || (() => studioToken ?? loadStudioToken()) })
+      : connection.kind === 'legacy-api' ? await probeLegacy(hermesBase, { fetchImpl, timeoutMs: probeTimeoutMs, tokenProvider: () => process.env.API_SERVER_KEY || '' })
+      : { state: 'incompatible' };
+    return { id: connection.id, kind: connection.kind, displayName: connection.displayName || (isLocal(connection) ? '本机 Hermes' : connection.kind === 'serve' ? 'Hermes Serve' : connection.kind === 'studio' ? 'Hermes Studio' : 'Hermes 旧 API'), state: status.state, profile: connection.profile, installId: status.installId || null, ...(isLocal(connection) && status.localIssue ? {localIssue:status.localIssue}:{}), ...(status.studioIssue ? {studioIssue:status.studioIssue}:{}), ...(connection.kind === 'studio' && status.state === 'ready' && status.readWarning === 'studio_sessions_unresolved' ? { readWarning: status.readWarning } : {}) };
+  };
+  const connectionStatus = connection => {
+    let pending = pendingStatus.get(connection);
+    if (!pending) {
+      pending = inspectConnection(connection).finally(() => pendingStatus.delete(connection));
+      pendingStatus.set(connection, pending);
+    }
+    return pending;
+  };
   const serveIdentity = async connection => {
     const result = await probeConnection(connection);
     if (result.state !== 'ready') throw chatError(result.state.startsWith('auth_') ? 401 : 503, result.state, 'Hermes Serve 未就绪');
@@ -274,26 +373,20 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
       }
       if (req.method === 'OPTIONS') { const a = authorize(req, capability, origins); if (!a.ok && a.code === 'origin_denied') { json(res, 403, { error: { code: a.code, message: 'Origin is not allowed' } }, origin, origins); return; } res.writeHead(204, corsHeaders(origin, origins)); res.end(); return; }
       const a = authorize(req, capability, origins); if (!a.ok) { json(res, a.status, { error: { code: a.code, message: a.code === 'origin_denied' ? 'Origin is not allowed' : 'Bridge capability required' } }, origin, origins); return; }
-      if (await ekkoRoutes(req, res, { origin, origins, authorized: true })) return;
       const u = new URL(req.url, 'http://bridge'); const p = u.pathname; const documentRootId = String(req.headers['x-siyuan-document-root'] || '');
+      if (p.startsWith('/ekko/') && await ekkoRoutes(req, res, { origin, origins, authorized: true })) return;
       if (await handleReaderApiSettings(req, u, apiSettings, (status, body) => json(res, status, body, origin, origins))) return;
-      if (await providerModelDiscovery(req, res, u, (status, body) => json(res, status, body, origin, origins))) return;
+      if (p.startsWith('/reader/api-') && await providerModelDiscovery(req, res, u, (status, body) => json(res, status, body, origin, origins))) return;
       if (p === '/model-chat/catalog') { await modelChatRoutes(req, res, p, (status, body) => json(res, status, body, origin, origins)); return; }
-      if (await botRoomRoutes(req, res, u, (status, body) => json(res, status, body, origin, origins))) return;
+      if (p.startsWith('/hermes-bots/') && await botRoomRoutes(req, res, u, (status, body) => json(res, status, body, origin, origins))) return;
       if (p === '/connections' && req.method === 'GET') {
-        const data = await Promise.all(registry().map(async connection => {
-          const status = connection.kind === 'serve' ? await probeConnection(connection)
-            : connection.kind === 'studio' ? await probeStudio(studioBase, { fetchImpl, timeoutMs: probeTimeoutMs, tokenProvider: tokenProvider || (() => studioToken ?? loadStudioToken()) })
-            : connection.kind === 'legacy-api' ? await probeLegacy(hermesBase, { fetchImpl, timeoutMs: probeTimeoutMs, tokenProvider: () => process.env.API_SERVER_KEY || '' })
-            : { state: 'incompatible' };
-          return { id: connection.id, kind: connection.kind, displayName: connection.displayName || (isLocal(connection) ? '本机 Hermes' : connection.kind === 'serve' ? 'Hermes Serve' : connection.kind === 'studio' ? 'Hermes Studio' : 'Hermes 旧 API'), state: status.state, profile: connection.profile, installId: status.installId || null, ...(isLocal(connection) && status.localIssue ? {localIssue:status.localIssue}:{}), ...(status.studioIssue ? {studioIssue:status.studioIssue}:{}), ...(connection.kind === 'studio' && status.state === 'ready' && status.readWarning === 'studio_sessions_unresolved' ? { readWarning: status.readWarning } : {}) };
-        }));
+        const data = await Promise.all(registry().map(connectionStatus));
         json(res, 200, { data, meta: bridgeMetadata() }, origin, origins); return;
       }
       if (!documentRootId) { json(res, 403, { error: { code: 'document_scope_required', message: 'Document scope required' } }, origin, origins); return; }
       if (!/^\d{14}-[a-z0-9]{7}$/.test(documentRootId)) { json(res, 403, { error: { code: 'invalid_document_root', message: 'Invalid document root' } }, origin, origins); return; }
       if (p === '/model-chat/turn') { await modelChatRoutes(req, res, p, (status, body) => json(res, status, body, origin, origins)); return; }
-      if (await readerRunRoutes(req, u, documentRootId, (status, body) => json(res, status, body, origin, origins))) return;
+      if (p.startsWith('/reader/') && await readerRunRoutes(req, u, documentRootId, (status, body) => json(res, status, body, origin, origins))) return;
       const forward = async (path, init = {}) => {
         const headers = { 'Content-Type': 'application/json', ...(init.headers || {}) };
                 const apiKey = process.env.API_SERVER_KEY || '';
@@ -304,7 +397,12 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
         const send = async (token) => { const headers = { 'Content-Type': 'application/json', ...(init.headers || {}) }; if (token) headers.Authorization = `Bearer ${token}`; return fetchImpl(`${studioBase}${path}`, { ...init, headers }); };
         const readToken = tokenProvider || (() => studioToken ?? loadStudioToken());
         let response = await send(await readToken());
-        if (response.status === 401) response = await send(await readToken());
+        if (response.status === 401) {
+          // The challenge is never forwarded. Release its stream before
+          // requesting a fresh token without waiting for a stalled response.
+          if (response.body && !response.bodyUsed) void response.body.cancel().catch(() => {});
+          response = await send(await readToken());
+        }
         return response;
       };
       const finalizePendingStudioSession = async (id) => {
@@ -312,6 +410,7 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
         if (!binding?.pending) return;
         const title = String(binding.title || '思源对话').slice(0, 200);
         const renamed = await studioForward(`/api/studio/sessions/${encodeURIComponent(id)}/rename`, { method:'POST', body:JSON.stringify({ title }) });
+        if (renamed.body && !renamed.bodyUsed) void renamed.body.cancel().catch(() => {});
         if (!renamed.ok) throw new Error(`Studio rename failed (${renamed.status})`);
         await mutateLegacyBindings(bindingsFile, current => {
           const latest = findBinding(current, documentRootId, id);
@@ -337,7 +436,7 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
               else if (event === 'run.started') {
                 writes = writes.then(async () => { if (await runs.transition(lease, 'streaming')) { accepted = live && !controller.signal.aborted; if (streaming) writeSse(res, event, { ...(data ?? {}), runId: lease.attemptId }); } }).catch(error => { writeError = error; controller.abort(); });
               } else {
-                if (event === 'message.delta') text += String(data?.delta ?? data?.content ?? '');
+                if (!streaming && event === 'message.delta') text += String(data?.delta ?? data?.content ?? '');
                 if (streaming) writeSse(res, event, data ?? {});
               }
             } });
@@ -364,28 +463,21 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
           if (streaming && !res.writableEnded) res.end();
         }
       };
-      const studioSessions = async () => {
-        const indexResponse = await studioForward('/api/studio/sessions');
-        const indexBody = await indexResponse.json().catch(() => ({}));
-        if (!indexResponse.ok) throw Object.assign(new Error(`Studio session index failed (${indexResponse.status})`), { status:indexResponse.status, body:indexBody });
-        const indexSessions = Array.isArray(indexBody?.sessions) ? indexBody.sessions : [];
-        const indexProfiles = new Map(indexSessions.filter(row => row && typeof row.id === 'string').map(row => [row.id, row.profile]));
-        let unresolved = false;
-        const canonicalSessions = await fetchStudioSessionsPaginated({ fetchPage: async (offset, limit) => {
+      const studioSessions = requestedId => readStudioDirectory({
+        requestedId,
+        fetchIndex: async () => {
+          const response = await studioForward('/api/studio/sessions');
+          const body = await response.json().catch(() => ({}));
+          if (!response.ok) throw Object.assign(new Error(`Studio session index failed (${response.status})`), { status: response.status, body });
+          return body;
+        },
+        fetchPage: async (offset, limit) => {
           const response = await studioForward(`/api/studio/sessions/hermes?offset=${offset}&limit=${limit}`);
           const body = await response.json().catch(() => ({}));
           if (!response.ok) throw Object.assign(new Error(`Studio sessions failed (${response.status})`), { status: response.status, body });
-          // Observe every page before pagination deduplicates IDs. A duplicate
-          // must not hide missing ownership evidence from the list notice.
-          if (Array.isArray(body?.sessions)) unresolved ||= body.sessions.some(row => isUnresolvedStudioSession(row, indexProfiles));
           return body;
-        }});
-        const merged = new Map();
-        for (const session of [...indexSessions, ...canonicalSessions]) {
-          if (session?.id && !merged.has(session.id)) merged.set(session.id, session);
-        }
-        return { data: normalizeStudioSessions([...merged.values()]), ...(unresolved ? { readWarning: 'studio_sessions_unresolved' } : {}) };
-      };
+        },
+      });
       const connectionSessions = p.match(/^\/connections\/([^/]+)\/sessions$/);
       if (connectionSessions && req.method === 'GET') {
         const connection = connectionById(decodeURIComponent(connectionSessions[1]));
@@ -456,12 +548,11 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
             const candidate = listed?.sessions?.find(item => item.id === sessionId);
             if (!candidate) throw chatError(404, 'session_not_found', 'Hermes 会话不存在');
             title = String(candidate.title || '已关联对话');
-            const history = await gateway.history(sessionId);
-            const last = history?.messages?.at(-1);
+            const { last } = await inspectHistory(gateway, sessionId);
             if (last && messageId(last)) anchor = anchorOf(last);
           } finally { gateway.close?.(); }
         } else if (connection.kind === 'studio') {
-          const candidate = (await studioSessions()).data.find(item => item.id === sessionId);
+          const candidate = (await studioSessions(sessionId)).data[0];
           if (!candidate) throw chatError(404, 'session_not_found', 'Studio 会话不存在');
           title = candidate.title;
         } else {
@@ -611,6 +702,7 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
               }
               let result, operationError;
               try {
+                const { readSessionModelSettings, updateSessionModelSettings } = await import('./hermes-model-settings.mjs');
                 if (req.method === 'GET') result = await readSessionModelSettings(source, transport);
                 else {
                   let body;
@@ -681,12 +773,13 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
           const snapshotStudioToken = binding.kind === 'studio' ? await (tokenProvider || (() => studioToken ?? loadStudioToken()))() : undefined;
           assertSnapshotActive(signal);
           const source = Object.fromEntries(['chatId', 'documentRootId', 'connectionId', 'kind', 'profile', 'storedSessionId', 'installId'].map(key => [key, binding[key]]));
-          const readComplete = async () => {
+          const readComplete = async (_signal, consume) => {
             assertSnapshotActive(signal);
             if (binding.kind === 'studio') {
               // This read does not rotate/retry authorization or call any of
               // the mutable compatibility paths.
-              const result = await fetchStudioMessagesSnapshot({ sessionId: binding.storedSessionId, profile: binding.profile, signal,
+              return fetchStudioMessagesSnapshot({ sessionId: binding.storedSessionId, profile: binding.profile, signal,
+                onPage: rows => consume(rows, snapshotDisplayMessages(rows)),
                 fetchPage: async (offset, limit) => {
                   assertSnapshotActive(signal);
                   const query = new URLSearchParams({ profile: binding.profile, offset: String(offset), limit: String(limit) });
@@ -698,18 +791,19 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
                   return response.json();
                 },
               });
-              return { records: result.records, messages: snapshotDisplayMessages(result.records) };
             }
             const gateway = await gatewayFor(connection,binding.installId);
             const close = () => gateway.close?.();
             if (signal.aborted) { close(); assertSnapshotActive(signal); }
             signal.addEventListener('abort', close, { once: true });
             try {
-              const history = await gateway.history(binding.storedSessionId, { captureSnapshotRecords: true });
+              const display = rows => snapshotDisplayMessages(rows, { idKey: 'row_id', contentKey: 'text' });
+              const { pages } = await inspectHistory(gateway, binding.storedSessionId, {
+                anchor: binding.anchor,
+                onSnapshotPage: (records, messages) => consume(records, display(messages)),
+              });
               assertSnapshotActive(signal);
-              if (!Array.isArray(history?.snapshotRecords) || !Array.isArray(history.messages) || history.count !== history.messages.length) throw snapshotError();
-              checkAnchor(binding, history.messages);
-              return { records: history.snapshotRecords, messages: snapshotDisplayMessages(history.messages, { idKey: 'row_id', contentKey: 'text' }) };
+              return { pages };
             } catch (error) {
               if (error?.code === 'history_anchor_mismatch' || error?.code === 'history_snapshot_timeout') throw error;
               throw snapshotError();
@@ -722,7 +816,7 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
             if (!current || !sameBindingIdentity(binding, current) || JSON.stringify(binding.anchor) !== JSON.stringify(current.anchor)) throw snapshotError('history_snapshot_changed');
           } });
         }, snapshotTimeoutMs);
-        json(res, 200, { snapshot }, origin, origins); return;
+        await historyJson(res, origin, origins, { snapshot }); return;
       }
       const chatMatch = p.match(/^\/chats\/([^/]+)(\/messages|\/chat\/stream|\/status|\/stop)?$/);
       if (chatMatch) {
@@ -749,12 +843,12 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
         }
         if (binding.kind === 'studio' && chatMatch[2] === '/messages' && req.method === 'GET') {
           const id = binding.storedSessionId;
-          const result = await fetchStudioMessagesPaginated({ sessionId: id, fetchPage: async (offset, limit) => {
+          const result = await fetchStudioMessagesPaginated({ sessionId: id, displayOnly: true, fetchPage: async (offset, limit) => {
             const response = await studioForward(`/api/studio/sessions/conversations/${encodeURIComponent(id)}/messages/paginated?offset=${offset}&limit=${limit}`);
             if (!response.ok) throw chatError(response.status, 'studio_history_failed', 'Studio 历史读取失败');
             return response.json();
           } });
-          json(res, 200, { ...normalizeStudioMessages({ messages: result.messages }, id), total: result.total, offset: result.offset, limit: result.limit, hasMore: false }, origin, origins); return;
+          await historyJson(res, origin, origins, { session_id: id, data: result.messages, total: result.total, offset: result.offset, limit: result.limit, hasMore: false }); return;
         }
         if (binding.kind === 'studio' && chatMatch[2] === '/chat/stream' && req.method === 'POST') {
           const body = await readBody(req);
@@ -775,12 +869,16 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
           if (!binding.storedSessionId) { json(res, 200, { data: [] }, origin, origins); return; }
           const gateway = await gatewayFor(connection,binding.installId);
           try {
-            const history = await gateway.history(binding.storedSessionId);
-            const messages = Array.isArray(history?.messages) ? history.messages : [];
-            checkAnchor(binding, messages);
-            const last = messages.at(-1);
+            const data = [];
+            const { last } = await inspectHistory(gateway, binding.storedSessionId, {
+              anchor: binding.anchor,
+              onMessages(messages) {
+                for (const message of messages) data.push({ id: messageId(message), role: message.role, content: String(message.text ?? ''),
+                  ...(message.timestamp == null ? {} : { timestamp: message.timestamp }) });
+              },
+            });
             if (last && messageId(last)) await saveChat(chatId, { anchor: anchorOf(last) });
-            json(res, 200, { data: messages.map(message => ({ id: messageId(message), role: message.role, content: String(message.text ?? ''), ...(message.timestamp == null ? {} : { timestamp: message.timestamp }) })) }, origin, origins);
+            await historyJson(res, origin, origins, { data });
           } finally { gateway.close?.(); }
           return;
         }
@@ -796,8 +894,7 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
           try {
             gateway = await gatewayFor(connection,binding.installId);
             if (binding.storedSessionId) {
-              const history = await gateway.history(binding.storedSessionId);
-              checkAnchor(binding, Array.isArray(history?.messages) ? history.messages : []);
+              await inspectHistory(gateway, binding.storedSessionId, { anchor: binding.anchor });
             }
             const lease = await runs.begin(runOwner(binding), runIdentity(binding));
             try {
@@ -852,9 +949,12 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
                   let persisted = result.state !== 'unknown';
                   if (!persisted) {
                     try {
-                      const history = await gateway.history((await liveChat(chatId)).storedSessionId);
-                      const messages = Array.isArray(history?.messages) ? history.messages : [];
-                      const lastUser = messages.filter(row => row?.role === 'user').at(-1);
+                      let lastUser;
+                      await inspectHistory(gateway, (await liveChat(chatId)).storedSessionId, {
+                        onMessages(messages) {
+                          lastUser = messages.findLast(row => row?.role === 'user') ?? lastUser;
+                        },
+                      });
                       persisted = Number(lastUser?.row_id ?? lastUser?.id) === userRowId && String(lastUser?.text ?? lastUser?.content ?? '') === submitText;
                     } catch { persisted = false; }
                   }
@@ -882,7 +982,7 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
       if (p === '/studio/sessions' && req.method === 'GET') { json(res, 200, await studioSessions(), origin, origins); return; }
       if (p === '/studio/bind' && req.method === 'POST') {
         const b = await readBody(req); const id = typeof b.session_id === 'string' ? b.session_id : '';
-        const session = (await studioSessions()).data.find(s => s.id === id);
+        const session = (await studioSessions(id)).data[0];
         if (!session) { json(res, 404, { error: { code: 'studio_session_not_found', message: 'Studio session not found' } }, origin, origins); return; }
         const key = `${documentRootId}:${session.id}`; const binding = { ...safeBinding({ id: session.id, title: session.title, documentRootId }), source:'studio', profile:'default' };
         await mutateLegacyBindings(bindingsFile, current => ({ ...current, [key]: current[key] ? { ...binding, ...current[key] } : binding })); json(res, 200, { binding }, origin, origins); return;
@@ -901,7 +1001,7 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
         const upstreamId = pathId(id);
         const bound = findBinding(bindings, documentRootId, id);
         if (bound?.id === id && bound.documentRootId === documentRootId && bound.profile === 'default') {
-          if (m[2] === '/messages' && req.method === 'GET') { const result = await fetchStudioMessagesPaginated({ sessionId:id, fetchPage: async (offset, limit) => { const r = await studioForward(`/api/studio/sessions/conversations/${encodeURIComponent(id)}/messages/paginated?offset=${offset}&limit=${limit}`); const body = await r.json(); if (!r.ok) throw Object.assign(new Error(`Studio messages failed (${r.status})`), { status:r.status, body }); return body; } }); const normalized = normalizeStudioMessages({ messages:result.messages }, id); json(res, 200, { ...normalized, total:result.total, offset:result.offset, limit:result.limit, hasMore:false }, origin, origins); return; }
+          if (m[2] === '/messages' && req.method === 'GET') { const result = await fetchStudioMessagesPaginated({ sessionId:id, displayOnly:true, fetchPage: async (offset, limit) => { const r = await studioForward(`/api/studio/sessions/conversations/${encodeURIComponent(id)}/messages/paginated?offset=${offset}&limit=${limit}`); const body = await r.json(); if (!r.ok) throw Object.assign(new Error(`Studio messages failed (${r.status})`), { status:r.status, body }); return body; } }); await historyJson(res, origin, origins, { session_id:id, data:result.messages, total:result.total, offset:result.offset, limit:result.limit, hasMore:false }); return; }
           if ((m[2] === '/chat' || m[2] === '/chat/stream') && req.method === 'POST') {
             const body = await readBody(req); const input = String(body.message || '');
             if (!input.trim()) throw chatError(400, 'empty_message', '消息不能为空');
@@ -918,10 +1018,14 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
           const b = await readBody(req); const upstreamAbort = new AbortController();
           const close = () => { if (!res.writableEnded) upstreamAbort.abort(); };
           req.on('aborted', close); res.on('close', close);
-          const r = await forward(`/api/sessions/${upstreamId}/chat/stream`, { method: 'POST', body: JSON.stringify({ message: String(b.message || ''), system_message: b.system_message }), signal: upstreamAbort.signal });
-          res.writeHead(r.status, { 'Content-Type': r.headers.get('content-type') || 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', ...corsHeaders(origin, origins) });
-          if (r.body) for await (const chunk of r.body) { if (res.destroyed) break; res.write(chunk); }
-          if (!res.writableEnded) res.end(); return;
+          try {
+            const r = await forward(`/api/sessions/${upstreamId}/chat/stream`, { method: 'POST', body: JSON.stringify({ message: String(b.message || ''), system_message: b.system_message }), signal: upstreamAbort.signal });
+            res.writeHead(r.status, { 'Content-Type': r.headers.get('content-type') || 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', ...corsHeaders(origin, origins) });
+            // Respect downstream backpressure instead of queuing every delta.
+            if (r.body) await pipeline(r.body, res, { signal: upstreamAbort.signal });
+            else res.end();
+          } finally { req.off('aborted', close); res.off('close', close); }
+          return;
         }
       }
       json(res, 404, { error: { code: 'not_found', message: 'Bridge route not found' } }, origin, origins);

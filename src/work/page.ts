@@ -29,6 +29,7 @@ type RelationAction = 'task-material' | 'material-task';
 type RelationOrigin = { action: RelationAction; workId: string; taskId: string; documentId: string; role: Relation['role'] };
 type PageFocus = { action: 'detail' | 'work-settings' | 'reading-materials'; workId: string } | RelationOrigin;
 export type WorkPageActions = {
+  todos?(workId?:string):void;
   resumeReading?(workId:string,reading:RecentWorkReading,current:()=>boolean):Promise<void>;
   resumeDocument?(workId:string,documentId:string,current:()=>boolean):Promise<void>;
   startDocument?(context: WorkPageContext, isCurrent: () => boolean): Promise<void>;
@@ -115,6 +116,12 @@ export class WorkPage {
   private readingButtons = new Map<string, HTMLButtonElement>();
   private readingQueue: string[] = [];
   private readingWorkers = 0;
+  private parkedRows?: {container:HTMLElement;scrollTop:number};
+  private scrollTop=0;
+  private readonly onPageScroll=(event:Event)=>{
+    const page=this.root.firstElementChild;
+    if(page&&event.target===page&&!this.parkedRows)this.scrollTop=page.scrollTop;
+  };
   private closeMaterialMap?:()=>void;
   private pdfPicker?:{route:WorkPageRoute;input:HTMLInputElement};
   private pdfRetry?:{route:WorkPageRoute;file:File};
@@ -141,6 +148,7 @@ export class WorkPage {
     root.addEventListener('click', this.click);
     root.addEventListener('input', this.filter);
     root.addEventListener('change', this.filter);
+    root.addEventListener('scroll',this.onPageScroll,true);
     this.render();
   }
   private get tasksEnabled(): boolean { return this.options.taskIntegration !== false; }
@@ -221,8 +229,42 @@ export class WorkPage {
     }
     await focus;
   }
+  // A large list of native nodes can otherwise stay mounted for the entire
+  // time a book is open. Keep the validated snapshot and the live controls
+  // around the list. Only park plain, reproducible rows on a hidden tab.
+  releaseHiddenRows():void {
+    if(this.disposed||this.loading||this.pending||this.parkedRows||this.botPanel||this.closeMaterialMap||
+        this.pdfPicker||this.epubPicker||this.pdfImports.size||!this.snapshot||this.route.kind==='home'||
+        !this.root.closest('.fn__none,[hidden],[aria-hidden="true"]'))return;
+    const container=this.root.querySelector<HTMLElement>('[data-work-results],[data-work-materials]');
+    if(!container||container.contains(this.root.ownerDocument.activeElement)||
+       container.querySelectorAll('article').length<64||container.querySelector('details[open]'))return;
+    // Retain even collapsed, uncommitted classification selections.
+    for(const field of container.querySelectorAll('select')){
+      if(!field.selectedOptions[0]?.defaultSelected)return;
+    }
+    this.parkedRows={container,scrollTop:this.scrollTop};
+    this.readingButtons.clear();
+    this.readingQueue=[];
+    container.replaceChildren();
+  }
+  private restoreRows():void {
+    const parked=this.parkedRows;
+    this.parkedRows=undefined;
+    if(!parked||!this.root.contains(parked.container))return;
+    if(this.route.kind==='list'){
+      parked.container.innerHTML=this.cards();
+      this.focusPanel?.paint();
+    }else if(this.route.kind==='detail'){
+      const id=this.route.workId,row=this.snapshot?.works.find(item=>item.id===id);
+      if(row)parked.container.outerHTML=this.materials(row);
+    }
+    const page=this.root.firstElementChild;
+    if(page)page.scrollTop=parked.scrollTop;
+  }
   refreshReadingProgress(): void {
     if (this.disposed || !isWorkPageVisible(this.root)) return;
+    this.restoreRows();
     void this.focusPanel?.refresh(true);
     this.readingProgress = new Map();
     this.recentReadings = new Map();
@@ -410,6 +452,9 @@ export class WorkPage {
     this.readingQueue = []; this.readingButtons.clear(); this.readingProgress.clear();this.recentReadings.clear();this.homeResumes=undefined;
     this.taskGeneration++;if(this.taskTimer)clearTimeout(this.taskTimer);
     this.root.removeEventListener('click',this.click);this.root.removeEventListener('input',this.filter);this.root.removeEventListener('change',this.filter);
+    this.root.removeEventListener('scroll',this.onPageScroll,true);
+    this.parkedRows=undefined;this.snapshot=null;this.taskResult=null;
+    this.taskTitles.clear();this.history=[];
   }
   private filter = (event: Event): void => {
     const target = event.target as HTMLInputElement;
@@ -768,6 +813,10 @@ export class WorkPage {
     if (!target || this.disposed || target.matches(':disabled')) return;
     const action = target.dataset.pageAction, id = target.dataset.workId || '';
     if (!this.tasksEnabled && action?.split('-').includes('task')) return;
+    if(action==='todos'){
+      this.options.actions.todos?.(this.route.kind==='detail'?this.route.workId:undefined);
+      return;
+    }
     if (action === 'back' || action === 'return-workspace') {
       if (action === 'return-workspace') {
         if (this.route.kind !== 'detail' || this.route.section !== 'settings' || this.route.workId !== id) return;
@@ -1381,6 +1430,7 @@ export class WorkPage {
   }
   private render(): void {
     if(this.disposed)return;
+    this.parkedRows=undefined;this.scrollTop=0;
     if(this.botPanel&&!this.botPanel.current())this.closeBotRooms();
     this.closeMaterialMap?.();this.closeMaterialMap=undefined;
     const selected = this.root.querySelector('article[aria-current="true"]');
@@ -1406,7 +1456,7 @@ export class WorkPage {
     const section = this.route.kind === 'detail' ? '工作区' : this.route.kind === 'list' ? '工作区列表' : '';
     const screen = `<div class="sac-work-page"><div class="sac-page-inner">
       <header class="sac-page-row sac-page-header"><nav class="sac-breadcrumb" aria-label="工作台导航"><strong>Hermes Workbench</strong>${home}${section ? `<span>›</span><span>${section}</span>` : ''}</nav>
-      <div class="sac-page-actions">${back}${button('refresh','刷新')}${this.options.actions.settings ? button('settings','全局设置') : ''}</div></header>
+      <div class="sac-page-actions">${back}${this.options.actions.todos ? button('todos',this.route.kind==='detail'?'工作区待办':'收集箱','aria-haspopup="dialog"') : ''}${button('refresh','刷新')}${this.options.actions.settings ? button('settings','全局设置') : ''}</div></header>
       ${this.loading ? '<p role="status">正在读取工作区…</p>' : ''}${data?.error ? errorMarkup(data.error) : ''}${this.notice ? `<p role="status" aria-live="polite" class="sac-page-notice" data-page-notice>${esc(this.notice)}</p>` : ''}${body}</div></div>`;
     if (!this.renderAroundFocusedTimer(screen)) {
       const previous=this.root.firstElementChild;

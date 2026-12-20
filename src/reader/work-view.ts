@@ -6,7 +6,7 @@ import type {RecentWorkReading,ReaderWorkReading,ReaderWorkReadingState} from '.
 import type {ReaderWorkspaceUi} from './ui-state.ts';
 import type {FocusPort} from '../work/focus-timer.ts';
 import type {ReaderChatMode} from './ai-panel.ts';
-interface Options extends Omit<ReaderWorkspaceOptions,'workspaceId'|'workContext'>,ReaderWorkActions {workId:string;context:ReaderWorkContextPort;reading:ReaderWorkReading;openWork:(id:string)=>Promise<void>;pdfSources?:(ids:string[])=>Promise<ReadonlySet<string>>;focusTimer?:FocusPort}
+interface Options extends Omit<ReaderWorkspaceOptions,'workspaceId'|'workContext'>,ReaderWorkActions {openWorkTodos?:ReaderWorkActions['openWorkTasks'];workId:string;context:ReaderWorkContextPort;reading:ReaderWorkReading;openWork:(id:string)=>Promise<void>;pdfSources?:(ids:string[])=>Promise<ReadonlySet<string>>;focusTimer?:FocusPort}
 const reason=(e:unknown)=>e instanceof Error?e.message:String(e);
 interface ExplicitSource {
  prefetch?:{existing:ReturnType<ReaderWorkReading['existing']>;scope?:Promise<ReaderWorkScope>};
@@ -22,8 +22,9 @@ export class ReaderWorkView {
  get workId():string|null{return !this.disposed&&this.scope?.work.id===this.options.workId?this.options.workId:null;}
  generationPreferenceChanged(kind:'map'|'review'){this.view?.generationPreferenceChanged(kind);this.staged?.generationPreferenceChanged(kind);}
  private workActions():ReaderWorkActions {
-  const {openWorkChat,openWorkDetail,openWorkTasks,context}=this.options;
-  return {openWorkChat,openWorkDetail,openWorkTasks:context.taskIntegration===false?undefined:openWorkTasks};
+  const {openWorkChat,openWorkDetail,openWorkTasks,openWorkTodos,context}=this.options;
+  // Work's own checklist is independent of the optional external task reader.
+  return {openWorkChat,openWorkDetail,openWorkTasks:openWorkTodos??(context.taskIntegration===false?undefined:openWorkTasks)};
  }
  private get busy(){return !!this.selection;}
  resume(explicit=false):void{

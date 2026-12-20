@@ -120,6 +120,12 @@ export class WorkStore {
     return next;
   }
   async listWorks(): Promise<string[]> { return [...(await this.formal()).works]; }
+  /** Per-refresh projection. Never use this snapshot to authorize a mutation. */
+  async catalogLinks() {
+    const {works, chats, tasks} = await this.formal();
+    return {works, chats, tasks};
+  }
+  async catalogResumes(): Promise<Record<string, ResumeState>> { return (await this.resume()).items; }
   async registerWork(workId: string): Promise<void> {
     await this.enqueue(async () => { const data = await this.formal(); if (!data.works.includes(workId)) { data.works.push(workId); await this.saveFormal(data); } });
   }

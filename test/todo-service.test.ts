@@ -1,0 +1,236 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { TODO_KEY, TodoService, type TodoState } from '../src/todos/service.ts';
+import type { NativeTodo, TodoKernel, TodoQuery, TodoScope } from '../src/todos/types.ts';
+
+const id = (n:number) => '20261219120000-' + String(n).padStart(7, '0');
+const box = id(500), rootId = id(501), workId = id(502);
+const scope:TodoScope = { kind:'document', id:rootId, title:'项目笔记' };
+const notebook:TodoScope = { kind:'notebook', id:box, title:'工作笔记本' };
+const task = (n:number, extra:Partial<NativeTodo> = {}):NativeTodo => ({
+  id:id(n), rootId, box, title:'原生任务' + n, done:false, updated:'20261219120000', ...extra,
+});
+
+function fixture(rows:NativeTodo[] = [], raw:unknown = '') {
+  const disk = { raw, saves:0, failAt:0 };
+  const calls:string[] = [];
+  const queries:TodoQuery[] = [];
+  const kernel:TodoKernel = {
+    async notebooks() { throw Error('不应枚举笔记本'); },
+    async document() { throw Error('不应读取其他文档'); },
+    async toggle() { throw Error('不应更改完成状态'); },
+    async createInbox(book) {
+      calls.push('inbox');
+      assert.equal(book, box);
+      return { id:rootId, title:'待办收集箱', box };
+    },
+    async create(parent, title, book) {
+      calls.push('create');
+      assert.equal(parent, rootId);
+      assert.equal(book, box);
+      const row = task(rows.length + 1, { title });
+      rows.push(row);
+      return row;
+    },
+    async get(block) {
+      calls.push('get');
+      return rows.find(r => r.id === block) ?? null;
+    },
+    async list(query) {
+      calls.push('list');
+      queries.push(query);
+      const { scopes, ids, done, cursor, limit } = query;
+      assert.ok(ids?.length || scopes?.length);
+      return rows.filter(r => (!cursor || r.id < cursor) && (done === undefined || r.done === done)
+        && (ids?.includes(r.id) || scopes?.some(s => s.kind === 'document'
+          ? s.id === r.rootId && (!s.box || s.box === r.box) : s.id === r.box)))
+        .sort((a,b) => b.id.localeCompare(a.id)).slice(0, limit);
+    },
+  };
+  const storage = {
+    loadData(key:string) { assert.equal(key, TODO_KEY); return structuredClone(disk.raw); },
+    saveData(key:string, value:unknown) {
+      assert.equal(key, TODO_KEY);
+      if (++disk.saves === disk.failAt) throw Error('磁盘写入失败');
+      disk.raw = structuredClone(value);
+    },
+  };
+  const service=new TodoService(storage,kernel,()=>rootId);
+  return { service, storage, calls, queries, disk };
+}
+
+test('尚未选择来源时，所有列表均为空，不访问内核或写入默认配置', async () => {
+  const { service, calls, disk } = fixture([task(1)]);
+  const state = await service.read();
+  for (const view of ['inbox', 'all', 'today', 'later', 'done'] as const) {
+    assert.deepEqual((await service.page(state, view)).rows, []);
+    assert.deepEqual((await service.page(state, view, workId)).rows, []);
+  }
+  await assert.rejects(service.add({ title:'待办', fields:{} }), /选择.*笔记本/);
+  assert.deepEqual(calls, []);
+  assert.equal(disk.saves, 0);
+});
+
+test('首次添加创建收集箱，来源块不会自动关联 Work，附加信息不缓存任务正文或状态', async () => {
+  const { service, calls, queries } = fixture();
+  const a = await service.add({ notebook:box, title:'私密原文', source:workId, fields:{} });
+  const b = await service.add({ title:'另一条', fields:{ workId } });
+  assert.deepEqual(calls, ['inbox', 'create', 'create']);
+  const state = await service.read();
+  assert.deepEqual(state.items[a.task.id], { rootId, box, source:workId });
+  assert.deepEqual((await service.page(state, 'inbox')).rows, [a.task]);
+  assert.deepEqual(queries[0].scopes, [{ kind:'document', id:rootId, box, title:'待办收集箱' }]);
+  assert.deepEqual((await service.page(state, 'all', workId)).rows, [b.task]);
+  assert.deepEqual(queries[1].ids, [b.task.id]);
+  const cleared = await service.update(b.task, {});
+  assert.deepEqual((await service.page(cleared, 'inbox')).rows, [b.task, a.task]);
+});
+
+test('移除文档或笔记本后，日期和 Work 视图均停止读取其任务，保留已有附加信息', async () => {
+  for (const selected of [scope, notebook]) {
+    const a = task(1), b = task(2);
+    const { service, queries } = fixture([a, b]);
+    await service.setScope(selected, true);
+    await service.bind(a.id);
+    await service.update(a, { workId, due:'2000-01-01' });
+    const state = await service.update(b, { workId, due:'2999-01-01' });
+    assert.deepEqual((await service.page(state, 'all', workId)).rows, [a, b]);
+    assert.equal(queries.length, 1);
+    const revoked = await service.setScope(selected, false);
+    assert.deepEqual(revoked.items, state.items);
+    for (const view of ['all', 'today', 'later'] as const) {
+      assert.deepEqual((await service.page(revoked, view)).rows, []);
+      assert.deepEqual((await service.page(revoked, view, workId)).rows, []);
+    }
+    assert.equal(queries.length, 1);
+  }
+});
+
+test('单独收集只授权选定的块，解除后不再查询旁边或已移除的块', async () => {
+  const a = task(1), b = task(2);
+  const { service, queries } = fixture([a, b]);
+  await service.bind(a.id);
+  const state = await service.update(a, { due:'2000-01-01', workId });
+  assert.deepEqual((await service.page(state, 'all')).rows, [a]);
+  assert.deepEqual((await service.page(state, 'today', workId)).rows, [a]);
+  for (const query of queries) {
+    assert.deepEqual(query.ids, [a.id]);
+    assert.ok(!query.scopes?.length);
+  }
+  const removed = await service.update(a, { workId }, { manual:false });
+  assert.deepEqual((await service.page(removed, 'all', workId)).rows, []);
+  assert.equal(queries.length, 2);
+});
+
+test('已选文档移入其他笔记本后，文档、日期和 Work 视图均不展示该任务', async () => {
+  const a = task(1);
+  const { service } = fixture([a]);
+  await service.setScope({ ...scope, box }, true);
+  const state = await service.update(a, { due:'2000-01-01', workId });
+  assert.deepEqual((await service.page(state, 'today', workId)).rows, [a]);
+  a.box = id(600);
+  assert.deepEqual((await service.page(state, 'all')).rows, []);
+  assert.deepEqual((await service.page(state, 'today')).rows, []);
+  assert.deepEqual((await service.page(state, 'all', workId)).rows, []);
+});
+
+test('今天包含逾期，优先显示同一截止时间的重要事项，完成状态和实际位置以原生块为准', async t => {
+  t.mock.timers.enable({ apis:['Date'], now:new Date(2027, 0, 1, 23, 59) });
+  const rows = Array.from({ length:6 }, (_, i) => task(i + 1));
+  const { service } = fixture(rows);
+  await service.setScope(scope, true);
+  const dates = ['2026-12-31', '2027-01-01T23:59', '2027-01-01T23:59', '2027-01-02', '2027-01-01', '2027-01-01'];
+  await Promise.all(rows.map((row,i) => service.update(row, { due:dates[i], important:i === 1, workId })));
+  const state = await service.read();
+  rows[4].done = true;
+  rows[5].rootId = id(600);
+  assert.deepEqual((await service.page(state, 'today')).rows, rows.slice(0,3));
+  assert.deepEqual((await service.page(state, 'later')).rows, [rows[3]]);
+  assert.deepEqual((await service.page(state, 'done', workId)).rows, [rows[4]]);
+});
+
+test('大量过滤结果每次至多读取三批，空页后可从游标继续并取回剩余待办', async () => {
+  for (const view of ['inbox', 'today'] as const) {
+    const rows = Array.from({ length:150 }, (_, i) => task(i + 1, { done:view === 'today' && i >= 6 }));
+    const state:TodoState = { schema:1, scopes:[scope], items:{} };
+    for (const [i,row] of rows.entries()) {
+      state.items[row.id] = { rootId, box, due:'2000-01-01', workId:i >= 6 ? workId : undefined };
+    }
+    const { service, queries } = fixture(rows, state);
+    const first = await service.page(await service.read(), view);
+    assert.deepEqual(first.rows, []);
+    assert.equal(first.next, id(7));
+    assert.deepEqual(queries.map(q => q.limit), [48, 48, 48]);
+    const last = await service.page(state, view, undefined, first.next);
+    assert.deepEqual(last.rows, rows.slice(0,6).reverse());
+    assert.equal(last.next, undefined);
+    assert.equal(queries.length, 4);
+  }
+});
+
+test('损坏的配置拒绝读取和覆盖，无效截止日期不会先写入原生块', async () => {
+  for (const raw of [
+    '{broken', { schema:2, scopes:[], items:{} },
+    { schema:1, scopes:[{ ...scope, id:'错误' }], items:{} },
+    { schema:1, scopes:[], items:{ [id(1)]:{ rootId, box, due:'2027-02-29' } } },
+  ]) {
+    const { service, disk, calls } = fixture([], raw);
+    await assert.rejects(service.read(), /保留原数据/);
+    await assert.rejects(service.setScope(scope, true), /保留原数据/);
+    await assert.rejects(service.add({ notebook:box, title:'新任务', fields:{} }), /保留原数据/);
+    await assert.rejects(service.add({ parent:task(1), title:'子任务', fields:{} }), /保留原数据/);
+    assert.equal(disk.saves, 0);
+    assert.deepEqual(calls, []);
+  }
+  const { service, calls } = fixture();
+  for (const due of ['2027-02-29', '2027-01-01T24:00', '2027-01-01T03:60']) {
+    await assert.rejects(service.add({ notebook:box, title:'新任务', fields:{ due } }), /日期/);
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('已创建的待办在附加信息写入失败后返回原块及警告，不重试原生写入', async () => {
+  const { service, disk, calls } = fixture();
+  disk.failAt = 3;
+  const result = await service.add({ title:'核对账单', notebook:box, fields:{ workId, important:true } });
+  assert.deepEqual(result.task, task(1, { title:'核对账单' }));
+  assert.match(result.warning ?? '', /已写入思源.*勿重复/);
+  assert.deepEqual(calls, ['inbox', 'create']);
+  const saved = await service.read();
+  assert.deepEqual(saved.items, {});
+  assert.deepEqual((await service.page(saved, 'all')).rows, [result.task]);
+});
+
+test('已撤回的任务不允许沿用旧面板继续勾选、分配或新建子任务', async () => {
+  const parent=task(1);
+  const {service,calls}=fixture([parent]);
+  await service.setScope(scope,true);
+  await service.setScope(scope,false);
+  await assert.rejects(service.add({parent,title:'补充',fields:{}}),/移出收集范围/);
+  await assert.rejects(service.toggle(parent),/移出收集范围/);
+  await assert.rejects(service.update(parent,{workId}),/移出收集范围/);
+  assert.deepEqual(calls,[]);
+});
+
+test('保留首次创建的文档身份，设置写入失败不会再次新建收集箱',async()=>{
+  const {service,disk,calls,storage}=fixture();
+  disk.failAt=1;
+  await assert.rejects(service.add({title:'新增',notebook:box,fields:{}}));
+  assert.deepEqual(calls,[]);
+  disk.failAt=3;
+  const reserved:string[]=[];
+  const create=service.kernel.createInbox;
+  service.kernel.createInbox=async(book,target)=>{
+    assert.ok(target);
+    if(reserved.includes(target))return {id:target,box:book,title:'待办收集箱'};
+    reserved.push(target);
+    return create(book,target);
+  };
+  await assert.rejects(service.add({title:'新增',notebook:box,fields:{}}));
+  assert.equal((await service.read()).pendingInbox?.id,rootId);
+  const again=new TodoService(storage,service.kernel,()=>id(606));
+  await again.add({title:'新增',fields:{}});
+  assert.deepEqual(reserved,[rootId]);
+  assert.deepEqual(calls,['inbox','create']);
+  assert.equal((await service.read()).pendingInbox,undefined);
+});

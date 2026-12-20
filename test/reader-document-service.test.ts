@@ -288,3 +288,26 @@ test('a PDF guide revision resends precisely the selected prepared page range, w
   assert.deepEqual(await h.service.current(h.doc),job);
  }finally{h.service.dispose();}
 });
+
+test('finished analyses release task promises, keep observable status and retry through the journal',async()=>{
+  const h=await fixture();
+  const tasks=(h.service as unknown as {tasks:Map<string,unknown>}).tasks;
+  const states:string[]=[];
+  const unsubscribe=h.service.subscribe(h.doc,activity=>states.push(activity.state));
+  try{
+    h.state.lose=true;
+    const first=h.service.start(h.doc);
+    assert.equal(first,h.service.start(h.doc));
+    await assert.rejects(first,/response lost/);
+    assert.equal(tasks.size,0);
+    assert.equal(h.service.activity(h.doc)?.state,'error');
+    const done=await h.service.start(h.doc);
+    assert.equal(h.state.inspect,1);
+    assert.equal(tasks.size,0);
+    assert.equal(h.service.activity(h.doc)?.state,'complete');
+    assert.equal(states.at(-1),'complete');
+    const count=h.calls.length;
+    assert.equal((await h.service.start(h.doc)).jobId,done.jobId);
+    assert.equal(h.calls.length,count);
+  }finally{unsubscribe();h.service.dispose();}
+});

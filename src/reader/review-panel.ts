@@ -11,6 +11,7 @@ import {resolveReadingModel, type ReadingModelResolution} from './generation-mod
 import {ReviewGenerationProgress} from './review-generation-progress.ts';
 
 export interface ReaderReviewPanelOptions {
+  rated?:(card:ReviewCard,known:boolean)=>void;
   host: HTMLElement;
   workId: string;
   workspace: ReaderWorkspace;
@@ -716,6 +717,8 @@ export class ReaderReviewPanel {
       this.verify(result,run);
       if (result.state !== 'ready' || result.ratings[index] !== rating) throw Error('本题进度已变化，请重新读取。');
       this.remember(result);
+      // Combined decks can contain notebook-only material. Keep those in the original note scope.
+      if(!reviewUsesNotes(result.reviewVersion??1))this.options.rated?.(result.cards[index],rating==='known');
       this.study = reconcileStudy(advanceStudy(this.study!),result);
       await this.flushStudy();
       if (this.current()) this.showReady(result);

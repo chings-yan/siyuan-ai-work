@@ -42,3 +42,25 @@ test('Task2 native Lute receives both document name and Markdown text',()=>{cons
 import {MessageRenderer} from '../src/message-renderer.ts';
 test('Task2 fix1 returning to a stored reading position exposes latest when newer messages exist',()=>{const dom=new JSDOM('<div><main></main></div>');const area=dom.window.document.querySelector('main')!;const renderer=new MessageRenderer<any>(area,renderMessageMarkup);const old={id:'old',role:'assistant',content:'A原消息',references:[],status:'complete'};renderer.render('A',[old]);Object.defineProperties(area,{clientHeight:{value:100},scrollHeight:{get:()=>550}});area.scrollTop=80;area.dispatchEvent(new dom.window.Event('scroll'));renderer.render('B',[{...old,id:'other',content:'B消息'}]);renderer.render('A',[old,{...old,id:'new',content:'A新消息'}]);assert.equal(area.scrollTop,80);assert.equal(area.parentElement!.querySelector<HTMLButtonElement>('[data-message-latest]')!.hidden,false);renderer.dispose();dom.window.close();});
 test('Task2 fix1 raw PRE code copies its visible text without the action label',async()=>{const dom=new JSDOM('<div><main></main></div>');const copied:string[]=[];Object.defineProperty(dom.window.navigator,'clipboard',{value:{writeText:async(text:string)=>{copied.push(text);}}});(dom.window as any).Lute={New:()=>({MarkdownStr:()=>'<pre>raw code &lt;safe&gt;\nline two</pre>'})};const renderer=new MessageRenderer<any>(dom.window.document.querySelector('main')!,renderMessageMarkup);renderer.render('raw-pre',[{id:'raw',role:'assistant',content:'<pre>raw code &lt;safe&gt;\nline two</pre>',references:[]}]);dom.window.document.querySelector<HTMLButtonElement>('[data-copy-code]')!.click();await tick();assert.deepEqual(copied,['raw code <safe>\nline two']);assert.equal(dom.window.document.querySelector('[data-copy-code]')!.textContent,'已复制');renderer.dispose();dom.window.close();});
+
+test('message renderer skips layout scans on a regular update and notices content and nested metadata edits',()=>{
+ const dom=new JSDOM('<div><main></main></div>'),area=dom.window.document.querySelector('main')!;
+ const item={id:'one',content:'旧消息',meta:{status:'等待'}};
+ let renders=0,layouts=0;
+ const renderer=new MessageRenderer<typeof item>(area,row=>{renders++;return '<article>'+row.content+' '+row.meta.status+'</article>';});
+ try{
+  renderer.render('thread',[item]);
+  const first=area.querySelector('article')!;
+  first.getBoundingClientRect=()=>{layouts++;return new dom.window.DOMRect();};
+  renderer.render('thread',[item]);
+  assert.equal(renders,1);
+  item.content='新消息';
+  renderer.render('thread',[item]);
+  assert.equal(area.textContent,'新消息 等待');
+  item.meta.status='完成';
+  renderer.render('thread',[item]);
+  assert.equal(area.textContent,'新消息 完成');
+  assert.equal(layouts,0);
+  assert.equal(area.firstElementChild,first);
+ }finally{renderer.dispose();dom.window.close();}
+});

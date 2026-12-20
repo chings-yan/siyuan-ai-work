@@ -215,3 +215,43 @@ test('a replacement after a host teardown deadline keeps its live editors when t
     assert.ok(model.element.querySelector('[data-reader-title]'));
   } finally {finish();h.dispose();}
 });
+
+test('a restored split waits for its own visible ancestry and releases the observer on close',async()=>{
+  const h=host();
+  try{
+    const saved:SavedTab={instance:'Custom',customModelType:':hermes-reader:v1:'+pluginName,customModelData:{workspaceId}};
+    const doc=h.dom.window.document,container=doc.createElement('div');
+    container.hidden=true;doc.body.append(container);
+    const first=h.restore(saved),second=h.restore(saved);
+    first.model?.resize?.();second.model?.update?.();
+    container.append(first.panelElement,second.panelElement);
+    first.panelElement.classList.add('fn__none');
+    second.panelElement.setAttribute('aria-hidden','true');
+    await tick();
+    assert.equal(h.editorCount,0);
+    assert.equal(doc.querySelector('style[data-reader-style]'),null);
+    container.hidden=false;await tick();assert.equal(h.editorCount,0);
+    first.panelElement.classList.remove('fn__none');await tick();
+    assert.equal(first.model?.editors.length,2);assert.equal(second.model?.editors.length,0);
+    first.model?.resize?.();first.model?.update?.();await tick();assert.equal(h.editorCount,2);
+    h.close(first);await tick();
+    assert.equal(doc.querySelector('style[data-reader-style]'),null);
+    second.panelElement.removeAttribute('aria-hidden');h.close(second);await tick();
+    assert.equal(h.editorCount,2);assert.equal(h.destroyedEditors,2);
+  }finally{h.dispose();}
+});
+
+test('explicit focus starts only the restored native tab returned by the host',async()=>{
+  const h=host();
+  try{
+    const saved:SavedTab={instance:'Custom',customModelType:':hermes-reader:v1:'+pluginName,customModelData:{workspaceId}};
+    const first=h.restore(saved),other=h.restore(saved);
+    first.panelElement.style.display=other.panelElement.style.display='none';
+    await tick();assert.equal(h.editorCount,0);
+    await h.feature.openWorkspace(workspaceId);await tick();
+    assert.equal(first.model?.editors.length,2);assert.equal(other.model?.editors.length,0);
+    first.panelElement.style.display='';await tick();assert.equal(h.editorCount,2);
+    await h.feature.unload();other.panelElement.style.display='';await tick();
+    assert.equal(h.editorCount,2);assert.equal(h.destroyedEditors,2);
+  }finally{h.dispose();}
+});

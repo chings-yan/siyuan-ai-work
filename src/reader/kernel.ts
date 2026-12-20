@@ -1,3 +1,4 @@
+import {verifyAssetStream} from './asset-stream.ts';
 import { SiYuanReaderHost } from './host.ts';
 import type { ReaderReadHost } from './types.ts';
 import {MissingPdfAsset,pdfAssetUrl} from './pdf-attachment.ts';
@@ -38,12 +39,9 @@ export class ReaderKernel implements ReaderKernelPort {
     await this.timed(file.size,async signal=>{
       const response=await this.request('/'+assetPath,{method:'GET',credentials:'same-origin',mode:'same-origin',redirect:'error',cache:'no-store',signal});
       if(response.status!==200||response.redirected||!response.body)throw Error('电子书资源尚未完整读回');
-      const reader=response.body.getReader();let offset=0;
-      try{for(;;){const part=await reader.read();if(part.done)break;if(signal.aborted||offset+part.value.length>file.size)throw Error('电子书资源大小不符');
-        const expected=new Uint8Array(await file.slice(offset,offset+part.value.length).arrayBuffer());
-        if(expected.some((byte,i)=>byte!==part.value[i]))throw Error('电子书资源内容不符');offset+=part.value.length;}
-        if(offset!==file.size)throw Error('电子书资源尚未完整读回');
-      }finally{try{void reader.cancel().catch(()=>{});reader.releaseLock();}catch{/* aborted stream */}}
+      await verifyAssetStream(response.body,file,signal,{
+        size:'电子书资源大小不符',content:'电子书资源内容不符',short:'电子书资源尚未完整读回'
+      });
     });
   }
   async verifyPdf(assetPath:string,file:File):Promise<void> {
@@ -52,20 +50,9 @@ export class ReaderKernel implements ReaderKernelPort {
       const response=await this.request(url,{method:'GET',credentials:'same-origin',mode:'same-origin',redirect:'error',cache:'no-store',signal});
       if(response.status===404&&!response.redirected&&response.type!=='opaqueredirect')throw new MissingPdfAsset(assetPath);
       if(response.status!==200||response.redirected||!response.body)throw Error('未能读取思源已上传的 PDF 资源。');
-      const reader=response.body.getReader();let offset=0;
-      try{
-        for(;;){
-          const chunk=await reader.read();
-          if(signal.aborted)throw Error('PDF 资源核验已过期。');
-          if(chunk.done)break;
-          const end=offset+chunk.value.length;
-          if(end>file.size)throw Error('思源 PDF 与所选文件大小不符。');
-          const expected=new Uint8Array(await file.slice(offset,end).arrayBuffer());
-          if(expected.length!==chunk.value.length||expected.some((byte,i)=>byte!==chunk.value[i]))throw Error('思源 PDF 与所选文件内容不符。');
-          offset=end;
-        }
-        if(offset!==file.size)throw Error('思源 PDF 资源尚未完整读回。');
-      }finally{try{void reader.cancel().catch(()=>{});reader.releaseLock();}catch{/* aborted read */}}
+      await verifyAssetStream(response.body,file,signal,{
+        size:'思源 PDF 与所选文件大小不符。',content:'思源 PDF 与所选文件内容不符。',short:'思源 PDF 资源尚未完整读回。'
+      });
     });
   }
   private async timed<T>(bytes:number,run:(signal:AbortSignal)=>Promise<T>):Promise<T>{

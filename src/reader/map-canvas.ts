@@ -131,7 +131,10 @@ export class ReaderMapCanvas {
       for(const c of this.cards.values())if(c.el)this.cardObserver.observe(c.el);
     }
     this.updateTools();this.resize();
-    if(preference?.limit)this.levels.choose(preference.limit);
+    if(preference?.limit){
+      if(this.sleeping)this.deferredLevel=preference.limit;
+      else this.levels.choose(preference.limit);
+    }
   }
   private collect(node:ReaderTreeNode,parent?:string,depth=0){
     const draft=this.editing?.draft;
@@ -167,7 +170,12 @@ export class ReaderMapCanvas {
     for(const c of this.cards.values())if(c.el)c.height=c.el.offsetHeight||c.height;
   }
   private sleeping=false;
-  /** Release only the drawing. Keep the graph, camera, undo log and live draft. */
+  private measurements?:Float64Array;
+  private deferredFocus?:string;
+  private deferredLevel?:number;
+  /** The source tree is immutable. Retain measurements in traversal order,
+   * not the card/edge index, while an entire Reader or its graph is hidden.
+   * Never detach the editable element, including during IME composition. */
   suspend(){
     if(this.disposed||this.sleeping)return;
     this.flush();this.sleeping=true;
@@ -178,9 +186,28 @@ export class ReaderMapCanvas {
       if(text?.scrollTop)c.scroll=text.scrollTop;
       c.el.remove();c.el=undefined;
     }
-    this.lines.replaceChildren();this.navigator.clear();
-    for(const edge of this.connectors)edge.path=undefined;
-    this.window.invalidate();
+    this.lines.replaceChildren();this.navigator.clear();this.window.invalidate();
+    this.incident.clear();this.connectors.length=0;
+    if(this.cards.size>VIRTUAL_THRESHOLD){
+      const values=this.measurements=new Float64Array(this.cards.size*2);
+      let i=0;
+      for(const card of this.cards.values()){
+        values[i++]=card.height;values[i++]=card.scroll??0;
+      }
+      this.cards.clear();
+    }
+  }
+  private restoreCards(){
+    const metrics=this.measurements;if(!metrics)return;
+    this.measurements=undefined;
+    this.collect(this.tree);
+    let i=0;
+    for(const [id,card] of this.cards){
+      const saved=this.layout.positions[id],offset=this.offsets.get(id);
+      card.x=saved.x+(offset?.x??0);card.y=saved.y+(offset?.y??0);
+      card.height=metrics[i++];card.scroll=metrics[i++];
+      if(id===this.editing?.draft?.id)card.el=this.editing.draft.element;
+    }
   }
   private syncWindow(force=false){
     if(this.sleeping)return;
@@ -254,6 +281,7 @@ export class ReaderMapCanvas {
   }
   private showLevel(limit:number){
     if(this.disposed)return;
+    this.restoreCards();
     this.flush();
     if(this.preference)this.preference.limit=limit;
     if(limit&&!this.fullView)this.fullView={...this.view};
@@ -361,7 +389,7 @@ export class ReaderMapCanvas {
     this.syncWindow();this.updateNavigator([]);
   };
   private updateNavigator(changed?:string[],dragging=false){
-    if(!this.navigator.visible)return;
+    if(this.sleeping||!this.navigator.visible)return;
     const boxes=(changed??[...this.cards.keys()]).filter(id=>this.visible(this.cards.get(id)!)).map(id=>{
       const c=this.cards.get(id)!;
       return {id,x:c.x,y:c.y,height:c.height,personal:!!this.editing?.personalIds?.has(id),selected:this.selection.has(id)};
@@ -526,6 +554,7 @@ export class ReaderMapCanvas {
     if(c){e.preventDefault();if(this.editing)this.edit(c);else if(c.node.sourceRefs.length)void this.locate(c.node.sourceRefs[0],c.node);else this.unreferenced?.(c.node);}
   };
   private key=(e:KeyboardEvent)=>{
+    if(this.sleeping)return;
     if(e.isComposing||this.editable(e.target as Element)||(e.target as Element).closest('button'))return;
     const id=(e.target as Element).closest<HTMLElement>('[data-reader-canvas-card]')?.dataset.readerCanvasCard,c=id?this.cards.get(id):undefined;
     if(!this.gesture&&this.levels.shortcut(e))return;
@@ -583,23 +612,30 @@ export class ReaderMapCanvas {
   private rootView(c:Card){return {x:this.mode==='tree'?(this.element.clientWidth-WIDTH)/2-c.x:40-c.x,y:this.mode==='tree'||this.mode==='outline'?72-c.y:Math.max(60,this.element.clientHeight/2)-c.y-c.height/2,scale:1};}
   resize(){
     if(this.disposed)return;
-    if(this.element.closest('[hidden]')||this.element.ownerDocument.visibilityState==='hidden'){this.suspend();return;}
+    if(this.element.closest('[hidden],.fn__none,[aria-hidden="true"]')||this.element.ownerDocument.visibilityState==='hidden'){this.suspend();return;}
     const width=this.element.clientWidth,height=this.element.clientHeight;
     if(!width||!height){
       if(this.viewport.width&&this.viewport.height)this.suspend();
       return;
     }
     this.viewport={width,height};
+    this.restoreCards();
     if(!this.ready){this.view=this.rootView(this.cards.get(this.tree.id)!);this.ready=true;}
     if(this.sleeping){
       this.sleeping=false;
+      this.connect();
       const draft=this.editing?.draft?.element;
       if(draft)this.cardObserver?.observe(draft);
+      const level=this.deferredLevel;this.deferredLevel=undefined;
+      if(level)this.levels.choose(level);
       this.syncWindow(true);this.updateNavigator();
+      const focus=this.deferredFocus;this.deferredFocus=undefined;
+      if(focus)this.focus(focus);
     }
     this.transform();
   }
   focus(id:string){
+    if(this.sleeping&&!this.disposed){this.deferredFocus=id;return;}
     const c=this.cards.get(id);if(!c||this.disposed)return;
     if(!this.visible(c))this.levels.choose(c.depth+1);
     this.ready=true;
@@ -618,7 +654,7 @@ export class ReaderMapCanvas {
   zoom(direction:1|-1){this.scale(this.view.scale*(direction===1?1.2:1/1.2));this.transform();this.changed();}
   flush(){this.cancelGesture();this.navigator.cancel();if(this.saveTimer)this.settleWheel();}
   fit(){if(this.disposed||!this.cards.size)return;const all=[...this.cards.values()].filter(c=>this.visible(c)),left=Math.min(...all.map(c=>c.x)),top=Math.min(...all.map(c=>c.y)),right=Math.max(...all.map(c=>c.x+WIDTH)),bottom=Math.max(...all.map(c=>c.y+c.height));const scale=Math.max(.15,Math.min(1,(this.element.clientWidth-80)/(right-left),(this.element.clientHeight-140)/(bottom-top)));this.view={x:(this.element.clientWidth-(right-left)*scale)/2-left*scale,y:(this.element.clientHeight-(bottom-top)*scale)/2-top*scale,scale};this.transform();this.changed();}
-  dispose(){if(this.disposed)return;this.flush();this.disposed=true;this.resizeObserver?.disconnect();this.cardObserver?.disconnect();
+  dispose(){if(this.disposed)return;this.flush();this.disposed=true;this.measurements=undefined;this.resizeObserver?.disconnect();this.cardObserver?.disconnect();
     this.element.removeEventListener('scroll',this.scroll,true);
     this.element.removeEventListener('pointerdown',this.down);this.element.removeEventListener('pointermove',this.move);this.element.removeEventListener('pointerup',this.up);this.element.removeEventListener('pointercancel',this.cancel);this.element.removeEventListener('lostpointercapture',this.cancel);this.element.removeEventListener('wheel',this.wheel);this.element.removeEventListener('keydown',this.key);this.element.removeEventListener('keyup',this.keyUp);this.element.ownerDocument.defaultView?.removeEventListener('blur',this.blur);this.element.removeEventListener('click',this.click);this.element.removeEventListener('dblclick',this.doubleClick);
     const draft=this.editing?.draft?.element;if(draft&&this.world.contains(draft)){draft.hidden=true;this.element.parentElement?.append(draft);delete draft.dataset.readerCanvasCard;draft.classList.remove('reader-canvas-draft');}

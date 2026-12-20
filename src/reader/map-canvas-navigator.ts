@@ -45,7 +45,7 @@ export class CanvasNavigator {
   toggle(){
     if(this.disposed)return false;
     this.open=!this.open;this.element.style.display=this.open?'block':'none';
-    if(!this.open)this.cancel();
+    if(!this.open){this.cancel();this.clear();}
     return this.open;
   }
   /** The host sends the full graph on open, then only changed cards.
@@ -111,5 +111,5 @@ export class CanvasNavigator {
   }
   private finish(){this.motion.cancel();const id=this.drag?.id;this.drag=undefined;if(id!==undefined&&this.element.hasPointerCapture?.(id))this.element.releasePointerCapture(id);if(this.open)this.paint();}
   cancel(){if(!this.drag)return;const view=this.drag.view;this.finish();this.move(view);}
-  dispose(){this.cancel();this.disposed=true;this.element.remove();}
+  dispose(){this.cancel();this.disposed=true;this.clear();this.element.remove();}
 }

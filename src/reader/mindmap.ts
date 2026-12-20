@@ -3,7 +3,29 @@ import type { ReaderTreeNode } from './contracts.ts';
 import {mapNodeAppearance} from './map-appearance.ts';
 import type {CanvasLayout,CanvasPoint} from './map-canvas-state.ts';
 export {readerMapRoleLabels} from './map-appearance.ts';
-export interface ReaderMapInstance {getData?(withConfig:true):{root:unknown;layout:string;view:unknown};on(event:string,callback:(...args:any[])=>void):void;off(event:string,callback:(...args:any[])=>void):void;resize():void;destroy():void;setLayout?(layout:string):void;setData?(data:unknown):void;setThemeConfig(options:Record<string,unknown>):void;view:{fit():void;enlarge():void;narrow():void};renderer?:{root:unknown;isRendering?:boolean;renderTimer?:number;findNodeByUid?(id:string):unknown;moveNodeToCenter(node:unknown,resetScale?:boolean):void}}
+interface OutlineRenderNode {
+  data:{uid:string;expand?:boolean};
+  children?:OutlineRenderNode[];
+}
+interface OutlineResume {
+  layout:string;view:unknown;limit:number;
+  collapsed?:Set<string>;
+  root?:unknown;
+}
+export interface ReaderMapInstance {
+  getLayout?():string;
+  getData?(withConfig:true):{root:unknown;layout:string;view:unknown};
+  on(event:string,callback:(...args:any[])=>void):void;
+  off(event:string,callback:(...args:any[])=>void):void;
+  resize():void;destroy():void;
+  setLayout?(layout:string):void;setData?(data:unknown):void;
+  setThemeConfig(options:Record<string,unknown>):void;
+  view:{getTransformData?():unknown;fit():void;enlarge():void;narrow():void};
+  renderer?:{
+    renderTree?:OutlineRenderNode;root:unknown;isRendering?:boolean;renderTimer?:number;
+    findNodeByUid?(id:string):unknown;moveNodeToCenter(node:unknown,resetScale?:boolean):void;
+  };
+}
 export type ReaderMapFactory=(options:Record<string,unknown>)=>ReaderMapInstance;
 export interface ReaderMapEditing {
   select:(node:ReaderTreeNode)=>void;edit:(node:ReaderTreeNode)=>void;
@@ -15,20 +37,46 @@ export interface ReaderMapEditing {
 const defaultFactory=async():Promise<ReaderMapFactory>=>{const {default:MindMap}=await import('simple-mind-map/index.js');return options=>new MindMap(options);};
 /** Store plain labels only; neither rich text nor user-supplied HTML is enabled. */
 export function readerMapData(node:ReaderTreeNode,depth=0,limit=0):unknown {
+  return projectNode(node,depth,limit,true);
+}
+// Evidence is resolved by uid against the original nodes. Only standalone exports
+// need their own deep copy; the SVG renderer deep-clones its entire input.
+function projectNode(node:ReaderTreeNode,depth:number,limit:number,evidence:boolean,collapsed?:ReadonlySet<string>):unknown {
   return {
-    data:{uid:node.id, text:node.text, sourceRefs:structuredClone(node.sourceRefs), richText:false, expand:true,readerDepth:depth,
+    data:{uid:node.id, text:node.text,richText:false,expand:!collapsed?.has(node.id),readerDepth:depth,
+      ...(evidence?{sourceRefs:structuredClone(node.sourceRefs)}:{}),
       ...(node.readingRole ? {readingRole:node.readingRole} : {})},
-    children:limit&&depth+1>=limit?[]:node.children.map(child=>readerMapData(child,depth+1,limit))
+    children:limit&&depth+1>=limit?[]:node.children.map(child=>projectNode(child,depth+1,limit,evidence,collapsed))
   };
+}
+// In simple-mind-map 0.14 the readonly export copies the render tree twice,
+// clears the active selection and serializes the viewport. The outline has no
+// mutable content or positioning. Only the expansion flags need to survive.
+function outlineState(instance:ReaderMapInstance,limit:number):OutlineResume|undefined {
+  const tree=instance.renderer?.renderTree;
+  if(tree&&instance.getLayout&&instance.view.getTransformData){
+    const collapsed=new Set<string>();
+    const visit=(node:OutlineRenderNode)=>{
+      if(node.data.expand===false)collapsed.add(node.data.uid);
+      if(node.children)for(const child of node.children)visit(child);
+    };
+    visit(tree);
+    return {collapsed,layout:instance.getLayout(),view:structuredClone(instance.view.getTransformData()),limit};
+  }
+  // Providers exposing only the public, serializable export remain supported.
+  const state=instance.getData?.(true);
+  if(state?.root&&state.view&&state.layout)return {root:state.root,layout:state.layout,view:state.view,limit};
 }
 export class ReaderMindMap {
   private instance?:ReaderMapInstance;private disposed=false;private pending=false;private themeObserver?:MutationObserver;private resizeObserver?:ResizeObserver;
   private themeKey='';
-  private resume?:{root:unknown;layout:string;view:unknown;limit:number};
+  private resume?:OutlineResume;
+  private paused=false;
   private focusId?:string;
   private layoutControl?:HTMLElement;
   private surface?:HTMLElement;
   private readonly depths=new Map<string,number>();
+  private readonly plainLabels=new Map<number,HTMLElement>();
   private levels?:MapLevels;
   private readonly levelKey=(event:KeyboardEvent)=>{this.levels?.shortcut(event);};
   private readonly rendered=()=>{if(this.focusId)this.focus(this.focusId);};
@@ -57,10 +105,6 @@ export class ReaderMindMap {
     const node=this.nodes.get(button.dataset.readerMapAddBranch??'');if(node&&!this.disposed)this.editing.add(node);
   };
   constructor(private readonly element:HTMLElement,private readonly map:{tree:ReaderTreeNode},private readonly locate:(ref:ReaderTreeNode['sourceRefs'][number],node:ReaderTreeNode)=>void|Promise<void>,private readonly error:(error:unknown)=>void,private readonly loader:()=>Promise<ReaderMapFactory>=defaultFactory,private readonly unreferenced?:(node:ReaderTreeNode)=>void,private readonly editing?:ReaderMapEditing,private readonly preference?:LevelPreference){
-    const collect=(node:ReaderTreeNode,depth:number)=>{
-      this.nodes.set(node.id,node);this.depths.set(node.id,depth);
-      for(const child of node.children)collect(child,depth+1);
-    };collect(map.tree,0);
     const win=element.ownerDocument.defaultView;if(win?.MutationObserver){this.themeObserver=new win.MutationObserver(()=>this.applyTheme());this.themeObserver.observe(element.ownerDocument.documentElement,{attributes:true,attributeFilter:['data-theme-mode','data-light-theme','data-dark-theme','style','class']});}
     if(win?.ResizeObserver){this.resizeObserver=new win.ResizeObserver(()=>this.resize());this.resizeObserver.observe(element);}
     // SiYuan changes the mode before its linked theme CSS finishes loading.
@@ -72,9 +116,20 @@ export class ReaderMindMap {
   private applyTheme(){if(this.disposed||!this.instance)return;const theme=this.theme(),key=JSON.stringify(theme);if(key===this.themeKey)return;this.instance.setThemeConfig(theme);this.themeKey=key;}
   /** Official custom-node hook avoids synchronous SVG getBBox for every character. */
   private label(node:{getData:(key:string)=>unknown}):HTMLElement{
+    const depth=Number(node.getData('readerDepth')??0),role=node.getData('readingRole');
+    // At most three inert templates per visible outline. Cloning avoids parsing
+    // the same inline styles and setting CSS properties for every chapter.
+    const key=Math.min(2,depth),plain=!role&&!this.editing&&Number.isSafeInteger(depth)&&depth>=0;
+    const cached=plain&&this.plainLabels.get(key);
+    if(cached){
+      const label=cached.cloneNode(false) as HTMLElement;
+      label.dataset.readerMapDepth=String(depth);label.textContent=String(node.getData('text')??'');
+      return label;
+    }
     const content=this.element.ownerDocument.createElement('div');content.textContent=String(node.getData('text')??'');
     content.style.cssText='display:inline-block;box-sizing:border-box;min-width:28px;min-height:33px;max-width:320px;padding:6px 10px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.5;font-family:var(--b3-font-family, sans-serif);color:var(--b3-theme-on-background, #222);';
-    mapNodeAppearance(content,node.getData('readingRole'),Number(node.getData('readerDepth')??0));
+    mapNodeAppearance(content,role,depth);
+    if(plain)this.plainLabels.set(key,content.cloneNode(false) as HTMLElement);
     if(this.editing){
       content.dataset.readerNoteNode=String(node.getData('uid')??'');content.tabIndex=0;content.setAttribute('role','button');
       content.title=this.editing.label??'双击或按 Enter 编辑笔记';
@@ -90,26 +145,36 @@ export class ReaderMindMap {
     }
     return content;
   }
-  // getData(true) is the vendor's serializable, read-only export. It includes
-  // collapsed branches and the viewport, but no SVG, node handles or listeners.
+  private index(node:ReaderTreeNode,depth=0){
+    this.nodes.set(node.id,node);this.depths.set(node.id,depth);
+    for(const child of node.children)this.index(child,depth+1);
+  }
   suspend(){
-    if(this.disposed||!this.instance?.getData)return;
-    const state=this.instance.getData(true);
-    if(!state?.root||!state.view||!state.layout)return;
-    this.resume={root:state.root,layout:state.layout,view:state.view,limit:this.levels?.limit??0};
+    this.paused=true;
+    if(this.disposed||!this.instance)return;
+    const state=outlineState(this.instance,this.levels?.limit??0);
+    if(!state)return;
+    this.resume=state;
     this.releaseRenderer();
   }
   private hidden(){
-    return !this.element.isConnected||this.element.closest('[hidden]')||
+    return !this.element.isConnected||this.element.closest('[hidden],.fn__none,[aria-hidden="true"]')||
       this.element.ownerDocument.visibilityState==='hidden'||this.element.clientWidth<=0||this.element.clientHeight<=0;
   }
   resize():void{
     if(this.disposed)return;
     if(this.hidden()){this.suspend();return;}
+    this.paused=false;
     if(this.instance){this.instance.resize();return;}if(this.pending)return;this.pending=true;
-    void this.loader().then(factory=>{if(this.disposed||this.hidden())return;
+    void this.loader().then(factory=>{if(this.disposed||this.paused||this.hidden())return;
       const theme=this.theme();this.themeKey=JSON.stringify(theme);
       const saved=this.resume;
+      // Project the remembered depth before construction. Passing a full tree
+      // and immediately calling setData otherwise runs two clone/layout paths.
+      const limit=saved?.limit??this.preference?.limit??0;
+      const initialLimit=Number.isInteger(limit)&&limit>0?limit:0;
+      this.index(this.map.tree);
+      if(this.focusId&&!this.nodes.has(this.focusId))this.focusId=undefined;
       // The source outline is read-only. In 0.14.0-fix.3 the unused width
       // handles bind two window listeners per node which survive destroy().
       // Reader drawing/editing uses its own canvas and is unaffected.
@@ -118,7 +183,15 @@ export class ReaderMindMap {
       const surface=this.surface=this.element.ownerDocument.createElement('div');
       surface.style.cssText='width:100%;height:100%;position:relative;overflow:hidden';
       this.element.prepend(surface);
-      this.instance=factory({el:surface,data:saved?.root??readerMapData(this.map.tree),readonly:true,enableDragModifyNodeWidth:false,layout:saved?.layout??'logicalStructure',...(saved?{viewData:saved.view}:{}),fit:false,initRootNodePosition:['15%','50%'],themeConfig:theme,isUseCustomNodeContent:true,customCreateNodeContent:(node:{getData:(key:string)=>unknown})=>this.label(node),enableFreeDrag:false,mousewheelAction:'move',enableShortcutOnlyWhenMouseInSvg:true,undoRedoLimit:0});this.instance.on('node_click',this.click);this.instance.on('node_tree_render_end',this.rendered);
+      this.instance=factory({
+        el:surface,data:saved?.root??projectNode(this.map.tree,0,initialLimit,false,saved?.collapsed),
+        readonly:true,enableDragModifyNodeWidth:false,layout:saved?.layout??'logicalStructure',
+        ...(saved?{viewData:saved.view}:{}),fit:false,initRootNodePosition:['15%','50%'],
+        themeConfig:theme,isUseCustomNodeContent:true,
+        customCreateNodeContent:(node:{getData:(key:string)=>unknown})=>this.label(node),
+        enableFreeDrag:false,mousewheelAction:'move',enableShortcutOnlyWhenMouseInSvg:true,undoRedoLimit:0
+      });
+      this.instance.on('node_click',this.click);this.instance.on('node_tree_render_end',this.rendered);
       this.resume=undefined;
       if(this.instance.setLayout){
         const bar=this.element.ownerDocument.createElement('div');bar.className='reader-canvas-controls reader-outline-controls';
@@ -130,22 +203,24 @@ export class ReaderMindMap {
         if(this.instance.setData){
           this.element.tabIndex=0;
           this.element.addEventListener('keydown',this.levelKey);
-          let restoring=!!saved;
+          let restoring=true;
           this.levels=new MapLevels(this.element,label,this.depths.values(),{show:limit=>{
             if(this.disposed||restoring)return;
             if(this.preference)this.preference.limit=limit;
             this.focusId=this.map.tree.id;
-            this.instance?.setData?.(readerMapData(this.map.tree,0,limit));
+            this.instance?.setData?.(projectNode(this.map.tree,0,limit,false));
           }});
-          const limit=saved?.limit??this.preference?.limit;
-          if(limit)this.levels.choose(limit);
+          if(initialLimit)this.levels.choose(initialLimit);
+          if(!saved&&this.levels.limit&&!this.focusId)this.focusId=this.map.tree.id;
           restoring=false;
         }
       }
     }).catch(error=>{if(!this.disposed)this.error(error);}).finally(()=>{this.pending=false;});
   }
   focus(id:string):void{
-    if(this.disposed||!this.nodes.has(id))return;
+    if(this.disposed)return;
+    if(!this.instance){this.focusId=id;return;}
+    if(!this.nodes.has(id))return;
     const level=this.depths.get(id)!+1;
     if(this.levels?.limit&&level>this.levels.limit){
       this.levels.choose(level);this.focusId=id;return;
@@ -159,6 +234,7 @@ export class ReaderMindMap {
   zoom(direction:1|-1):void{if(!this.disposed){if(direction===1)this.instance?.view.enlarge();else this.instance?.view.narrow();}}
   private releaseRenderer(){
     this.levels?.dispose();this.levels=undefined;
+    this.nodes.clear();this.depths.clear();this.plainLabels.clear();
     this.element.removeEventListener('keydown',this.levelKey);
     this.layoutControl?.remove();this.layoutControl=undefined;
     this.surface?.remove();this.surface=undefined;

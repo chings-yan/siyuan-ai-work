@@ -1,3 +1,4 @@
+import {drainLocal} from '../work/local-journal.ts';
 import {ReaderArticleWhole} from './article-whole.ts';
 import {ReaderPdfWhole} from './pdf-whole.ts';
 import {ReaderPdfJobs} from './pdf-jobs.ts';
@@ -40,9 +41,15 @@ import type {ReaderModelChatOptions} from './ai-panel.ts';
 const finishPreviousUnload = Symbol.for('hermes-workbench.reader-unload.v1');
 export interface ReaderCustom {[finishPreviousUnload]?:()=>void;type:string;element:HTMLElement;data:{workspaceId:string|null;workId?:string};editors:ReaderEditor[];tab?:{updateTitle(title:string):void}}
 interface WorkSourceEntry {sourceId:string;returnAction?:ReaderReturnAction;validateSource?:()=>Promise<void>;material?:'document'|'pdf';expectedReading?:RecentWorkReading}
-interface TabMount {ready?:Promise<void>}
+interface TabMount {
+  layout?:ReaderUiStore;
+  ready?:Promise<void>;
+  wake?:(explicit?:boolean)=>void;
+  cancel?:()=>void;
+}
 export interface ReaderFeatureOptions extends ReaderWorkActions,ReaderModelChatOptions {
   focusTimer?:FocusPort;
+  openWorkTodos?:ReaderWorkActions['openWorkTasks'];
   onModelProvidersChanged?:()=>void;
   ai?:Omit<ReaderAiOptions,'store'|'context'>&{context?:ReaderAiContextPort};
   plugin:Pick<Plugin,'name'|'app'|'models'|'addTab'|'addCommand'|'addTopBar'> & Partial<Pick<Plugin,'getOpenedTab'>>;
@@ -136,9 +143,29 @@ export class ReaderFeature {
     }
     this.doc=options.document??document;this.store=new ReaderUiStore(options.storage);
     const owner=this;
-    this.tabId=registerReaderTab(options.plugin,{init:function(this:ReaderCustom){owner.init(this);},destroy:function(this:ReaderCustom){owner.destroy(this);},beforeDestroy:function(this:ReaderCustom){owner.views.get(this)?.dispose();},resize:function(this:ReaderCustom){owner.views.get(this)?.resize();},update:function(this:ReaderCustom){owner.views.get(this)?.resize();}});
+    function resized(this:ReaderCustom){
+      owner.pending.get(this)?.wake?.();
+      owner.views.get(this)?.resize();
+    }
+    this.tabId=registerReaderTab(options.plugin,{
+      init:function(this:ReaderCustom){owner.init(this);},
+      destroy:function(this:ReaderCustom){owner.destroy(this);},
+      beforeDestroy:function(this:ReaderCustom){
+        owner.pending.get(this)?.cancel?.();
+        owner.views.get(this)?.dispose();
+      },
+      resize:resized,update:resized,
+    });
     const identity=pluginIdentity(options.plugin.name);
     options.plugin.addCommand({langKey:identity.readerCommand,langText:options.workContext?identity.readerTitle+' · 选择阅读工作区':'打开 '+identity.readerTitle+' 阅读工作区',callback:()=>{void owner.open().catch(error=>owner.notice(error));}});
+  }
+  // The host may keep the plugin alive for days after the last reader closes.
+  // PDF preparation and settings also own this sheet independently of tabs.
+  private readonly notices=new Set<()=>void>();
+  private releaseStyles(){
+    if(this.generationSettings||this.pdfJobsPanel||this.notices.size)return;
+    for(const ticket of this.pending.values())if(ticket.ready)return;
+    this.style?.remove();this.style=undefined;
   }
   private mountStyles(){
     if(this.style||this.disposed)return;
@@ -157,7 +184,7 @@ export class ReaderFeature {
       modelProviders:modelApi,
       source,workId,initialPurpose,listWorks:()=>listWorks(workId),pluginName:this.options.plugin.name,
       models:this.reviews?.generationSettings(),openConnectionSettings:this.options.openConnectionSettings,
-      onClose:()=>{modelApi?.close();this.generationSettings=undefined;},
+      onClose:()=>{modelApi?.close();this.generationSettings=undefined;this.releaseStyles();},
       onModelApiSaved:()=>{this.refreshGenerationChoices();this.options.onModelProvidersChanged?.();},
       onChange:id=>this.refreshGenerationChoices(id),
     });
@@ -179,7 +206,7 @@ export class ReaderFeature {
       void this.options.library.version().then(version=>{
         if(this.disposed||this.unloading||!supportsReaderVersion(version))return;
         this.pdfLifecycle=new ReaderPdfHostLifecycle(this.pdfJobs!,this.doc);
-        const open=()=>{if(this.disposed||this.unloading)return;if(this.pdfJobsPanel&&!this.pdfJobsPanel.closed){this.pdfJobsPanel.focus();return;}this.mountStyles();this.pdfJobsPanel=new ReaderPdfJobsPanel(this.pdfJobs!,this.doc,this.options.plugin.name,(w,s)=>this.enterWork(w,{sourceId:s,material:'pdf'}));};
+        const open=()=>{if(this.disposed||this.unloading)return;if(this.pdfJobsPanel&&!this.pdfJobsPanel.closed){this.pdfJobsPanel.focus();return;}this.mountStyles();this.pdfJobsPanel=new ReaderPdfJobsPanel(this.pdfJobs!,this.doc,this.options.plugin.name,(w,s)=>this.enterWork(w,{sourceId:s,material:'pdf'}),()=>{this.pdfJobsPanel=undefined;this.releaseStyles();});};
         const entry={id:identity.readerToolbarId+'-pdf-jobs',icon:'iconHistory',title:'资料处理 · PDF 后台准备',position:'right' as const,callback:open};this.options.plugin.addTopBar(entry);
         this.options.plugin.addCommand({langKey:identity.readerCommand+'-pdf-jobs',langText:'打开资料处理 · PDF 后台准备',callback:open});
         return this.pdfJobs!.start();
@@ -304,16 +331,74 @@ export class ReaderFeature {
     const opening=Promise.resolve().then(()=>{
       if(this.disposed||this.unloading)return;
       return this.options.sdk.openTab({app:this.options.plugin.app,custom:{id:this.tabId,icon:'iconBook',title,data:workId?{workspaceId:null,workId}:{workspaceId}},openNewTab:false});
+    }).then(tab=>{
+      // The host can return a restored tab before removing its hidden class.
+      // Wake only the actual target, even when several splits share its data.
+      if(tab)for(const [custom,ticket] of this.pending){
+        if(custom.tab===tab||custom===tab){ticket.wake?.(true);break;}
+      }
+      return tab;
     }).finally(()=>{this.opening.delete(key);});this.opening.set(key,opening);return opening;
   }
-  private init(custom:ReaderCustom):void{if(this.disposed||this.unloading)return;this.mountStyles();custom[finishPreviousUnload]?.();custom.editors??=[];this.destroy(custom);const ticket:TabMount={};this.pending.set(custom,ticket);markPluginRoot(custom.element,this.options.plugin.name);custom.element.classList.add('hermes-reader');custom.element.textContent='正在检查 Reader 宿主能力…';
+  private init(custom:ReaderCustom):void{
+    if(this.disposed||this.unloading)return;
+    custom[finishPreviousUnload]?.();
+    custom.editors??=[];
+    this.destroy(custom);
+    const ticket:TabMount={};
+    this.pending.set(custom,ticket);
+    const root=custom.element,win=root.ownerDocument.defaultView;
+    let visibility:MutationObserver|undefined,attachment:ResizeObserver|undefined;
+    let initialized=false;
+    ticket.cancel=()=>{
+      visibility?.disconnect();
+      attachment?.disconnect();
+      ticket.wake=ticket.cancel=undefined;
+    };
+    const check=()=>ticket.wake?.();
+    ticket.wake=explicit=>{
+      if(!this.current(custom,ticket)||(!initialized&&!explicit))return;
+      if(!explicit&&(!isReaderViewVisible(root)||root.style.visibility==='hidden')){
+        // Only watch this panel and its ancestors. No document-wide polling
+        // or subtree observer while SiYuan restores other notebooks.
+        if(win?.MutationObserver){
+          visibility??=new win.MutationObserver(check);
+          visibility.disconnect();
+          for(let node:HTMLElement|null=root;node;node=node.parentElement){
+            visibility.observe(node,{attributes:true,attributeFilter:['class','style','hidden','aria-hidden'],childList:node===root.parentElement});
+          }
+        }
+        if(!root.isConnected&&!attachment&&win?.ResizeObserver){
+          attachment=new win.ResizeObserver(check);
+          attachment.observe(root);
+        }
+        return;
+      }
+      ticket.cancel?.();
+      this.mount(custom,ticket);
+    };
+    // SiYuan marks background panels just after constructing their Custom.
+    queueMicrotask(()=>{initialized=true;check();});
+  }
+  // Reuse a live split's layout without keeping closed workspaces in a registry.
+  private tabLayout(ticket:TabMount,kind:'work'|'article',id:string){
+    for(const other of this.pending.values()){
+      if(other.layout?.scope===kind+'-'+id)return ticket.layout=other.layout;
+    }
+    return ticket.layout=this.store.forLayout(kind,id);
+  }
+  private mount(custom:ReaderCustom,ticket:TabMount){
+    this.mountStyles();
+    markPluginRoot(custom.element,this.options.plugin.name);
+    custom.element.classList.add('hermes-reader');
+    custom.element.textContent='正在检查 Reader 宿主能力…';
     const opening=this.opening.get('work:'+custom.data?.workId);
     ticket.ready=this.options.library.version().then(version=>{if(!this.current(custom,ticket))return;if(!supportsReaderVersion(version))throw Error(`Reader 需要思源 3.8.10 或更新版本；当前 ${version}。Work、Dock 和 Bridge 可继续使用。`);if(typeof this.options.sdk.createProtyle!=='function')throw Error('宿主缺少原生 Protyle 能力，Reader 暂不可用。');
       if(custom.data?.workId!==undefined){
         const workId=custom.data.workId;if(!/^\d{14}-[a-z0-9]{7}$/.test(workId)||custom.data.workspaceId!==null||!this.options.workContext||!this.workReading)throw Error('Work 阅读页签身份无效或入口不可用');
         const view=new ReaderWorkView({articleWhole:this.articleWhole,pdfWhole:this.pdfWhole,pdfText:this.pdfText,openModelChat:this.options.openModelChat,readModelAnswer:this.options.readModelAnswer,articleContext:this.articleContext,focusTimer:this.options.focusTimer,studyStorage:this.options.storage,pluginName:this.options.plugin.name,openNativePdf:this.openNativePdf,pdfSources:this.options.pdfSources,openGenerationSettings:this.options.listGenerationWorks?(kind,source)=>{
           if(this.current(custom,ticket))this.openGenerationSettings(source,workId,kind);
-        }:undefined,openWorkChat:this.options.openWorkChat,openWorkDetail:this.options.openWorkDetail,openWorkTasks:this.options.openWorkTasks,workMaps:this.workMaps,reviews:this.reviews,ai:this.ai,openConnectionSettings:this.options.openConnectionSettings,custom,workId,context:this.options.workContext,reading:this.workReading,library:this.options.library,store:this.store,createProtyle:this.options.sdk.createProtyle,openPicker:()=>{void this.open().catch(e=>this.notice(e));},createWorkspace:(id,title)=>this.createForSource(id,title),pendingCreation:id=>this.requests.pending(id),resumeCreation:(id,op)=>this.createForSource(id,'',op),openWorkspace:id=>this.openWorkspace(id),openWork:id=>this.openWork(id),onError:e=>this.notice(e),onTitle:title=>{if(this.current(custom,ticket))custom.tab?.updateTitle(title);}});this.views.set(custom,view);
+        }:undefined,openWorkChat:this.options.openWorkChat,openWorkDetail:this.options.openWorkDetail,openWorkTasks:this.options.openWorkTasks,openWorkTodos:this.options.openWorkTodos,workMaps:this.workMaps,reviews:this.reviews,ai:this.ai,openConnectionSettings:this.options.openConnectionSettings,custom,workId,context:this.options.workContext,reading:this.workReading,library:this.options.library,store:this.tabLayout(ticket,'work',workId),createProtyle:this.options.sdk.createProtyle,openPicker:()=>{void this.open().catch(e=>this.notice(e));},createWorkspace:(id,title)=>this.createForSource(id,title),pendingCreation:id=>this.requests.pending(id),resumeCreation:(id,op)=>this.createForSource(id,'',op),openWorkspace:id=>this.openWorkspace(id),openWork:id=>this.openWork(id),onError:e=>this.notice(e),onTitle:title=>{if(this.current(custom,ticket))custom.tab?.updateTitle(title);}});this.views.set(custom,view);
         // A native open may initialize multiple restored splits. Only its returned tab receives the explicit entry.
         if(opening)void opening.then(tab=>{if(tab!==custom.tab)view.resume();},()=>view.resume());
         else view.resume();
@@ -321,7 +406,7 @@ export class ReaderFeature {
       }
       const workspaceId=custom.data?.workspaceId;if(workspaceId===null){this.pickers.add(custom);void this.renderPicker(custom,ticket);return;}
       if(typeof workspaceId!=='string'||!/^\d{14}-[a-z0-9]{7}$/.test(workspaceId))throw Error('Reader 恢复数据缺少有效 Workspace ID，已停止自动创建。');
-      const view=new ReaderWorkspaceView({pluginName:this.options.plugin.name,openNativePdf:this.openNativePdf,custom,workspaceId,library:this.options.library,store:this.store,createProtyle:this.options.sdk.createProtyle,openPicker:()=>{void this.open().catch(error=>this.notice(error));},createWorkspace:(sourceId,title)=>this.createForSource(sourceId,title),pendingCreation:id=>this.requests.pending(id),resumeCreation:(id,op)=>this.createForSource(id,'',op),openWorkspace:id=>this.openWorkspace(id),onTitle:title=>{if(this.current(custom,ticket))custom.tab?.updateTitle(title);},onError:error=>this.notice(error)});this.views.set(custom,view);
+      const view=new ReaderWorkspaceView({pluginName:this.options.plugin.name,openNativePdf:this.openNativePdf,custom,workspaceId,library:this.options.library,store:this.tabLayout(ticket,'article',workspaceId),createProtyle:this.options.sdk.createProtyle,openPicker:()=>{void this.open().catch(error=>this.notice(error));},createWorkspace:(sourceId,title)=>this.createForSource(sourceId,title),pendingCreation:id=>this.requests.pending(id),resumeCreation:(id,op)=>this.createForSource(id,'',op),openWorkspace:id=>this.openWorkspace(id),onTitle:title=>{if(this.current(custom,ticket))custom.tab?.updateTitle(title);},onError:error=>this.notice(error)});this.views.set(custom,view);
     });
     void ticket.ready.catch(error=>{if(this.current(custom,ticket))this.error(custom.element,error);});
   }
@@ -377,8 +462,13 @@ export class ReaderFeature {
     }finally{this.creating=false;}
   }
   private workspaceList(element:HTMLElement,workspaces:ReaderWorkspace[],empty:string){element.replaceChildren();if(!workspaces.length){element.textContent=empty;return;}for(const workspace of workspaces){const button=this.doc.createElement('button');button.className='reader-button reader-workspace-card';const name=this.doc.createElement('strong'),source=this.doc.createElement('span'),action=this.doc.createElement('span');name.textContent=workspace.title;source.className='reader-card-caption';source.textContent='资料 · '+workspace.sourceTitle;action.className='reader-card-action';action.textContent='继续阅读 →';button.append(name,source,action);button.dataset.readerOpenWorkspace=workspace.workspaceId;button.onclick=()=>{void this.openWorkspace(workspace.workspaceId).catch(error=>this.notice(error));};element.append(button);}}
-  private destroy(custom:ReaderCustom):void{this.homes.get(custom)?.dispose();this.homes.delete(custom);this.sourcePickers.get(custom)?.dispose();this.sourcePickers.delete(custom);this.pending.delete(custom);this.pickerRenders.delete(custom);this.pickers.delete(custom);this.views.get(custom)?.dispose();this.views.delete(custom);}
-  private notice(error:unknown):void{this.mountStyles();const message=this.doc.createElement('div');markPluginRoot(message,this.options.plugin.name);message.className='hermes-reader reader-notice';message.setAttribute('role','alert');message.textContent='Reader：'+reason(error);message.onclick=()=>message.remove();this.doc.body.append(message);setTimeout(()=>message.remove(),15000).unref?.();}
+  private destroy(custom:ReaderCustom):void{this.homes.get(custom)?.dispose();this.homes.delete(custom);this.sourcePickers.get(custom)?.dispose();this.sourcePickers.delete(custom);this.pending.get(custom)?.cancel?.();this.pending.delete(custom);this.pickerRenders.delete(custom);this.pickers.delete(custom);this.views.get(custom)?.dispose();this.views.delete(custom);this.releaseStyles();}
+  private notice(error:unknown):void{this.mountStyles();const message=this.doc.createElement('div');markPluginRoot(message,this.options.plugin.name);message.className='hermes-reader reader-notice';message.setAttribute('role','alert');message.textContent='Reader：'+reason(error);const close=()=>{
+      clearTimeout(timer);message.remove();this.notices.delete(close);this.releaseStyles();
+    };
+    const timer=setTimeout(close,15000);timer.unref?.();
+    message.onclick=close;this.notices.add(close);this.doc.body.append(message);
+  }
   /** SiYuan waits for onunload before it expires the old instance's storage access. */
   unload(): Promise<void> {
     if (this.unloading) return this.unloading;
@@ -419,8 +509,9 @@ export class ReaderFeature {
       custom.element.textContent=pluginIdentity(this.options.plugin.name).readerTitle+' 已停用，重新启用插件后可继续阅读。';
     }
     this.ai?.dispose();this.workMaps?.dispose();this.reviews?.dispose();
+    for(const close of this.notices)close();
     this.style?.remove();this.style=undefined;
-    this.storageDrain=Promise.all([pdfDrain,this.store.flush(),this.workReading?.flush(),flushStudyWrites(this.options.storage)]).then(()=>{});
+    this.storageDrain=Promise.all([pdfDrain,this.store.flush(),this.workReading?.flush(),flushStudyWrites(this.options.storage),drainLocal(this.options.storage)]).then(()=>{});
     void this.storageDrain.catch(error=>this.notice(error));
   }
 }

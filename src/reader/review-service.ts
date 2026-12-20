@@ -1,3 +1,4 @@
+import {enqueueReaderWrite} from './write-queue.ts';
 import {checkedWholeContext} from '../../scripts/reader-document-analysis.mjs';
 import {readReadingModelCatalog} from './generation-catalog.ts';
 import {BridgeError,checkedBridgeUrl,createBridgeClient,isValidDocumentRootId,type BridgeConfig,type ReaderReviewRunInput,type ReaderReviewRunKey} from '../bridge.ts';
@@ -16,7 +17,7 @@ type Client=Pick<ReturnType<typeof createBridgeClient>,'mapAgents'|'startReviewR
 type Current=(()=>boolean)|undefined;
 type CatalogRequirement=ReviewVersion|'work-preference';
 interface Session {config:Config;pairing:string}
-interface ReviewRuntime {controller:AbortController;queues:Map<string,Promise<unknown>>}
+interface ReviewRuntime {controller:AbortController;queues:Map<string,Promise<void>>}
 interface SelectedNotes extends ReviewNotesBinding {canonicalNotesDocumentId:string}
 export interface ReviewServiceOptions {
   storage:StoragePort;
@@ -216,10 +217,7 @@ class ScopedReviews implements ReviewPort {
     return this.changeKey(this.key(workId,sourceId),run);
   }
   private changeKey<T>(key:string,run:()=>Promise<T>):Promise<T>{
-    const queues=this.runtime.queues;
-    const next=(queues.get(key)??Promise.resolve()).then(()=>this.lock(key,run));
-    const tail=next.catch(()=>{});queues.set(key,tail);
-    void tail.finally(()=>{if(queues.get(key)===tail)queues.delete(key);});return next;
+    return enqueueReaderWrite(this.runtime.queues,key,()=>this.lock(key,run));
   }
   private async update(previous:StoredReview,updated:StoredReview,check:()=>void){
     check();await this.write(previous.workId,previous.sourceId,updated);

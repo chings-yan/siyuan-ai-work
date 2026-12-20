@@ -61,6 +61,11 @@ export class MapAnnotationsPanel {
     this.deck.onclick=()=>this.review();this.button('mark').onclick=()=>this.review(this.selected);
     this.editor=doc.createElement('section');this.editor.className='reader-annotation-editor';this.editor.hidden=true;this.editor.setAttribute('aria-label','图上写笔记');
     this.editor.innerHTML='<div class="reader-canvas-editor-heading"><strong data-map-note-editor-title>我的想法</strong><button type="button" class="reader-button" data-map-note-close aria-label="保留草稿，收起编辑" title="保留草稿，稍后继续">×</button></div><p data-map-note-parent></p><textarea data-map-note-text maxlength="4000" rows="5" aria-label="我的想法" placeholder="写下理解、例子或疑问…"></textarea><div class="reader-annotation-editor-actions"><span data-map-note-draft-state role="status"></span><button type="button" class="reader-button" data-map-note-discard title="放弃本次未保存草稿">放弃</button><button type="button" class="reader-button" data-map-note-save title="Ctrl / ⌘ + Enter 保存">保存 ↵</button></div>';
+    if(viewport.closest('[data-reader-workspace]')?.querySelector('[data-reading-desk]')){
+      const importButton=doc.createElement('button');importButton.type='button';
+      importButton.className='reader-button';importButton.dataset.readerImportMemory='';importButton.textContent='引用回顾';
+      this.editor.querySelector('.reader-canvas-editor-heading')!.insertBefore(importButton,this.editor.querySelector('[data-map-note-close]'));
+    }
     viewport.append(this.editor);this.text=this.editor.querySelector('textarea')!;
     this.modes.querySelectorAll<HTMLButtonElement>('[data-map-notes-view]').forEach(b=>b.onclick=()=>{if(this.busy||!this.map||!this.ui||this.composing)return;this.recall.close(false);this.ui.showNotes=b.dataset.mapNotesView==='notes';this.writeUi();this.paint();});
     this.button('add').onclick=()=>this.add(this.selected);
@@ -291,7 +296,10 @@ export const MAP_ANNOTATIONS_CSS=`
 .hermes-reader .reader-map-viewport {position:relative;}
 .hermes-reader .reader-annotation-editor {position:absolute;z-index:4;box-sizing:border-box;width:296px;padding:14px;border:1px solid var(--reader-map-note);border-radius:14px;background:var(--b3-theme-background);color:var(--b3-theme-on-background);box-shadow:0 0 0 3px color-mix(in srgb,var(--reader-map-note) 12%,transparent),0 10px 30px #0001;}
 .hermes-reader .reader-canvas-editor-heading {display:flex;align-items:center;justify-content:space-between;gap:6px;color:var(--reader-map-note);font-size:12px;}
-.hermes-reader .reader-canvas-editor-heading .reader-button {min-height:24px;width:24px;padding:0;background:transparent;border:0;font-size:18px;}
+.hermes-reader .reader-canvas-editor-heading .reader-button {flex:none;min-height:24px;padding:0;background:transparent;color:inherit;border:0;}
+.hermes-reader .reader-canvas-editor-heading [data-map-note-close] {width:24px;font-size:18px;}
+.hermes-reader .reader-canvas-editor-heading [data-reader-import-memory] {margin-inline-start:auto;width:auto;font:inherit;white-space:nowrap;padding-inline:6px;border-radius:6px;}
+.hermes-reader .reader-canvas-editor-heading button:hover {background:color-mix(in srgb,currentColor 9%,transparent);}
 .hermes-reader .reader-annotation-editor p {font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--b3-theme-on-surface);margin:4px 0 10px;}
 .hermes-reader .reader-annotation-editor textarea {box-sizing:border-box;display:block;width:100%;min-height:120px;max-height:360px;resize:vertical;line-height:1.65;border:0;outline:none;border-radius:4px;padding:4px 0;background:transparent;color:var(--b3-theme-on-background);font:inherit;font-size:14px;}
 .hermes-reader .reader-annotation-editor textarea:focus-visible {outline:none;box-shadow:none;}

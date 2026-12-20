@@ -15,3 +15,47 @@ test('Reader native call bounds hung request time without retrying writes',async
   let calls=0;const api=new ReaderKernel(async()=>{calls++;return new Promise<Response>(()=>{});},{timeoutMs:15});
   await assert.rejects(api.call('/api/filetree/createDocByParent',{}),/超时/);assert.equal(calls,1);
 });
+
+test('PDF and EPUB comparisons tolerate different chunk boundaries and reject corruption or a short read',async()=>{
+  const bytes=new Uint8Array(1024*1024+33);
+  for(let i=0;i<bytes.length;i++)bytes[i]=i%251;
+  const file=new File([bytes],'input.pdf');
+  const originalSlice=file.slice.bind(file);
+  file.slice=(start,end,type)=>{
+    assert.ok((end??file.size)-(start??0)<=64*1024,'bounded local windows');
+    return originalSlice(start,end,type);
+  };
+  for(const mode of ['same','changed','short','extra']){
+    const response=bytes.slice();
+    if(mode==='changed')response[65536]++;
+    const api=new ReaderKernel(async()=>new Response(new ReadableStream({
+      start(c){
+        c.enqueue(response.subarray(0,31));
+        c.enqueue(response.subarray(31,mode==='short'?-1:undefined));
+        if(mode==='extra')c.enqueue(new Uint8Array([2]));
+        c.close();
+      }
+    })));
+    for(const run of [()=>api.verifyAsset('assets/test.epub',file),()=>api.verifyPdf('assets/test.pdf',file)]){
+      if(mode==='same')await run();else await assert.rejects(run(),/不符|完整/);
+    }
+  }
+});
+
+test('a cancelled verification stops both the pending Blob read and response stream',async()=>{
+  const {verifyAssetStream}=await import('../src/reader/asset-stream.ts');
+  const controller=new AbortController();
+  const file=new Blob(['unread']);
+  let stopped=0;
+  file.stream=()=>new ReadableStream<Uint8Array<ArrayBuffer>>({
+    type:'bytes',
+    pull(){controller.abort(Error('cancelled'));},
+    cancel(){stopped++;}
+  });
+  const response=new ReadableStream<Uint8Array>({
+    start(c){c.enqueue(new Uint8Array([1]));},
+    cancel(){stopped++;}
+  });
+  await assert.rejects(verifyAssetStream(response,file,controller.signal,{size:'size',content:'data',short:'short'}),/cancelled/);
+  assert.equal(stopped,2);
+});

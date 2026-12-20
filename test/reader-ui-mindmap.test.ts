@@ -176,3 +176,44 @@ test('reading list mounts on demand and reviews a personal idea from a single br
   assert.equal(JSON.stringify(tree),before);
  }finally{view.dispose();dom.window.close();}
 });
+test('inactive branch releases its DOM after a short switch and restores scroll, folds and pending review results',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});
+ const dom=new JSDOM('<main>'+readerMapsMarkup()+'</main>'),el=dom.window.document.querySelector('main')!;
+ const view=new MapReadingView(el,()=>{},()=>{}),button=(sel:string)=>el.querySelector<HTMLButtonElement>(sel)!;
+ const list=el.querySelector<HTMLElement>('[data-reader-map-reading-list]')!;
+ const branch=el.querySelector<HTMLSelectElement>('[data-reader-map-branch]')!;
+ let finish!:()=>void,marked=false;
+ const pending=new Promise<void>(r=>{finish=r;});
+ const leaf=(id:string):ReaderTreeNode=>({id,text:id,children:[],sourceRefs:[]});
+ const tree={...map.tree,children:[{...leaf('q'),children:[leaf('n'),{...leaf('section'),children:[leaf('idea')]}]},leaf('b')]};
+ try{
+  view.show(tree,()=>{},{ids:new Set(['n']),marked:()=>marked,toggle:async()=>{await pending;marked=true;}});
+  button('[data-reader-map-view="reading"]').click();button('[data-focus-branch=q]').click();
+  const mark=button('[data-branch-review=n]');
+  view.suspend();view.resume();t.mock.timers.tick(1000);assert.equal(button('[data-branch-review=n]'),mark);
+  list.querySelectorAll('details')[1].open=false;
+  list.scrollTop=160;list.dispatchEvent(new dom.window.Event('scroll'));
+  mark.click();view.suspend();t.mock.timers.tick(1000);assert.ok(mark.isConnected);
+  finish();await tick();
+  assert.equal(list.childElementCount,0);assert.equal(branch.length,0);
+  view.resume();
+  assert.equal(branch.value,'q');assert.equal(list.scrollTop,160);
+  assert.deepEqual([...list.querySelectorAll('details')].map(x=>x.open),[true,false]);
+  assert.equal(button('[data-branch-review=n]').getAttribute('aria-pressed'),'true');assert.match(list.textContent!,/已加入/);
+  view.suspend();view.show({...tree,children:[leaf('new')]},()=>{});view.resume();
+  assert.equal(branch.value,'');assert.match(list.textContent!,/new/);assert.equal(list.scrollTop,0);
+ }finally{view.dispose();dom.window.close();}
+});
+test('a delayed outline factory stays dormant until its tab is shown again',async()=>{
+ const c=canvas();c.show();
+ let load!:(create:ReaderMapFactory)=>void,draws=0;
+ const pending=new Promise<ReaderMapFactory>(resolve=>{load=resolve;});
+ const outline=new ReaderMindMap(c.element,map,()=>{},e=>assert.fail(String(e)),()=>pending);
+ try{
+  outline.suspend();
+  load(()=>{draws++;return {on(){},off(){},resize(){},destroy(){},setThemeConfig(){},view:{fit(){},enlarge(){},narrow(){}}};});
+  await tick();assert.equal(draws,0);
+  c.element.classList.add('fn__none');outline.resize();await tick();assert.equal(draws,0);
+  c.element.classList.remove('fn__none');outline.resize();await tick();assert.equal(draws,1);
+ }finally{outline.dispose();c.dom.window.close();}
+});

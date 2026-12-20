@@ -73,18 +73,31 @@ export class MessageRenderer<T extends {id:string;content:string}> {
  }
  render(key:string,items:T[],empty:string='',leading?:HTMLElement,prepend=false):void{
   const area=this.area, switched=key!==this.key, bottom=this.atBottom(), top=area.scrollTop,height=area.scrollHeight;
-  const viewport=area.getBoundingClientRect();
-  const anchor=[...this.entries.values()].map(x=>x.node).find(node=>node.getBoundingClientRect().bottom>viewport.top);
-  const offset=anchor?anchor.getBoundingClientRect().top-viewport.top:0;
+  let anchor:HTMLElement|undefined,offset=0;
+  if(prepend&&!switched){
+   const viewport=area.getBoundingClientRect();
+   for(const {node} of this.entries.values()){
+    const bounds=node.getBoundingClientRect();
+    if(bounds.bottom>viewport.top){anchor=node;offset=bounds.top-viewport.top;break;}
+   }
+  }
   if(switched){if(this.key)this.positions.set(this.key,top);this.key=key;this.entries.clear();area.replaceChildren();this.latest.hidden=true;}
-  area.querySelector('[data-message-empty]')?.remove();
-  const wanted=new Set(items.map(x=>x.id));for(const [id,entry] of this.entries)if(!wanted.has(id)){entry.node.remove();this.entries.delete(id);}
+  if(!this.entries.size&&area.lastElementChild?.hasAttribute('data-message-empty'))area.lastElementChild.remove();
+  if(this.entries.size){
+   const wanted=new Set<string>();for(const item of items)wanted.add(item.id);
+   for(const [id,entry] of this.entries)if(!wanted.has(id)){entry.node.remove();this.entries.delete(id);}
+  }
   let changed=switched;
-  if(leading){const old=area.querySelector('[data-message-leading]');if(old!==leading)old?.remove();leading.dataset.messageLeading='';if(area.firstChild!==leading)area.prepend(leading);}else area.querySelector('[data-message-leading]')?.remove();
+  const first=area.firstElementChild;
+  if(first!==leading&&first?.hasAttribute('data-message-leading'))first.remove();
+  if(leading){leading.dataset.messageLeading='';if(area.firstChild!==leading)area.prepend(leading);}
   let previous:Element|null=leading??null;
-  for(const item of items){const signature=JSON.stringify(item);let entry=this.entries.get(item.id);
+  for(const item of items){
+   // Copy already needs the exact original text. Don't serialize or keep it a second time.
+   const {content,...metadata}=item;
+   const signature=JSON.stringify(metadata);let entry=this.entries.get(item.id);
    if(!entry){const template=area.ownerDocument.createElement('template');template.innerHTML=this.markup(item,area.ownerDocument);const node=template.content.firstElementChild as HTMLElement;node.dataset.messageId=item.id;entry={node,signature,original:item.content};this.entries.set(item.id,entry);changed=true;}
-   else if(entry.signature!==signature){const template=area.ownerDocument.createElement('template');template.innerHTML=this.markup(item,area.ownerDocument);entry.node.replaceChildren(...template.content.firstElementChild!.childNodes);entry.signature=signature;entry.original=item.content;changed=true;}
+   else if(entry.original!==content||entry.signature!==signature){const template=area.ownerDocument.createElement('template');template.innerHTML=this.markup(item,area.ownerDocument);entry.node.replaceChildren(...template.content.firstElementChild!.childNodes);entry.signature=signature;entry.original=item.content;changed=true;}
    const expected=previous?previous.nextElementSibling:area.firstElementChild;if(expected!==entry.node)area.insertBefore(entry.node,expected);previous=entry.node;
   }
   if(!items.length){const wrapper=area.ownerDocument.createElement('div');wrapper.dataset.messageEmpty='';wrapper.innerHTML=empty;area.append(wrapper);}
@@ -94,5 +107,5 @@ export class MessageRenderer<T extends {id:string;content:string}> {
   else {area.scrollTop=top;if(changed)this.latest.hidden=false;}
   this.positionLatest();
  }
- dispose(){this.listeners.abort();this.resizeObserver?.disconnect();this.latest.remove();this.entries.clear();}
+ dispose(){this.listeners.abort();this.resizeObserver?.disconnect();this.latest.remove();this.entries.clear();this.positions.clear();}
 }

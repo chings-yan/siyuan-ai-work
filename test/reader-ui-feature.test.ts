@@ -7,6 +7,7 @@ import type { ReaderEditor, ReaderProtyleOptions } from '../src/reader/workspace
 import { defaultWorkspaceUi } from '../src/reader/ui-state.ts';
 const source='20261115090000-source1',notes='20261115090000-notes01';
 const workspace=(suffix='1'):ReaderWorkspace=>({schemaVersion:1,workspaceId:'20261115090000-work00'+suffix,sourceDocumentId:source,notesDocumentId:notes,containerId:'20261115090000-fold001',outlineMapDocumentId:'20261115090000-map0001',title:'Workspace '+suffix,sourceTitle:'真实原文',defaultAgent:null,state:'ready'});
+const layoutKey='reader-v1-layout-article-'+workspace().workspaceId;
 const tick=async()=>{for(let i=0;i<12;i++)await new Promise<void>(resolve=>setImmediate(resolve));};
 function harness(change:Partial<ReaderLibraryPort>={},dom=new JSDOM('<!doctype html><html><head></head><body></body></html>',{pretendToBeVisual:true}),name='siyuan-ai-collab'){
   const registrations:any[]=[];const customs:ReaderCustom[]=[];const opens:any[]=[];const data=new Map<string,unknown>();
@@ -187,12 +188,12 @@ test('expanded map divider cannot silently replace the saved normal width',async
   await h.feature.openWorkspace(workspace().workspaceId);await tick();const root=h.customs[0].element;root.querySelector<HTMLButtonElement>('[data-reader-tab="maps"]')!.click();await tick();
   const divider=root.querySelector<HTMLElement>('[data-reader-divider="right"]')!;divider.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'ArrowLeft'}));await tick();assert.equal((h.data.get('reader-v1-layout') as any).rightWidth,430);
   assert.equal(root.querySelector('[data-reader-source-editor]')!.hasAttribute('hidden'),false);assert.equal(root.querySelector('[data-reader-notes-editor]')!.hasAttribute('hidden'),false);
-  root.querySelector<HTMLButtonElement>('[data-reader-tab="ai"]')!.click();await tick();divider.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'ArrowLeft'}));await tick();assert.equal((h.data.get('reader-v1-layout') as any).rightWidth,450);h.feature.dispose();h.dom.window.close();
+  root.querySelector<HTMLButtonElement>('[data-reader-tab="ai"]')!.click();await tick();divider.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'ArrowLeft'}));await tick();assert.equal((h.data.get(layoutKey) as any).layout.rightWidth,450);assert.equal((h.data.get('reader-v1-layout') as any).rightWidth,430);h.feature.dispose();h.dom.window.close();
 });
 test('divider drag previews movement and saves one final normal width',async()=>{
-  const h=harness();let saves=0;const save=h.storage.saveData;h.storage.saveData=async(key,value)=>{if(key==='reader-v1-layout')saves++;return save(key,value);};await h.feature.openWorkspace(workspace().workspaceId);await tick();
+  const h=harness();let saves=0;const save=h.storage.saveData;h.storage.saveData=async(key,value)=>{if(key===layoutKey)saves++;return save(key,value);};await h.feature.openWorkspace(workspace().workspaceId);await tick();
   const divider=h.customs[0].element.querySelector<HTMLElement>('[data-reader-divider="right"]')!;divider.onpointerdown!(new h.dom.window.MouseEvent('pointerdown',{button:0,clientX:500}) as unknown as PointerEvent);for(const x of [480,460,440])h.dom.window.dispatchEvent(new h.dom.window.MouseEvent('pointermove',{clientX:x}));await tick();assert.equal(saves,0);
-  h.dom.window.dispatchEvent(new h.dom.window.MouseEvent('pointerup',{clientX:440}));await tick();assert.equal(saves,1);assert.equal((h.data.get('reader-v1-layout') as any).rightWidth,420);h.feature.dispose();h.dom.window.close();
+  h.dom.window.dispatchEvent(new h.dom.window.MouseEvent('pointerup',{clientX:440}));await tick();assert.equal(saves,1);assert.equal((h.data.get(layoutKey) as any).layout.rightWidth,420);assert.equal(h.data.has('reader-v1-layout'),false);h.feature.dispose();h.dom.window.close();
 });
 
 test('the compact Reader opens each tool from its rail and restores the saved wide inspector after resizing',async()=>{
@@ -260,7 +261,9 @@ for(const width of [596,1500])test(`a reading question reveals AI over a folded 
     await view.showQuestionPanel();await view.showQuestionPanel();
     assert.equal(root.querySelector<HTMLElement>('[data-reader-panel="ai"]')!.hidden,false);
     assert.deepEqual(h.customs[0].editors,editors);
-    assert.deepEqual(h.data.get('reader-v1-layout'),{...layout,rightCollapsed:width===596});
+    assert.deepEqual(h.data.get('reader-v1-layout'),layout);
+    if(width===596)assert.equal(h.data.has(layoutKey),false);
+    else assert.deepEqual((h.data.get(layoutKey) as any).layout,{...layout,rightCollapsed:false});
   }finally{h.feature.dispose();h.dom.window.close();}
 });
 
@@ -533,7 +536,7 @@ test('source plus map layout preserves three-column widths and native notes whil
   root.querySelector<HTMLButtonElement>('[data-reader-view=source-map]')!.click();await tick();
   assert.equal(root.dataset.readerView,'source-map');assert.equal(root.querySelector<HTMLElement>('.reader-notes')!.hidden,true);
   const splitter=root.querySelector<HTMLElement>('[data-reader-divider=right]')!;splitter.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));await tick();
-  assert.equal((h.data.get('reader-v1-view') as any).sourceMapRatio,43);assert.deepEqual(h.data.get('reader-v1-layout'),old);
+  assert.equal((h.data.get(layoutKey) as any).view.sourceMapRatio,43);assert.equal(h.data.has('reader-v1-view'),false);assert.deepEqual(h.data.get('reader-v1-layout'),old);
   root.querySelector<HTMLButtonElement>('[data-reader-view=three-column]')!.click();await tick();assert.equal(root.querySelector<HTMLElement>('.reader-notes')!.hidden,false);
   assert.deepEqual(h.editors.map(e=>e.destroyed),[0,0]);assert.deepEqual(h.data.get('reader-v1-layout'),old);
  }finally{h.feature.dispose();h.dom.window.close();}
@@ -590,7 +593,7 @@ test('source and notes has exactly one divider, retains editors and its own rati
   const ratio=Number(divider.getAttribute('aria-valuenow'));assert.equal(ratio,56);
   assert.deepEqual(h.data.get('reader-v1-view'),old);assert.equal(h.data.has('reader-v1-layout'),false);
   const {ReaderUiStore}=await import('../src/reader/ui-state.ts');
-  const restored=new ReaderUiStore(h.storage);await restored.ready();
+  const restored=new ReaderUiStore(h.storage).forLayout('article',workspace().workspaceId);await restored.ready();
   assert.equal(restored.mode,'source-notes');assert.equal(restored.notesView.ratio,ratio);
   await choose('three-column');assert.equal(root.querySelector<HTMLElement>('[data-reader-right]')!.hidden,false);
   await choose('source-map');assert.equal(root.querySelector('[data-reader-divider=right]')!.getAttribute('aria-valuenow'),'48');
@@ -790,4 +793,242 @@ test('a preview is read-only, creation flushes the editor, and the new chapter a
     assert.equal(root.querySelector('[data-reader-section-note]')!.textContent,'本章笔记');
     assert.equal(root.querySelector('[data-reader-note-title]')!.textContent,'章节手记');
   }finally{h.feature.dispose();h.dom.window.close();}
+});
+
+test('closing a reader retires only owned editor content and releases styles after the last tab',async()=>{
+  const h=harness();
+  const styles=()=>h.dom.window.document.querySelectorAll('style[data-reader-style]').length;
+  try{
+    await h.feature.openWorkspace(workspace().workspaceId);await tick();
+    const first=h.editors.slice();
+    await h.feature.openWorkspace(workspace('2').workspaceId);await tick();
+    const others=h.editors.slice(first.length);
+    assert.equal(first.length,2);assert.equal(others.length,2);
+    const bodies=h.editors.map(row=>{
+      const el=row.editor.protyle.contentElement!;
+      const body=el.ownerDocument.createElement('div');
+      body.className='protyle-wysiwyg';body.textContent='尚在编辑的文字';el.append(body);
+      row.options.after?.(row.editor as any);
+      return body;
+    });
+    await tick();h.close(h.customs[0]);await tick();
+    assert.equal(styles(),1);
+    for(const row of first){assert.equal(row.destroyed,1);row.options.after?.(row.editor as any);}
+    assert.ok(bodies.slice(0,2).every(el=>!el.textContent));
+    assert.ok(bodies.slice(2).every(el=>el.isConnected&&el.textContent==='尚在编辑的文字'));
+    assert.ok(others.every(row=>!row.destroyed));
+    h.close(h.customs[1]);await tick();
+    assert.equal(styles(),0);
+    await h.feature.open();await tick();assert.equal(styles(),1);
+  }finally{h.feature.dispose();h.dom.window.close();}
+});
+
+test('a native tab detaches immediately and retires its editor chrome off the tab close stack',async()=>{
+  const h=harness();
+  try{
+    await h.feature.openWorkspace(workspace().workspaceId);await tick();
+    const [sourceEditor,noteEditor]=h.editors;
+    const retained=h.editors.map(row=>{
+      const editor=row.editor,{element,contentElement}=editor.protyle;
+      element.classList.add('protyle');
+      editor.protyle.getInstance=()=>editor as ReturnType<typeof editor.protyle.getInstance>;
+      const body=element.ownerDocument.createElement('div');
+      body.className='protyle-wysiwyg';body.textContent='未关闭前要保留';
+      contentElement!.append(body);
+      const toolbar=element.ownerDocument.createElement('div');
+      toolbar.className='protyle-toolbar';toolbar.innerHTML='<button>编辑</button>';
+      element.append(toolbar);
+      const table=element.ownerDocument.createElement('div');
+      table.className='protyle-table-control';table.innerHTML='<button><svg></svg></button>';
+      const iconParent=table.firstElementChild!;
+      element.append(table);
+      const destroy=editor.destroy;
+      editor.destroy=()=>{
+        assert.equal(body.textContent,'未关闭前要保留');
+        // The native SDK may remove a toolbar, or hand it off to another owner.
+        if(row===sourceEditor)toolbar.remove();else element.ownerDocument.body.append(toolbar);
+        destroy();
+      };
+      row.options.after?.(editor as any);
+      const scroll=element.ownerDocument.createElement('div');
+      scroll.className='protyle-scroll';element.append(scroll);
+      return {element,toolbar,body,iconParent,scroll};
+    });
+    let commit!:()=>void;
+    noteEditor.editor.flushPendingTransactions=()=>new Promise<void>(resolve=>{commit=resolve;});
+    await tick();h.close(h.customs[0]);
+    assert.deepEqual(h.customs[0].editors,[]);
+    assert.ok(retained.every(part=>!part.element.parentNode));
+    assert.equal(sourceEditor.destroyed,0);
+    await Promise.resolve();
+    assert.equal(noteEditor.destroyed,0);
+    assert.equal(retained[1].body.textContent,'未关闭前要保留');
+    commit();await tick();
+    assert.ok(retained.every(part=>!part.body.textContent));
+    assert.equal(retained[0].toolbar.childElementCount,0);
+    assert.ok(retained.every(part=>!part.iconParent.childElementCount));
+    assert.ok(retained.every(part=>part.scroll.parentElement===part.element));
+    assert.equal(retained[1].toolbar.textContent,'编辑');
+    sourceEditor.options.after?.(sourceEditor.editor as any);
+    h.feature.dispose();
+    assert.equal(sourceEditor.destroyed,1);assert.equal(noteEditor.destroyed,1);
+  }finally{h.feature.dispose();h.dom.window.close();}
+});
+
+async function mountedForInactivity(){
+  const h=harness();
+  await h.feature.openWorkspace(workspace().workspaceId);await tick();
+  const tab=h.customs[0];
+  const view=(h.feature as any).views.get(tab);
+  for(const row of h.editors)row.options.after?.(row.editor as any);
+  await tick();
+  const visible=(on:boolean)=>{tab.element.hidden=!on;view.resize();};
+  const expire=()=>Promise.all(['source','notes'].map(side=>view.parkEditor(side,view.visibilityEpoch)));
+  return {h,tab,view,visible,expire,finish(){h.feature.dispose();h.dom.window.close();}};
+}
+test('a hidden Reader releases settled editors once, ignores late callbacks and resumes its own anchor',async()=>{
+  const {h,tab,view,visible,expire,finish}=await mountedForInactivity();
+  try{
+    const old=h.editors.slice();
+    const sourceBlock='20261115090000-head001';
+    const checked:string[]=[];
+    h.library.verifySourceBlock=async(root,block)=>{checked.push(root+':'+block);};
+    view.ui.sourcePosition={blockId:sourceBlock,offset:7,scrollTop:55};
+    visible(false);
+    await view.prepareNavigation();
+    assert.equal(view.ui.sourcePosition.scrollTop,55);
+    await expire();await expire();
+    assert.deepEqual(tab.editors,[]);
+    for(const row of old){row.options.after?.(row.editor as any);assert.equal(row.destroyed,1);}
+    visible(true);view.resize();await tick();
+    assert.ok(checked.includes(source+':'+sourceBlock));
+    assert.equal(h.editors.length,4);
+    const restored=h.editors.slice(2).find(row=>row.options.rootId===source);
+    assert.ok(restored);assert.equal(restored.options.blockId,sourceBlock);
+    assert.notEqual(restored.editor.protyle.element,old[0].editor.protyle.element);
+    for(const row of h.editors.slice(2))row.options.after?.(row.editor as any);
+    await tick();
+    assert.equal(tab.editors.length,2);
+    assert.equal(tab.element.querySelectorAll('[data-reader-native]').length,2);
+  }finally{finish();}
+});
+test('a quick return cancels a pending release and a failed flush or a user edit retains the original editor',async()=>{
+  const {h,tab,visible,expire,finish}=await mountedForInactivity();
+  try{
+    const [book,note]=h.editors;
+    let saved!:()=>void;
+    book.editor.flushPendingTransactions=()=>new Promise<void>(resolve=>{saved=resolve;});
+    note.editor.protyle.contentElement!.dispatchEvent(new h.dom.window.Event('compositionstart',{bubbles:true}));
+    visible(false);await expire();assert.equal(tab.editors.length,2);
+    visible(true);
+    note.editor.protyle.contentElement!.dispatchEvent(new h.dom.window.Event('compositionend',{bubbles:true}));
+    visible(false);
+    const pending=expire();
+    visible(true);saved();await pending;
+    assert.equal(tab.editors.length,2);
+    book.editor.flushPendingTransactions=async()=>{throw Error('not saved');};
+    visible(false);await expire();
+    assert.equal(tab.editors.length,2);
+    book.editor.flushPendingTransactions=async()=>{};
+    await expire();
+    assert.deepEqual(tab.editors,[note.editor]);assert.equal(note.destroyed,0);
+    assert.equal(book.destroyed,1);
+  }finally{finish();}
+});
+test('never mount a moved anchor and never resurrect a closed Reader during a pending wake',async()=>{
+  const {h,tab,view,visible,expire,finish}=await mountedForInactivity();
+  try{
+    view.ui.sourcePosition={blockId:'20261115090000-head001',offset:1,scrollTop:12};
+    visible(false);await expire();
+    h.library.verifySourceBlock=async()=>{throw Error('moved');};
+    visible(true);await tick();
+    assert.equal(h.editors.slice(2).find(row=>row.options.rootId===source)?.options.blockId,source);
+    for(const row of h.editors.slice(2))row.options.after?.(row.editor as any);
+    await tick();visible(false);await expire();
+    let checked!:()=>void;
+    h.library.verifySourceBlock=()=>new Promise<void>(resolve=>{checked=resolve;});
+    visible(true);
+    const atClose=h.editors.length;
+    h.close(tab);checked();await tick();
+    assert.equal(h.editors.length,atClose);
+    assert.equal(h.editors.filter(row=>row.options.rootId===source).length,2);
+    assert.equal(tab.editors.length,0);
+  }finally{finish();}
+});
+
+test('native toolbar uploads and undo history keep even an otherwise clean tab alive',async()=>{
+  const {h,tab,visible,expire,finish}=await mountedForInactivity();
+  try{
+    const [book,note]=h.editors;
+    book.editor.isUploading=()=>true;
+    const undo={undoStack:[],redoStack:[{}]};
+    (note.editor.protyle as any).undo=undo;
+    visible(false);await expire();
+    assert.equal(tab.editors.length,2);
+    book.editor.isUploading=()=>false;
+    undo.redoStack.length=0;
+    await expire();
+    assert.equal(tab.editors.length,0);
+  }finally{finish();}
+});
+
+test('a shared notebook that cannot be verified stays unloaded until successful retry',async()=>{
+  const {h,tab,visible,expire,finish}=await mountedForInactivity();
+  try{
+    visible(false);await expire();
+    const load=h.library.loadWorkspace;
+    h.library.noteSelection=async w=>({documentId:w.notesDocumentId,linked:false,defaultTitle:'阅读笔记',title:'阅读笔记'});
+    h.library.loadWorkspace=async()=>{throw Error('offline');};
+    visible(true);await tick();
+    assert.equal(tab.editors.length,1);
+    assert.equal(h.editors[2].options.blockId,source);
+    h.library.loadWorkspace=load;
+    const retry=tab.element.querySelector<HTMLButtonElement>('[data-reader-notes-editor] button')!;
+    assert.equal(retry.textContent,'重新打开笔记');retry.click();await tick();
+    assert.equal(h.editors.length,4);
+    assert.equal(h.editors[3].options.blockId,notes);
+  }finally{finish();}
+});
+
+test('a pending scroll and an editor loaded under a hidden tab wait for visible geometry',async()=>{
+  const {h,tab,view,visible,expire,finish}=await mountedForInactivity();
+  try{
+    const scroller=h.editors[0].editor.protyle.contentElement!;
+    scroller.scrollTop=71;
+    scroller.dispatchEvent(new h.dom.window.Event('scroll'));
+    visible(false);await view.prepareNavigation();
+    assert.ok(view.slots.source.unmeasured);
+    await expire();assert.equal(tab.editors.length,1);
+    visible(true);await tick();
+    assert.ok(view.pendingScroll.has('source'));
+    view.ui.notesPosition={blockId:null,offset:0,scrollTop:230};
+    const note=h.editors[2];
+    visible(false);
+    note.options.after?.(note.editor as any);
+    await tick();assert.equal(note.editor.protyle.contentElement!.scrollTop,0);
+    visible(true);
+    assert.equal(note.editor.protyle.contentElement!.scrollTop,230);
+  }finally{finish();}
+});
+
+
+test('standalone Reader splits share layout only while displaying the same workspace',async t=>{
+  const h=harness();t.after(()=>{h.feature.dispose();h.dom.window.close();});
+  await h.feature.openWorkspace(workspace().workspaceId);await h.feature.openWorkspace(workspace('2').workspaceId);await tick();
+  const [first,second]=h.customs;
+  const panel=h.dom.window.document.createElement('div');h.dom.window.document.body.append(panel);
+  const split=h.restore(panel,first.data,first.type);await tick();
+  first.element.querySelector<HTMLButtonElement>('[data-reader-view="source-notes"]')!.click();await tick();
+  assert.equal(split.element.dataset.readerView,'source-notes');
+  assert.equal(second.element.dataset.readerView,'three-column');
+  h.close(first);
+  split.element.querySelector<HTMLButtonElement>('[data-reader-swap="0"]')!.click();await tick();
+  assert.equal(split.element.querySelector<HTMLElement>('[data-reader-columns]')!.dataset.readerOrder,'notes source');
+  assert.equal(second.element.querySelector<HTMLElement>('[data-reader-columns]')!.dataset.readerOrder,'source notes tools');
+  h.close(split);await tick();
+  const restored=h.dom.window.document.createElement('div');h.dom.window.document.body.append(restored);
+  h.restore(restored,first.data,first.type);await tick();
+  assert.equal(restored.dataset.readerView,'source-notes');
+  assert.equal(restored.querySelector<HTMLElement>('[data-reader-columns]')!.dataset.readerOrder,'notes source');
+  assert.equal(h.data.has('reader-v1-layout-article-'+workspace('2').workspaceId),false);
 });

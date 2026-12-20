@@ -1,3 +1,4 @@
+import {DESK_CSS} from './reading-desk-styles.ts';
 import {NOTEBOOK_CSS} from './notebook-styles.ts';
 import {READING_SURFACE_CSS,JOURNEY_CSS,RECALL_CSS,GUIDE_GRAPH_CSS} from './reading-surface.ts';
 import {MAP_ANNOTATIONS_CSS} from './map-annotations-panel.ts';
@@ -69,6 +70,7 @@ const READER_BASE_CSS = String.raw`
 }
 .hermes-reader .reader-toolbar {
   display: flex;
+  position: relative;
   gap: 8px;
   align-items: center;
   min-height: 48px;
@@ -105,10 +107,20 @@ const READER_BASE_CSS = String.raw`
 .hermes-reader .reader-toolbar > .reader-workspace-switch { display: flex; align-items: center; gap: 8px; max-width: 50%; min-width: 0; flex-shrink: 1; padding: 4px 6px; border: 0; background: transparent; }
 .hermes-reader .reader-toolbar > .reader-button:hover { background: var(--b3-list-hover); }
 .hermes-reader .reader-workspace-switch .reader-eyebrow { flex-shrink: 0; }
-.hermes-reader .reader-toolbar-more { position: relative; flex-shrink: 0; }
+.hermes-reader .reader-toolbar-more { flex-shrink: 0; }
 .hermes-reader .reader-toolbar-more > summary { cursor: pointer; padding: 6px 8px; color: var(--b3-theme-on-surface); font-size: 12px; white-space: nowrap; }
-.hermes-reader .reader-toolbar-menu { position: absolute; right: 0; top: calc(100% + 8px); z-index: 12; width: 180px; max-height: 65vh; overflow: auto; padding: 6px; border: 1px solid var(--b3-border-color); border-radius: 10px; background: var(--b3-theme-background); box-shadow: var(--b3-dialog-shadow); }
+.hermes-reader .reader-toolbar-menu { position: absolute; right: 12px; top: calc(100% - 4px); z-index: 20; width: min(236px,100% - 24px); max-height: 65vh; overflow: auto; padding: 6px; border: 1px solid var(--b3-border-color); border-radius: 12px; background: var(--b3-theme-background); box-shadow: var(--reading-shadow); }
 .hermes-reader .reader-toolbar-menu .reader-button { display: block; width: 100%; border: 0; text-align: start; }
+.hermes-reader [data-reader-arrange] { padding: 2px 6px 10px; margin-bottom: 5px; border-bottom: 1px solid var(--reading-edge); }
+.hermes-reader [data-reader-arrange] header,.hermes-reader .reader-pane-order {display:flex;align-items:center;justify-content:space-between;gap:3px;}
+.hermes-reader [data-reader-arrange] strong {font-weight:600;}
+.hermes-reader [data-reader-arrange] small {font-size:12px;color:var(--b3-theme-on-surface);}
+.hermes-reader .reader-pane-order {margin:5px 0 7px;font-size:12px;text-align:center;}
+.hermes-reader .reader-pane-order span {flex:1;line-height:32px;background:var(--reading-wash);border-radius:7px;}
+.hermes-reader [data-reader-arrange] .reader-button {width:auto;text-align:center;padding:3px;color:var(--reading-tint);font-size:12px;}
+.hermes-reader .reader-pane-order .reader-button {min-width:28px;font:18px/1 system-ui;}
+.hermes-reader .reader-columns > :is(.reader-column,.reader-divider) {grid-row:1;}
+.hermes-reader .reader-columns .reader-guide-graph:not([data-full]) {right:var(--guide-right,0px);}
 .hermes-reader .reader-workspace-title {
   min-width: 0;
   font-size: 14px;
@@ -161,6 +173,7 @@ const READER_BASE_CSS = String.raw`
 }
 .hermes-reader .reader-columns {
   display: grid;
+  reading-flow: grid-rows;
   height: 100%;
   min-height: 0;
   width: 100%;
@@ -924,4 +937,4 @@ export const READER_COMPACT_MAP_CSS=`
 .hermes-reader:is([data-theme-mode="dark"] *,[data-theme-mode="1"] *) {--reader-map-note:#edb46d;}
 `;
 
-export const READER_CSS=READER_BASE_CSS+READER_COMPACT_MAP_CSS+MAP_CANVAS_CSS+READING_SURFACE_CSS+JOURNEY_CSS+RECALL_CSS+GUIDE_GRAPH_CSS+NOTEBOOK_CSS;
+export const READER_CSS=DESK_CSS+READER_BASE_CSS+READER_COMPACT_MAP_CSS+MAP_CANVAS_CSS+READING_SURFACE_CSS+JOURNEY_CSS+RECALL_CSS+GUIDE_GRAPH_CSS+NOTEBOOK_CSS;

@@ -57,36 +57,72 @@ export class DesktopBridge {
   const path=native('path') as typeof import('node:path'),fs=native('fs') as typeof import('node:fs');
   const script=path.join(host.siyuan!.config!.system!.workspaceDir!,'data','plugins',this.pluginName,'bridge','scripts','desktop-bridge.mjs');
   if(!fs.existsSync(script)||!fs.lstatSync(script).isFile())throw new DesktopBridgeError('package_missing');
-  let parentPid:number,childProcess:typeof import('node:child_process'),ownerOrigin:string|undefined;
+  let parentPid:number,remote:any,ownerOrigin:string|undefined;
   // Renderer-owned Node process handles disappear on reload, leaving an exited
   // child unreaped. SiYuan's existing main-process bridge owns this child instead.
-  try{const remote=native('@electron/remote');parentPid=remote.process.pid;childProcess=remote.require('child_process');}
+  try{remote=native('@electron/remote');parentPid=remote.process.pid;}
   catch{throw new DesktopBridgeError('runtime');}
   // Bind a custom kernel port only to the actual SiYuan desktop top-level page.
   try{
-   const top=new URL(native('@electron/remote').getCurrentWebContents().getURL());
+   const top=new URL(remote.getCurrentWebContents().getURL());
    if(top.origin===host.location.origin&&top.pathname.startsWith('/stage/build/app/')&&
     /^https?:\/\/(?:127\.0\.0\.1|localhost):\d+$/.test(top.origin))ownerOrigin=top.origin;
   }catch{/* Older desktop builds use only the standard kernel origins. */}
   onProgress(recovery?'正在连接内置组件…':'正在准备自动连接…');
-  return new Promise((resolve,reject)=>{
-   let settled=false;
-   const child=childProcess.spawn(proc.execPath,[script],{cwd:path.dirname(path.dirname(script)),
-    env:{...proc.env,ELECTRON_RUN_AS_NODE:'1'},stdio:['ignore','ignore','ignore','ipc'],windowsHide:true});
-   const finish=(error?:DesktopBridgeError,value:Result|null=null)=>{
-    if(settled)return;settled=true;clearTimeout(timer);
-    // Detach IPC, not the running service. Its supervisor follows the app's main
-    // PID, so tab changes, plugin reloads and closing this dialog do not stop it.
+  const input={mode,token:mode==='resume'||mode==='restore'?token:'',parentPid,expectedUrl:DEFAULT_BRIDGE_URL,...(ownerOrigin?{ownerOrigin}:{})};
+  const env={...proc.env,ELECTRON_RUN_AS_NODE:'1'};
+  const launch=(embedded:boolean):Promise<Result|null>=>new Promise((resolve,reject)=>{
+   let settled=false,progressed=false;
+   let worker:import('node:worker_threads').Worker|undefined;
+   let processHandle:import('node:child_process').ChildProcess|undefined;
+   if(embedded){
+    try{
+     // Use the app's Node runtime, never the lifetime of a renderer. The
+     // supervisor and service each have their own heap and private env.
+     const {Worker}=remote.require('worker_threads') as typeof import('node:worker_threads');
+     // @electron/remote serializes this as a constant native function.
+     // A regular callback would keep a renderer handle for the life of the app.
+     const guard=remote.createFunctionWithReturnValue(undefined);
+     worker=new Worker(script,{workerData:{role:'siyuan-desktop-supervisor-v1'},env,execArgv:[]});
+     // A main-owned listener also handles errors after renderer teardown.
+     worker.on('error',guard);
+    }catch{
+     if(worker)void worker.terminate().catch(()=>{});
+     resolve(launch(false));return;
+    }
+   }else{
+    const childProcess=remote.require('child_process') as typeof import('node:child_process');
+    processHandle=childProcess.spawn(proc.execPath,[script],{cwd:path.dirname(path.dirname(script)),
+     env,stdio:['ignore','ignore','ignore','ipc'],windowsHide:true});
+   }
+   const child=worker??processHandle!;
+   const detach=()=>{
+    settled=true;clearTimeout(timer);
     child.removeListener('message',onMessage);child.removeListener('error',onError);child.removeListener('exit',onExit);
-    if(child.connected)child.disconnect();child.unref();
+    if(processHandle?.connected)processHandle.disconnect();
+    child.unref();
+   };
+   const finish=(error?:DesktopBridgeError,value:Result|null=null)=>{
+    if(settled)return;
+    detach();
     error?reject(error):resolve(value);
    };
    const timer=setTimeout(()=>finish(new DesktopBridgeError('timeout')),60000);
-   const onError=()=>finish(new DesktopBridgeError('start_failed'));
-   const onExit=()=>{if(!settled)finish(new DesktopBridgeError('start_failed'));};
+   const fallback=(released=false)=>{
+    if(settled)return;
+    // A late exit may have left a running listener. Only an explicit handoff
+    // from the monitor after releasing its lock can retry past setup.
+    if(!worker||progressed&&!released)return finish(new DesktopBridgeError('start_failed'));
+    detach();resolve(launch(false));
+   };
+   const onError=()=>{if(!worker)finish(new DesktopBridgeError('start_failed'));};
+   const onExit=()=>fallback();
    const onMessage=(message:any)=>{
     if(settled)return;
-    if(message?.type==='progress'&&progress[message.stage])onProgress(progress[message.stage]);
+    if(message?.type==='standalone')return fallback(true);
+    if(message?.type==='progress'&&progress[message.stage]){
+     progressed=true;onProgress(progress[message.stage]);
+    }
     else if(message?.type==='skipped')finish();
     else if(message?.type==='error')finish(new DesktopBridgeError(message.code));
     else if(message?.type==='ready'){
@@ -96,7 +132,10 @@ export class DesktopBridge {
     }
    };
    child.on('error',onError);child.on('exit',onExit);child.on('message',onMessage);
-   child.send({mode,token:mode==='resume'||mode==='restore'?token:'',parentPid,expectedUrl:DEFAULT_BRIDGE_URL,...(ownerOrigin?{ownerOrigin}:{})},error=>{if(error)finish(new DesktopBridgeError('start_failed'));});
+   if(worker){
+    try{worker.postMessage(input);}catch{void worker.terminate().catch(()=>{});fallback();}
+   }else processHandle!.send(input,error=>{if(error)finish(new DesktopBridgeError('start_failed'));});
   });
+  return launch(Number(proc.versions.node?.split('.')[0])>=24);
  }
 }

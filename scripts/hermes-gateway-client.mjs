@@ -83,7 +83,6 @@ export function createGatewayClient({ baseUrl, token, native, profile = 'default
   let sequence = 0;
   const pending = new Map();
   const turns = new Map();
-  const runtimeByStored = new Map();
   const listeners = [];
   const historyReads = new Set();
   const settingsReads = new Set();
@@ -98,7 +97,6 @@ export function createGatewayClient({ baseUrl, token, native, profile = 'default
   function failAll() {
     ready = false;
     sessionAuthority = false;
-    runtimeByStored.clear();
     for (const [id, request] of pending) {
       clearTimeout(request.timer);
       request.reject(new Error('Hermes 连接中断，操作结果未知'));
@@ -300,16 +298,26 @@ export function createGatewayClient({ baseUrl, token, native, profile = 'default
     ping: () => rpc('gateway.ping'),
     list: async signal => {
       if (!native) return rpc('session.list');
-      const [live, stored] = await Promise.all(['live','stored'].map(scope => rpc('session.list',{scope,limit:200},signal)));
-      const sessions = new Map();
-      for (const page of [live,stored]) {
-        if (!Array.isArray(page?.sessions)) throw Error('本机会话列表格式无效');
+      // The two lists can arrive far apart. Project each successful RPC
+      // immediately so a slow peer cannot pin unrelated session details.
+      // Merge in live-first order even when the stored reply arrives first.
+      const read = async scope => {
+        const page = await rpc('session.list', {scope,limit:200}, signal);
+        if (!Array.isArray(page?.sessions)) return Error('本机会话列表格式无效');
+        const rows = [];
         for (const row of page.sessions) {
           const id = row?.id ?? row?.session_id;
-          if (typeof id !== 'string' || !id.trim() || (row.session_id && row.session_id !== id)) throw Error('本机会话标识无法核验');
-          if (!sessions.has(id)) sessions.set(id,{ id, title:typeof row.title === 'string' ? row.title : '',
+          if (typeof id !== 'string' || !id.trim() || (row.session_id && row.session_id !== id)) return Error('本机会话标识无法核验');
+          rows.push({ id, title:typeof row.title === 'string' ? row.title : '',
             message_count:Number.isSafeInteger(row.message_count) ? row.message_count : 0, profile });
         }
+        return rows;
+      };
+      const pages = await Promise.all(['live','stored'].map(read));
+      const sessions = new Map();
+      for (const page of pages) {
+        if (page instanceof Error) throw page;
+        for (const row of page) if (!sessions.has(row.id)) sessions.set(row.id, row);
       }
       return { sessions:[...sessions.values()] };
     },
@@ -344,16 +352,30 @@ export function createGatewayClient({ baseUrl, token, native, profile = 'default
         // here would attach unrelated documents to the same server session.
         { request_id:randomUUID(), source:'gui' } : { title, source: 'siyuan-ai-collab', close_on_disconnect: false });
       if (typeof result?.session_id !== 'string' || typeof result?.stored_session_id !== 'string') throw new Error('Hermes 创建会话响应无效');
-      runtimeByStored.set(result.stored_session_id, result.session_id);
       return { runtimeSessionId: result.session_id, storedSessionId: result.stored_session_id };
     },
     async resume(storedSessionId) {
       const result = await rpc('session.resume', native ? { session_id: storedSessionId } : { session_id: storedSessionId, source: 'siyuan-ai-collab', close_on_disconnect: false });
       if (typeof result?.session_id !== 'string' || native && (result.session_id !== storedSessionId || result.stored_session_id !== storedSessionId)) throw new Error('Hermes 恢复会话响应无效');
-      runtimeByStored.set(storedSessionId, result.session_id);
       return result.session_id;
     },
-    async history(storedSessionId, { captureSnapshotRecords = false } = {}) {
+    // Compatibility collector. Bridge operations use the page visitor below
+    // and keep only display text, an anchor or the last submitting user.
+    async history(storedSessionId, { captureSnapshotRecords = false, onSnapshotPage } = {}) {
+      const messages = [], snapshotRecords = [];
+      const { count, pages } = await client.visitHistory(storedSessionId, (projected, records) => {
+        messages.push(...projected);
+        if (captureSnapshotRecords) {
+          if (onSnapshotPage) onSnapshotPage(records, projected);
+          else snapshotRecords.push(...records);
+        }
+      }, { captureSnapshotRecords });
+      if (!captureSnapshotRecords) return { count, messages };
+      return { count, messages, ...(onSnapshotPage ? { snapshotPages: pages } : { snapshotRecords }) };
+    },
+    // Synchronous visitor. Its results are provisional until the final page
+    // has passed identity, pagination and cross-page row ID checks.
+    async visitHistory(storedSessionId, visit, { captureSnapshotRecords = false } = {}) {
       if (closed) throw new Error('Hermes 连接已关闭');
       if (typeof storedSessionId !== 'string' || !storedSessionId.trim()) throw new Error('Hermes 历史会话身份无效');
       const controller = new AbortController();
@@ -363,33 +385,39 @@ export function createGatewayClient({ baseUrl, token, native, profile = 'default
       historyReads.add(stop);
       const timer = setTimeout(() => { controller.abort(); rejectRead(new Error('Hermes 历史读取超时')); }, timeoutMs);
       const read = async () => {
-        const messages = [], snapshotRecords = [];
+        let count = 0;
         const rowIds = new Set();
-        for (let page = 0; page < 100; page++) {
-          const offset = page * 500;
+        // Return a scalar so the suspended loop cannot pin the previous
+        // Response, raw JSON and projections while the next fetch is in flight.
+        const readPage = async offset => {
           const endpoint = new URL(`/api/sessions/${encodeURIComponent(storedSessionId)}/messages`, url);
           endpoint.search = new URLSearchParams({ profile, limit: '500', offset: String(offset), order: 'oldest', inline_images: 'false' }).toString();
           const response = await fetchImpl(endpoint, { method: 'GET', headers: native ? {} : { 'X-Hermes-Session-Token': token }, redirect: 'error', signal: controller.signal });
           if (controller.signal.aborted || !response.ok || response.redirected || response.status >= 300) throw new Error('Hermes 历史读取失败');
           const body = await response.json();
+          controller.signal.throwIfAborted();
           const pagination = body?.pagination;
           if (body?.session_id !== storedSessionId || body?.profile !== profile || !Array.isArray(body?.messages) ||
             pagination?.limit !== 500 || pagination?.offset !== offset || pagination?.order !== 'oldest' ||
             !Number.isInteger(pagination?.returned) || pagination.returned < 0 || pagination.returned > 500 || pagination.returned !== body.messages.length) {
             throw new Error('Hermes 历史身份或分页无效');
           }
+          const messages = [];
           for (const row of body.messages) {
             const message = historyMessage(row);
             if (rowIds.has(row.id)) throw new Error('Hermes 历史行重复');
             rowIds.add(row.id);
             if (captureSnapshotRecords) {
               if (!['user', 'assistant', 'system', 'tool'].includes(row.role) || typeof row.content !== 'string') throw new Error('Hermes 快照源行不兼容');
-              snapshotRecords.push(row);
             }
             if (message) messages.push(message);
           }
-          // Official REST projection is one-to-one, even for hidden/tool rows.
-          if (pagination.returned < 500) return { count: messages.length, messages, ...(captureSnapshotRecords ? { snapshotRecords } : {}) };
+          count += messages.length;
+          visit(messages, captureSnapshotRecords ? body.messages : undefined);
+          return pagination.returned;
+        };
+        for (let page = 0; page < 100; page++) {
+          if (await readPage(page * 500) < 500) return { count, pages: page + 1 };
         }
         throw new Error('Hermes 历史超过读取上限');
       };

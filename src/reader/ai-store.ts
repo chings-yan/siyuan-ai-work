@@ -1,3 +1,4 @@
+import {enqueueReaderWrite} from './write-queue.ts';
 import {isArticleQuestionEvidence,type ArticleQuestionEvidence} from './article-whole.ts';
 import {ReaderAnswerSources} from './answer-sources.ts';
 import {checkedBridgeUrl,type ConnectionView} from '../bridge.ts';
@@ -60,14 +61,14 @@ function parse(v:unknown,workId:string):ReaderAiState{
 }
 /** Reader display metadata only. Canonical Hermes histories remain remote. */
 export class ReaderAiStore {
- private readonly queues=new Map<string,Promise<unknown>>();
+ private readonly queues=new Map<string,Promise<void>>();
  readonly answerSources:ReaderAnswerSources;
  constructor(private readonly storage:StoragePort,private readonly withWriter?:<T>(workId:string,run:()=>Promise<T>)=>Promise<T>){this.answerSources=new ReaderAnswerSources(storage);}
  async read(workId:string):Promise<ReaderAiState>{return parse(await this.storage.loadData('reader-ai-v1-'+workId),workId);}
  mutate<T>(workId:string,change:(state:ReaderAiState)=>T|Promise<T>):Promise<T>{
   const execute=async()=>{const state=await this.read(workId),result=await change(state),safe=parse(state,workId),key='reader-ai-v1-'+workId;
    await this.storage.saveData(key,safe);if(JSON.stringify(await this.read(workId))!==JSON.stringify(safe))throw Error('Reader AI 写后读回不一致；请核对原操作');return result;};
-  const promise=(this.queues.get(workId)??Promise.resolve()).then(()=>this.withWriter?this.withWriter(workId,execute):this.lock(workId,execute));this.queues.set(workId,promise.catch(()=>{}));return promise;
+  return enqueueReaderWrite(this.queues,workId,()=>this.withWriter?this.withWriter(workId,execute):this.lock(workId,execute));
  }
  private async lock<T>(workId:string,run:()=>Promise<T>):Promise<T>{
   if(!globalThis.navigator?.locks)throw Error('宿主缺少 Reader AI 写入锁');

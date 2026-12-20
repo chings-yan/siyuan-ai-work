@@ -37,6 +37,7 @@ export class GuideGraphPanel {
   private selection?:GuideSelection;
   private version=0;
   private disposed=false;
+  private suspended=false;
   private readonly layouts=new Map<string,CanvasLayout>();
   private readonly levels=new Map<string,{limit:number}>();
   private full=false;
@@ -186,8 +187,11 @@ export class GuideGraphPanel {
     const local=this.scope!=='book'?{...presentation,layout:this.layouts.get(key)??{positions:{},view:null},
       change:(layout:CanvasLayout)=>this.layouts.set(key,structuredClone(layout))}:presentation;
     this.canvas=new ReaderMapCanvas(this.surface,root,()=>{},this.editing,n=>this.locate(n),{...local,caption:id=>captions.get(id)},preference);
+    if(this.suspended)this.canvas.suspend();
     if(focus)this.canvas.focus(focus);
   }
+  suspend(){this.suspended=true;this.canvas?.suspend();}
+  resize(){this.suspended=false;this.canvas?.resize();}
   async flush(){this.canvas?.flush();await this.annotations?.flush();}
   dispose(){
     if(this.disposed)return;

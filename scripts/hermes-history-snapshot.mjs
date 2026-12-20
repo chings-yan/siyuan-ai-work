@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 // This capability attests a bounded, read-only comparison of two complete
 // reads. It does not attest a transaction across pages or a finished run.
 export const HISTORY_SNAPSHOT_CAPABILITY = 'hermes-history-snapshot-v1';
@@ -27,18 +29,37 @@ export async function withSnapshotDeadline(operation, timeoutMs = 10_000) {
 
 export async function captureHistorySnapshot({ source, readComplete, verifyUnchanged, signal }) {
   assertSnapshotActive(signal);
-  const first = await readComplete(signal);
-  assertSnapshotActive(signal);
-  const second = await readComplete(signal);
-  assertSnapshotActive(signal);
-  // Compare every checked source record, including records omitted from the
-  // display. Equal text is never used as message identity or deduplicated.
-  if (!Array.isArray(first?.records) || !Array.isArray(second?.records)
-    || JSON.stringify(first.records) !== JSON.stringify(second.records)
-    || JSON.stringify(first.messages) !== JSON.stringify(second.messages)) throw snapshotError('history_snapshot_changed');
+  // Both passes must finish before anything is returned. Hash JSON records
+  // incrementally, including hidden rows and metadata. Newlines are unambiguous
+  // delimiters in compact JSON and the digest is independent of page breaks.
+  const messages = [];
+  let previous;
+  for (let pass = 0; pass < 2; pass++) {
+    const records = createHash('sha256'), display = createHash('sha256');
+    let pages = 0;
+    const consume = (rows, visible) => {
+      assertSnapshotActive(signal);
+      if (!Array.isArray(rows) || !Array.isArray(visible)) throw snapshotError();
+      for (const row of rows) records.update(JSON.stringify(row)).update('\n');
+      for (const message of visible) {
+        display.update(JSON.stringify(message)).update('\n');
+        if (pass === 1) messages.push(message);
+      }
+      pages++;
+    };
+    const result = await readComplete(signal, consume);
+    assertSnapshotActive(signal);
+    // A gateway may also return one fully validated read instead of pages.
+    if (!pages) consume(result?.records, result?.messages);
+    else if (result?.pages !== pages) throw snapshotError();
+    const signature = records.digest('hex') + display.digest('hex');
+    if (pass === 1 && signature !== previous) throw snapshotError('history_snapshot_changed');
+    previous = signature;
+    assertSnapshotActive(signal);
+  }
   await verifyUnchanged();
   assertSnapshotActive(signal);
-  return { schemaVersion: 1, complete: true, completeness: 'display-history', consistency: 'two-complete-reads-match', source, messages: second.messages };
+  return { schemaVersion: 1, complete: true, completeness: 'display-history', consistency: 'two-complete-reads-match', source, messages };
 }
 
 export function snapshotDisplayMessages(rows, { idKey = 'id', contentKey = 'content' } = {}) {

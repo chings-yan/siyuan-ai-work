@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import test, { type TestContext } from 'node:test';
+import { SiyuanTodoKernel } from '../src/todos/siyuan.ts';
+import type { TodoScope } from '../src/todos/types.ts';
+
+const uid = (n:number) => '20261219120000-' + String(n).padStart(7, '0');
+const box = uid(1), other = uid(2), doc = uid(3), list = uid(4), task = uid(5), para = uid(6);
+const scope:TodoScope = {kind:'document', id:doc, title:'文档', box};
+const ok = (data:unknown) => Response.json({code:0, data, truncated:false, limit:0});
+
+function fixture(t: TestContext) {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec(`create table blocks(id text primary key, root_id text, box text, parent_id text,
+    type text, subtype text, content text, fcontent text, markdown text, updated text)`);
+  function add(id:string, parent:string, type:string, title='', markdown='', root=doc, notebook=box) {
+    db.prepare('insert into blocks values (?,?,?,?,?,?,?,?,?,?)').run(id, root, notebook, parent,
+      type, type === 'i' || type === 'l' ? 't' : '', title, title, markdown, id.slice(0,14));
+  }
+  add(doc, '', 'd', '待办收集箱');
+  add(list, doc, 'l');
+  add(task, list, 'i', '原任务', '- [ ] **原任务**\n  - [X] 子任务');
+  add(para, task, 'p', '原任务');
+  add(uid(7), task, 'l');
+  add(uid(8), uid(7), 'i', '子任务', '- [X] 子任务');
+  add(uid(9), uid(8), 'p', '子任务');
+  add(uid(10), list, 'i', '进行中', '- [/] 进行中');
+  add(uid(11), uid(20), 'i', '手动收集', '- [ ] 手动收集', uid(21), other);
+  add(uid(12), uid(20), 'i', '未授权', '- [ ] 未授权', uid(21), other);
+  const requests:string[] = [];
+  const handlers:Record<string,(body:Record<string, string>)=>unknown> = {
+    '/api/query/sql': ({stmt,mode}) => {
+      assert.equal(mode,'readonly');
+      assert.match(stmt,/ limit \d+$/);
+      return db.prepare(stmt).all();
+    },
+    '/api/sqlite/flushTransaction': () => null,
+  };
+  const kernel = new SiyuanTodoKernel(async (path, init) => {
+    assert.equal(init?.method,'POST');
+    assert.equal(init.mode,'same-origin');
+    assert.equal(init.redirect,'error');
+    requests.push(String(path));
+    assert.ok(Object.hasOwn(handlers, String(path)), String(path));
+    return ok(handlers[String(path)](JSON.parse(String(init.body))));
+  });
+  return {db, kernel, add, requests, handlers};
+}
+
+test('待办按文档、笔记本和精确块 ID 取并集，原生标记筛选在分页前生效', async t => {
+  const {kernel} = fixture(t);
+  const query = {scopes:[scope], ids:[task,uid(11)], limit:2, done:false};
+  const first = await kernel.list(query);
+  assert.deepEqual(first.map(x => x.id), [uid(11),uid(10)]);
+  assert.deepEqual((await kernel.list({...query,cursor:first[1].id})).map(x => x.id), [task]);
+  assert.deepEqual((await kernel.list({...query,done:true})).map(x => x.id), [uid(8)]);
+  assert.deepEqual((await kernel.list({scopes:[{kind:'notebook',id:other,title:'其他'}],limit:48})).map(x=>x.id),
+    [uid(12), uid(11)]);
+  assert.deepEqual(await kernel.list({scopes:[{...scope,box:other}],limit:48}),[]);
+  const ids = Array.from({length:1024}, (_,i)=>uid(1000+i));
+  ids[1023]=task;
+  assert.deepEqual((await kernel.list({ids,limit:48})).map(x=>x.id), [task]);
+});
+
+test('空范围不访问内核，异常 ID、游标或页大小在发起请求前拒绝', async t => {
+  const {kernel, requests} = fixture(t);
+  const bogus = "x' or 1=1 --";
+  assert.deepEqual(await kernel.list({limit:48}),[]);
+  for (const limit of [-1, 0, 2.5, 257, Infinity]) await assert.rejects(kernel.list({limit,ids:[task]}));
+  await assert.rejects(kernel.list({limit:1,ids:[task,bogus]}));
+  await assert.rejects(kernel.list({limit:1,scopes:[{...scope,id:bogus}]}));
+  await assert.rejects(kernel.list({limit:1,scopes:[scope],cursor:bogus}));
+  await assert.rejects(kernel.document(bogus));
+  await assert.rejects(kernel.get(bogus));
+  await assert.rejects(kernel.createInbox(bogus));
+  assert.equal(requests.length,0);
+});
+
+test('从光标所在段落找到最近的待办和文档，父项标题不包含子任务', async t => {
+  const {kernel} = fixture(t);
+  assert.deepEqual(await kernel.document(para), {id:doc,box,title:'待办收集箱'});
+  assert.equal(await kernel.document(uid(42)), null);
+  assert.equal(await kernel.get(doc), null);
+  assert.equal(await kernel.get(uid(42)), null);
+  assert.deepEqual(await kernel.get(para), await kernel.get(task));
+  assert.equal((await kernel.get(para))?.title,'原任务');
+  assert.equal((await kernel.get(para))?.done,false);
+  const child = await kernel.get(uid(9));
+  assert.equal(child?.id,uid(8));
+  assert.equal(child?.parentId,task);
+  assert.equal(child?.done,true);
+});
+
+test('勾选只提交指定标记，复核结果，拒绝已移动、改名或缺失的目标', async t => {
+  const {kernel, db, handlers} = fixture(t);
+  const row = (await kernel.get(task))!;
+  const markers:string[] = [];
+  handlers['/api/block/updateTaskListItemMarker'] = body => {
+    assert.deepEqual(body, {id:task,marker:markers.length ? ' ' : 'X'});
+    markers.push(body.marker);
+    db.prepare('update blocks set markdown=substr(markdown,1,3) || ? || substr(markdown,5) where id=?')
+      .run(body.marker,task);
+    return [];
+  };
+  const saved = await kernel.toggle(row,true);
+  assert.equal(saved.done,true);
+  assert.deepEqual(await kernel.toggle(row,true),saved);
+  assert.deepEqual(await kernel.toggle(saved,false),row);
+  for (const target of [{...row,box:other},{...row,title:'过期'}, {...row,id:uid(80)}]) {
+    await assert.rejects(kernel.toggle(target,true));
+  }
+  assert.deepEqual(markers,['X',' ']);
+  handlers['/api/block/updateTaskListItemMarker'] = () => [];
+  await assert.rejects(kernel.toggle(row,true),/未确认/);
+});
+
+test('收集箱始终在选定的开放笔记本创建独立文档，已有同名文档不受影响', async t => {
+  const {kernel,add,handlers} = fixture(t);
+  handlers['/api/notebook/lsNotebooks'] = () => ({notebooks:[
+    {id:box,name:'开放',closed:false}, {id:other,name:'关闭',closed:true},
+    {id:uid(90),name:'加密',closed:false,encrypted:true,unlocked:false},
+  ]});
+  assert.deepEqual(await kernel.notebooks(),[{id:box,title:'开放'}]);
+  let reserved = '';
+  handlers['/api/block/checkBlockExist'] = ({id}) => {
+    reserved = id;
+    return false;
+  };
+  handlers['/api/filetree/createDoc'] = body => {
+    assert.deepEqual(body, {notebook:box,path:`/${reserved}.sy`,title:'待办收集箱',md:''});
+    add(reserved,'','d','待办收集箱','',reserved);
+    return {id:reserved};
+  };
+  const a = await kernel.createInbox(box), b = await kernel.createInbox(box);
+  assert.notEqual(a.id,b.id);
+  assert.notEqual(a.id,doc);
+  assert.equal(a.box,box);
+  assert.equal((await kernel.get(task))?.title,'原任务');
+  handlers['/api/block/checkBlockExist'] = () => true;
+  await assert.rejects(kernel.createInbox(box), /位置已被使用/);
+  assert.deepEqual(await kernel.createInbox(box,a.id),a);
+  await assert.rejects(kernel.createInbox(other,a.id),/位置已被使用/);
+});
+
+test('追加单行纯文本，按返回的列表核对其唯一子项，拒绝错误笔记本或目标块', async t => {
+  const {kernel,add,handlers,requests} = fixture(t);
+  const title = '[ ] **示例** <b> {{abc}} ![图](url)';
+  for (const bad of ['','\u200b','换行\n- [ ] 多项','测'.repeat(501)]) await assert.rejects(kernel.create(doc,bad));
+  assert.equal(requests.length,0);
+  await assert.rejects(kernel.create(doc,title,other));
+  await assert.rejects(kernel.create(para,title));
+  await assert.rejects(kernel.create(task,title,box,other),/位置已变更/);
+  handlers['/api/block/appendBlock'] = body => {
+    assert.deepEqual(body,{parentID:task,dataType:'markdown',
+      data:String.raw`- [ ] \[ \] \*\*示例\*\* \<b\> \{\{abc\}\} \!\[图\]\(url\)`});
+    add(uid(80), task, 'l');
+    add(uid(81), uid(80), 'i', title, body.data);
+    return [{doOperations:[{action:'insert',id:uid(80),parentID:task}]}];
+  };
+  const child = await kernel.create(task,title,box);
+  assert.equal(child.id,uid(81));
+  assert.equal(child.parentId,task);
+  handlers['/api/block/appendBlock'] = () => [];
+  await assert.rejects(kernel.create(doc,title),/避免重复/);
+  assert.equal(requests.filter(path=>path.endsWith('appendBlock')).length,2);
+});
+
+test('内核拒绝、截断和异常数据不会被当成空待办列表', async () => {
+  for (const payload of [{code:-1,msg:'失败',data:[]},{code:0,truncated:true,data:[]},
+    {code:0,truncated:false,data:null},{code:0,truncated:false,data:[{}]}]) {
+    const kernel = new SiyuanTodoKernel(async () => Response.json(payload));
+    await assert.rejects(kernel.list({ids:[task],limit:1}));
+  }
+});

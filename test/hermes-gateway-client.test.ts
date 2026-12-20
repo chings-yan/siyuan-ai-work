@@ -460,3 +460,35 @@ test('settings REST total body deadline is classified as timeout', async () => {
   const gateway = createGatewayClient({ ...options(factory), timeoutMs: 10, fetchImpl: async () => ({ ok: true, status: 200, json: () => new Promise(() => {}) }) });
   try { await assert.rejects(gateway.modelSettingsStored('owner'), (error: any) => error.settingsFailure === 'timeout'); } finally { gateway.close(); }
 });
+
+test('native connection checks wait for both lists and merge live before stored even when stored arrives first', async () => {
+  for (const broken of [false, true]) {
+    const sent: Frame[] = [];
+    const listeners = new Set<(event:any)=>void>();
+    const post = (frame:any) => { for (const listener of listeners) listener({data:JSON.stringify({jsonrpc:'2.0',...frame})}); };
+    const socketFactory = () => {
+      queueMicrotask(() => post({ method:'event', params:{type:'gateway.ready',payload:{session_authority:true}} }));
+      return {
+        protocol:'hermes-gateway-v1',
+        addEventListener(type:string, listener:(event:any)=>void){ if(type==='message')listeners.add(listener); },
+        removeEventListener(type:string, listener:(event:any)=>void){ listeners.delete(listener); },
+        send(raw:string) {
+          sent.push(JSON.parse(raw));
+          if (sent.length !== 2) return;
+          post({ id:sent[1].id, result:{ sessions:[{id:'both',title:'stored',messages:['private']},{session_id:'stored-only'}] } });
+          queueMicrotask(() => post({ id:sent[0].id, result:{ sessions:[{id:'both', session_id:broken?'wrong':'both', title:'live',message_count:2}] } }));
+        },
+        close() {},
+      };
+    };
+    const gateway = createGatewayClient({native:{origin:'http://127.0.0.1:9120'},profile:'default',socketFactory});
+    try {
+      if (broken) await assert.rejects(gateway.list(), /标识无法核验/);
+      else assert.deepEqual(await gateway.list(), {sessions:[
+        {id:'both',title:'live',message_count:2,profile:'default'},
+        {id:'stored-only',title:'',message_count:0,profile:'default'},
+      ]});
+      assert.deepEqual(sent.map(frame => frame.params.scope), ['live','stored']);
+    } finally { gateway.close(); }
+  }
+});

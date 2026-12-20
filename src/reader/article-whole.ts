@@ -30,7 +30,7 @@ export class ReaderArticleWhole {
  async restore(workId:string,sourceId:string,signal?:AbortSignal){const document=await this.source.readPreparedDocument(workId,sourceId,{signal});return {document,job:await this.analysis.current(document)};}
  async capture(workId:string,sourceId:string,query='') {
   const {document:doc,job}=await this.restore(workId,sourceId);
-  if(!job?.result){if(doc.text.length>60000)throw Error('这份资料需要整本分析。请点击右侧「AI 全文分析」，完成后再生成导图、问答或题卡。');return {kind:'document' as const,documentId:sourceId,title:doc.fileName,text:doc.text,digest:doc.digest};}
+  if(!job?.result){if(doc.text.length>60000)throw Error('这份资料需要整本分析。请点击「AI 全文分析」，完成后再生成导图、问答或题卡。');return {kind:'document' as const,documentId:sourceId,title:doc.fileName,text:doc.text,digest:doc.digest};}
   const packet=articleEvidencePacket(doc.text,analysisIndex(doc).passages,job.result,query);
   return {kind:'article-document' as const,sourceDigest:doc.digest,analysisDigest:await hash(packet.documentContext),documentId:sourceId,title:doc.fileName,digest:await hash(packet.text),...packet};
  }

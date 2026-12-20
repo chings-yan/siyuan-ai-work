@@ -37,6 +37,7 @@ export class ReaderMapsPanel {
   private map?:ReaderMindMap|ReaderMapCanvas;private generation=0;private locationGeneration=0;private disposed=false;
   private documentActive=true;
   private reading=false;
+  private suspended=false;
   private settingUp=false;
   prepareGeneration(scope:'chapter'|'full-document'){
     if(!this.workMaps||this.disposed)return;
@@ -47,7 +48,7 @@ export class ReaderMapsPanel {
     this.reading=value;this.options.element.classList.toggle('reader-map-reading',value);
     const button=this.query<HTMLButtonElement>('[data-reader-map-setup]');
     button.setAttribute('aria-expanded',String(!value));button.textContent=value?(this.options.state().mapMode==='outline'&&!this.options.pdfSource?.()?'目录图选项':'生成新图'):'返回画布';
-    this.resize();
+    this.updateViewport();
   }
   private outline?:ReaderOutlineStatus;private updating=false;
   private readonly workMaps?: ReaderWorkMapsPanel;
@@ -63,7 +64,7 @@ export class ReaderMapsPanel {
   }
   constructor(private readonly options:Options){
     this.palette=new CanvasPalette(this.query('[data-reader-map-viewport]'),options.annotationStorage);
-    this.readingList=new MapReadingView(options.element,id=>this.map?.focus(id),()=>this.resize());
+    this.readingList=new MapReadingView(options.element,id=>this.map?.focus(id),()=>this.updateViewport());
     const menu=options.element.ownerDocument.createElement('details');menu.className='reader-map-view-menu';menu.innerHTML='<summary>视图与图例</summary>';
     menu.append(this.query('[data-reader-map-reading-controls]'),this.query('[data-reader-map-legend]'));
     this.query('[data-reader-map-viewport]').append(menu);
@@ -257,8 +258,12 @@ export class ReaderMapsPanel {
     }catch(error){if(current())this.outlineNotice('无法核验来源：'+message(error),true);}
   }
   refresh(){void this.load();}
-  suspend(){this.map?.suspend();}
-  resize(){this.map?.resize();}
+  private updateViewport(){
+    if(this.suspended){this.map?.suspend();return;}
+    this.map?.resize();
+  }
+  suspend(){this.suspended=true;this.readingList.suspend();this.map?.suspend();}
+  resize(){this.suspended=false;this.readingList.resume();this.map?.resize();}
   fit(){this.map?.fit();}
   zoom(direction:1|-1){this.map?.zoom(direction);}
   dispose(){if(this.disposed)return;this.disposed=true;++this.generation;if(this.map instanceof ReaderMapCanvas)this.map.flush();this.annotations?.dispose();this.readingList.dispose();this.workMaps?.dispose();this.savedEvidence?.hide();this.map?.dispose();this.map=undefined;}

@@ -5,7 +5,7 @@ import type {ReaderPdfJobs,PdfJob} from './pdf-jobs.ts';
 export class ReaderPdfJobsPanel {
   private readonly dialog:HTMLDialogElement;private readonly status:HTMLElement;private readonly list:HTMLElement;
   private readonly detach:()=>void;private disposed=false;private signature='';
-  constructor(private readonly jobs:ReaderPdfJobs,doc:Document,pluginName:string,private readonly open:(workId:string,sourceId:string)=>Promise<unknown>){
+  constructor(private readonly jobs:ReaderPdfJobs,doc:Document,pluginName:string,private readonly open:(workId:string,sourceId:string)=>Promise<unknown>,private readonly onClose?:()=>void){
     this.dialog=doc.createElement('dialog');markPluginRoot(this.dialog,pluginName);this.dialog.className='hermes-reader reader-pdf-jobs';
     this.dialog.setAttribute('aria-labelledby','reader-pdf-jobs-title');
     this.dialog.innerHTML='<header><h2 id="reader-pdf-jobs-title">资料处理</h2><button type="button" class="reader-button" data-jobs-close>关闭</button></header>'+
@@ -38,6 +38,6 @@ export class ReaderPdfJobsPanel {
     const states={queued:'等待准备',running:'正在准备',paused:'已暂停',error:'需要处理',completed:'全部页面已准备'};
     for(const job of jobs){const p=this.list.querySelector<HTMLElement>('[data-pdf-job="'+job.runId+'"] [data-job-progress]');if(p){const seconds=Math.floor(job.elapsedMs/1000);p.textContent=states[job.state]+' · '+job.completed+'/'+job.info.pageCount+' 页 · 已用时 '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')+(job.error?' · '+job.error:'');p.classList.toggle('reader-error',job.state==='error');}}
   }
-  dispose(){if(this.disposed)return;this.disposed=true;this.detach?.();this.dialog.close?.();this.dialog.remove();}
+  dispose(){if(this.disposed)return;this.disposed=true;this.detach?.();this.dialog.close?.();this.dialog.remove();this.onClose?.();}
 }
 export const PDF_JOBS_CSS=`.reader-pdf-jobs{box-sizing:border-box;height:fit-content;width:min(640px,90vw);max-height:80vh;overflow:auto;color:var(--b3-theme-on-background);background:var(--b3-theme-background);border:1px solid var(--b3-border-color);border-radius:14px;padding:24px;box-shadow:0 16px 48px #0003}.reader-pdf-jobs::backdrop{background:#0004}.reader-pdf-jobs header{display:flex;align-items:center;justify-content:space-between;gap:16px}.reader-pdf-jobs h2{margin:0}.reader-pdf-jobs section{padding:16px 0;border-top:1px solid var(--b3-border-color)}.reader-pdf-jobs strong{display:block;overflow-wrap:anywhere}.reader-pdf-jobs p{overflow-wrap:anywhere}`;

@@ -1,3 +1,4 @@
+import {enqueueReaderWrite} from './write-queue.ts';
 import type {ReaderPdfWhole} from './pdf-whole.ts';
 import {checkedPdfPageSpans,mapPassages} from '../../scripts/reader-map-passages.mjs';
 import type {ReaderPdfTextService} from './pdf-text.ts';
@@ -81,7 +82,7 @@ async function decode(v:unknown,workId:string):Promise<Entry|null>{
 /** One local preview per Work. Each accepted save creates an independent immutable native map. */
 export class WorkMapService implements WorkMapPort {
   private readonly models:ReaderGenerationModelService<Session>;
-  private readonly queues=new Map<string,Promise<unknown>>();
+  private readonly queues=new Map<string,Promise<void>>();
   private readonly lifetime=new AbortController();
   private readonly observers=new Map<string,Set<()=>void>>();
   private readonly watchers=new Map<string,{operationId:string;timer?:ReturnType<typeof setTimeout>;attempts:number}>();
@@ -176,9 +177,7 @@ export class WorkMapService implements WorkMapPort {
     });
   }
   private change<T>(workId:string,run:()=>Promise<T>):Promise<T>{
-    const next=(this.queues.get(workId)??Promise.resolve()).then(()=>this.lock(workId,run));
-    const tail=next.catch(()=>{});this.queues.set(workId,tail);
-    void tail.finally(()=>{if(this.queues.get(workId)===tail)this.queues.delete(workId);});return next;
+    return enqueueReaderWrite(this.queues,workId,()=>this.lock(workId,run));
   }
   private runKey(e:Entry):ReaderMapRunKey {
     return {operationId:e.operationId,sourceId:e.sourceDocumentId,sourceDigest:e.sourceDigest,agentId:e.agent.agentId,agentIdentity:e.agent.identity,...readerRunSource(e.agent),

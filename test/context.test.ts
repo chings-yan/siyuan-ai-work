@@ -1,7 +1,7 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
-import { extractEditorContext, enrichEditorContext, selectActiveEditor, foregroundNativeTabPanel, foregroundNativeEditorPanel } from '../src/editor-context.ts';
+import { extractEditorContext, enrichEditorContext, recentEditorBlocks, selectActiveEditor, foregroundNativeTabPanel, foregroundNativeEditorPanel } from '../src/editor-context.ts';
 
 beforeEach(() => {
   const dom = new JSDOM('<!doctype html><html><body></body></html>');
@@ -165,4 +165,45 @@ test('focus ownership follows one visible native panel and never an inactive or 
   assert.equal(foregroundNativeTabPanel(document),undefined);
   duplicate.hidden=true;assert.equal(foregroundNativeTabPanel(document),original);
   original.hidden=true;assert.equal(foregroundNativeTabPanel(document),undefined);
+});
+
+test('editor context follows nested document order without enumerating unrelated blocks', () => {
+  const root = document.createElement('div');
+  root.innerHTML = '<div class="protyle-wysiwyg" data-node-id="root"><div data-node-id="a"><span data-node-id="b"><i>first</i></span></div><article><div data-node-id="c"></div><div data-node-id="d"></div></article><div data-node-id="e"></div></div>';
+  document.body.append(root);
+  const body = root.firstElementChild!;
+  const blocks = [...body.querySelectorAll('[data-node-id]')];
+  body.querySelectorAll = () => {throw Error('full scan');};
+  for (const [i,block] of blocks.entries()) {
+    const range = document.createRange();
+    range.selectNodeContents(block);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();selection.addRange(range);
+    const ctx = extractEditorContext({document,activeProtyle:root});
+    assert.deepEqual(ctx.nearby.map(b=>b.blockId),blocks.slice(Math.max(i-2,0),i+3).map(b=>b.getAttribute('data-node-id')));
+  }
+});
+
+test('recent blocks preserve last-write order, ignore Reader, and inspect a bounded tail of a large batch', () => {
+  const items = Array.from({length:1000},(_,i)=>{
+    const target = document.createElement('div');target.dataset.nodeId = String(i);
+    return {target};
+  });
+  const reader = document.createElement('div');reader.className='hermes-reader';reader.append(items[999].target);
+  const previous = ['5','4'];
+  assert.equal(recentEditorBlocks([items[999]],previous),previous);
+  assert.deepEqual(recentEditorBlocks([items[6],items[5],items[6],items[999]],previous),['6','5','4']);
+  items[0].target.closest=()=>{throw Error('visited superseded records');};
+  assert.deepEqual(recentEditorBlocks(items,previous),Array.from({length:20},(_,i)=>String(998-i)));
+});
+
+test('recent and nearby blocks share reads within one operation only',async()=>{
+  const blocks=[{blockId:'a',text:'first'},{blockId:'b',text:'second'}];
+  const input={documentId:'d',title:'t',focusBlockId:'b',selection:'',nearby:blocks,recent:blocks.slice().reverse()};
+  let calls=0;
+  const fetch=async(id:string)=>({markdown:id+ ++calls});
+  const result=await enrichEditorContext(input,fetch);
+  assert.deepEqual(result.recent.map(b=>b.sourceMarkdown),['b2','a1']);
+  assert.equal(calls,2);
+  assert.equal((await enrichEditorContext(input,fetch)).nearby[0].sourceMarkdown,'a3');
 });

@@ -115,3 +115,15 @@ test('OCR checks all streamed PNG bytes and stops at the first discrepancy, even
   assert.equal(h.state.ocrCalls,0);assert.equal(h.files.size,0);
  }
 });
+
+test('large OCR uploads hash the original Blob in windows without a whole-file ArrayBuffer',async()=>{
+  const h=fixture();
+  const bytes=new Uint8Array(1024*1024+73);
+  bytes.set(new Uint8Array(await png().arrayBuffer()));
+  bytes[65535]=123;bytes[65536]=99;bytes[bytes.length-1]=12;
+  const image=new Blob([bytes],{type:'image/png'});
+  image.arrayBuffer=async()=>assert.fail('whole-image allocation');
+  const result=await h.ocr.recognize(key,image);
+  assert.equal(result.imageSHA256,hash(bytes));
+  assert.equal(h.state.ocrCalls,1);
+});

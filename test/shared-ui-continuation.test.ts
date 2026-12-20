@@ -98,7 +98,10 @@ test('captured document association · leaving workspace materials after confirm
     let confirmations = 0, titleRequested = false;
     const writes: string[] = [];
     dom.window.confirm = () => { confirmations++; return true; };
+    const originalTitle = p.workHost.getDocumentTitle.bind(p.workHost);
     p.workHost.getDocumentTitle = async (id: string) => {
+      // A concurrent catalog refresh still needs the original Work title.
+      if (id !== D) return originalTitle(id);
       assert.equal(id, D); titleRequested = true; await reading; return '访谈原文';
     };
     p.workHost.appendMarkdown = async (id: string) => { writes.push(id); return '20261009120001-ccccccc'; };

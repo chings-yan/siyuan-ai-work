@@ -109,13 +109,16 @@ export function preferredBatches(batches:{passages:DocumentPassage[]}[],job:stri
 export class ReaderDocumentAnalysisService {
   private readonly lifetime=new AbortController();
   private readonly tasks=new Map<string,{work:string;source:string;article:boolean;guideChange?:GuideChange;focus?:ReadingFocus;controller:AbortController;activity:AnalysisActivity;promise:Promise<ReaderDocumentAnalysis>}>();
+  // Status is available after a tab is reopened. Never keep settled promises
+  // (which own the complete response or a rejection with its cause) alive.
+  private readonly settled=new Map<string,AnalysisActivity>();
   private readonly observers=new Map<string,Set<(activity:AnalysisActivity)=>void>>();
   private readonly sourceObservers=new Map<string,Set<ProgressObserver>>();
   constructor(private readonly options:Options){}
-  dispose(){this.lifetime.abort();this.observers.clear();this.sourceObservers.clear();}
+  dispose(){this.lifetime.abort();this.tasks.clear();this.settled.clear();this.observers.clear();this.sourceObservers.clear();}
   subscribeSource(workId:string,sourceId:string,fn:ProgressObserver){const key=workId+':'+sourceId,set=this.sourceObservers.get(key)??new Set();set.add(fn);this.sourceObservers.set(key,set);return ()=>{set.delete(fn);if(!set.size)this.sourceObservers.delete(key);};}
   private taskKey(doc:AnalysisDocument){return JSON.stringify([version(doc),doc.workId,doc.sourceDocumentId,doc.sha256,doc.digest]);}
-  activity(doc:AnalysisDocument){const a=this.tasks.get(this.taskKey(doc))?.activity;return a?structuredClone(a):undefined;}
+  activity(doc:AnalysisDocument){const key=this.taskKey(doc),a=this.tasks.get(key)?.activity??this.settled.get(key);return a?structuredClone(a):undefined;}
   subscribe(doc:AnalysisDocument,fn:(activity:AnalysisActivity)=>void){
     const key=this.taskKey(doc),set=this.observers.get(key)??new Set();set.add(fn);this.observers.set(key,set);
     const value=this.activity(doc);if(value)fn(value);
@@ -159,11 +162,15 @@ export class ReaderDocumentAnalysisService {
     }
     const controller=new AbortController(),activity:AnalysisActivity={state:'running',startedAt:Date.now(),...(guideChange?{guideChange:guideChange.kind}:{})};
     const task={work:doc.workId,source:doc.sourceDocumentId,article:native(doc),controller,activity,guideChange,focus,promise:undefined as unknown as Promise<ReaderDocumentAnalysis>};
-    this.tasks.set(key,task);
+    this.settled.delete(key);this.tasks.set(key,task);
     let published:GuideSnapshot|undefined;
     task.promise=Promise.resolve().then(()=>this.analyze(doc,{signal:controller.signal,retryRejected:true,prepareGuides,continueJobId,guideChange,onPublish:study=>{published=study;},focus:()=>task.focus,onProgress:progress=>{activity.progress=progress;this.notify(doc);}}))
       .then(result=>{activity.state='complete';return result;},error=>{activity.state=controller.signal.aborted||this.lifetime.signal.aborted?'paused':'error';activity.error=activity.state==='paused'?stopped().message:guideError(error);throw error;})
-      .finally(()=>this.notify(doc,activity.state==='complete'?published:undefined));
+      .finally(()=>{
+        if(this.tasks.get(key)!==task)return;
+        this.tasks.delete(key);this.settled.set(key,activity);
+        this.notify(doc,activity.state==='complete'?published:undefined);
+      });
     void task.promise.catch(()=>{});this.notify(doc);return task.promise;
   }
   pauseSource(workId:string,sourceId:string,startedAt:number){
@@ -250,19 +257,28 @@ export class ReaderDocumentAnalysisService {
     const reads=batches.flatMap((batch,index)=>{
       const units=guideUnits(batch);
       for(const unit of units){
+        if(chapters.has(unit))continue;
         const title=native(doc)?(batch.passages.find(p=>'sectionIndex' in p&&p.sectionIndex===unit) as {section:string}).section:'PDF 第 '+unit+'–'+(batch.passages.at(-1) as {page:number}).page+' 页';
-        if(!chapters.has(unit))chapters.set(unit,{id:job.jobId+'-'+unit+(owner(unit).id===job.jobId?'':'-'+owner(unit).id),unit,title,ready:true,questions:[]});
+        // Article headings can be V8 slices of a multi-megabyte original.
+        // A hidden reader can keep its guide after releasing that document.
+        chapters.set(unit,{id:job.jobId+'-'+unit+(owner(unit).id===job.jobId?'':'-'+owner(unit).id),unit,title:native(doc)?structuredClone(title):title,ready:true,questions:[]});
       }
       return [...new Set(units.map(owner))].flatMap(run=>guidePasses(index,run.discussion)
         .map(pass=>({index,run,units:units.filter(u=>owner(u)===run),...pass})));
     });
     const readBatch=async({index,run,units,key,discussion}:typeof reads[number])=>{
+      const previous=await this.options.storage.loadData(prefix(doc)+'v1-'+run.id+'-'+key);
+      // A chapter still waiting to start has nothing to verify. Do not
+      // serialize the rest of the book to paint the first completed rows.
+      if(previous===undefined){
+        if(job.state==='complete')throw invalid();
+        return {index,id:run.id,units,result:null,key,lens:discussion?.lens};
+      }
       const batch=guideBatch(batches[index],run.unit,!!discussion);
       const input=sectionInput(doc,unitCount,plan,batch,discussion);
-      const previous=await this.options.storage.loadData(prefix(doc)+'v1-'+run.id+'-'+key);
       const digest=run.unit===null?(hashes[index]??=await hashText(JSON.stringify(input))):await hashText(JSON.stringify(input));
-      const entry=previous===undefined?null:readStep(previous,run.id,digest,'section');
-      const result=entry?.state==='complete'?checkedSectionGuides(checkedAnalysisResult(entry.result,batch.passages),input):null;
+      const entry=readStep(previous,run.id,digest,'section');
+      const result=entry.state==='complete'?checkedSectionGuides(checkedAnalysisResult(entry.result,batch.passages),input):null;
       if(!result&&job.state==='complete')throw invalid();
       return {index,id:run.id,units,result,key,lens:discussion?.lens};
     };
@@ -482,15 +498,25 @@ export class ReaderDocumentAnalysisService {
       };
       const scheduled=attempt?targets.map(t=>t.batch):batches;
       const ordered=async<T>(items:T[],work:(item:T,index:number,priority?:string)=>Promise<AnalysisResult>,stage='s'):Promise<AnalysisResult[]>=>{
-        const sections=stage==='s',output:AnalysisResult[]=new Array(items.length);let failure:unknown,failed=false;
+        const sections=stage==='s',output:AnalysisResult[]=attempt?[]:new Array(items.length);let failure:unknown,failed=false;
         const remaining=new Set(items.keys());
+        const collect=(i:number,result:AnalysisResult)=>{
+          // Every guide has already been validated and committed in its own
+          // journal. Revisions read those journals directly. Merges only use
+          // evidence, while a single batch still publishes its full result.
+          if(attempt)return;
+          if(sections&&items.length>1&&result.guides){
+            const {guides,...evidence}=result;
+            output[i]=evidence;
+          }else output[i]=result;
+        };
         if((sections||plan==='outline-v5')&&resuming){
           // Resolve outstanding journal entries before dispatching any new paid step.
           for(let i=0;i<items.length;i+=8){
             check();
             const entries=await Promise.all(items.slice(i,i+8).map((_,k)=>this.options.storage.loadData(prefix(doc)+'v1-'+id+'-'+(sections?targets[i+k].key:stage+(i+k)))));
             for(const [k,entry] of entries.entries())if(record(entry)&&entry.state==='pending'){
-              check();active++;try{output[i+k]=await work(items[i+k],i+k);remaining.delete(i+k);}finally{active--;}
+              check();active++;try{collect(i+k,await work(items[i+k],i+k));remaining.delete(i+k);}finally{active--;}
             }
           }
         }
@@ -504,7 +530,7 @@ export class ReaderDocumentAnalysisService {
           const index=preferred.indices.values().next().value??preferred.neighbors.values().next().value??remaining.values().next().value!;
           const priority=preferred.indices.delete(index)?preferred.label:preferred.neighbors.delete(index)?(native(doc)?'衔接相邻章节':'衔接相邻页段'):undefined;
           remaining.delete(index);active++;
-          try{check();output[index]=await work(items[index],index,priority);}catch(e){if(!failed){failure=e;failed=true;}}finally{active--;}
+          try{check();collect(index,await work(items[index],index,priority));}catch(e){if(!failed){failure=e;failed=true;}}finally{active--;}
         }};
         // Drain already launched work before releasing the writer lock. Never detach a paid request.
         await Promise.all(Array.from({length:Math.min(concurrency,items.length)},worker));

@@ -43,7 +43,7 @@ export class ReaderPdfRangePanel {
       '<div class="reader-pdf-ai-fields"><label>起始页<input data-reader-pdf-ai-from type="number" min="1" step="1" inputmode="numeric" aria-label="PDF AI 起始页"></label>'+
       '<span aria-hidden="true">—</span><label>结束页<input data-reader-pdf-ai-to type="number" min="1" step="1" inputmode="numeric" aria-label="PDF AI 结束页"></label>'+
       '<button type="button" class="reader-button" data-reader-pdf-ai-read>读取所选页</button></div>'+
-      '<p class="reader-source-caption">按 PDF 实际页码取材，不随左侧翻页自动改变。</p>'+
+      '<p class="reader-source-caption">按 PDF 实际页码取材，不随翻页自动改变。</p>'+
       '<div class="reader-pdf-ocr-actions"><button type="button" class="reader-button" data-reader-pdf-ai-ocr>OCR 识别所选页</button>'+
       '<button type="button" class="reader-button" data-reader-pdf-ai-stop hidden>停止识别</button></div>'+
       '<p class="reader-source-caption" data-reader-pdf-ai-ocr-hint>扫描页或提取不准时可用本地 OCR，每批最多 20 页。</p>'+

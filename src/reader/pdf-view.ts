@@ -203,7 +203,7 @@ export class ReaderPdfView {
           this.unavailable='未找到本篇的 PDF 附件。可以返回思源原文，或在资料栏核对附件。';
           this.setMode('unavailable');
         }
-        throw Error('本篇尚未绑定 PDF。请在左栏选择「绑定 PDF」。');
+        throw Error('本篇尚未绑定 PDF。请在原文栏选择「绑定 PDF」。');
       }
       await this.selectPdf(attachment,intent,expected,isCurrent);
     }catch(error){
@@ -260,7 +260,7 @@ export class ReaderPdfView {
     for(const selector of ['[data-reader-show-document]','[data-reader-material-current]']){
       const button=this.q(selector);button.setAttribute('aria-pressed',String(doc));button.hidden=this.primaryOnly||(selector==='[data-reader-show-document]'&&doc&&!this.attachment);
     }
-    this.q('[data-reader-document-card-state]').textContent=doc?'思源原文 · 正在左侧阅读':'思源原文 · 在左侧打开';
+    this.q('[data-reader-document-card-state]').textContent=doc?'思源原文 · 正在阅读':'思源原文 · 打开原文';
     const action=this.q<HTMLButtonElement>('[data-reader-pdf-action]'),card=this.q<HTMLButtonElement>('[data-reader-pdf-card]');
     card.hidden=!enabled;
     const text=this.binding?'正在绑定 PDF…':this.readError?'重试读取 PDF':!this.hasRead?'正在读取 PDF…':this.attachment?'查看 PDF 原页':'绑定 PDF';
@@ -275,7 +275,7 @@ export class ReaderPdfView {
     this.q('[data-reader-pdf-card-title]').textContent=this.attachment?.fileName??text;
     this.q('[data-reader-pdf-card-action]').textContent=this.primaryFailure==='unavailable'?this.readError:
       this.primaryFailure==='pending'?'返回工作区的「资料」完成 PDF 导入。':
-      this.attachment?(pdf?'PDF 原页 · 正在左侧阅读':'查看 PDF 原页'):'每篇可绑定一份 PDF，同篇工作区共享。';
+      this.attachment?(pdf?'PDF 原页 · 正在阅读':'查看 PDF 原页'):'每篇可绑定一份 PDF，同篇工作区共享。';
     this.q('[data-reader-material-title]').textContent=workspace.sourceTitle;
     this.refreshCitation();
   }

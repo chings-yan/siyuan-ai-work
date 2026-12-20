@@ -92,6 +92,7 @@ export class DockBotRooms {
       mountHermesBotRooms(this.shell, {
         port: port(current, controller.signal), current, signal: controller.signal, pluginName: this.options.pluginName,
         invoker: initial ? this.select : this.shell.querySelector<HTMLElement>('[data-action=chat-actions-menu]'),
+        memory: {storage:this.options.storage,scope:key},
         dock: { document: scope.workId === null, title, initialRoom: initial?.room, settings: this.options.settings, drafts },
         onClose: () => {
           if (!this.disposed && drafts.size) this.drafts.set(key,drafts);

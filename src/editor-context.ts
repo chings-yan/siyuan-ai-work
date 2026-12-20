@@ -79,6 +79,52 @@ export function readEditorDocumentTitle(activeProtyle?:Element|null):string {
   return (typeof value==='string'?value:title?.textContent||'').trim();
 }
 
+// Keep document order (including nested lists) without materialising the
+// editor's complete node list for every focus/context check.
+function aroundBlock(content: Element, focus: Element | null): HTMLElement[] {
+  if (!focus || focus === content || !content.contains(focus)) return [];
+  const walker = content.ownerDocument.createTreeWalker(content, 1 /* SHOW_ELEMENT */, {
+    acceptNode: node => (node as Element).hasAttribute('data-node-id') ? 1 : 3, // ACCEPT or SKIP
+  });
+  const blocks = [focus as HTMLElement];
+  walker.currentNode = focus;
+  for (let i = 0; i < 2; i++) {
+    const previous = walker.previousNode();
+    if (!previous || previous === content) break;
+    blocks.unshift(previous as HTMLElement);
+  }
+  walker.currentNode = focus;
+  for (let i = 0; i < 2; i++) {
+    const next = walker.nextNode();
+    if (!next) break;
+    blocks.push(next as HTMLElement);
+  }
+  return blocks;
+}
+
+/** The last occurrence wins. Stop once older records can no longer change the result. */
+export function recentEditorBlocks(records: readonly Pick<MutationRecord, 'target'>[], previous: string[]): string[] {
+  let ids: Set<string> | undefined;
+  let last: Node | undefined;
+  for (let i = records.length - 1; i >= 0; i--) {
+    const target = records[i].target;
+    if (target === last || target.nodeType !== 1) continue;
+    last = target;
+    const block = (target as Element).closest('[data-node-id]');
+    if (!block || block.closest('.hermes-reader')) continue;
+    const id = block.getAttribute('data-node-id');
+    if (!id) continue;
+    (ids ??= new Set()).add(id);
+    if (ids.size === 20) break;
+  }
+  if (!ids) return previous;
+  for (const id of previous) {
+    if (ids.size === 20) break;
+    ids.add(id);
+  }
+  return [...ids];
+}
+
 export function extractEditorContext(options: EditorContextOptions): ContextInput & { degraded: boolean } {
   const { document, activeProtyle, rootID = '', recentBlockIds = [] } = options;
   if (!activeProtyle) return { documentId:'', title:'', focusBlockId:'', selection:'', nearby:[], recent:[], degraded:true };
@@ -88,9 +134,7 @@ export function extractEditorContext(options: EditorContextOptions): ContextInpu
   const ElementCtor = activeProtyle.ownerDocument.defaultView?.Element;
   const focus = inside ? (ElementCtor && anchor instanceof ElementCtor ? anchor : anchor?.parentElement)?.closest('[data-node-id]') : null;
   const content = activeProtyle.querySelector('.protyle-wysiwyg') || activeProtyle;
-  const blocks = [...content.querySelectorAll<HTMLElement>('[data-node-id]')];
-  const index = focus ? blocks.indexOf(focus as HTMLElement) : -1;
-  const nearbyBlocks = index >= 0 ? blocks.slice(Math.max(0,index-2), index+3) : [];
+  const nearbyBlocks = aroundBlock(content, focus ?? null);
   const nearby: ContextBlock[] = nearbyBlocks.map(block => ({ blockId:block.dataset.nodeId || '', text:textOf(block) }));
   const title = readEditorDocumentTitle(activeProtyle);
   const recent = recentBlockIds.map(id => nearby.find(block => block.blockId === id)).filter((block): block is ContextBlock => Boolean(block));
@@ -98,8 +142,16 @@ export function extractEditorContext(options: EditorContextOptions): ContextInpu
 }
 
 export async function enrichEditorContext(input: ContextInput, fetchKramdown: KramdownFetcher): Promise<ContextInput> {
+  // Nearby and recent overlap. Use one version of each block per snapshot,
+  // without retaining any source text across calls or document changes.
+  const markdown = new Map<string, Promise<string>>();
   const enrich = async (block: ContextBlock): Promise<ContextBlock> => {
-    const sourceMarkdown = parseKramdownResponse(await fetchKramdown(block.blockId));
+    let read = markdown.get(block.blockId);
+    if (!read) {
+      read = fetchKramdown(block.blockId).then(parseKramdownResponse);
+      markdown.set(block.blockId, read);
+    }
+    const sourceMarkdown = await read;
     return { ...block, sourceMarkdown, expectedOriginal: sourceMarkdown };
   };
   return { ...input, nearby: await Promise.all(input.nearby.slice(0,5).map(enrich)), recent: await Promise.all(input.recent.filter(x => input.nearby.some(y => y.blockId === x.blockId)).slice(0,5).map(enrich)) };

@@ -476,3 +476,100 @@ test('Resume path read failure stays visible with retry and never overwrites sav
     assert.deepEqual(await f.store.getResume(A),saved,'neither read failure nor missing document overwrites stored Resume');
   } finally {page.dispose();dom.window.close();}
 });
+
+test('catalog reads one validated relationship set per refresh, scopes links and preserves separate read failures',async()=>{
+  const {WorkCatalog}=await modules(),f=fixture();
+  for(const id of [A,B])await f.store.registerWork(id);
+  await f.store.linkChat({chatId:'one',workId:A,documentRootId:A,connectionId:'local'});
+  await f.store.linkTask({taskId:'two',workId:B,connectionId:'siyuan-native-local'});
+  await f.rooms.linkRoom({workId:B,roomId:'reader',connectionId:'ekko',roomNameAtLink:'读书群',deviceId:'desk',accountUserId:1});
+  await f.store.saveResume({workId:A,documentId:DOC,focusBlockId:null,chatId:null,taskId:null,updatedAt:'2026-09-29'});
+  const reads:string[]=[];
+  const storage={loadData:(k:string)=>{reads.push(k);return structuredClone(f.disk.get(k));},saveData:()=>assert.fail('unexpected write')};
+  const catalog=new WorkCatalog({...f,store:new WorkStore(storage),rooms:new RoomLinkStore(storage,async()=>[]),
+    sessionTitles:(id,links)=>links.map(link=>({...link,title:'已打开 '+id}))});
+  const first=await catalog.load();
+  assert.deepEqual(reads.sort(),['work-formal-v2','work-resume-v1','work-rooms-v1']);
+  assert.deepEqual(first.works.map(row=>[row.id,row.chats.value?.map(link=>link.title),row.tasks.value?.length,row.rooms.value?.length]),
+    [[A,['已打开 '+A],0,0],[B,[],1,1]]);
+  assert.deepEqual(first.continueWorks.map(r=>r.id),[A]);
+  reads.length=0;
+  await f.store.registerWork(C);
+  f.disk.set('work-rooms-v1',{schema:99});
+  const second=await catalog.load();
+  assert.deepEqual(second.works.map(row=>row.id),[A,B,C]);
+  assert.ok(second.works.every(row=>row.rooms.error&&row.documents.value&&row.chats.value));
+  assert.deepEqual(reads.sort(),['work-formal-v2','work-resume-v1','work-rooms-v1']);
+});
+
+test('catalog bounds native reads, preserves order and resolves goals and external documents in one scan',async()=>{
+  const {WorkCatalog}=await modules(),{WorkService}=await import('../src/work/service.ts'),f=fixture();
+  await f.store.registerWork(A);
+  const many=Array.from({length:128},(_,i)=>'20260929124000-'+String(i).padStart(7,'0'));
+  let active=0,peak=0,scans=0,attrs=0;
+  const host={...f.host,
+    getChildren:async()=>{scans++;return many;},
+    getAttrs:async(id:string):Promise<Record<string,string>>=>{
+      peak=Math.max(peak,++active);attrs++;
+      await new Promise<void>(resolve=>setImmediate(resolve));
+      active--;
+      if(id===A)return {'custom-ai-work-v0':'1'};
+      if(id===many[7])return {'custom-ai-work-role':'external-ref','custom-ai-work-document-id':B};
+      if(id===many[11])return {'custom-ai-work-role':'goal'};
+      return {};
+    },
+    getBlockMarkdown:async()=> '当前目标',setAttrs:async()=>{},prependMarkdown:async()=>{},appendMarkdown:async()=>{},
+  };
+  const catalog=new WorkCatalog({...f,host,service:new WorkService(host,f.store)});
+  const result=await catalog.load(A);
+  assert.equal(result.works[0].record.value?.goal,'当前目标');
+  assert.deepEqual(result.works[0].documents.value?.map(d=>d.id),[A,DOC,B]);
+  assert.equal(scans,1);assert.equal(attrs,many.length+1);
+  assert.ok(peak>1&&peak<=8);
+});
+
+test('an inactive workspace drops large static lists only and restores rows, controls and scroll without a reload',async()=>{
+  const {WorkPage}=await modules(),dom=new JSDOM('<section><main></main></section>'),root=dom.window.document.querySelector('main')!;
+  const works=Array.from({length:100},(_,i)=>{
+    const id='20260929124000-'+String(i).padStart(7,'0');
+    return {id,record:{value:{id,title:'资料 '+i,goal:'笔记',status:'active' as const}},resume:{value:null},documents:{value:[]},tasks:{value:[]},chats:{value:[]},rooms:{value:[]}};
+  });
+  let loads=0;
+  const page=new WorkPage(root,{catalog:{load:async()=>{loads++;return {works,continueWorks:[],recentTasks:{kind:'found',value:[]}};}},
+    actions:{setStatus:async()=>{}} as any,context:null,taskIntegration:false});
+  try{
+    await page.refresh();page.show({kind:'list'});
+    const outer=root.parentElement!,screen=root.querySelector<HTMLElement>('.sac-work-page')!;
+    const filter=root.querySelector('input[data-work-search]')!;
+    const count=()=>root.querySelectorAll('article').length;
+    screen.scrollTop=270;screen.dispatchEvent(new dom.window.Event('scroll'));
+    page.releaseHiddenRows();assert.equal(count(),100);
+    outer.classList.add('fn__none');
+    const field=root.querySelector<HTMLSelectElement>('[data-quick-work-status]')!;
+    field.value='paused';page.releaseHiddenRows();assert.equal(count(),100);
+    field.value='active';page.releaseHiddenRows();assert.equal(count(),0);
+    screen.scrollTop=0;outer.classList.remove('fn__none');page.refreshReadingProgress();
+    assert.equal(count(),100);assert.equal(loads,1);
+    assert.equal(root.querySelector('input[data-work-search]'),filter);assert.equal(screen.scrollTop,270);
+    assert.deepEqual([...root.querySelectorAll<HTMLElement>('[data-work-card]')].map(row=>row.dataset.workCard),works.map(row=>row.id));
+  }finally{page.dispose();dom.window.close();}
+});
+
+test('background workspace refreshes coalesce until its native tab returns, even without task integration',async()=>{
+  const {WorkNativeTab}=await import('../src/work/native-tab.ts');
+  const dom=new JSDOM('<section><main></main></section>'),root=dom.window.document.querySelector('main')!;
+  let loads=0,registration:any;
+  const tab=new WorkNativeTab({name:'fixture',app:{},addTab:(value:any)=>registration=value} as any,async()=>({} as any),
+    ()=>({show(){},refresh(){loads++;},dispose(){},refreshReadingProgress(){}} as any),undefined,{taskIntegration:false});
+  try{
+    registration.init.call({element:root});await tick();assert.equal(loads,1);
+    root.parentElement!.hidden=true;await tick();
+    for(let i=0;i<20;i++)tab.refresh();
+    assert.equal(loads,1);
+    root.parentElement!.hidden=false;await tick();
+    assert.equal(loads,2);
+    tab.refresh();assert.equal(loads,3);
+    root.hidden=true;tab.refresh();root.hidden=false;
+    await tick();assert.equal(loads,4);
+  }finally{tab.dispose();dom.window.close();}
+});

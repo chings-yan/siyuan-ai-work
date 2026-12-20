@@ -11,6 +11,7 @@ import {preparationLabel} from './guide-preparation.ts';
 import type {AnalysisActivity,ChapterGuide,GuideSnapshot} from './document-analysis-service.ts';
 
 interface Options {
+  reflect?:(host:HTMLElement,chapter:ChapterGuide,q:ChapterGuide['questions'][number])=>void;
   move?:()=>void;
   graph?:(value:GuideSelection|undefined,open:boolean)=>void;
   deep?:()=>void;
@@ -120,9 +121,9 @@ export class ReaderNotesGuide {
         this.render();
       });
       if(options.move){
-        const move=this.el('button','移到右栏') as HTMLButtonElement;
+        const move=this.el('button','移到工具栏') as HTMLButtonElement;
         move.type='button';move.dataset.readerGuideMove='';move.onclick=options.move;
-        move.title='把导读移到右栏，留出整栏写笔记';move.setAttribute('aria-label','移到右栏');
+        move.title='把导读移到工具栏，留出整栏写笔记';move.setAttribute('aria-label','移到工具栏');
         fold.before(move);
       }
       if(options.prepare&&!options.knowledge.offline){
@@ -177,9 +178,9 @@ export class ReaderNotesGuide {
     if(this.root.open!==shouldOpen)fold.click();
     const move=this.switcher?.querySelector<HTMLButtonElement>('[data-reader-guide-move]');
     if(move){
-      move.textContent=side?'移到笔记上方':'移到右栏';
+      move.textContent=side?'移到笔记上方':'移到工具栏';
       move.setAttribute('aria-label',move.textContent);
-      move.title=side?'把导读放在笔记上方，右栏可同时查看其他工具':'把导读移到右栏，留出整栏写笔记';
+      move.title=side?'把导读放在笔记上方，同时查看其他工具':'把导读移到工具栏，留出整栏写笔记';
     }
     fold.hidden=side;
     this.outline?.setSideColumn(side);
@@ -231,6 +232,7 @@ export class ReaderNotesGuide {
     catch(e){if(!this.disposed&&revision===this.actionRevision&&!this.paused())this.failed(e);}
     finally{if(!this.disposed&&revision===this.actionRevision){this.busy=false;this.task();}}
   }
+  get prepared(){return this.snapshot;}
   private graphSelection():GuideSelection|undefined{
     const snapshot=this.snapshot;
     if(!this.options.knowledge||!snapshot?.jobId||!snapshot.chapters.some(c=>c.ready&&c.questions.length))return;
@@ -486,6 +488,7 @@ export class ReaderNotesGuide {
         const quote=this.el('blockquote',support.quote);
         quote.setAttribute('aria-label','原文依据');answer.append(quote);
       }
+      if(chapter)this.options.reflect?.(answer,chapter,question);
       item.append(answer);list.append(item);
     }
     if(this.outline&&this.page&&questions.length>limit){

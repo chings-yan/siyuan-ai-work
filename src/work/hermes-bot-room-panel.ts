@@ -1,3 +1,5 @@
+import {RoomMemory,type RoomMemoryScope} from './room-memory.ts';
+import type {BotRoomEvent} from './hermes-bot-rooms.ts';
 import { markPluginRoot, scopePluginStyles } from '../plugin-identity.ts';
 import { trapDialogKey } from './dialog-focus.ts';
 import { readingTurns, renderReadingTurn } from './room-reading.ts';
@@ -15,8 +17,15 @@ export type HermesBotRoomPort = {
 };
 type Options = {
   port: HermesBotRoomPort;
+  memory?:RoomMemoryScope;
+  reading?:{
+    draft?:string;
+    start?:string;
+    visit?:(room:BotRoomChoice,turn:string)=>void;
+    capture?:(room:BotRoomChoice,event:BotRoomEvent,start:string)=>void;
+  };
   current: () => boolean;
-  dock?: { reader?: boolean; document: boolean; title: string; initialRoom?: BotRoomChoice; settings: () => void; drafts: Map<string,string> };
+  dock?: { reader?: boolean; returnLabel?: string; document: boolean; title: string; initialRoom?: BotRoomChoice; settings: () => void; drafts: Map<string,string> };
   onClose?: () => void;
   invoker?: HTMLElement | null;
   signal?: AbortSignal;
@@ -51,6 +60,18 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
   const sameMessage = (a: BotRoomMessage | undefined | null, b: BotRoomMessage) => a?.messageId === b.messageId && a.text === b.text;
   let revision = 0, disposed = false, expired = false;
   let linked: BotRoomChoice[] = [];
+  let memory:RoomMemory|undefined;
+  let memoryRoom='';
+  let start=options.reading?.start,proposed=options.reading?.draft;
+  function flushRoom(){
+    if(!memory)return;
+    const key=memoryRoom,held=drafts.get(key);
+    void memory.flush().then(()=>{
+      // Persistent drafts need not be pinned in the dock for the rest of the session.
+      if(held&&drafts.get(key)===held&&!attempts.has(key))drafts.delete(key);
+    }).catch(()=>{});
+    memory=undefined;memoryRoom='';
+  }
 
   function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K] {
     const result = doc.createElement(tag);
@@ -68,7 +89,7 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
   if (!dock) dialog.setAttribute('aria-modal', 'true');
   const header = el('header'), title = el('h2', dock?.reader ? 'Hermes 群聊' : dock ? 'Hermes 房间' : 'Hermes Bot 群聊');
   dialog.setAttribute('aria-label', title.textContent!);
-  const close = el('button', dock?.reader ? '返回问答' : dock ? '返回对话' : '关闭'); close.type = 'button'; close.dataset.botRoomAction = 'close';
+  const close = el('button', dock?.returnLabel ?? (dock?.reader ? '返回问答' : dock ? '返回对话' : '关闭')); close.type = 'button'; close.dataset.botRoomAction = 'close';
   const heading = el('div'); heading.append(title);
   if (dock) {
     const label = el('small', (dock.document ? '文档' : '工作区') + ' · ' + dock.title);
@@ -80,6 +101,7 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
   dialog.append(header, feedback, body); overlay.append(style, dialog); host.append(overlay);
 
   function release() {
+    flushRoom();
     // A submitted message belongs to the Bridge journal. Never restore it as a fresh editable draft.
     if (!dock) drafts.clear();
     else for (const [key,attempt] of attempts) {
@@ -107,6 +129,7 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
     feedback.textContent = value?.text ?? '';
   }
   function page(heading: string, working = false) {
+    flushRoom();
     const hadFocus = body.contains(doc.activeElement);
     const top = el('div', undefined, 'sac-bot-page-heading');
     const h = el('h3', heading); h.tabIndex = -1; top.append(h);
@@ -245,7 +268,7 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
   function confirmUnlink(room: BotRoomChoice) {
     revision++;
     page('解除房间绑定');
-    body.append(el('p', '从' + owner + '解绑“' + room.name + '”？群聊和消息仍保存在 Hermes。'), identity(room));
+    body.append(el('p', '从' + owner + '解绑“' + room.name + '”？会清除这个关联下的本机群聊草稿和阅读位置。群聊和消息仍保存在 Hermes。'), identity(room));
     const actions = el('div', undefined, 'sac-bot-actions');
     actions.append(button('cancel-unlink', '取消', () => { void directory(); }),
       button('confirm-unlink', '确认解绑', () => { void changeLink(room, false); })); body.append(actions);
@@ -274,7 +297,11 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
       ? previousHistory.scrollTop : null;
     page(room.name, true).append(back()); notice({ text: '正在核对群聊身份、群成员和消息记录…' });
     try {
-      const detail = await port.open(room);
+      const roomStore = options.memory && new RoomMemory(options.memory,botRoomRefKey(room.ref),e=>{
+        if(live(ticket)) notice({text:messageOf(e),error:true});
+      });
+      let readError='';
+      const [detail,saved] = await Promise.all([port.open(room),roomStore?.read().catch(e=>{readError=messageOf(e);return undefined;})]);
       if (!check(ticket)) return;
       const key = botRoomRefKey(room.ref);
       if (botRoomRefKey(detail.room.ref) !== key) throw Error('群聊身份已变化，请重新核对关联。');
@@ -284,6 +311,13 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
         retire(key, attempt); result = { text: '已在群聊记录中核对到原消息。' };
       }
       const top = page(detail.room.name);
+      if(saved){
+        memory=roomStore;memoryRoom=key;
+        if(!attempts.has(key)){
+          if(saved.draft)drafts.set(key,saved.draft);
+          else drafts.delete(key);
+        }
+      }
       top.append(back(), button('refresh', dock ? '刷新' : '刷新群聊', () => { void open(room); }));
       if (dock) {
         body.dataset.conversation = '';
@@ -292,7 +326,9 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
         body.append(group);
       } else body.append(identity(detail.room), memberList(detail));
       const compose = composer(room, detail);
-      body.append(history(detail, compose.querySelector('textarea')), compose);
+      const target=start;start=undefined;
+      body.append(history(detail,compose.querySelector('textarea'),target??saved?.turn,target!==undefined&&target!==saved?.turn?0:saved?.offset),compose);
+      if(readError)compose.prepend(el('p','草稿无法恢复。'+readError,'sac-bot-hint'));
       const log = body.querySelector<HTMLElement>('.sac-bot-messages');
       if (log) log.scrollTop = reading ?? log.scrollHeight;
       notice(result);
@@ -319,39 +355,56 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
     }
     return section;
   }
-  function history(detail: BotRoomDetail, field: HTMLTextAreaElement | null) {
+  function history(detail: BotRoomDetail, field: HTMLTextAreaElement | null, last?:string, offset=0) {
+    const journal=memory;
     const section = el('section', undefined, 'sac-bot-section'); section.dataset.botRoomHistory = '';
     section.append(el('h4', '消息记录'));
     if (detail.historyTruncated) section.append(el('p', '这里显示部分记录，可在 Hermes Desktop 查看完整群聊。', 'sac-bot-hint'));
     if (detail.events.length) {
       const list = el('ol', undefined, 'sac-bot-messages'); list.tabIndex = 0; list.setAttribute('aria-label', '群聊消息记录');
-      for (const event of detail.events) {
+      let first=detail.events.length;
+      const earlier=button('earlier','更早消息',()=>appendBatch(60));
+      const formatter=new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'numeric',day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit'});
+      function appendBatch(size:number){
+        const before=list.scrollHeight,from=Math.max(0,first-size);
+        const fragment=doc.createDocumentFragment();
+        for(const event of detail.events.slice(from,first)){
         const item = el('li'), byline = el('div', undefined, 'sac-bot-byline');
         if (!messageKinds.has(event.kind)) byline.append(el('small', '群聊动态'));
         if (event.author) byline.append(el('strong', event.author));
         const when = new Date(event.createdAt);
         if (event.createdAt > 0 && Number.isFinite(when.getTime())) {
-          const time = el('time', when.toLocaleString('zh-CN')); time.dateTime = when.toISOString(); byline.append(time);
+          const time = el('time', formatter.format(when)); time.dateTime = when.toISOString(); byline.append(time);
         }
-        item.append(byline, el('p', event.text || '此记录没有可显示的文本。')); list.append(item);
+          item.append(byline, el('p', event.text || '此记录没有可显示的文本。')); fragment.append(item);
+        }
+        list.prepend(fragment);first=from;earlier.hidden=!first;
+        if(before)list.scrollTop+=list.scrollHeight-before;
       }
+      appendBatch(36);
       const turns = readingTurns(detail.events);
       if (turns.length && detail.events.some(e => e.kind === 'message.member')) {
         const bar = el('div', undefined, 'sac-bot-turn-bar');
         const view = el('div', undefined, 'sac-bot-reading');
         view.tabIndex = 0; view.setAttribute('aria-label', '本轮讨论');
-        let index = turns.length - 1, scroll = 0;
+        const resume=last?turns.findIndex(t=>t[0].id===last):-1;
+        let index = resume<0?turns.length-1:resume, scroll = 0;
+        let savedOffset=resume<0?0:offset;
         function log() {
-          view.hidden = true; list.hidden = false; view.replaceChildren();
+          if(!view.hidden)savedOffset=view.scrollTop;
+          view.hidden = true; list.hidden = false; earlier.hidden=!first; view.replaceChildren();
+          if(last||view.dataset.visited)journal?.edit({turn:'',offset:0});
+          options.reading?.visit?.(detail.room,'');
           const read = button('read-turns', '接着读', () => {
-            scroll = list.scrollTop; index = turns.length - 1; turn();
+            scroll = list.scrollTop; turn(savedOffset);
           });
-          read.title = '从最近一次发言开始，按轮查看不同成员的回应';
+          read.title = '按轮查看不同成员的回应，接续上次位置';
           bar.replaceChildren(el('small', '最近消息'), read);
           list.scrollTop = scroll;
         }
-        function turn() {
-          list.hidden = true; view.hidden = false;
+        function turn(y=0) {
+          view.dataset.visited='true';
+          list.hidden = earlier.hidden = true; view.hidden = false;
           const items = turns[index];
           const prev = button('previous-turn','上一轮',()=>{index--;turn();});
           const next = button('next-turn','下一轮',()=>{index++;turn();});
@@ -360,6 +413,7 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
           bar.replaceChildren(...(turns.length === 1 ? [count] : [prev,count,next]),button('show-log','消息记录',log));
           const jump = renderReadingTurn(view,items,field ? question => {
             const quote = button('quote-question','引用问题到草稿',()=>{
+              if(field.readOnly)return;
               const line = '「'+question+'」';
               if (!field.value.includes(line)) {
                 const value = (field.value ? field.value+'\n\n' : '')+line+'\n';
@@ -373,12 +427,31 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
             return quote;
           } : undefined);
           if (jump) bar.append(jump);
-          view.scrollTop = 0; view.focus({preventScroll:true});
+          if(options.reading?.capture){
+            const posts=view.querySelectorAll<HTMLElement>('article');
+            items.forEach((event,i)=>{
+              posts[i]?.append(button('keep','记下这条',()=>options.reading?.capture?.(detail.room,event,items[0].id)));
+            });
+          }
+          const id=items[0].id;
+          view.onscroll=()=>{if(view.isConnected&&!view.hidden)journal?.edit({turn:id,offset:Math.max(0,view.scrollTop)});};
+          journal?.edit({turn:id,offset:y});
+          options.reading?.visit?.(detail.room,id);
+          view.scrollTop=y;
+          if(y)doc.defaultView?.requestAnimationFrame?.(()=>{if(view.isConnected&&turns[index]===items&&!view.hidden)view.scrollTop=y;});
+          view.focus({preventScroll:true});
         }
-        section.append(bar,view); log();
-      }
-      section.append(list);
-    } else section.append(el('p', detail.historyTruncated ? '本次读取范围内没有可显示的消息。' : '群聊暂无消息。'));
+        section.append(bar,view);
+        if(resume>=0)turn(offset);else{
+          log();
+          if(last)section.append(el('small','原讨论不在近期消息中，已显示最近消息。'));
+        }
+      }else options.reading?.visit?.(detail.room,'');
+      section.append(earlier,list);
+    } else {
+      options.reading?.visit?.(detail.room,'');
+      section.append(el('p', detail.historyTruncated ? '本次读取范围内没有可显示的消息。' : '群聊暂无消息。'));
+    }
     return section;
   }
   function retainedText(heading: string, text: string) {
@@ -419,16 +492,49 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
     submit.disabled = !validBotRoomText(field.value);
     const ticket = revision, hint = el('p', undefined, 'sac-bot-hint');
     field.oninput = () => {
-      if (!dialog.contains(field) || !check(ticket)) return;
+      if (field.readOnly || !dialog.contains(field) || !check(ticket)) return;
       if (field.value) drafts.set(key, field.value); else drafts.delete(key);
+      if(field.value.length<=65536)memory?.edit({draft:field.value});
       submit.disabled = !validBotRoomText(field.value);
       hint.textContent = submit.disabled && botRoomStoredText(field.value) ? '请检查字符编码，并将消息缩短至 64 KiB 以内。' : '';
     };
-    section.append(label, hint, submit); return section;
+    section.append(label,hint,submit);
+    if(proposed&&dock?.initialRoom&&botRoomRefKey(dock.initialRoom.ref)===key){
+      const clip=proposed;
+      const insert=()=>{if(field.readOnly)return;field.value=[field.value,clip].filter(Boolean).join('\n\n');proposed=undefined;field.dispatchEvent(new doc.defaultView!.Event('input'));};
+      if(!field.value){field.value=clip;proposed=undefined;drafts.set(key,clip);memory?.edit({draft:clip});submit.disabled=!validBotRoomText(clip);}
+      else if(!field.value.includes(clip)){
+        const append=button('append','追加阅读选段',()=>{if(validBotRoomText(field.value+'\n\n'+clip)){insert();append.remove();}else hint.textContent='请先缩短草稿。';});
+        section.prepend(append);
+      }
+    }
+    return section;
   }
   async function send(room: BotRoomChoice, message: BotRoomMessage, retry: boolean) {
     const key = botRoomRefKey(room.ref);
     if (sending.has(key)) return;
+    const store=memory;
+    if(store&&!retry){
+      const ticket=revision;
+      const field=body.querySelector<HTMLTextAreaElement>('[data-bot-room-draft]');
+      const composer=field?.closest('.sac-bot-compose');
+      const checking=el('p','正在核对草稿…','sac-bot-compose');
+      checking.setAttribute('role','status');
+      sending.add(key);
+      if(field)field.readOnly=true;
+      composer?.replaceWith(checking);
+      try{
+        await store.beforeSend();
+        if(!live(ticket)){store.edit({draft:message.text});await store.flush();return;}
+      }catch(e){
+        if(live(ticket)){
+          if(composer)checking.replaceWith(composer);
+          if(field){field.readOnly=false;field.focus({preventScroll:true});}
+          notice({text:messageOf(e)+' 本次没有发送。',error:true});
+        }
+        return;
+      }finally{sending.delete(key);}
+    }
     const previous = attempts.get(key), own = !previous || sameMessage(previous, message);
     if (own) attempts.set(key, { ...message, fromDraft: previous?.fromDraft ?? !retry });
     sending.add(key);
@@ -445,6 +551,7 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
         && (code === 'hermes_bots_send_refused' || (!retry && preDispatchCodes.has(code)))) {
         attempts.delete(key);
         if (!drafts.has(key)) drafts.set(key, message.text);
+        if(store&&!retry){store.edit({draft:message.text});await store.flush().catch(()=>{});}
       }
       result = { text: messageOf(error), error: true };
     } finally { sending.delete(key); }

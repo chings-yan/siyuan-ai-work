@@ -37,3 +37,24 @@ test('late history cannot replace newer replies or recreate a deleted chat activ
  first=true;const late=f.ai.history(W,c.id);void late.catch(()=>{});release=undefined as any;while(!release)await new Promise(r=>setImmediate(r));await f.ai.lifecycle(W,c.id,'deleted-local');release(held);await assert.rejects(late,/失效|删除/);assert.equal(f.ai.view(c.id).messages.length,0);
 });
 test('unknown chat can be hidden locally while its pending intent, draft and canonical link survive',async()=>{const f=await fixture(),c=await f.ai.create(W,'serve-local');f.mode='unknown';await f.ai.draft(W,c.id,'未知问题');await f.ai.send(W,c.id,S,'none');const before=(await f.ai.state(W)).chats[0];await f.ai.lifecycle(W,c.id,'deleted-local');const after=(await f.ai.state(W)).chats[0];assert.equal(after.lifecycle,'deleted-local');assert.deepEqual(after.run,before.run);assert.equal(after.draft,before.draft);assert.ok(await f.work.chatLink(c.id));assert.equal((await f.work.listPending()).length,1);});
+
+test('compact Reader cache keeps authoritative history, search and unverified pasted envelopes distinct',async()=>{
+ const f=await fixture(),{id}=await f.ai.create(W,'serve-local');
+ try{
+  await f.ai.draft(W,id,'原文里有哪些观点？');
+  await f.ai.send(W,id,S,'document');
+  const original=f.calls[0].text;
+  f.messages.get(id)!.push({id:'3',role:'system',content:'不参与显示分页'},{id:'4',role:'user',content:original});
+  const history=await f.ai.history(W,id);
+  assert.equal(history[0].content,original);
+  history[1].content='修改返回值不影响历史';
+  const page=f.ai.view(id,2);
+  assert.equal(page.earlier,1);
+  assert.deepEqual(page.messages.map(m=>m.content),['合成回答',original]);
+  page.messages[0].content='修改视图也不影响历史';
+  assert.deepEqual(f.ai.view(id).messages.map(m=>m.content),['原文里有哪些观点？','合成回答','不参与显示分页',original]);
+  await f.ai.create(W,'serve-local');
+  assert.deepEqual([...f.ai.localAnswers(id,S)],['合成回答']);
+  assert.deepEqual([...f.ai.localAnswers(id,T)],[]);
+ }finally{f.ai.dispose();}
+});

@@ -6,7 +6,7 @@ import type {ChatLink,PendingOperation,WorkStore} from '../work/store.ts';
 import {pairedBridgeNamespace} from '../work/reply-sync.ts';
 import {ReaderAiStore,checkedReaderConnection,type ReaderAiChat,type ReaderAiRun,type ReaderAiScope} from './ai-store.ts';
 import type {ReaderAiContextPort,ReaderQuestionScope} from './ai-context.ts';
-import {identifyReaderQuestion,prepareReaderQuestion,readerDisplayQuestion,readerPdfEvidenceFromQuestion} from './question-turn.ts';
+import {identifyReaderQuestion,prepareReaderQuestion,readerDisplayQuestion,readerMaterialPreview} from './question-turn.ts';
 import type {ReaderAnswerSource} from './answer-sources.ts';
 import {adoptionDigest} from '../work/answer-adoption.ts';
 import {pdfQuestionEvidence,type ReaderPdfQuestionEvidence} from './pdf-question.ts';
@@ -26,7 +26,17 @@ export interface ReaderAiOptions {
  client?:(config:BridgeConfig,root:string)=>ReaderAiClient;
 }
 export interface ReaderAiActivity {earlier?:number;answerSources:Record<string,string>;pdfSources:Record<string,ReaderPdfQuestionEvidence[]>;busy:boolean;partial:string;notice:string;messages:HermesHistorySnapshotMessage[];canStop:boolean}
-interface Activity extends ReaderAiActivity {controller?:AbortController;runId?:string;config?:Config;materialUserRows:Set<string>;singleField?:boolean}
+interface Activity extends Omit<ReaderAiActivity,'messages'|'pdfSources'> {
+ controller?:AbortController;runId?:string;config?:Config;history?:DisplayHistory;
+}
+interface DisplayHistory {
+ messages:HermesHistorySnapshotMessage[];
+ visible:number;
+ pdf:ReaderPdfQuestionEvidence[];
+ // For a user row this is its own source (1-based), for a reply the number of preceding sources.
+ pdfCounts:Map<string,number>;
+ materialUserRows:Set<string>;
+}
 const fault=(message:string)=>new Error(message);
 const same=(a:unknown,b:unknown):boolean=>{
  if(a===b)return true;if(!a||!b||typeof a!=='object'||typeof b!=='object'||Array.isArray(a)!==Array.isArray(b))return false;
@@ -35,43 +45,60 @@ const same=(a:unknown,b:unknown):boolean=>{
 const publicScope=(s:ReaderAiScope):ReaderAiScope=>s.kind==='article-document'?articleQuestionEvidence(s):(s.kind==='pdf-pages'||s.kind==='pdf-document')?pdfQuestionEvidence(s):s.kind==='selection'?
  {kind:s.kind,documentId:s.documentId,title:s.title,digest:s.digest,blockId:s.blockId}:
  {kind:s.kind,documentId:s.documentId,title:s.title,digest:s.digest};
-async function confirmedPdfSources(messages:readonly HermesHistorySnapshotMessage[],materialUserRows:ReadonlySet<string>){
- const sources:Record<string,ReaderPdfQuestionEvidence[]>={},available:ReaderPdfQuestionEvidence[]=[];
- for(const row of messages){
+async function displayHistory(rows:readonly HermesHistorySnapshotMessage[],materialUserRows:Set<string>,singleField:boolean):Promise<DisplayHistory>{
+ const messages:HermesHistorySnapshotMessage[]=[],pdf:ReaderPdfQuestionEvidence[]=[],pdfCounts=new Map<string,number>();
+ let visible=0;
+ for(const row of rows){
+  if(row.role!=='system')visible++;
   if(row.role==='user'&&materialUserRows.has(row.id)){
-   const evidence=await readerPdfEvidenceFromQuestion(row.content);
-   if(evidence){available.push(evidence);sources[row.id]=[evidence];}
-  }else if(row.role==='assistant'&&available.length)sources[row.id]=[...available];
+   const {question,evidence}=await readerMaterialPreview(row.content,singleField);
+   if(evidence)pdfCounts.set(row.id,pdf.push(evidence));
+   messages.push({...row,content:question});
+  }else{
+   if(row.role==='assistant'&&pdf.length)pdfCounts.set(row.id,pdf.length);
+   messages.push(row.role==='user'?{...row,content:readerDisplayQuestion(row.content,false,singleField)}:row);
+  }
  }
- return sources;
+ // Detach short strings from potentially much larger JSON response / material buffers.
+ return structuredClone({messages,visible,pdf,pdfCounts,materialUserRows});
 }
 export const readerPendingRun=(workId:string,chatId:string,r:ReaderAiRun):PendingOperation=>({id:'chat-run:'+chatId,kind:'chat',workId,state:'unknown',details:'Reader 发送结果待核对；attemptId='+r.attemptId,updatedAt:r.intentAt});
 export function readerChatLink(workId:string,c:ReaderAiChat):ChatLink{return {chatId:c.id,workId,documentRootId:workId,connectionId:c.connection.id,adapter:c.connection.kind,profile:c.connection.profile,installId:c.connection.installId,storedSessionId:c.storedSessionId,title:c.title,state:c.bindingState==='ready'?'ready':'pending'};}
 
 /** Uses only the existing Bridge protocol. No simulated replies, reconstructed histories or Agent aliases. */
 export class ReaderAiService {
- private readonly listeners=new Set<(workId:string)=>void>();private readonly activities=new Map<string,Activity>();private disposed=false;
+ private readonly listeners=new Set<(workId:string,streamChatId?:string)=>void>();private readonly activities=new Map<string,Activity>();private disposed=false;
  private readonly catalogs=new Map<string,ReaderAiConnectionChoice[]>();private readonly publications=new Map<string,number>();
  constructor(private readonly options:ReaderAiOptions){}
- subscribe(fn:(workId:string)=>void):()=>void{this.listeners.add(fn);return ()=>this.listeners.delete(fn);}
- private emit(workId:string){if(!this.disposed)for(const fn of this.listeners)fn(workId);}
- private activity(id:string):Activity{let a=this.activities.get(id);if(!a){a={busy:false,partial:'',notice:'',messages:[],canStop:false,answerSources:{},pdfSources:{},materialUserRows:new Set()};this.activities.set(id,a);}return a;}
+ subscribe(fn:(workId:string,streamChatId?:string)=>void):()=>void{this.listeners.add(fn);return ()=>this.listeners.delete(fn);}
+ private emit(workId:string,streamChatId?:string){if(!this.disposed)for(const fn of this.listeners)fn(workId,streamChatId);}
+ private activity(id:string):Activity{let a=this.activities.get(id);if(!a){a={busy:false,partial:'',notice:'',canStop:false,answerSources:{}};this.activities.set(id,a);}return a;}
  /** Limit only the rendered transcript. History checks and pending-run reconciliation
   * always use the complete snapshot, including the non-displayed system records. */
+ *localAnswers(id:string,source:string){
+  const a=this.activities.get(id);
+  if(a?.history)for(const m of a.history.messages)if(m.role==='assistant'&&a.answerSources[m.id]===source)yield m.content;
+ }
  view(id:string,limit?:number):ReaderAiActivity{
-  const a=this.activity(id);
-  const status={busy:a.busy,partial:a.partial,notice:a.notice,canStop:a.canStop};
+  const a=this.activities.get(id),history=a?.history;
+  const status={busy:a?.busy??false,partial:a?.partial??'',notice:a?.notice??'',canStop:a?.canStop??false};
   if(limit===0)return {...status,messages:[],answerSources:{},pdfSources:{}};
-  const rows=limit===undefined?a.messages:a.messages.filter(row=>row.role!=='system');
-  const start=limit===undefined?0:Math.max(0,rows.length-limit);
-  const messages=rows.slice(start).map(m=>({...m,content:m.role==='user'?readerDisplayQuestion(m.content,a.materialUserRows.has(m.id),a.singleField===true):m.content}));
-  if(limit===undefined)return {...status,messages,answerSources:{...a.answerSources},pdfSources:structuredClone(a.pdfSources)};
-  const answerSources:ReaderAiActivity['answerSources']={},pdfSources:ReaderAiActivity['pdfSources']={};
-  for(const {id} of messages){
-   if(a.answerSources[id])answerSources[id]=a.answerSources[id];
-   if(a.pdfSources[id])pdfSources[id]=structuredClone(a.pdfSources[id]);
+  const rows=history?.messages??[],messages:HermesHistorySnapshotMessage[]=[];
+  if(limit===undefined){
+   for(const row of rows)messages.push({...row});
+  }else{
+   for(let i=rows.length-1;i>=0&&messages.length<limit;i--)if(rows[i].role!=='system')messages.push({...rows[i]});
+   messages.reverse();
   }
-  return {...status,messages,earlier:start,answerSources,pdfSources};
+  const answerSources:ReaderAiActivity['answerSources']={},pdfSources:ReaderAiActivity['pdfSources']={};
+  // Clone each evidence record only once per view, never once per preceding turn per reply.
+  const pdf=history?.pdf.length ? structuredClone(history.pdf) : [];
+  for(const {id,role} of messages){
+   if(a?.answerSources[id])answerSources[id]=a.answerSources[id];
+   const count=history?.pdfCounts.get(id);
+   if(count)pdfSources[id]=role==='user'?[pdf[count-1]]:pdf.slice(0,count);
+  }
+  return {...status,messages,...(limit===undefined?{}:{earlier:(history?.visible??0)-messages.length}),answerSources,pdfSources};
  }
  async state(workId:string){return this.options.store.read(workId);}
  private async work(workId:string){if(this.disposed)throw fault('Reader AI 已关闭');if(!(await this.options.work.listWorks()).includes(workId))throw fault('Work 正式关系已变化，请返回工作区重新选择');}
@@ -249,10 +276,10 @@ export class ReaderAiService {
   const {answerSources,materialUserRows}=await this.options.store.answerSources.confirmed(workId,id,ready.storedSessionId!,snapshot.messages);
   const pending=latest.run,user=pending?.acceptedUserId && snapshot.messages.find(m=>m.role==='user' && m.id===pending.acceptedUserId);
   if(pending && user && await identifyReaderQuestion(pending,user.content)==='material')materialUserRows.add(user.id);
-  const pdfSources=await confirmedPdfSources(snapshot.messages,materialUserRows);
+  const history=await displayHistory(snapshot.messages,materialUserRows,ready.connection.kind==='serve');
   this.current(config);check();
   const activity=this.activity(id);
-  activity.messages=structuredClone(snapshot.messages);activity.answerSources=answerSources;activity.pdfSources=pdfSources;activity.materialUserRows=materialUserRows;activity.singleField=ready.connection.kind==='serve';
+  activity.history=history;activity.answerSources=answerSources;
   this.emit(workId);return snapshot.messages;
  }
  async answerForNotes(workId:string,id:string,sourceId:string,messageId:string){
@@ -273,7 +300,7 @@ export class ReaderAiService {
   catch(e){if(c.bindingState==='creating'&&e instanceof BridgeError&&e.status===404){remote=(await this.request(workId,config,b=>b.createChat(id,c.connection.id,c.title))).chat;}else throw e;}
   c=await this.synchronize(workId,c,remote,config);
   if(c.bindingState==='pending'){a.notice='会话已建立；首次发送后产生 Hermes 持久会话。';this.emit(workId);return;}
-  const messages=await this.history(workId,id),status=await this.request(workId,config,b=>b.statusForChat(id));
+  const messages=await this.history(workId,id),published=a.history,status=await this.request(workId,config,b=>b.statusForChat(id));
   if(!status||status.chatId!==id||status.state!=='ready'||!(status.lastRunState===null||typeof status.lastRunState==='string')||Object.hasOwn(status,'run')&&(!status.run||typeof status.run!=='object'||!['intent','streaming','queued','unknown'].includes(status.run.state)||typeof status.run.isOwner!=='boolean'))throw fault('远端运行状态不可核验');
   if(c.run){
    const index=c.run.beforeId===null?-1:messages.findIndex(m=>m.id===c.run!.beforeId);
@@ -297,9 +324,11 @@ export class ReaderAiService {
       messageId:final.id,answerDigest:await adoptionDigest(final.content)};
     }
     await this.clearRun(workId,c,c.run,true,proof);
-    if(proof){
-     a.answerSources[proof.messageId]=proof.documentId;a.materialUserRows.add(proof.userId);
-     a.pdfSources=await confirmedPdfSources(a.messages,a.materialUserRows);
+    if(proof&&published&&a.history===published){
+     // A terminal reply may be the first proof when the initial receipt was lost.
+     const next=published.materialUserRows.has(proof.userId)?published:
+      await displayHistory(messages,new Set(published.materialUserRows).add(proof.userId),c.connection.kind==='serve');
+     if(a.history===published){a.history=next;a.answerSources[proof.messageId]=proof.documentId;}
     }
     a.partial='';a.notice='已按同一 Hermes 会话的显示历史核对；可以继续提问。';
    }else a.notice='本轮仍未确认；历史已读取，未自动重发。请继续核对或在 Hermes 中处理。';
@@ -347,7 +376,8 @@ export class ReaderAiService {
     if(event.event==='run.started'&&event.runId){a.runId=event.runId;a.canStop=true;}
     const rowId=(event.raw as {userRowId?:unknown}|undefined)?.userRowId;
     if(event.event==='run.started'&&event.runId&&typeof rowId==='number'&&Number.isSafeInteger(rowId)&&rowId>0){receipt=receipt.then(()=>this.mutate(workId,s=>{const r=s.chats.find(x=>x.id===id)?.run;if(r?.attemptId!==run!.attemptId)throw fault('本轮接收回执身份已变化');r.acceptedUserId=String(rowId);})).catch(e=>{receiptError=e;});}
-    if(event.delta)a.partial+=event.delta;this.emit(workId);
+    if(event.delta)a.partial+=event.delta;
+    this.emit(workId,event.delta&&event.event!=='run.started'?id:undefined);
    },controller.signal);
    await receipt;if(receiptError)throw receiptError;this.current(config);a.partial=result.text||a.partial;
    const outcome=result.state;
@@ -372,5 +402,5 @@ export class ReaderAiService {
  async stop(workId:string,id:string){await this.chat(workId,id);const a=this.activity(id);if(!a.busy||!a.runId||!a.config)throw fault('没有本次运行的停止凭证；请核对历史');
   const response=await this.request(workId,a.config,b=>b.stopChat(id,a.runId));a.notice=response.state==='interrupted'?'Hermes 已确认停止，请核对历史后继续。':'停止结果未确认，请核对历史。';this.emit(workId);
  }
- dispose(){this.disposed=true;for(const a of this.activities.values())a.controller?.abort();this.activities.clear();this.catalogs.clear();this.listeners.clear();}
+ dispose(){this.disposed=true;for(const a of this.activities.values())a.controller?.abort();this.activities.clear();this.catalogs.clear();this.publications.clear();this.listeners.clear();}
 }

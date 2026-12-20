@@ -4,7 +4,7 @@ import { trapDialogKey } from '../work/dialog-focus.ts';
 interface Options {
   document:Document; title:string; noteTitle?:string; headings:ReaderNotesHeading[]; selected:string|null;
   content:string; save:(headingId:string)=>Promise<void>; close:()=>void;
-  purpose?:'guide';
+  purpose?:'guide'|'memory';
 }
 export function readerAnswerDialog(options:Options):HTMLElement {
   const doc=options.document,overlay=doc.createElement('div');
@@ -14,6 +14,11 @@ export function readerAnswerDialog(options:Options):HTMLElement {
    <div data-reader-adopt-preview tabindex="0" aria-label="将保存的回答"></div><p data-reader-adopt-status role="status"></p>
    <div class="reader-dialog-actions"><button type="button" class="reader-button" data-reader-adopt-cancel>取消</button>
    <button type="button" class="reader-button reader-primary" data-reader-adopt-confirm>存入此章节</button></div></section>`;
+  if(options.purpose==='memory'){
+    overlay.querySelector('section')!.setAttribute('aria-label','写入阅读笔记');
+    overlay.querySelector('h3')!.textContent='写入阅读笔记';
+    overlay.querySelector('[data-reader-adopt-preview]')!.setAttribute('aria-label','将追加的回顾记录');
+  }
   if(options.purpose==='guide'){
     overlay.querySelector('section')!.setAttribute('aria-label','插入导读底稿');overlay.querySelector('h3')!.textContent='插入导读底稿';
     overlay.querySelector('[data-reader-adopt-preview]')!.setAttribute('aria-label','将追加的导读与写作空间');

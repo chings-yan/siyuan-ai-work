@@ -176,3 +176,26 @@ test('recall detection casefold does not change ordinary text or case-sensitive 
   ] }); }
   finally { gateway.close(); }
 });
+
+test('history visitor returns only counts after each validated page and includes hidden records only for snapshots', async () => {
+  const gateway = client(async (url: URL) => {
+    const offset = Number(url.searchParams.get('offset'));
+    const rows = offset ? [{ id: 501, role: 'tool', content: 'last hidden' }] :
+      Array.from({ length: 500 }, (_, i) => ({ id: i + 1, role: 'assistant', content: 'A', reasoning_details: '[{"text":"private"}]' }));
+    return Response.json(page(rows, offset));
+  }, { timeoutMs: 2000 });
+  try {
+    for (const captureSnapshotRecords of [true, false]) {
+      const seen: any[] = [];
+      const result = await gateway.visitHistory('stored-1', (messages: any[], records?: any[]) => {
+        seen.push([messages.length, records?.length, messages[0]?.reasoning_details[0].text]);
+      }, { captureSnapshotRecords });
+      assert.deepEqual(seen, [[500, captureSnapshotRecords ? 500 : undefined, 'private'], [0, captureSnapshotRecords ? 1 : undefined, undefined]]);
+      assert.deepEqual(result, { pages: 2, count: 500 });
+    }
+    const old = await gateway.history('stored-1', { captureSnapshotRecords: true });
+    assert.equal(old.snapshotRecords.length, 501);
+    assert.equal(old.messages.length, 500);
+    assert.equal(old.snapshotRecords.at(-1).content, 'last hidden');
+  } finally { gateway.close(); }
+});

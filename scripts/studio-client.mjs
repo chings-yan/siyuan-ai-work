@@ -114,7 +114,7 @@ export async function runStudioSocket({ studioBase, token, tokenProvider, payloa
 
 // Separate from the compatibility display reader below: missing metadata is
 // acceptable for old display, but cannot establish a durable unread cursor.
-export async function fetchStudioMessagesSnapshot({ sessionId, profile, fetchPage, limit = 200, maxPages = 100, signal }) {
+export async function fetchStudioMessagesSnapshot({ sessionId, profile, fetchPage, limit = 200, maxPages = 100, signal, onPage }) {
   const fail = () => { throw Object.assign(new Error('Studio history snapshot unverified'), { code: 'history_snapshot_unverified' }); };
   if (typeof sessionId !== 'string' || !sessionId || typeof profile !== 'string' || !profile
     || !Number.isSafeInteger(limit) || limit <= 0 || !Number.isSafeInteger(maxPages) || maxPages <= 0) fail();
@@ -133,39 +133,98 @@ export async function fetchStudioMessagesSnapshot({ sessionId, profile, fetchPag
     for (const row of page.messages) {
       if (!row || !Number.isSafeInteger(row.id) || row.id <= 0 || ids.has(row.id) || row.session_id !== sessionId
         || !['user', 'assistant', 'system', 'tool', 'command', 'moa'].includes(row.role) || typeof row.content !== 'string') fail();
-      ids.add(row.id); records.push(row);
+      ids.add(row.id);
+      if (!onPage) records.push(row);
     }
-    if (!page.hasMore) return { records };
+    onPage?.(page.messages);
+    if (!page.hasMore) return onPage ? { pages: count + 1 } : { records };
     offset += page.messages.length;
   }
   fail();
 }
 
-export async function fetchStudioMessagesPaginated({ sessionId, fetchPage, limit = 200, maxPages = 100 }) {
+export async function fetchStudioMessagesPaginated({ sessionId, fetchPage, limit = 200, maxPages = 100, displayOnly = false }) {
   const messages = []; const seen = new Set(); let offset = 0; let pageCount = 0;
   while (true) {
     if (pageCount++ >= maxPages) throw new Error('Studio message pagination exceeded maximum page limit');
     const page = await fetchPage(offset, limit); const rows = Array.isArray(page?.messages) ? page.messages : [];
-    for (const message of rows) { const key = message?.id == null ? JSON.stringify(message) : String(message.id); if (!seen.has(key)) { seen.add(key); messages.push(message); } }
+    // Dedupe before projecting, including rows that will be hidden. This
+    // keeps the compatibility reader's first-occurrence policy unchanged.
+    const unique = [];
+    for (const message of rows) {
+      const key = message?.id == null ? JSON.stringify(message) : String(message.id);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      unique.push(message);
+    }
+    const selected = displayOnly ? normalizeStudioMessages(unique, sessionId).data : unique;
+    for (const message of selected) messages.push(message);
     if (page?.hasMore !== true) return { session_id:sessionId, messages, total:page?.total, offset:0, limit };
     const next = Number(page?.offset) + Number(page?.limit || limit); if (!Number.isFinite(next) || next <= offset) throw new Error('Studio message pagination returned an invalid offset'); offset = next;
   }
 }
 
-export async function fetchStudioSessionsPaginated({ fetchPage, limit = 200, maxPages = 100 }) {
-  const sessions = []; const seen = new Set(); let offset = 0; let pageCount = 0;
-  while (true) {
-    if (pageCount++ >= maxPages) throw new Error('Studio session pagination exceeded maximum page limit');
+// Scope a page (including any embedded messages) to one fetch. All callers
+// use identical first-occurrence deduplication and cursor validation.
+async function visitStudioSessions({ fetchPage, limit = 200, maxPages = 100 }, visit, directoryOnly = false) {
+  const seen = new Set();
+  const readPage = async offset => {
     const page = await fetchPage(offset, limit);
     const rows = Array.isArray(page?.sessions) ? page.sessions : [];
     for (const session of rows) {
+      // A missing ID can never appear in the directory. Do not retain its
+      // entire message history as a key. The raw pagination API still does.
+      if (directoryOnly && session?.id == null) continue;
       const key = session?.id == null ? JSON.stringify(session) : String(session.id);
-      if (!seen.has(key)) { seen.add(key); sessions.push(session); }
+      if (!seen.has(key)) { seen.add(key); visit(session); }
     }
-    if (page?.hasMore !== true) return sessions;
+    if (page?.hasMore !== true) return null;
     const pageOffset = Number(page?.offset); const pageLimit = Number(page?.limit);
     const next = pageOffset + pageLimit;
     if (!Number.isFinite(next) || !Number.isFinite(pageOffset) || !Number.isFinite(pageLimit) || pageLimit <= 0 || next <= offset) throw new Error('Studio session pagination returned an invalid offset');
-    offset = next;
+    return next;
+  };
+  let offset = 0;
+  for (let count = 0; count < maxPages; count++) {
+    offset = await readPage(offset);
+    if (offset === null) return;
   }
+  throw new Error('Studio session pagination exceeded maximum page limit');
+}
+
+export async function fetchStudioSessionsPaginated(options) {
+  const sessions = [];
+  await visitStudioSessions(options, session => sessions.push(session));
+  return sessions;
+}
+
+// Ignore embedded messages immediately. The first index record wins even if
+// it belongs to another profile. A bind reads all pages just like a list.
+export async function readStudioDirectory({ fetchIndex, fetchPage, requestedId }) {
+  const data = [], indexed = new Set();
+  let unresolved = false;
+  const collect = session => {
+    if (requestedId !== undefined && session.id !== requestedId) return;
+    const [metadata] = normalizeStudioSessions([session]);
+    if (metadata) data.push(metadata);
+  };
+  const readIndex = async () => {
+    const body = await fetchIndex();
+    if (!Array.isArray(body?.sessions)) return;
+    for (const session of body.sessions) {
+      if (typeof session?.id !== 'string' || !session.id || indexed.has(session.id)) continue;
+      indexed.add(session.id);
+      collect(session);
+    }
+  };
+  await readIndex();
+  await visitStudioSessions({ fetchPage: async (offset, limit) => {
+    const page = await fetchPage(offset, limit);
+    // Check every page before deduplication, including discarded duplicates.
+    if (Array.isArray(page?.sessions)) unresolved ||= page.sessions.some(row => isUnresolvedStudioSession(row, indexed));
+    return page;
+  } }, session => {
+    if (typeof session?.id === 'string' && session.id && !indexed.has(session.id)) collect(session);
+  }, true);
+  return { data, ...(unresolved ? { readWarning: 'studio_sessions_unresolved' } : {}) };
 }

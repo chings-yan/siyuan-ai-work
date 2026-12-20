@@ -31,3 +31,21 @@ test('selected context persists its block identity and digest without retaining 
  }
  assert.deepEqual((await f.make().read(W)).chats[0].lastScope,meta);
 });
+
+test('completed writer tails release caller data without losing a queued successor',async()=>{
+  const {store}=fixture();
+  const queue=(store as unknown as {queues:Map<string,Promise<void>>}).queues;
+  const payload=chat();
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>release=resolve);
+  const first=store.mutate(W,state=>{state.chats.push(payload);return payload;});
+  const second=store.mutate(W,async state=>{await gate;state.chats[0].draft='updated';});
+  const tail=queue.get(W)!;
+  assert.equal(await first,payload);
+  assert.equal(queue.get(W),tail);
+  release();await second;
+  assert.equal(queue.size,0);
+  assert.equal((await store.read(W)).chats[0].draft,'updated');
+  await assert.rejects(store.mutate(W,()=>{throw Error('fail');}),/fail/);
+  assert.equal(queue.size,0);
+});

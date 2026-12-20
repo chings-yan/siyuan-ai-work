@@ -178,3 +178,41 @@ test('private desktop recovery authenticates its own listener and leaves the run
  assert.equal(again.result.started,true);assert.equal(again.result.token,recovered.result.token);
  assert.equal((await check(a.result)).status,200);
 });
+
+for (const scenario of ['redirect', 'oversize', 'stalled-body'] as const) {
+ test('desktop health probe rejects '+scenario+' without pairing or starting a second listener',async t=>{
+  const f=await fixture(t);
+  const paths:string[]=[];
+  const server=createServer((req,res)=>{
+   paths.push(req.url!);
+   const healthy=JSON.stringify({ok:true,service:'siyuan-ai-collab-bridge'});
+   if(scenario==='redirect'&&req.url==='/health')res.writeHead(302,{Location:'/other'});
+   if(scenario==='oversize')res.write(' '.repeat(8192));
+   if(scenario==='stalled-body'){res.write('{');return;}
+   res.end(healthy);
+  });
+  server.listen(f.port,'127.0.0.1');await once(server,'listening');
+  try{
+   const {result}=await f.start('connect','',{SIYUAN_BRIDGE_TOKEN:'a'.repeat(64)});
+   assert.deepEqual(result,{type:'error',code:'port_occupied'});
+   assert.deepEqual(paths,['/health']);
+   assert.deepEqual(await readdir(f.home),[]);
+  }finally{
+   server.closeAllConnections();
+   await new Promise<void>(resolve=>server.close(()=>resolve()));
+  }
+ });
+}
+
+test('Windows workers use the main process case-insensitive profile and path choices',async()=>{
+ // @ts-expect-error JS desktop bootstrap
+ const {desktopEnvironment}=await import('../scripts/desktop-bridge.mjs');
+ const mixed={Path:'search',SystemRoot:'win',PATH:'chosen',siyuan_bridge_token:'private',USERPROFILE:'home'};
+ const env=desktopEnvironment(mixed,'win32');
+ assert.equal(env.SYSTEMROOT,'win');assert.equal(env.PATH,'chosen');
+ assert.equal(env.SIYUAN_BRIDGE_TOKEN,'private');
+ delete env.SIYUAN_BRIDGE_TOKEN;
+ assert.ok(!Object.keys(env).some(k=>k.toLowerCase()==='siyuan_bridge_token'));
+ assert.deepEqual(desktopEnvironment(mixed,'linux'),mixed);
+ assert.equal(mixed.siyuan_bridge_token,'private');
+});

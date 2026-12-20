@@ -177,6 +177,7 @@ export function createChatShell({taskIntegration=true}:{taskIntegration?:boolean
         <button type="button" data-action="dock-tools" aria-label="侧栏工具" aria-expanded="false">工具</button>
         <div class="sac-dock-tools-menu" data-dock-tools-menu role="group" aria-label="侧栏工具" hidden>
           <button type="button" data-dock-tab="associations" aria-label="文档关联">文档关联</button>
+          <button type="button" data-action="todo-inbox" aria-label="待办收集箱" aria-haspopup="dialog">待办收集箱</button>
           <button type="button" data-dock-tab="knowledge" aria-label="知识检索">知识检索</button>
           ${taskIntegration?`<div class="sac-task-menu-anchor" data-recent-task-anchor>
             <button type="button" data-work-action="recent-tasks" aria-label="全局最近待办" aria-expanded="false">全局最近待办</button>

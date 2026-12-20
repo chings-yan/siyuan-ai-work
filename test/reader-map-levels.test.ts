@@ -290,3 +290,80 @@ test('a drawing that finishes after suspension cannot clear its replacement, que
     assert.equal(timerFired,false);assert.deepEqual(destroyed,[1,2]);assert.equal(end.size,0);
   }finally{map.dispose();h.dom.window.close();}
 });
+
+test('readonly outline keeps source evidence outside SVG and restores sparse collapses and depth without a full export',async()=>{
+  const h=shell(),options:Record<string,unknown>[]=[],view={state:{x:50,y:25,scale:1.2}};
+  const ref={kind:'block' as const,documentId:'20261201090000-src0001',blockId:'20261201090000-blk0001',digest:'digest'};
+  const book={...tree,sourceRefs:[ref]},snapshot=JSON.stringify(book);
+  let click:(...args:any[])=>void=()=>{},located=false,updates=0;
+  const map=new ReaderMindMap(h.el,{tree:book},(source,original)=>{
+    assert.equal(source,ref);assert.equal(original,book);located=true;
+  },e=>assert.fail(String(e)),async()=>input=>{
+    options.push(input);
+    const renderer={renderTree:input.data as any,root:{},moveNodeToCenter(){}};
+    return {
+      getLayout:()=>'catalogOrganization',getData:()=>assert.fail('Avoid exporting the entire immutable tree'),
+      renderer,setData(data){renderer.renderTree=data;updates++;},on(event,cb){if(event==='node_click')click=cb;},off(){},setLayout(){},
+      destroy(){view.state.x=0;},resize(){},setThemeConfig(){},view:{getTransformData:()=>view,fit(){},enlarge(){},narrow(){}}
+    };
+  },undefined,undefined,{limit:3});
+  try{
+    await new Promise(r=>setTimeout(r,0));
+    const initial=options[0].data as any;
+    const render=options[0].customCreateNodeContent as (node:{getData:(key:string)=>unknown})=>HTMLElement;
+    const label=(depth:number,text:string)=>render({getData:key=>key==='text'?text:key==='readerDepth'?depth:undefined});
+    const card=label(2,'第一条');
+    card.append(h.dom.window.document.createElement('button'));
+    const later=label(5,'<b>另一条</b>');
+    assert.equal(later.childElementCount,0);assert.equal(later.textContent,'<b>另一条</b>');
+    assert.equal(later.dataset.readerMapDepth,'5');
+    assert.equal(later.style.getPropertyValue('--reader-node-accent'),card.style.getPropertyValue('--reader-node-accent'));
+    assert.equal(updates,0);assert.equal(Object.hasOwn(initial.data,'sourceRefs'),false);
+    assert.deepEqual(initial.children[0].children[0].children,[]);
+    initial.children[0].data.expand=false;
+    h.el.hidden=true;map.resize();
+    initial.children[0].data.expand=true;
+    h.el.hidden=false;map.resize();await new Promise(r=>setTimeout(r,0));
+    const restored=options[1].data as any;
+    assert.equal(restored.children[0].data.expand,false);
+    assert.equal(restored.children[1].data.expand,true);
+    assert.equal(options[1].layout,'catalogOrganization');
+    assert.deepEqual(options[1].viewData,{state:{x:50,y:25,scale:1.2}});
+    assert.equal(h.get('[data-reader-map-levels]').dataset.limit,'3');
+    click({getData:()=>book.id});assert.ok(located);
+    h.choose(0);assert.equal(updates,1);
+    assert.equal(JSON.stringify(book),snapshot);
+  }finally{map.dispose();h.dom.window.close();}
+});
+test('a large hidden canvas sheds its graph index, keeping IME, undo, search, zoom and text scroll',()=>{
+  const h=setup({draft:true,mode:'free',tree:node('book',[...tree.children,...Array.from({length:150},(_,i)=>node('p'+i))])});
+  try{
+    h.map.focus('p149');h.at('p149').click();h.key('ArrowRight');
+    const x=parseFloat(h.at('p149').style.left);
+    h.key('f',h.el,{ctrlKey:true});
+    const search=h.get('[data-reader-canvas-find]') as HTMLInputElement;
+    search.value='p149';search.dispatchEvent(new h.dom.window.Event('input'));
+    h.map.zoom(1);
+    const pose=h.world.style.transform,writes=h.layouts.length;
+    const body=h.at('p149').querySelector<HTMLElement>('.reader-canvas-card-text')!;
+    body.scrollTop=63;body.dispatchEvent(new h.dom.window.Event('scroll'));
+    h.draft.focus();h.draft.setSelectionRange(1,3);
+    h.draft.dispatchEvent(new h.dom.window.CompositionEvent('compositionstart'));
+    for(let i=0;i<3;i++){
+      h.el.setAttribute('aria-hidden','true');h.map.resize();h.map.suspend();
+      const compact=h.map as unknown as {cards:Map<string,unknown>;connectors:unknown[];incident:Map<string,unknown>};
+      assert.deepEqual([compact.cards.size,compact.connectors.length,compact.incident.size],[0,0,0]);
+      assert.deepEqual(h.cards(),['draft']);assert.equal(h.at('draft'),h.draft);
+      h.el.removeAttribute('aria-hidden');h.map.resize();
+      assert.equal(h.world.style.transform,pose);assert.equal(h.layouts.length,writes);
+      assert.equal(h.at('p149').dataset.selected,'true');
+      assert.equal(h.at('p149').hasAttribute('data-find-hit'),true);
+      assert.equal(h.at('p149').querySelector('.reader-canvas-card-text')!.scrollTop,63);
+      assert.equal(parseFloat(h.at('p149').style.left),x);
+      assert.equal(h.draft.value,'尚未保存的草稿');
+      assert.deepEqual([h.draft.selectionStart,h.draft.selectionEnd],[1,3]);
+    }
+    h.draft.dispatchEvent(new h.dom.window.CompositionEvent('compositionend'));
+    h.key('z',h.el,{ctrlKey:true});assert.equal(parseFloat(h.at('p149').style.left),x-24);
+  }finally{h.close();}
+});

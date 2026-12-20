@@ -115,7 +115,11 @@ export interface ReaderPdfQuestionsOptions {
  label:()=>string;
  openPage:(evidence:ReaderPdfQuestionEvidence,page:number,isCurrent?:()=>boolean)=>Promise<void>;
 }
-interface Options {workTitle?:string;pluginName?:string;pdf?:ReaderPdfQuestionsOptions;isCurrentSource?:()=>boolean;adoptAnswer?:(answer:ReaderNoteAnswer,verify:()=>Promise<void>,current:()=>boolean)=>Promise<void>;element:HTMLElement;workId:string;service:ReaderAiService;source:()=>{id:string;title:string};beforeCapture?:()=>Promise<void>;confirm?:(text:string)=>boolean;isVisible?:()=>boolean;openConnectionSettings?:(source:HTMLElement)=>void}
+interface Options {
+  memory?:import('../work/room-memory.ts').RoomMemoryScope;
+  reading?:NonNullable<Parameters<typeof mountHermesBotRooms>[1]['reading']>;
+  capture?:(text:string)=>void;
+  workTitle?:string;pluginName?:string;pdf?:ReaderPdfQuestionsOptions;isCurrentSource?:()=>boolean;adoptAnswer?:(answer:ReaderNoteAnswer,verify:()=>Promise<void>,current:()=>boolean)=>Promise<void>;element:HTMLElement;workId:string;service:ReaderAiService;source:()=>{id:string;title:string};beforeCapture?:()=>Promise<void>;confirm?:(text:string)=>boolean;isVisible?:()=>boolean;openConnectionSettings?:(source:HTMLElement)=>void}
 /** A view only: switching materials disposes this DOM, never the Work-owned remote session. */
 export class ReaderAiPanel {
  private disposed=false;private generation=0;private selectedId:string|null=null;private renderedId:string|null=null;private loadedId:string|null=null;
@@ -139,7 +143,7 @@ export class ReaderAiPanel {
    <div class="reader-ai-meta"><p class="reader-ai-binding" data-reader-ai-binding></p><button type="button" class="reader-button" data-reader-ai-restore hidden>恢复并继续</button></div><div class="reader-ai-history" data-reader-ai-history tabindex="0" aria-label="聊天消息"></div>
    <div class="reader-ai-notice" data-reader-ai-notice role="status"></div><button class="reader-button reader-ai-recover" data-reader-ai-recover>核对历史 / 恢复</button>
    <div class="reader-ai-composer"><label>本轮资料范围<select data-reader-ai-scope aria-label="本轮资料范围"><option value="document">当前资料全文</option><option value="selection">原文选区</option><option value="none">仅提问</option></select></label><p class="reader-ai-scope" data-reader-ai-source></p><textarea data-reader-ai-draft aria-label="阅读问题" placeholder="针对资料提问…" rows="3" maxlength="12000"></textarea><div class="reader-ai-send-row"><button class="reader-button" data-reader-ai-stop disabled>停止</button><button class="reader-button reader-primary" data-reader-ai-send disabled>发送</button></div></div>
-   <details class="reader-ai-capabilities"><summary>可用范围</summary><p>复用原助手的 Bridge 设置。可只发送原文中选定的一段。阅读问答不会取用中栏笔记。仅提问仍沿用本聊天历史。</p><p>问答可使用思源文档、导入后的 EPUB 和已准备的 PDF 页。长资料完成全文分析后，可结合整份资料提问。AI 导图与复习题卡共用工作区的阅读模型。Hermes 同会话切换 Agent 的完整历史连续性尚未验证。</p></details></div></div>`;
+   <details class="reader-ai-capabilities"><summary>可用范围</summary><p>复用原助手的 Bridge 设置。可只发送原文中选定的一段。阅读问答不会取用阅读笔记。仅提问仍沿用本聊天历史。</p><p>问答可使用思源文档、导入后的 EPUB 和已准备的 PDF 页。长资料完成全文分析后，可结合整份资料提问。AI 导图与复习题卡共用工作区的阅读模型。Hermes 同会话切换 Agent 的完整历史连续性尚未验证。</p></details></div></div>`;
   if(options.pdf){
    this.q<HTMLSelectElement>('[data-reader-ai-scope]').innerHTML='<option value="pdf-pages">PDF 当前分析资料</option><option value="none">仅提问</option>';
    this.q('[data-reader-ai-draft]').setAttribute('placeholder','针对已读取的 PDF 页码提问…');
@@ -169,7 +173,11 @@ export class ReaderAiPanel {
   this.q<HTMLTextAreaElement>('textarea').oninput=()=>{this.dirty=true;this.editRevision++;clearTimeout(this.timer);this.timer=setTimeout(()=>void this.flushDraft().catch(e=>this.notice(e)),300);this.buttons();};
   this.q<HTMLButtonElement>('[data-reader-ai-send]').onclick=()=>void this.send();
   this.q<HTMLButtonElement>('[data-reader-ai-stop]').onclick=()=>{if(this.selectedId)void options.service.stop(options.workId,this.selectedId).catch(e=>this.notice(e));};
-  this.unsubscribe=options.service.subscribe(id=>{if(id===options.workId)void this.render().catch(e=>this.notice(e));});
+  this.unsubscribe=options.service.subscribe((id,streamChatId)=>{
+   if(id!==options.workId||this.disposed)return;
+   if(streamChatId){if(streamChatId===this.selectedId)this.schedulePartial();return;}
+   void this.render().catch(e=>this.notice(e));
+  });
   this.scopeLabel();void this.render().catch(e=>this.notice(e));this.visibilityChanged();
  }
  private live(){return !this.disposed&&this.options.element.isConnected&&(this.options.isVisible?.()??true)&&(this.options.isCurrentSource?.()??true);}
@@ -233,6 +241,7 @@ export class ReaderAiPanel {
    const port=service.botRooms(workId,current,controller.signal,this.connections.selected?.id==='hermes-local');
    home.hidden=true;
    mountHermesBotRooms(element,{port,current,signal:controller.signal,pluginName,invoker,onClose:close,
+    memory:this.options.memory,reading:this.options.reading,
     dock:{reader:true,initialRoom,document:false,title:workTitle??'当前工作区',drafts:this.roomDrafts,settings:()=>openConnectionSettings?.(invoker)}});
   }catch(error){close();throw error;}
  }
@@ -263,7 +272,7 @@ export class ReaderAiPanel {
    label.textContent=this.options.pdf?.label()??'请先读取当前 PDF 的物理页范围。';
   }else if(kind==='selection'){
    label.textContent=this.excerpt?.documentId===source.id?'只发送《'+source.title+'》中的选段 · '+this.excerpt.text:
-    '在左栏选中一段原文，再点「就选段提问」。';
+    '选中一段原文，再点「就选段提问」。';
   }else label.textContent=kind==='document'?'将发送：'+source.title+' · 全文范围（长文使用分析及原文引句，不含笔记）':'本轮不附加文档；保留此聊天之前的讨论。';
  }
  private buttons(){if(this.disposed)return;const c=this.current(),activity=c?this.options.service.view(c.id,0):undefined,busy=this.actionBusy||!!activity?.busy;
@@ -336,6 +345,29 @@ export class ReaderAiPanel {
    read.waiting=false;
    void this.render().catch(e=>this.notice(e));
   });
+ }
+ // Deltas change only the live reply. Keep history, selection, citations and the draft intact.
+ private partialFrame?:number;
+ private schedulePartial(){
+  if(this.partialFrame!==undefined)return;
+  const update=()=>{
+   this.partialFrame=undefined;
+   if(this.disposed||!this.selectedId||this.renderedId!==this.selectedId)return;
+   const {busy,partial}=this.options.service.view(this.selectedId,0);
+   if(!busy||!partial)return;
+   const history=this.q('[data-reader-ai-history]');
+   const bottom=history.scrollHeight-history.scrollTop-history.clientHeight<48;
+   let stream=history.querySelector<HTMLElement>('.reader-ai-stream');
+   if(!stream){
+    history.querySelector('.reader-ai-empty')?.remove();
+    stream=history.ownerDocument.createElement('article');stream.className='reader-ai-message reader-ai-stream';
+    history.insertBefore(stream,history.querySelector('.reader-ai-history-issue'));
+   }
+   stream.textContent=partial;
+   if(bottom)history.scrollTop=history.scrollHeight;
+  };
+  const win=this.options.element.ownerDocument.defaultView;
+  if(win?.requestAnimationFrame)this.partialFrame=win.requestAnimationFrame(update);else update();
  }
  private emptyHistory(history:HTMLElement,chat:ReaderAiChat|undefined,archives:ReaderAiChat[]){
   const doc=history.ownerDocument,p=doc.createElement('p');
@@ -414,6 +446,11 @@ export class ReaderAiPanel {
     save.dataset.readerAiAdopt=m.id;save.textContent='存入笔记';save.setAttribute('aria-haspopup','dialog');
     save.disabled=!!c.run||!!activity?.busy||this.actionBusy;
     save.onclick=()=>void this.adopt(c.id,m.id,m.content);row.append(save);
+    if(this.options.capture){
+      const keep=history.ownerDocument.createElement('button');keep.type='button';keep.className=save.className;
+      keep.textContent='记想法';keep.disabled=save.disabled;
+      keep.onclick=()=>{if(this.live())this.options.capture?.(m.content);};row.append(keep);
+    }
    }
    history.append(row);}
   if(activity?.partial){const p=history.ownerDocument.createElement('article');p.className='reader-ai-message reader-ai-stream';p.textContent=activity.partial;history.append(p);}
@@ -434,5 +471,5 @@ export class ReaderAiPanel {
   this.q('[data-reader-ai-notice]').textContent=this.localNotice||activity?.notice||(c?.run?'上轮结果尚未确认，请核对历史；不会自动重发。':c?.bindingState==='creating'?'会话创建结果待核对，请恢复原请求。':'');this.scopeLabel();this.buttons();this.offerFirstView();
 
  }
- dispose(){if(this.disposed)return;void this.flushDraft().catch(()=>{});this.disposed=true;this.directory?.dispose();this.rooms?.abort();this.roomDrafts.clear();this.connections.dispose();clearTimeout(this.timer);this.unsubscribe();this.generation++;}
+ dispose(){if(this.disposed)return;if(this.partialFrame!==undefined)this.options.element.ownerDocument.defaultView?.cancelAnimationFrame(this.partialFrame);void this.flushDraft().catch(()=>{});this.disposed=true;this.directory?.dispose();this.rooms?.abort();this.roomDrafts.clear();this.connections.dispose();clearTimeout(this.timer);this.unsubscribe();this.generation++;}
 }

@@ -1,3 +1,6 @@
+import {drainLocal} from './work/local-journal.ts';
+import {forgetRoom} from './work/room-memory.ts';
+import {roomScopeKey} from './work/room-store.ts';
 import pluginManifest from '../plugin.json';
 import {DesktopBridge,DesktopBridgeError,PRIVATE_DESKTOP_URL} from './work/desktop-bridge.ts';
 import {pluginIdentity, markPluginRoot, scopePluginStyles} from './plugin-identity.ts';
@@ -24,6 +27,11 @@ import {parseCompanionMetadata,type CompanionMetadata} from './work/connection-r
 import { bindDismissibleMenu } from './work/dismissible-menu.ts';
 import { SettingsDialog } from './work/settings-dialog.ts';
 import { WorkQuickPicker } from './work/quick-picker.ts';
+import { bindTodoCapture } from './todos/capture.ts';
+import { TodoPanel } from './todos/panel.ts';
+import { TodoService, TODO_KEY } from './todos/service.ts';
+import { SiyuanTodoKernel } from './todos/siyuan.ts';
+import type { TodoSeed } from './todos/types.ts';
 import { DocumentTaskLinks } from './task/document-links.ts';
 import { DocumentAssociations } from './work/document-association.ts';
 import { DocumentAssociationPanel } from './work/document-panel.ts';
@@ -48,7 +56,7 @@ import {ReaderWorkContext} from './reader/work-context.ts';
 import {ReaderWorkDocuments} from './reader/work-documents.ts';
 import { ReaderLibrary } from './reader/library.ts';
 import { buildSnapshot, parseKramdownResponse, isValidDocumentRootId, type Snapshot } from './core.ts';
-import { extractEditorContext, enrichEditorContext, selectActiveEditor, foregroundNativeTabPanel, readEditorDocumentTitle } from './editor-context.ts';
+import { extractEditorContext, enrichEditorContext, recentEditorBlocks, selectActiveEditor, foregroundNativeTabPanel, foregroundNativeEditorPanel, readEditorDocumentTitle } from './editor-context.ts';
 import { streamThreadChat } from './provider.ts';
 import { DEFAULT_BRIDGE_URL, checkedBridgeUrl, BridgeError, BridgeRunRejectedError, bridgeErrorDiagnostic, validatedStudioReadWarning, createBridgeClient, bridgeMessagesToChat, readThreadMessages, resolveBridgeUrl, type ConnectionView, type ChatView } from './bridge.ts';
 import { CSS } from './styles.ts';
@@ -107,7 +115,7 @@ export default class HermesWorkbench extends Plugin {
  private readonly adoptionSources=new Map<HTMLElement,{key:string;current:()=>boolean}>();
  private readonly knowledgePanels=new Map<HTMLElement,KnowledgePanel>();
  private readonly replySyncPanels=new Map<HTMLElement,ReplySyncPanel>();
- private readonly workflowStorage=new CheckedPluginStorage({pluginName:this.name,appId:()=>{const id=(this.app as any)?.appId;if(typeof id!=='string'||!id)throw Error('宿主存储身份尚未就绪，请重新打开插件');return id;},onSaved:(key,value)=>{this.data??={};this.data[key]=structuredClone(value);}});
+ private readonly workflowStorage=new CheckedPluginStorage({pluginName:this.name,appId:()=>{const id=(this.app as any)?.appId;if(typeof id!=='string'||!id)throw Error('宿主存储身份尚未就绪，请重新打开插件');return id;},onSaved:(key,value)=>{if(key===TODO_KEY)return;this.data??={};this.data[key]=structuredClone(value);}});
  private localChats?:ModelChatService;
  private readonly modelChatDocks=new Map<HTMLElement,DockModelChat>();
  private readonly modelChatPanels=new Set<ModelChatPanel>();
@@ -188,6 +196,19 @@ export default class HermesWorkbench extends Plugin {
     ? period => showMessage(period === 'focus' ? '本轮专注已完成，可以开始休息。' : '休息结束，可以开始下一轮专注。')
     : undefined,
  });
+ private todoPanel?:TodoPanel;
+ private unbindTodos?:()=>void;
+ private openTodos(seed:TodoSeed={}):void {
+  if(this.disposed)return;
+  if(this.todoPanel){this.todoPanel.focus();return;}
+  const active=!seed.documentId && !seed.workId && !seed.text && foregroundNativeEditorPanel(document);
+  if(active)seed={...seed,documentId:this.currentDocumentId()};
+  this.todoPanel=new TodoPanel(new TodoService(this.workflowStorage,new SiyuanTodoKernel()),{
+   name:this.name,doc:document,works:id=>this.selectableWorks(id),
+   openBlock:async id=>{await openTab({app:this.app,doc:{id,action:['cb-get-focus']}});},
+   listen:fn=>{this.eventBus.on('ws-main',fn);return ()=>this.eventBus.off('ws-main',fn);}
+  },seed,()=>{this.todoPanel=undefined;});
+ }
  private readonly taskReader = new NativeTaskReader();
  private readonly documentTaskLinks=new DocumentTaskLinks({loadData:key=>this.loadData(key),saveData:(key,value)=>this.saveData(key,value)});
  private readonly readerDocuments=new ReaderWorkDocuments();
@@ -236,7 +257,7 @@ export default class HermesWorkbench extends Plugin {
  private readonly ekkoSettings=new EkkoSettingsConnection(()=>({bridgeUrl:this.bridgeUrl,capabilityToken:this.bridgeToken}),()=>this.disposed||this.chatBusy()||Boolean(this.pendingProposal)||[...this.roomViews.values()].some(view=>view.isSending),()=>{this.roomConnectionVersion++;if(!this.disposed)this.roomViews.forEach(view=>view.connectionChanged());});
  private defaultWorkNotebookId='';
  private readonly quickPickers=new Map<HTMLElement,WorkQuickPicker>();
- private readonly workCatalog = new WorkCatalog({taskIntegration,store:{listWorks:()=>this.workStore.listWorks(),getResume:id=>this.workStore.getResume(id),listTasks:id=>this.workStore.listTasks(id),listChats:id=>this.listSessionChats(id)},rooms:this.roomStore,host:this.workHost,service:this.workService,
+ private readonly workCatalog = new WorkCatalog({taskIntegration,store:this.workStore,sessionTitles:(id,links)=>this.listSessionChats(id,links),rooms:this.roomStore,host:this.workHost,service:this.workService,
   materials:this.workMaterials,originalDescendants:this.originalDescendants,
   readableDocuments:this.catalogOriginals,canOpenReader:()=>this.canReadInWorkbench()});
  private readonly workController: WorkController = new WorkController({ taskIntegration, host: this.workHost, store: this.workStore, service: this.workService, taskReader: this.taskReader,
@@ -271,11 +292,13 @@ export default class HermesWorkbench extends Plugin {
     readModelAnswer:(scope,chatId,messageId,sourceId)=>this.ordinaryChatService().answer(scope,chatId,messageId,sourceId),
     openWorkChat:(id,current)=>this.openReaderWorkChat(id,current),
     openWorkDetail:async(id,current)=>{if(current()&&!this.disposed)await this.openWorkPage({kind:'detail',workId:id});},
+    openWorkTodos:async(id,current)=>{if(current())this.openTodos({workId:id});},
     listGenerationWorks:id=>this.selectableWorks(id),
     openConnectionSettings:(source,onReturn)=>this.openSettings(source,'hermes',onReturn),currentDocumentId:()=>this.currentDocumentId(),
     sdk:{openTab:this.openWorkbenchTab,createProtyle:(element,options)=>new Protyle(this.app,element,options)}
    });
   }catch(error){console.error('Reader initialization failed',error);}
+  this.unbindTodos=bindTodoCapture(this,seed=>this.openTodos(seed));
   this.workTab=new WorkNativeTab(this,this.openWorkbenchTab,(element,context)=>this.mountWorkPage(element,context),getAllTabs,{taskIntegration});
   this.addIcons(`<symbol id="${this.identity.iconId}" viewBox="0 0 32 32"><path d="M6 5h4v9h12V5h4v22h-4v-9H10v9H6V5Z"/><path d="m27 1 1 2 2 1-2 1-1 2-1-2-2-1 2-1 1-2Z"/></symbol><symbol id="${this.identity.focusIconId}" viewBox="0 0 32 32"><g fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><circle cx="16" cy="18" r="10.5"/><path d="M13 3h6m-3 1v3m8 3 2-2m-10 5v5l3 2"/></g></symbol>`);
   const style=document.createElement('style');
@@ -294,14 +317,10 @@ export default class HermesWorkbench extends Plugin {
   window.addEventListener('focus',this.checkLocalOwner);
   void this.restoreConnectionSettings().catch(error=>this.updateConnectionUI(false,error));
   this.observer=new MutationObserver(records=>{
-   for(const record of records){
-    const target=(record.target as Element).closest?.('[data-node-id]');
-    if(!target||target.closest('.hermes-reader'))continue;
-    const id=target.getAttribute('data-node-id');
-    if(id)this.recentBlockIds=[id,...this.recentBlockIds.filter(value=>value!==id)].slice(0,20);
-   }
+   this.recentBlockIds=recentEditorBlocks(records,this.recentBlockIds);
   });
-  this.observer.observe(document.body,{subtree:true,childList:true,characterData:true});
+  // Text nodes have no closest() and were never eligible block targets.
+  this.observer.observe(document.body,{subtree:true,childList:true});
   this.eventBus.on('switch-protyle',this.onProtyleSwitch);
   document.addEventListener('pointerup',this.onEditorActivity,true);document.addEventListener('keyup',this.onEditorActivity,true);
   window.setTimeout(()=>{if(!this.disposed)void this.workController.refreshFromEditor();},0);
@@ -350,6 +369,8 @@ export default class HermesWorkbench extends Plugin {
  }
  onunload():Promise<void>{
   const modelDrafts=Promise.allSettled([...this.modelChatPanels].map(panel=>panel.flushDraft()));
+  this.unbindTodos?.();this.unbindTodos=undefined;
+  const todoUnload=this.todoPanel?.dispose();
   const readerUnload=this.readerFeature?.unload();this.readerFeature=undefined;
   window.removeEventListener('focus',this.checkLocalOwner);
   clearTimeout(this.desktopRetry);this.pendingDesktop=undefined;
@@ -363,7 +384,7 @@ export default class HermesWorkbench extends Plugin {
   this.workController.detach();
   for(const root of [...this.roomViews.keys()])this.disposeRoomView(root);
   this.floatingPanel?.remove();this.references.clear();this.threads=[];this.dock=undefined;
-  return Promise.all([readerUnload,resume,modelDrafts]).finally(()=>this.localChats?.dispose()).then(()=>{});
+  return Promise.all([todoUnload,readerUnload,resume,modelDrafts,drainLocal(this.workflowStorage)]).finally(()=>this.localChats?.dispose()).then(()=>{});
  }
  private toggleFloatingPanel(){const existing=this.floatingPanel;if(existing?.isConnected){this.disposeRoomView(existing);existing.remove();this.floatingPanel=undefined;return;}const panel=document.createElement('aside');panel.id=this.identity.floatingPanelId;panel.className='sac-floating';document.body.appendChild(panel);this.floatingPanel=panel;this.render(panel);}
  private bridgeClient(documentRootId:string){return createBridgeClient({bridgeUrl:this.bridgeUrl,capabilityToken:this.bridgeToken},documentRootId);}
@@ -946,6 +967,7 @@ export default class HermesWorkbench extends Plugin {
  }
  private bind(root:HTMLElement,signal?:AbortSignal){this.bindChatActions(root);
   let navigationRequest=0;
+  root.querySelector<HTMLButtonElement>('[data-action="todo-inbox"]')?.addEventListener('click',()=>this.openTodos());
   root.querySelector<HTMLButtonElement>('[data-action="model-chat"]')!.onclick=()=>{try{this.showModelConversation(root);}catch(error){this.setScopePreparationStatus(root,error instanceof Error?error.message:'模型对话暂不可打开。');}};
   root.querySelector<HTMLButtonElement>('[data-action="hermes-chat"]')!.onclick=()=>this.showWorkConversation(root);
   root.querySelector<HTMLButtonElement>('[data-action="work-chat"]')!.addEventListener('click',event=>{
@@ -1416,6 +1438,7 @@ export default class HermesWorkbench extends Plugin {
    storage:this.workflowStorage,client:createBridgeClient({bridgeUrl,capabilityToken,signal},''),
    preferLocal,
    current:()=>!this.disposed&&!this.settingsSaving&&visible()&&this.bridgeUrl===bridgeUrl&&this.bridgeToken===capabilityToken,
+   onUnlink:key=>forgetRoom(this.workflowStorage,roomScopeKey(scope),key),
    onLinksChanged:()=>{for(const dock of this.dockRooms.values())dock.sync(true);},
   });
  }
@@ -1566,6 +1589,7 @@ export default class HermesWorkbench extends Plugin {
    recentReading:this.canReadInWorkbench()?(id,titleOf)=>this.readerFeature!.recentReading(id,titleOf):undefined,
    documentResumes:()=>this.workStore.listResume(),
    hasReadingProgress:id=>this.readerFeature?.hasReadingProgress(id)??Promise.resolve(false),actions:{
+   todos:workId=>this.openTodos({workId}),
    modelChat:(id,current)=>{if(this.disposed||!current())return;const root=this.showChatDock();const scope=this.dockChatScope(root.ownerDocument);if(scope?.kind!=='work'||scope.id!==id)throw Error('请在此工作区的详情页重新打开模型对话。');this.showModelConversation(root);},
    resumeReading:this.canReadInWorkbench()?(id,reading,current)=>this.readerFeature!.resumeReading(id,reading,()=>!this.disposed&&current()):undefined,
    resumeDocument:async(id,documentId,current)=>{
@@ -2417,7 +2441,7 @@ export default class HermesWorkbench extends Plugin {
  private async restoreDurableNotice(isCurrent:()=>boolean=()=>true){const draft=this.activeDraft,chatId=this.activeThreadId,identity=this.draftIdentity();if(!draft)return;try{const pending=(await this.workStore.listPending()).find(item=>item.id===`chat-run:${chatId}`);if(!isCurrent()||this.disposed||this.activeDraft!==draft||identity!==this.draftIdentity())return;if(pending)draft.pending={kind:'unknown',message:pending.details};for(const root of this.roomViews.keys())this.renderStatus(root);}catch{if(isCurrent()&&this.activeDraft===draft){draft.pending={kind:'unknown',message:'未决请求记录无法读取，请核对后继续'};for(const root of this.roomViews.keys())this.renderStatus(root);}}}
  private draftIdentity(t=this.threads.find(x=>x.id===this.activeThreadId),connection=this.connectionIdentity()){return JSON.stringify([connection,t?.connectionId,t?.adapter,t?.profile,t?.installId]);}
  private sessionChat(t:ChatThread,workId:string|null):SessionChat{return {workId,chatId:t.id,documentRootId:t.documentRootId,connectionId:t.connectionId||'unresolved',adapter:t.adapter,profile:t.profile,installId:t.installId||null,storedSessionId:t.storedSessionId||null,title:t.title,state:t.state,local:!t.connectionId};}
- private async listSessionChats(workId:string):Promise<SessionChat[]>{const links=await this.workStore.listChats(workId);const threads=this.threadWorkId===workId?this.threads:this.sessionMemory.scope(workId,this.connectionIdentity()).threads;return links.map(link=>({...link,title:threads.find(t=>t.id===link.chatId&&t.connectionId===link.connectionId)?.title||link.title}));}
+ private listSessionChats(workId:string,links:SessionChat[]):SessionChat[]{const threads=this.threadWorkId===workId?this.threads:this.sessionMemory.peekThreads(workId,this.connectionIdentity());return links.map(link=>({...link,title:threads.find(t=>t.id===link.chatId&&t.connectionId===link.connectionId)?.title||link.title}));}
  private async readBlockMarkdown(id:string){return parseKramdownResponse(await this.api('/api/block/getBlockKramdown',{id}));}
  private async api(path:string,body:Record<string,unknown>,signal?:AbortSignal){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal});if(!r.ok)throw new Error(`SiYuan API ${r.status}`);const d:any=await r.json();if(d.code!==0)throw new Error(d.msg||'SiYuan API error');return d.data;}
 }

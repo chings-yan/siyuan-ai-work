@@ -1,3 +1,4 @@
+import {enqueueReaderWrite} from './write-queue.ts';
 import {assertNoteWorkspace} from './note-selection.ts';
 import type {StoragePort} from '../work/store.ts';
 import type {ReaderLibraryPort,ReaderWorkspace} from './contracts.ts';
@@ -35,7 +36,7 @@ export function parseWorkReadingState(value:unknown,workId:string):ReaderWorkRea
 
 /** New explicit Work bindings never infer ownership from a title or the legacy recent list. */
 export class ReaderWorkReading {
- private readonly queues=new Map<string,Promise<unknown>>();
+ private readonly queues=new Map<string,Promise<void>>();
  constructor(private readonly options:Options){}
  read(workId:string):Promise<ReaderWorkReadingState>{return Promise.resolve(this.options.storage.loadData('reader-work-v1-'+workId)).then(v=>parseWorkReadingState(v,workId));}
  private async save(value:ReaderWorkReadingState):Promise<void>{
@@ -46,7 +47,7 @@ export class ReaderWorkReading {
  private mutate<T>(workId:string,run:()=>Promise<T>):Promise<T>{
   if(!id(workId))return Promise.reject(invalid());
   const execute=()=>this.options.withWriter?this.options.withWriter(workId,run):this.lock(workId,run);
-  const promise=(this.queues.get(workId)??Promise.resolve()).then(execute);this.queues.set(workId,promise.catch(()=>{}));return promise;
+  return enqueueReaderWrite(this.queues,workId,execute);
  }
  private async lock<T>(workId:string,run:()=>Promise<T>):Promise<T>{
   if(!globalThis.navigator?.locks)throw Error('当前宿主缺少 Work 阅读状态写入锁');

@@ -36,15 +36,25 @@ function unpackReaderQuestion(content:string):QuestionTurn|null {
     (turn.material.kind==='pdf-pages'||turn.material.kind==='pdf-document')&&!isReaderPdfQuestionMaterial(turn.material))return null;
   return turn;
 }
-export async function readerPdfEvidenceFromQuestion(content:string){
-  const turn=unpackReaderQuestion(content),material=turn?.material;
+async function verifiedPdfEvidence(turn:QuestionTurn|null){
+  const material=turn?.material;
   return (material?.kind==='pdf-pages'||material?.kind==='pdf-document')&&await adoptionDigest(material.text)===material.digest?pdfQuestionEvidence(material):null;
 }
-export function readerDisplayQuestion(content:string, hasMaterialReceipt:boolean, singleField:boolean):string {
-  const turn=hasMaterialReceipt ? unpackReaderQuestion(content) : null;
+export function readerPdfEvidenceFromQuestion(content:string){
+  return verifiedPdfEvidence(unpackReaderQuestion(content));
+}
+function displayQuestion(content:string, turn:QuestionTurn|null, singleField:boolean):string {
   if(turn)return turn.question;
   const prefix=readerQuestionInstructions('none')+serveBoundary;
   return singleField && content.startsWith(prefix)?content.slice(prefix.length):content;
+}
+export function readerDisplayQuestion(content:string, hasMaterialReceipt:boolean, singleField:boolean):string {
+  return displayQuestion(content,hasMaterialReceipt ? unpackReaderQuestion(content) : null,singleField);
+}
+/** Parse a verified envelope once, retaining only its display text and public evidence. */
+export async function readerMaterialPreview(content:string, singleField:boolean) {
+  const turn=unpackReaderQuestion(content);
+  return {question:displayQuestion(content,turn,singleField),evidence:await verifiedPdfEvidence(turn)};
 }
 export async function identifyReaderQuestion(run:ReaderAiRun, content:string):Promise<'material'|'question'|null>{
   // A reader can paste any text into a question, including a complete older input record.

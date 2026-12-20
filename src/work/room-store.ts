@@ -51,10 +51,15 @@ export function parseRoomLinks(value: unknown): RoomData {
     throw new Error('房间关系数据损坏或版本不兼容；已停止写入，请先恢复备份');
   }
   const links: unknown[] = value.links;
-  if (!links.every(isStoredLink) ||
-      links.some((item, index) => links.slice(0, index).some(prior =>
-        sameKey(prior, item) ||
-        (prior.connectionId === item.connectionId && !sameIdentity(prior, item))))) {
+  const identities = new Map<string, RoomLink>(), seen = new Set<string>();
+  if (!links.every(isStoredLink) || links.some(item => {
+    const prior = identities.get(item.connectionId);
+    const key = JSON.stringify([roomScopeKey(item), item.connectionId, item.roomId]);
+    if (seen.has(key) || (prior && !sameIdentity(prior, item))) return true;
+    seen.add(key);
+    identities.set(item.connectionId, item);
+    return false;
+  })) {
     throw new Error('房间关系数据损坏或版本不兼容；已停止写入，请先恢复备份');
   }
   return value as RoomData;
@@ -74,6 +79,9 @@ export class RoomLinkStore {
 
   async listForWork(workId: string): Promise<RoomLink[]> {
     return (await this.data()).links.filter(item => item.workId === workId).map(copyLink);
+  }
+  async catalogRooms(): Promise<RoomLink[]> {
+    return (await this.data()).links.filter(item => item.workId !== null).map(copyLink);
   }
 
   async listForDocument(documentRootId: string): Promise<RoomLink[]> {

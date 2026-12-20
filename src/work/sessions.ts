@@ -45,6 +45,11 @@ export class SessionMemory {
     if (!draft) { draft = { text: '', references: new ReferenceBasket(), context: { mode: 'document', documentIds: [] } }; this.drafts.set(key, draft); }
     return draft;
   }
+  // Showing chat titles in a catalog must not create one permanent session
+  // scope per work. Only opening a scope needs mutable state.
+  peekThreads(workId: string, connection: string): readonly ChatThread[] {
+    return this.scopes.get(JSON.stringify([workId, connection]))?.threads ?? [];
+  }
   scope(workId: string, connection: string) {
     const key = JSON.stringify([workId, connection]);
     let scope = this.scopes.get(key);

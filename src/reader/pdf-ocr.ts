@@ -1,3 +1,6 @@
+import {verifyAssetStream,readAssetWindows} from './asset-stream.ts';
+import {incrementalHash} from './byte-digest.ts';
+import {bytesToHex} from '@noble/hashes/utils';
 import type {StoragePort} from '../work/store.ts';
 
 export interface ReaderPdfOcrKey {sha256:string;page:number}
@@ -32,7 +35,14 @@ const isRecord=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'
 const hashPattern=/^[a-f0-9]{64}$/;
 const cancelled=()=>Error('OCR 已停止；已完成的页面会保留，下次可继续。');
 const check=(signal?:AbortSignal)=>{if(signal?.aborted)throw cancelled();};
-async function hash(bytes:Uint8Array|string){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',typeof bytes==='string'?new TextEncoder().encode(bytes):new Uint8Array(bytes))),n=>n.toString(16).padStart(2,'0')).join('');}
+async function hash(text:string){return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))));}
+async function hashImage(image:Blob,signal:AbortSignal){
+  const digest=incrementalHash();
+  try{
+    await readAssetWindows(image,signal,chunk=>digest.update(chunk));
+    return bytesToHex(digest.digest());
+  }finally{digest.destroy();}
+}
 function cacheKey(key:ReaderPdfOcrKey){
   if(!key||!hashPattern.test(key.sha256)||!Number.isSafeInteger(key.page)||key.page<1)throw Error('OCR 原件身份或物理页码无效。');
   return 'reader-pdf-ocr-v1-'+key.sha256+'-'+key.page;
@@ -58,25 +68,6 @@ export class NativeReaderPdfOcr implements ReaderPdfOcrPort {
       if(length>limit)throw Error('OCR 返回内容过大，未使用不完整结果。');chunks.push(item.value);}}
     finally{void reader.cancel().catch(()=>{});reader.releaseLock();}
     const all=new Uint8Array(length);let offset=0;for(const chunk of chunks){all.set(chunk,offset);offset+=chunk.length;}return all;
-  }
-  // Do not retain the response chunks plus a second full PNG just to hash it.
-  // Compare against the already hashed upload and require an exact end-of-file.
-  private async verifyImage(response:Response,expected:Uint8Array,signal:AbortSignal){
-    if(!response.body)throw Error('OCR 接口未返回数据。');
-    const reader=response.body.getReader();
-    const mismatch=()=>Error('OCR 图片写入后核对失败。');
-    let offset=0;
-    try{
-      for(;;){
-        const chunk=await reader.read();check(signal);
-        if(chunk.done)break;
-        const bytes=chunk.value;
-        if(bytes.length>expected.length-offset)throw mismatch();
-        for(let i=0;i<bytes.length;i++)if(bytes[i]!==expected[offset+i])throw mismatch();
-        offset+=bytes.length;
-      }
-      if(offset!==expected.length)throw mismatch();
-    }finally{void reader.cancel().catch(()=>{});reader.releaseLock();}
   }
   private async call(path:string,body:Record<string,unknown>|FormData,signal?:AbortSignal):Promise<unknown>{
     const raw=await this.bytes(await this.response(path,body,signal),2*1024*1024,signal);let result:unknown;
@@ -139,21 +130,24 @@ export class NativeReaderPdfOcr implements ReaderPdfOcrPort {
     const name=cacheKey(key);check(options.signal);
     if(pendingPages.has(name))throw Error('此页正在另一个阅读界面识别，请稍后读取已完成结果。');
     pendingPages.add(name);
-    const controller=new AbortController(),abort=()=>controller.abort(),signal=controller.signal;
+    const controller=new AbortController(),abort=()=>controller.abort(cancelled()),signal=controller.signal;
     options.signal?.addEventListener('abort',abort,{once:true});const timer=setTimeout(abort,120000);
     try{
       const existing=await this.read(key,{signal});if(existing)return existing;
       if(image.type!=='image/png'||image.size<24||image.size>8*1024*1024)throw Error('OCR 图片大小或 PNG 格式无效。');
-      const imageBytes=new Uint8Array(await image.arrayBuffer()),view=new DataView(imageBytes.buffer);
+      const imageBytes=new Uint8Array(await image.slice(0,24).arrayBuffer()),view=new DataView(imageBytes.buffer);
       if([137,80,78,71,13,10,26,10].some((v,i)=>imageBytes[i]!==v)||String.fromCharCode(...imageBytes.slice(12,16))!=='IHDR')throw Error('OCR 图片不是有效 PNG。');
       const width=view.getUint32(16),height=view.getUint32(20);
       if(!width||!height||width>3072||height>3072||width*height>6000000)throw Error('OCR 图片尺寸超过处理范围。');
       const before=await this.status({signal});if(!before.available)throw Error(before.message);
       if(before.provider==='tesseract'&&image.size>TESSERACT_IMAGE_BUDGET)throw Error('页面图片超过 Tesseract 的兼容大小上限，请在思源 OCR 设置中改用本地 PaddleOCR 后重试。');
-      const imageSHA256=await hash(imageBytes),asset='assets/hermes-reader-ocr/v1/'+key.sha256+'/'+key.page+'-'+imageSHA256+'.png';
+      const imageSHA256=await hashImage(image,signal),asset='assets/hermes-reader-ocr/v1/'+key.sha256+'/'+key.page+'-'+imageSHA256+'.png';
       const form=new FormData();form.set('path','data/'+asset);form.set('isDir','false');form.set('file',image,'page.png');
       await this.call('/api/file/putFile',form,signal);
-      await this.verifyImage(await this.response('/api/file/getFile',{path:'data/'+asset},signal),imageBytes,signal);
+      const {body}=await this.response('/api/file/getFile',{path:'data/'+asset},signal);
+      if(!body)throw Error('OCR 接口未返回数据。');
+      const failure='OCR 图片写入后核对失败。';
+      await verifyAssetStream(body,image,signal,{size:failure,content:failure,short:failure});
       // The host owns a global provider; this API has no atomic provider override.
       // Check changes before/after, but this is not an offline sandbox if another client changes host settings.
       const ready=await this.status({signal});if(!ready.available||ready.fingerprint!==before.fingerprint)throw Error('思源 OCR 设置已变化，请重试。');

@@ -58,8 +58,9 @@ async function fixture(anchorFixture = rpcFixture) {
     assert.equal(url.pathname, '/api/sessions/stored-1/messages');
     assert.equal(init.headers['X-Hermes-Session-Token'], 'synthetic-private-token');
     historyCalls++;
-    const messages = Array.isArray(row) ? row : [row];
-    return new Response(JSON.stringify({ session_id: sessionId, profile, messages, pagination: { limit: 500, offset: 0, order: 'oldest', returned: messages.length } }));
+    const offset = Number(url.searchParams.get('offset'));
+    const messages = Array.isArray(row) ? row.slice(offset, offset + 500) : [row];
+    return new Response(JSON.stringify({ session_id: sessionId, profile, messages, pagination: { limit: 500, offset, order: 'oldest', returned: messages.length } }));
   };
   const connection = { id: 'serve-local', kind: 'serve', baseUrl: 'http://127.0.0.1:9119/', profile: 'default', tokenFile };
   const { server } = createBridgeServer({ capability, bindingsFile, bindingsV2File, fetchImpl,
@@ -172,5 +173,41 @@ test('Python strip preserves BOM text for an independently authored old RPC anch
     assert.equal(response.status, 200);
     assert.equal((await response.json()).data[0].content, text);
     assert.equal(await readFile(f.bindingsV2File, 'utf8'), before);
+  } finally { await f.close(); }
+});
+
+test('Bridge checks the original full anchor across pages and advances only after validating the final row', async () => {
+  const f = await fixture();
+  const rows = [restFixture, ...Array.from({ length: 499 }, (_, i) => ({
+    id: 8 + i, role: 'assistant', content: 'message ' + i, reasoning: 'private detail ' + i,
+  }))];
+  try {
+    const before = await readFile(f.bindingsV2File, 'utf8');
+    // A duplicate ID on the last page spoils the entire result, even if hidden.
+    f.setRow([...rows, { id: 7, role: 'tool', content: 'hidden' }]);
+    const duplicate = await f.call();
+    assert.ok(duplicate.status >= 400);
+    assert.doesNotMatch(await duplicate.text(), /message 1|private detail|synthetic answer/);
+    assert.equal(await readFile(f.bindingsV2File, 'utf8'), before);
+
+    // Even when unchanged in the UI, an anchor's private fields matter.
+    f.setRow([{ ...restFixture, reasoning: 'altered' }, ...rows.slice(1)]);
+    const changed = await f.call();
+    assert.equal(changed.status, 409);
+    assert.equal((await changed.json()).error.code, 'history_anchor_mismatch');
+    assert.equal(await readFile(f.bindingsV2File, 'utf8'), before);
+
+    // A final page with no visible messages must not lose the previous tail.
+    f.setRow([...rows, { id: 507, role: 'tool', content: 'hidden' }]);
+    const success = await f.call();
+    assert.equal(success.status, 200);
+    const { data } = await success.json();
+    assert.equal(data.length, 500);
+    assert.doesNotMatch(JSON.stringify(data), /private detail|synthetic reasoning|hidden/);
+    assert.deepEqual(data.at(-1), { id: '506', role: 'assistant', content: 'message 498' });
+    const projected = { role: 'assistant', text: 'message 498', row_id: 506, reasoning: 'private detail 498' };
+    assert.deepEqual(JSON.parse(await readFile(f.bindingsV2File, 'utf8'))['local-1'].anchor,
+      { messageId: '506', sha256: createHash('sha256').update(JSON.stringify(projected)).digest('hex') });
+    assert.equal(f.historyCalls(), 6);
   } finally { await f.close(); }
 });

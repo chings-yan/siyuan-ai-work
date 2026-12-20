@@ -19,6 +19,7 @@ export type BotRoomDetail = {
 type BotRoomLinks = RoomScope & {schemaVersion:1; rooms:BotRoomChoice[]};
 type Ports = {
   current:()=>boolean; storage:StoragePort; onLinksChanged?:()=>void;
+  onUnlink?:(roomKey:string)=>Promise<unknown>;
   withWriter?:<T>(run:()=>Promise<T>)=>Promise<T>;
   preferLocal?:boolean;
   client:{botRooms(preferLocal?:boolean):Promise<unknown>; openBotRoom(ref:BotRoomRef):Promise<unknown>; sendBotRoom(ref:BotRoomRef,message:BotRoomMessage):Promise<unknown>};
@@ -125,10 +126,11 @@ export function createWorkBotRoomPort(options:Ports) {
     const state=parseLinks(await storage.loadData(key),scope);check(visible);
     return state;
   };
-  const save=async(state:BotRoomLinks,visible:()=>boolean)=>{
+  const save=async(state:BotRoomLinks,visible:()=>boolean,removed?:string)=>{
     check(visible);
     await storage.saveData(key,state);
-    options.onLinksChanged?.();
+    try{if(removed)await options.onUnlink?.(removed);}
+    finally{options.onLinksChanged?.();}
     check(visible);
   };
   const bound=(state:BotRoomLinks,room:BotRoomChoice)=>state.rooms.find(r=>botRoomRefKey(r.ref)===botRoomRefKey(room.ref));
@@ -176,7 +178,7 @@ export function createWorkBotRoomPort(options:Ports) {
     unlink:async(room:BotRoomChoice,visible:()=>boolean)=>exclusive(async()=>{
       const state=await read(visible), existing=bound(state,choice(room));
       if(!existing)throw changed();
-      await save({...state,rooms:state.rooms.filter(r=>r!==existing)},visible);
+      await save({...state,rooms:state.rooms.filter(r=>r!==existing)},visible,botRoomRefKey(existing.ref));
     }),
     send:async(room:BotRoomChoice,message:BotRoomMessage,visible:()=>boolean)=>{
       let dispatched=false;

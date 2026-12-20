@@ -14,6 +14,8 @@ export class WorkNativeTab {
   private queued?:object;
   private visibilityObserver?:MutationObserver;
   private wasVisible=false;
+  private refreshOnReturn=false;
+  private releaseTimer?:ReturnType<typeof setTimeout>;
   private tasksInvalidated=false;
   private eventsBound=false;
   private readonly eventWindow=globalThis.window;
@@ -54,6 +56,7 @@ export class WorkNativeTab {
     if(this.disposed)return;
     this.route=route;this.context=context;
     const existing=this.page;
+    this.refreshOnReturn=false;
     existing?.setContext(context);
     const startedRefresh=existing?.show(route);
     const identity=pluginIdentity(this.plugin.name);
@@ -71,17 +74,39 @@ export class WorkNativeTab {
   workIdForPanel(panel:HTMLElement):string|null {
     return this.element && panel.contains(this.element) && this.visible() ? this.page?.displayedFocusWork()??null : null;
   }
-  refresh(): void { if(!this.disposed)void this.page?.refresh(); }
+  refresh(): void {
+    if(this.disposed||!this.page)return;
+    if(this.visibilityObserver&&this.element?.isConnected&&
+      this.element.closest('.fn__none,[hidden],[aria-hidden="true"]')&&!this.visible()){
+      this.refreshOnReturn=true;
+      return;
+    }
+    this.refreshOnReturn=false;
+    void this.page.refresh();
+  }
   closeBotRooms():void {this.page?.closeBotRooms?.();}
   private visible():boolean {return !!this.element&&isWorkPageVisible(this.element);}
   private updateVisibility():boolean {
     const visible=this.visible(),returned=visible&&!this.wasVisible;
-    if(this.wasVisible&&!visible)this.closeBotRooms();
+    if(this.wasVisible&&!visible){
+      this.closeBotRooms();
+      this.releaseTimer=setTimeout(()=>{
+        this.releaseTimer=undefined;
+        if(!this.disposed&&!this.visible())this.page?.releaseHiddenRows?.();
+      },1200);
+    }
     this.wasVisible=visible;
-    if(returned)this.page?.refreshReadingProgress();
+    // A tab can hide and reopen in one observer delivery. Do not lose the
+    // invalidation when both mutations are batched and wasVisible stays true.
+    if(returned||(visible&&this.refreshOnReturn)){
+      clearTimeout(this.releaseTimer);this.releaseTimer=undefined;
+      if(this.refreshOnReturn)this.refresh();
+      else this.page?.refreshReadingProgress();
+    }
     return returned;
   }
   private stopObserving():void {
+    clearTimeout(this.releaseTimer);this.releaseTimer=undefined;this.refreshOnReturn=false;
     this.visibilityObserver?.disconnect();this.visibilityObserver=undefined;
     this.queued=undefined;this.tasksInvalidated=false;this.wasVisible=false;
   }

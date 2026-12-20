@@ -3,6 +3,8 @@
 import {readFile,open,lstat} from 'node:fs/promises';
 import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {spawn} from 'node:child_process';
+import {Worker, parentPort, workerData} from 'node:worker_threads';
+import {get} from 'node:http';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {loadBridgeEnvironment,inlineBridgeCapability,resolveBridgeConfig,defaultProjectRoot} from './bridge-config.mjs';
@@ -12,22 +14,38 @@ import {runSupervisor,supervisorLaunch} from './bridge-supervisor.mjs';
 
 const fail=code=>Object.assign(new Error(code),{setupCode:code});
 const digest=token=>createHash('sha256').update(token).digest('hex');
-const send=message=>{if(process.connected)process.send(message,()=>{});};
+// Only this fixed entry point accepts the desktop worker protocol. A helper
+// imported inside a service worker has no access to its parent's pairing IPC.
+const desktopPort=workerData?.role==='siyuan-desktop-supervisor-v1'?parentPort:null;
+const send=message=>{
+ if(desktopPort)desktopPort.postMessage(message);
+ else if(process.connected)process.send(message,()=>{});
+};
 async function health(url,proofToken){
  try{
   const nonce=proofToken?randomBytes(32).toString('hex'):'';
-  const response=await fetch(url+'/health',{redirect:'error',signal:AbortSignal.timeout(1200),
-   headers:nonce?{'X-Siyuan-Desktop-Challenge':nonce}:{}});
-  const body=await response.json();
-  if(!response.ok||body?.ok!==true||body?.service!=='siyuan-ai-collab-bridge')throw fail('port_occupied');
+  // A resident supervisor only needs this small loopback probe. Use the
+  // built-in HTTP client without redirects, proxies or a keep-alive pool.
+  const response=await new Promise((resolve,reject)=>{
+   get(url+'/health',{agent:false,signal:AbortSignal.timeout(1200),
+    headers:nonce?{'X-Siyuan-Desktop-Challenge':nonce}:{}},resolve).on('error',reject);
+  });
+  let text='';
+  response.setEncoding('utf8');
+  for await(const chunk of response){
+   if(text.length+chunk.length>4096)throw fail('port_occupied');
+   text+=chunk;
+  }
+  const body=JSON.parse(text);
+  if(response.statusCode<200||response.statusCode>=300||body?.ok!==true||body?.service!=='siyuan-ai-collab-bridge')throw fail('port_occupied');
   if(proofToken){
-   const proof=response.headers.get('x-siyuan-desktop-proof')||'';
+   const proof=response.headers['x-siyuan-desktop-proof']||'';
    const expected=createHmac('sha256',proofToken).update('desktop-health-v1:'+nonce).digest();
    if(!/^[a-f0-9]{64}$/.test(proof)||!timingSafeEqual(expected,Buffer.from(proof,'hex')))throw fail('port_occupied');
   }
   return true;
  }catch(error){
-  if(error?.cause?.code==='ECONNREFUSED')return false;
+  if(error?.code==='ECONNREFUSED')return false;
   throw fail(error?.setupCode||'port_occupied');
  }
 }
@@ -54,10 +72,32 @@ async function rememberOwner(marker,token){
  try{await restrictPrivatePath(marker,false);await handle.writeFile(JSON.stringify({version:1,tokenSHA256:digest(token)})+'\n');await handle.sync();}
  finally{await handle.close();}
 }
+// Windows' process.env ignores case on the main thread, but a Worker
+// receives a case-sensitive copy. Resolve duplicates before applying the
+// private pairing override. In particular SystemRoot and Path are common.
+export function desktopEnvironment(env,platform=process.platform){
+ if(platform!=='win32')return {...env};
+ const result=Object.create(null);
+ for(const [key,value] of Object.entries(env)){
+  const canonical=key.toUpperCase();
+  if(key===canonical||!Object.hasOwn(result,canonical))result[canonical]=value;
+ }
+ return result;
+}
 async function start(input){
  if(!input||!['connect','resume','recover','restore'].includes(input.mode)||!Number.isSafeInteger(input.parentPid)||input.parentPid<1)throw fail('unsupported');
  if(Number(process.versions.node.split('.')[0])<24)throw fail('runtime');
- const primary=loadBridgeEnvironment();
+ // A main-owned worker shares the host cwd. Resolve the packaged paths the
+ // same way as the standalone launcher, without changing the host directory.
+ if(desktopPort&&input.parentPid!==process.pid)throw fail('unsupported');
+ if(desktopPort&&process.platform==='win32'){
+  // Worker env is an isolated, case-sensitive copy even on Windows.
+  const canonical=desktopEnvironment(process.env);
+  for(const key of Object.keys(process.env))if(key!==key.toUpperCase())delete process.env[key];
+  Object.assign(process.env,canonical);
+ }
+ const primary=loadBridgeEnvironment(process.env,{cwd:desktopPort?defaultProjectRoot:process.cwd()});
+ if(desktopPort&&primary.projectRoot!==defaultProjectRoot)return {type:'standalone'};
  const originalUrl=`http://${primary.host==='::1'?'[::1]':primary.host}:${primary.port}`;
  if(input.expectedUrl!==originalUrl)throw fail('custom_address');
  const privateRoute=input.mode==='recover'||input.mode==='restore';
@@ -109,16 +149,46 @@ async function start(input){
  try{await lstat(marker);if(!await owned(marker,token))throw fail('ownership_file');}
  catch(error){if(error?.code!=='ENOENT')throw error;}
  send({type:'progress',stage:'starting'});
- const childEnv={...process.env};
+ const childEnv=desktopEnvironment(process.env);
  if(privateRoute){
   delete childEnv.SIYUAN_BRIDGE_TOKEN;
   childEnv.SIYUAN_BRIDGE_TOKEN_FILE=config.tokenFile;
  }
- let started=false,stopped=false;
+ // Use only the packaged service in the desktop worker. Config paths are
+ // absolute before handoff. A custom project keeps its own process and cwd.
+ let threaded=config.projectRoot===defaultProjectRoot&&(!!desktopPort||config.projectRoot===process.cwd());
+ let started=false,stopped=false,needsStandalone=false;
  const supervisor=runSupervisor({config,logger:{},spawnChild:()=>{
   const launch=supervisorLaunch(config,childEnv);started=true;
   if(typeof input.ownerOrigin==='string'&&/^https?:\/\/(?:127\.0\.0\.1|localhost):[1-9]\d{3,4}$/.test(input.ownerOrigin))
    launch.args.push('--desktop-owner',input.ownerOrigin);
+  if(threaded){
+   try{
+    const worker=new Worker(launch.args[0],{
+     argv:launch.args.slice(1),env:launch.options.env,execArgv:[],stdout:true,stderr:true
+    });
+    worker.stdout.resume();worker.stderr.resume();
+    // A failed thread is retired before the existing backoff/restart loop
+    // creates the fallback process. Never run two services against one store.
+    // An embedded monitor must never orphan a subprocess if the app exits.
+    // Restart its isolated service via the same supervisor/backoff policy.
+    const retire=()=>{if(!desktopPort)threaded=false;};
+    worker.once('error',retire);
+    worker.once('exit',retire);
+    return {once:(...args)=>worker.once(...args),killed:false,kill(){
+     this.killed=true;
+     void worker.terminate().catch(()=>{});
+    }};
+   }catch(error){
+    if(desktopPort){
+     // No service handle was created. Complete the transfer only after
+     // runSupervisor's finally has released the exclusive store lock.
+     needsStandalone=true;
+     throw error;
+    }
+    threaded=false;
+   }
+  }
   const child=spawn(process.execPath,launch.args,{...launch.options,stdio:'ignore'});
   child.on('error',()=>process.emit('SIGTERM'));
   return child;
@@ -127,15 +197,16 @@ async function start(input){
  const deadline=Date.now()+12000;
  try{
   while(!await health(url,privateRoute?token:undefined)){
+   if(stopped&&needsStandalone)return {type:'standalone'};
    if(stopped||Date.now()>deadline)throw fail('start_failed');
    await new Promise(resolve=>setTimeout(resolve,200));
   }
   if(started){
    await rememberOwner(marker,token);
-   const parentWatch=setInterval(()=>{
+   const parentWatch=desktopPort?undefined:setInterval(()=>{
     try{process.kill(input.parentPid,0);}catch(error){if(error?.code==='ESRCH')stop();}
    },2000);
-   supervisor.finally(()=>{clearInterval(parentWatch);if(process.connected)process.disconnect();});
+   supervisor.finally(()=>{clearInterval(parentWatch);if(!desktopPort&&process.connected)process.disconnect();});
   }
   if(privateRoute&&!started&&!await owned(marker,token))throw fail('ownership_file');
   return ready(token,started);
@@ -143,8 +214,19 @@ async function start(input){
 }
 
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+ // Unref the parent channel after setup. No renderer, connection dialog or
+ // parent polling timer is required for a running desktop supervisor.
+ if(desktopPort){
+  const timer=setTimeout(()=>desktopPort.close(),5000);
+  desktopPort.once('message',async input=>{
+   clearTimeout(timer);
+   try{send(await start(input));}
+   catch(error){send({type:'error',code:error?.setupCode||'setup_failed'});}
+   finally{desktopPort.close();}
+  });
+ }
  // Direct command execution cannot print a credential or start a service.
- if(!process.send)process.exitCode=1;
+ else if(!process.send)process.exitCode=1;
  else{
   const timer=setTimeout(()=>{process.disconnect();},5000);
   process.once('message',async input=>{

@@ -8,6 +8,7 @@ import {preparationLabel,prepareGuide} from './guide-preparation.ts';
 import {renderExplanation,renderReflection} from './learning-answer.ts';
 import type {AnalysisActivity,AnalysisDocument,ChapterGuide,GuideSnapshot,ReaderDocumentAnalysisService} from './document-analysis-service.ts';
 interface Options {
+ rated?:(card:import('./chapter-recall.ts').RecallCard,known:boolean)=>void;
  inline?:boolean;
  recall?:{context:()=>KnowledgeContext;excerpt:(source:string,id:string)=>string|undefined;related:(id:string)=>void};
  openConnection?:(source:HTMLElement)=>void;
@@ -308,8 +309,9 @@ export class ReaderStudyGuidePanel {
       back.append(compare,text);
     }
   }
-  action('还没记住','miss',()=>deck.rate(false));
-  action('记住了','known',()=>deck.rate(true));
+  const grade=(known:boolean)=>{this.options.rated?.(current,known);deck.rate(known);};
+  action('还没记住','miss',()=>grade(false));
+  action('记住了','known',()=>grade(true));
  }
  private async prepare(change?:GuideChange){if(this.disposed||this.submitting||this.rechecking)return;this.submitting=true;this.regenerate?.update(true,false);this.q<HTMLButtonElement>('prepare').disabled=true;
   try{
