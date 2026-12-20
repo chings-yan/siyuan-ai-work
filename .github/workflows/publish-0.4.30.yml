@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      REVIEWED_TEST_COUNT: '4997'
+      REVIEWED_TEST_COUNT: '5004'
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       source-tree: ${{ steps.commit.outputs.tree }}
@@ -46,7 +46,7 @@ jobs:
           [[ "$GITHUB_WORKFLOW_REF" == "chings-yan/siyuan-ai-work/$workflow@refs/heads/main" ]]
           [[ "$GITHUB_WORKFLOW_SHA" == "$EXPECTED_SHA" && "$(git rev-parse HEAD)" == "$EXPECTED_SHA" ]]
           parents=$(git show --no-patch --format=%P HEAD)
-          [[ "$parents" == 'd32febe1e320464956e1978208934814852a2acd' ]] || { echo 'Expected one parent at the reviewed 0.4.30 public candidate commit.' >&2; exit 1; }
+          [[ "$parents" == '77d11279243f77fdf015c0758b42d65d160c530c' ]] || { echo 'Expected one parent at the reviewed 0.4.30 public candidate commit.' >&2; exit 1; }
           checkout_status=$(git -c core.filemode=true status --porcelain=v1 --untracked-files=all --ignored)
           [[ -z "$checkout_status" ]] || { echo 'Checkout files or executable modes differ from the commit.' >&2; exit 1; }
           changed=$(git diff --name-only HEAD^1 HEAD -- "$workflow")

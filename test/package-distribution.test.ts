@@ -13,7 +13,7 @@ const project = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const cache = join(project, '.cache');
 const windowsEntries = ['prepare-bridge.cmd', 'start-bridge.cmd'];
 const runtimeSources = [
-  'bridge.mjs', 'bridge-supervisor.mjs', 'pair.mjs', 'bridge-config.mjs', 'bridge-metadata.mjs', 'studio-client.mjs',
+  'desktop-runtime.mjs', 'bridge.mjs', 'bridge-supervisor.mjs', 'pair.mjs', 'bridge-config.mjs', 'bridge-metadata.mjs', 'studio-client.mjs',
   'chat-codex.mjs', 'chat-model-routes.mjs', 'model-api-wire.mjs', 'provider-model-discovery.mjs',
   'reader-map-a2a.mjs', 'reader-map-a2a-protocol.mjs', 'reader-map-a2a-store.mjs', 'reader-map-passages.mjs', 'reader-document-analysis.mjs', 'reader-learning-contract.mjs',
   'reader-hermes-studio.mjs', 'reader-hermes-serve.mjs', 'reader-api-identity.mjs', 'reader-api-settings.mjs', 'reader-model-completions.mjs', 'reader-reasoning.mjs',
@@ -255,7 +255,7 @@ test('extracted actual companion imports without side effects and serves control
     await copyFile(join(project, 'package-lock.json'), join(root, 'package-lock.json'));
     // Include every browser runtime declared by the actual package manifest.
     await mkdir(join(root,'src'));await mkdir(join(root,'licenses'));
-    await writeFile(join(root,'src/index.ts'),"import MindMap from 'simple-mind-map/index.js';import JSZip from 'jszip';export {sha256} from '@noble/hashes/sha2';export const read=(bytes)=>JSZip.loadAsync(bytes);export const render=(options)=>new MindMap(options);");
+    await writeFile(join(root,'src/index.ts'),"import MindMap from 'simple-mind-map/index.js';import JSZip from 'jszip';export {sha256} from '@noble/hashes/sha2';export const read=(bytes)=>JSZip.loadAsync(bytes);export const render=(options)=>new MindMap(options);export const loadPdf=(specifier)=>import(specifier);");
     await copyFile(join(project,'licenses/simple-mind-map-MIT.txt'),join(root,'licenses/simple-mind-map-MIT.txt'));
     await copyFile(join(project,'licenses/epub-ZIP-notices.txt'),join(root,'licenses/epub-ZIP-notices.txt'));
     await copyFile(join(project, 'LICENSE'), join(root, 'LICENSE'));
