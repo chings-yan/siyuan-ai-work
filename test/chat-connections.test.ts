@@ -1,3 +1,4 @@
+import {loadDesktopModule} from './helpers/desktop-entry.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createChatShell, renderChatConnection, renderConnectionChoices } from '../src/ui.ts';
@@ -60,7 +61,7 @@ function pluginHarness(){
   const originalLoad=(Module as any)._load;
   (Module as any)._load=function(request:string,parent:any,isMain:boolean){if(request==='siyuan')return {Plugin:class {},getAllEditor:()=>[]};return originalLoad.call(this,request,parent,isMain);};
   let PluginClass:any;
-  try{PluginClass=createRequire(import.meta.url)('../dist/index.js').default;}finally{(Module as any)._load=originalLoad;}
+  try{PluginClass=loadDesktopModule(new URL('../dist/index.js', import.meta.url), () => createRequire(import.meta.url)('../dist/index.js')).default;}finally{(Module as any)._load=originalLoad;}
   const plugin:any=new PluginClass();
   plugin.bridgeUrl='http://127.0.0.1:8782';plugin.bridgeToken='test-capability';plugin.confirmedConnectionId='serve-local';plugin.currentDocumentId=()=>ROOT;
   plugin.workController={currentWorkId:'work-1',activeDocumentId:ROOT,navigationVersion:0,isTransitioning:false,

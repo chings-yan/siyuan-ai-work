@@ -13,7 +13,7 @@ const publicFiles = new Set([
   'plugin.json', 'tsconfig.json', 'icon.png', 'assets/icon.svg', 'docs/BRIDGE-SETUP.md', 'docs/WORKBENCH-GUIDE.md', 'src/work/local-journal.ts',
   'licenses/simple-mind-map-MIT.txt', 'licenses/epub-ZIP-notices.txt', 'test/fixtures/reader-map-quality-samples.json', 'test/fixtures/reader-map-quality-holdout.json',
   'test/fixtures/release-copy-0410.md', 'test/fixtures/release-copy-0411.md', 'test/fixtures/release-copy-0412.md', 'test/fixtures/release-copy-0413.md', 'test/fixtures/release-manifest-0413.json', 'test/fixtures/release-copy-0421.md', 'test/fixtures/release-manifest-0421.json', 'test/fixtures/release-copy-0425.md', 'test/fixtures/release-manifest-0425.json', 'test/hermes-local-auto.test.ts', 'test/shared-ui-fixture.ts', 'test/studio-projection-fixture.ts', 'test/helpers/public-upgrade-host.ts',
-  'test/helpers/reader-a2a-fixture.ts', 'test/helpers/reader-ai-fixture.ts', 'test/helpers/reader-native-fixture.ts', 'test/helpers/reader-pdf-fixture.ts', 'test/helpers/reader-epub-fixture.ts',
+  'test/helpers/desktop-entry.ts', 'test/helpers/reader-a2a-fixture.ts', 'test/helpers/reader-ai-fixture.ts', 'test/helpers/reader-native-fixture.ts', 'test/helpers/reader-pdf-fixture.ts', 'test/helpers/reader-epub-fixture.ts',
   ...['publish-0.3.25', 'publish-0.3.26', 'publish-0.3.27', 'refresh-release-copy-0.3.27',
     'publish-0.3.28', 'publish-0.3.29', 'publish-0.4.0', 'publish-0.4.8', 'publish-0.4.9', 'publish-0.4.10', 'publish-0.4.11', 'publish-0.4.12', 'publish-0.4.13', 'publish-0.4.21', 'publish-0.4.25', 'publish-0.4.30'].map(name => '.github/workflows/' + name + '.yml'),
   ...['bridge.env.example', 'hermes-serve.env.example', 'prepare-bridge.cmd', 'start-bridge.cmd', 'reader-map-eval.ts',

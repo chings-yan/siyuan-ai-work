@@ -1,3 +1,4 @@
+import {loadDesktopModule} from './helpers/desktop-entry.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
@@ -78,7 +79,7 @@ test('plugin registers native Home during onload; topbar and Work picker share t
   const originalLoad=(Module as any)._load;
   (Module as any)._load=function(request:string,parent:any,isMain:boolean){if(request==='siyuan')return {Plugin:class{},getAllEditor:()=>[],openTab:async(options:any)=>{opened.push(options);if(options.custom&&mounts++===0)registration.init.call({element:dom.window.document.querySelector('#page')});return {};}};return originalLoad.call(this,request,parent,isMain);};
   const require=createRequire(import.meta.url);delete require.cache[require.resolve('../dist/index.js')];
-  let PluginClass:any;try{PluginClass=require('../dist/index.js').default;}finally{(Module as any)._load=originalLoad;}
+  let PluginClass:any;try{PluginClass=loadDesktopModule(new URL('../dist/index.js', import.meta.url), () => require('../dist/index.js')).default;}finally{(Module as any)._load=originalLoad;}
   const manifest = JSON.parse(readFileSync(new URL('../plugin.json', import.meta.url), 'utf8'));
   const plugin:any=new PluginClass();plugin.name=manifest.name;plugin.app={};plugin.models={};plugin.addCommand=()=>{};
   plugin.addIcons=()=>{};plugin.addTab=(options:any)=>{registration=options;};plugin.addDock=()=>({});plugin.addTopBar=(options:any)=>{if(options.title.endsWith(' · Work'))topbar=options;};plugin.loadData=async()=>undefined;plugin.eventBus={on:()=>{},off:()=>{}};

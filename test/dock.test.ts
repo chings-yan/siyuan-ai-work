@@ -1,3 +1,4 @@
+import {loadDesktopModule} from './helpers/desktop-entry.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
@@ -39,7 +40,7 @@ test('bundle registers a visible RightTop dock before async settings load', asyn
   };
   try {
     const require = createRequire(import.meta.url);
-    const mod = require('../dist/index.js');
+    const mod = loadDesktopModule(new URL('../dist/index.js', import.meta.url), () => require('../dist/index.js'));
     const instance: any = new mod.default({ app: {}, name: 'siyuan-ai-collab', displayName: 'Hermes Workbench', i18n: {} });
     instance.onload();
     const injectedStyles = [...document.querySelectorAll('style')].map(style => style.textContent || '').join('\n');

@@ -143,7 +143,7 @@ test('0.4.30 starts at the single reviewed parent and preserves historical relea
   assert.match(source, /\[\[ "\$GITHUB_WORKFLOW_REF" == "chings-yan\/siyuan-ai-work\/\$workflow@refs\/heads\/main" \]\]/);
   assert.match(source, /\[\[ "\$GITHUB_WORKFLOW_SHA" == "\$EXPECTED_SHA" && "\$\(git rev-parse HEAD\)" == "\$EXPECTED_SHA" \]\]/);
   assert.match(source, /parents=\$\(git show --no-patch --format=%P HEAD\)/);
-  assert.match(source, /\[\[ "\$parents" == '77d11279243f77fdf015c0758b42d65d160c530c' \]\]/);
+  assert.match(source, /\[\[ "\$parents" == '319c9f8d84c42c9b85cd47328f617551fb03de3c' \]\]/);
   assert.match(source, /git -c core\.filemode=true status --porcelain=v1 --untracked-files=all --ignored/);
   assert.match(source, /\[\[ -z "\$checkout_status" \]\]/);
   assert.match(source, /changed=\$\(git diff --name-only HEAD\^1 HEAD -- "\$workflow"\)/);

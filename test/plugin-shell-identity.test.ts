@@ -1,3 +1,4 @@
+import {loadDesktopModule} from './helpers/desktop-entry.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import Module, {createRequire} from 'node:module';
@@ -54,7 +55,7 @@ function host(t: import('node:test').TestContext) {
     return original.call(this, request, parent, isMain);
   };
   let Plugin: any;
-  try {delete req.cache[req.resolve('../dist/index.js')]; Plugin = req('../dist/index.js').default;}
+  try {delete req.cache[req.resolve('../dist/index.js')]; Plugin = loadDesktopModule(new URL('../dist/index.js', import.meta.url), () => req('../dist/index.js')).default;}
   finally {(Module as any)._load = original;}
   const instances: any[] = [];
   t.after(async () => {try {await Promise.all(instances.map(instance=>instance.onunload()));}finally{dom.window.close();}});

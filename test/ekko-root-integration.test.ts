@@ -1,3 +1,4 @@
+import {loadDesktopModule} from './helpers/desktop-entry.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
@@ -25,7 +26,7 @@ function harness(t: import('node:test').TestContext) {
     return originalLoad.call(this, request, parent, isMain);
   };
   let PluginClass: any;
-  try { const require = createRequire(import.meta.url); delete require.cache[require.resolve('../dist/index.js')]; PluginClass = require('../dist/index.js').default; }
+  try { const require = createRequire(import.meta.url); delete require.cache[require.resolve('../dist/index.js')]; PluginClass = loadDesktopModule(new URL('../dist/index.js', import.meta.url), () => require('../dist/index.js')).default; }
   finally { (Module as any)._load = originalLoad; }
   const plugin = new PluginClass();
   plugin.currentDocumentId = () => '';

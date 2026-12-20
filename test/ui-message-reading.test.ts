@@ -1,3 +1,4 @@
+import {loadDesktopModule} from './helpers/desktop-entry.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
@@ -10,7 +11,7 @@ async function fixture(){
  dom.window.confirm=()=>false;
  const original=(Module as any)._load;
  (Module as any)._load=function(request:string,parent:any,isMain:boolean){if(request==='siyuan')return {Plugin:class{},getAllEditor:()=>[],openTab:async()=>{}};return original.call(this,request,parent,isMain);};
- const require=createRequire(import.meta.url);delete require.cache[require.resolve('../dist/index.js')];let C:any;try{C=require('../dist/index.js').default;}finally{(Module as any)._load=original;}
+ const require=createRequire(import.meta.url);delete require.cache[require.resolve('../dist/index.js')];let C:any;try{C=loadDesktopModule(new URL('../dist/index.js', import.meta.url), () => require('../dist/index.js')).default;}finally{(Module as any)._load=original;}
  const p:any=new C();const data=new Map();p.loadData=async(k:string)=>data.get(k);p.saveData=async(k:string,v:any)=>{data.set(k,structuredClone(v));};
  p.currentDocumentId=()=>p.workController.workId||W;p.currentFocusBlockId=()=>null;p.workController.refreshFromEditor=async()=>{};
  p.workHost.getDocumentTitle=async(id:string)=>id===W?'当前工作':'其他工作';p.workHost.listDescendantDocuments=async()=>[];p.workService.listExternalDocuments=async()=>[];p.workService.readWork=async(id:string)=>({id,title:'工作',goal:'目标',status:'active'});

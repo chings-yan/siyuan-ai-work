@@ -60,9 +60,9 @@ test('a Studio refusal is visible by the selector; after the authorized file rot
  assert.equal(link.hidden,false);link.click();assert.equal(settings,1);
  await writeFile(file,'synthetic-current');
  ui.dom.window.dispatchEvent(new ui.dom.window.Event('focus'));
- await until(()=>ui.select.value===studio.id&&!ui.newChat.disabled,'rotated application credential becomes usable');
+ await until(()=>ui.select.value===studio.id&&!ui.newChat.disabled&&bridgeReads.length>=2,'rotated application credential becomes usable after reinspection');
  assert.equal(detail!.textContent,'');assert.equal(link.hidden,true);
- assert.ok(bridgeReads.length>=2&&bridgeReads.every(r=>r==='GET /connections'));
+ assert.ok(bridgeReads.length>=2&&bridgeReads.every(r=>r==='GET /connections'),JSON.stringify({bridgeReads,upstreamReads}));
  assert.ok(upstreamReads.every(r=>r.startsWith('GET /api/studio/sessions')));
  assert.equal((await ai.state(W)).chats.length,0);
 });
