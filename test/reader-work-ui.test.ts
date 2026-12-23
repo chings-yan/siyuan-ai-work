@@ -1,3 +1,4 @@
+import {ReadingSidebars} from '../src/reader/sidebar.ts';
 import {fixture as aiFixture} from './helpers/reader-ai-fixture.ts';
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,7 +16,7 @@ import {projectFocus,WorkFocusTimer} from '../src/work/focus-timer.ts';
 import type {CatalogWork} from '../src/work/catalog.ts';
 const W='20261119000000-work001',V='20261119000000-work002',A='20261119000000-source1',B='20261119000000-source2',X='20261119000000-extern1';
 const tick=async()=>{for(let i=0;i<24;i++)await new Promise<void>(resolve=>setImmediate(resolve));};
-function fixture(ai?:ReaderFeatureOptions['ai'],workActions:ReaderWorkActions & Pick<ReaderFeatureOptions,'openWorkTodos'|'pdfSources'|'focusTimer'|'openModelChat'|'readModelAnswer'>={},generationSettings=false,taskIntegration=true){
+function fixture(ai?:ReaderFeatureOptions['ai'],workActions:ReaderWorkActions & Pick<ReaderFeatureOptions,'sidebars'|'openWorkTodos'|'pdfSources'|'focusTimer'|'openModelChat'|'readModelAnswer'>={},generationSettings=false,taskIntegration=true){
  const dom=new JSDOM('<html><head></head><body></body></html>',{pretendToBeVisual:true}),data=new Map<string,unknown>(),native=new Map<string,ReaderWorkspace>(),operations=new Map<string,ReaderWorkspace>();
  const measure=dom.window.HTMLElement.prototype.getBoundingClientRect;
  dom.window.HTMLElement.prototype.getBoundingClientRect=function(){
@@ -1929,4 +1930,167 @@ test('native Work todos use one menu entry and save pending notes without restor
  assert.deepEqual(calls,['save','todos '+V]);
  h.click(root,'[data-reader-select-source]');await tick();
  assert.equal(root.querySelector('[data-reader-work-task]'),null);
+});
+
+function sidebarFixture(t: TestContext, ai?: ReaderFeatureOptions['ai'], openModelChat?: ReaderFeatureOptions['openModelChat']) {
+  const sidebars = new ReadingSidebars();
+  const h = fixture(ai, {sidebars,openModelChat});
+  const doc = h.dom.window.document;
+  const root = doc.createElement('section'), shell = doc.createElement('section');
+  shell.innerHTML = '<header class="sac-header"></header><textarea>原文档的草稿</textarea>';
+  root.append(shell);
+  doc.body.append(root);
+  let panel: HTMLElement | null = null;
+  const select = (next: HTMLElement | null) => { panel=next; sidebars.sync(); };
+  const toggle = (open: boolean) => { root.hidden=!open; sidebars.sync(); };
+  const mount = (next: HTMLElement) => {
+    panel=next;
+    sidebars.mount({root,shell,foreground:()=>panel,ensureWork:()=>{},changed:()=>{},close:()=>toggle(false)});
+  };
+  t.after(()=>{sidebars.unmount(root);h.dispose();});
+  return {...h, root, shell, select, toggle, mount, sidebars};
+}
+
+test('shared sidebar moves a live Hermes run with its draft, session, material scope and single request', async t=>{
+  const ai=await aiFixture();
+  await ai.work.registerWork(W);
+  const h=sidebarFixture(t,ai.serviceOptions);
+  t.after(()=>ai.ai.dispose());
+  const reader=await h.openReading(W,A),page=reader.element;
+  const until=async (check:()=>boolean) => {
+    const end=Date.now()+6000;
+    while(!check()){assert.ok(Date.now()<end,'Hermes did not settle');await new Promise(r=>setTimeout(r,5));}
+  };
+  const start=page.querySelector<HTMLButtonElement>('[data-reader-ai-new]')!;
+  await until(()=>!start.disabled);
+  start.click();
+  const chat=page.querySelector<HTMLSelectElement>('[data-reader-ai-chat]')!;
+  const draft=page.querySelector<HTMLTextAreaElement>('[data-reader-ai-draft]')!;
+  const send=page.querySelector<HTMLButtonElement>('[data-reader-ai-send]')!;
+  const scope=page.querySelector<HTMLSelectElement>('[data-reader-ai-scope]')!;
+  const tools=page.querySelector('[data-reader-right]')!;
+  await until(()=>!!chat.value&&!draft.disabled);
+  const id=chat.value;
+  draft.value='请解释原文里的两条路径';
+  draft.dispatchEvent(new h.dom.window.Event('input',{bubbles:true}));
+  scope.value='none';
+  scope.dispatchEvent(new h.dom.window.Event('change'));
+  const editors=[...reader.editors];
+  h.mount(page);
+  assert.equal(h.root.querySelector('[data-reader-right]'),tools);
+  assert.equal(h.root.querySelector('[data-reader-ai-draft]'),draft);
+  assert.equal(scope.value,'none');
+  assert.equal(h.root.querySelector('[data-reader-ai-chat]'),chat);
+  assert.equal(chat.value,id);
+  assert.equal(draft.value,'请解释原文里的两条路径');
+  assert.equal(ai.calls.length,0);
+  scope.value='document';
+  scope.dispatchEvent(new h.dom.window.Event('change'));
+  let finish!:()=>void;
+  const held=new Promise<void>(done=>{finish=done;});
+  ai.gate=()=>held;
+  send.click();
+  try {
+    await until(()=>!!ai.calls.length);
+    for(let i=0;i<12;i++) {
+      h.toggle(false);
+      assert.equal(page.querySelector('[data-reader-ai-chat]'),chat);
+      h.toggle(true);
+      assert.equal(h.root.querySelector('[data-reader-ai-send]'),send);
+      assert.equal(chat.value,id);
+    }
+    assert.equal(ai.calls.length,1);
+    assert.equal(ai.calls[0].id,id);
+    assert.deepEqual(ai.captured,[A]);
+    assert.match(ai.calls[0].text,/只有原文/);
+    assert.deepEqual(ai.stops,[]);
+  } finally {finish();}
+  await until(()=>!!h.root.querySelector('[data-reader-ai-history]')?.textContent?.includes('合成回答'));
+  assert.equal(ai.creates.length,1);
+  assert.equal(ai.calls.length,1);
+  assert.deepEqual(reader.editors,editors);
+  assert.equal(h.shell.querySelector('textarea')!.value,'原文档的草稿');
+  h.sidebars.unmount(h.root);
+  assert.equal(page.querySelector('[data-reader-right]'),tools);
+  assert.equal(h.root.querySelector('[data-reading-sidebar]'),null);
+});
+
+test('shared sidebar preserves the original model panel and editors across every layout and document detour',async t=>{
+  const {views,openModelChat}=modelMounts(),h=sidebarFixture(t,undefined,openModelChat);
+  const reader=await h.openReading(W,A),page=reader.element;
+  h.click(page,'[data-reader-chat-mode=model]');await tick();
+  const editors=[...reader.editors],tools=page.querySelector('[data-reader-right]')!;
+  const qa=page.querySelector('[data-reader-panel=ai]')!;
+  const input=page.ownerDocument.createElement('textarea');
+  input.value='未发送的模型问题';views[0].host.append(input);
+  h.mount(page);
+  const work=h.root.querySelector<HTMLElement>('[data-reading-sidebar]')!;
+  assert.equal(work.dataset.work,W);
+  assert.equal(work.dataset.source,A);
+  assert.equal(h.shell.hidden,true);
+  for(const mode of ['source-map','source-notes','three-column']){
+    h.click(page,'button[data-reader-view="'+mode+'"]');await tick();
+    assert.equal(h.root.querySelector('[data-reader-panel=ai]'),qa);
+    assert.equal(page.contains(tools),mode==='source-map');
+    assert.ok(views[0].context.current());
+    assert.equal(views.length,1);
+    assert.equal(views[0].disposed,false);
+    assert.equal(input.value,'未发送的模型问题');
+    assert.deepEqual(reader.editors,editors);
+  }
+  h.click(h.root,'[data-sidebar-document]');
+  assert.equal(h.shell.hidden,false);
+  assert.equal(page.querySelector('[data-reader-right]'),tools);
+  assert.equal(h.shell.querySelector('textarea')!.value,'原文档的草稿');
+  h.click(h.root,'[data-sidebar-reading]');
+  assert.equal(h.root.querySelector('[data-reader-panel=ai]'),qa);
+  h.close(reader);
+  assert.ok(views[0].disposed);
+  assert.equal(h.shell.hidden,false);
+  assert.equal(h.root.querySelector('[data-reading-sidebar]'),null);
+  assert.ok(!qa.isConnected);
+});
+
+test('shared sidebar distinguishes works with the same source, commits only verified changes and rejects copied tab identities',async t=>{
+  const {openModelChat}=modelMounts();
+  const h=sidebarFixture(t,undefined,openModelChat);
+  const first=await h.openReading(W,A),second=await h.openReading(V,A);
+  const one=first.element.querySelector('[data-reader-right]')!,two=second.element.querySelector('[data-reader-right]')!;
+  h.mount(first.element);
+  assert.ok(h.root.contains(one));
+  h.select(second.element);
+  assert.equal(h.root.querySelector('[data-sidebar-work]')!.textContent,'合成工作乙');
+  assert.ok(h.root.contains(two));assert.ok(first.element.contains(one));
+  const clone=first.element.cloneNode() as HTMLElement;
+  first.element.after(clone);h.select(clone);
+  assert.equal(h.shell.hidden,false);assert.ok(second.element.contains(two));
+  h.select(first.element);
+  await assert.rejects(h.feature.openWorkSource(W,X));
+  assert.ok(h.root.contains(one));
+  assert.equal(h.root.querySelector<HTMLElement>('[data-reading-sidebar]')!.dataset.source,A);
+  await h.feature.openWorkSource(W,B);await tick();
+  assert.equal(h.root.querySelector<HTMLElement>('[data-reading-sidebar]')!.dataset.source,B);
+  assert.ok(!one.isConnected);
+  h.select(null);assert.equal(h.shell.hidden,false);
+  assert.equal(h.root.querySelector('[data-reading-sidebar]'),null);
+});
+
+test('shared sidebar keeps the directory during the transient narrow frame when SiYuan closes the dock',async t=>{
+  const ai=await aiFixture();await ai.work.registerWork(W);
+  const h=sidebarFixture(t,ai.serviceOptions);t.after(()=>ai.ai.dispose());
+  const reader=await h.openReading(W,A),page=reader.element;
+  const stage=page.querySelector<HTMLElement>('[data-reader-workspace]')!;
+  const search=stage.querySelector<HTMLInputElement>('[data-reader-ai-search]')!;
+  assert.ok(search);
+  search.value='未完成的查找';
+  h.mount(page);
+  let width=905;
+  Object.defineProperty(stage,'clientWidth',{configurable:true,get:()=>width});
+  h.toggle(false);
+  assert.equal(stage.querySelector('[data-reader-ai-search]'),search);
+  assert.equal(stage.querySelector<HTMLElement>('[data-reader-panel=ai]')!.hidden,false);
+  width=1300;
+  h.toggle(true);
+  assert.equal(h.root.querySelector('[data-reader-ai-search]'),search);
+  assert.equal(search.value,'未完成的查找');
 });

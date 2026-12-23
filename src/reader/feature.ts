@@ -48,6 +48,7 @@ interface TabMount {
   cancel?:()=>void;
 }
 export interface ReaderFeatureOptions extends ReaderWorkActions,ReaderModelChatOptions {
+  sidebars?:import('./sidebar.ts').ReadingSidebars;
   focusTimer?:FocusPort;
   openWorkTodos?:ReaderWorkActions['openWorkTasks'];
   onModelProvidersChanged?:()=>void;
@@ -396,7 +397,7 @@ export class ReaderFeature {
     ticket.ready=this.options.library.version().then(version=>{if(!this.current(custom,ticket))return;if(!supportsReaderVersion(version))throw Error(`Reader 需要思源 3.8.10 或更新版本；当前 ${version}。Work、Dock 和 Bridge 可继续使用。`);if(typeof this.options.sdk.createProtyle!=='function')throw Error('宿主缺少原生 Protyle 能力，Reader 暂不可用。');
       if(custom.data?.workId!==undefined){
         const workId=custom.data.workId;if(!/^\d{14}-[a-z0-9]{7}$/.test(workId)||custom.data.workspaceId!==null||!this.options.workContext||!this.workReading)throw Error('Work 阅读页签身份无效或入口不可用');
-        const view=new ReaderWorkView({articleWhole:this.articleWhole,pdfWhole:this.pdfWhole,pdfText:this.pdfText,openModelChat:this.options.openModelChat,readModelAnswer:this.options.readModelAnswer,articleContext:this.articleContext,focusTimer:this.options.focusTimer,studyStorage:this.options.storage,pluginName:this.options.plugin.name,openNativePdf:this.openNativePdf,pdfSources:this.options.pdfSources,openGenerationSettings:this.options.listGenerationWorks?(kind,source)=>{
+        const view=new ReaderWorkView({sidebars:this.options.sidebars,articleWhole:this.articleWhole,pdfWhole:this.pdfWhole,pdfText:this.pdfText,openModelChat:this.options.openModelChat,readModelAnswer:this.options.readModelAnswer,articleContext:this.articleContext,focusTimer:this.options.focusTimer,studyStorage:this.options.storage,pluginName:this.options.plugin.name,openNativePdf:this.openNativePdf,pdfSources:this.options.pdfSources,openGenerationSettings:this.options.listGenerationWorks?(kind,source)=>{
           if(this.current(custom,ticket))this.openGenerationSettings(source,workId,kind);
         }:undefined,openWorkChat:this.options.openWorkChat,openWorkDetail:this.options.openWorkDetail,openWorkTasks:this.options.openWorkTasks,openWorkTodos:this.options.openWorkTodos,workMaps:this.workMaps,reviews:this.reviews,ai:this.ai,openConnectionSettings:this.options.openConnectionSettings,custom,workId,context:this.options.workContext,reading:this.workReading,library:this.options.library,store:this.tabLayout(ticket,'work',workId),createProtyle:this.options.sdk.createProtyle,openPicker:()=>{void this.open().catch(e=>this.notice(e));},createWorkspace:(id,title)=>this.createForSource(id,title),pendingCreation:id=>this.requests.pending(id),resumeCreation:(id,op)=>this.createForSource(id,'',op),openWorkspace:id=>this.openWorkspace(id),openWork:id=>this.openWork(id),onError:e=>this.notice(e),onTitle:title=>{if(this.current(custom,ticket))custom.tab?.updateTitle(title);}});this.views.set(custom,view);
         // A native open may initialize multiple restored splits. Only its returned tab receives the explicit entry.

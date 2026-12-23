@@ -37,6 +37,7 @@ export interface ReaderPdfNoteTarget {
 }
 interface Options {
   root:HTMLElement;
+  tools?:HTMLElement;
   workspace:ReaderWorkspace;
   library:ReaderLibraryPort;
   state:()=>ReaderWorkspaceUi;
@@ -101,7 +102,7 @@ export class ReaderPdfView {
     this.notesHost=this.q('[data-reader-notes-editor]');
     this.notesHost.addEventListener('click',this.onNoteLink,true);
   }
-  private q<T extends HTMLElement=HTMLElement>(selector:string):T{return this.options.root.querySelector<T>(selector)!;}
+  private q<T extends HTMLElement=HTMLElement>(selector:string):T{return (this.options.root.querySelector<T>(selector)??this.options.tools?.querySelector<T>(selector))!;}
   private current(intent=this.intent){return !this.disposed&&intent===this.intent&&this.options.isCurrent();}
   private report(error:unknown){if(!this.disposed)this.options.status(reason(error),true);}
   private accept(value:ReaderPdfAttachment|null){

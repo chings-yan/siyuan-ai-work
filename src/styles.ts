@@ -5,6 +5,8 @@ export const CSS = `
 .sac-floating{position:fixed;z-index:10;top:32px;right:40px;bottom:24px;width:min(420px,calc(100vw - 24px));overflow:hidden;background:var(--b3-theme-background);border-left:1px solid var(--b3-border-color);box-shadow:var(--b3-dialog-shadow)}
 @media(max-width:460px){.sac-floating{right:12px}}
 .hwb-chat{container-type:size;position:relative;box-sizing:border-box;display:flex;flex-direction:column;gap:min(6px,1%);height:100%;min-height:0;min-width:0;padding:10px;overflow:hidden;background:var(--b3-theme-background);color:var(--b3-theme-on-background);font:14px/1.6 var(--b3-font-family,system-ui,sans-serif)}
+.hwb-chat[hidden]{display:none!important}
+.hwb-chat [data-sidebar-reading]{display:block;border:0;cursor:pointer;background:none;color:var(--b3-theme-primary);padding:4px 0;font:inherit;text-align:start}
 .hwb-chat *{box-sizing:border-box;min-width:0}
 .sac-header{display:grid;flex:0 0 auto;gap:4px;padding-bottom:5px;border-bottom:1px solid var(--b3-border-color)}
 .sac-header-primary{position:relative;display:flex;align-items:center;gap:5px;min-width:0;min-height:28px}

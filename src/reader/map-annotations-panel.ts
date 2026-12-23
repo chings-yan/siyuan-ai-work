@@ -61,7 +61,7 @@ export class MapAnnotationsPanel {
     this.deck.onclick=()=>this.review();this.button('mark').onclick=()=>this.review(this.selected);
     this.editor=doc.createElement('section');this.editor.className='reader-annotation-editor';this.editor.hidden=true;this.editor.setAttribute('aria-label','图上写笔记');
     this.editor.innerHTML='<div class="reader-canvas-editor-heading"><strong data-map-note-editor-title>我的想法</strong><button type="button" class="reader-button" data-map-note-close aria-label="保留草稿，收起编辑" title="保留草稿，稍后继续">×</button></div><p data-map-note-parent></p><textarea data-map-note-text maxlength="4000" rows="5" aria-label="我的想法" placeholder="写下理解、例子或疑问…"></textarea><div class="reader-annotation-editor-actions"><span data-map-note-draft-state role="status"></span><button type="button" class="reader-button" data-map-note-discard title="放弃本次未保存草稿">放弃</button><button type="button" class="reader-button" data-map-note-save title="Ctrl / ⌘ + Enter 保存">保存 ↵</button></div>';
-    if(viewport.closest('[data-reader-workspace]')?.querySelector('[data-reading-desk]')){
+    if(viewport.closest('[data-reader-memory]')||viewport.closest('[data-reader-workspace]')?.querySelector('[data-reading-desk]')){
       const importButton=doc.createElement('button');importButton.type='button';
       importButton.className='reader-button';importButton.dataset.readerImportMemory='';importButton.textContent='引用回顾';
       this.editor.querySelector('.reader-canvas-editor-heading')!.insertBefore(importButton,this.editor.querySelector('[data-map-note-close]'));

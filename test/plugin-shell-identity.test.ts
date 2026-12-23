@@ -490,3 +490,34 @@ test('installed Workbench opens the focus timer from its normal Work route and p
   await page.refresh();
   assert.ok(root.querySelector('[data-focus-total]'));
 });
+
+test('the first dock pointer keeps the correct Reader split after the native window loses focus',t=>{
+  const {doc,load,dom}=host(t),p=load(name);
+  p.dockConfig.destroy.call({element:p.dockElement});
+  function split(id:string,active:boolean){
+    const wnd=doc.createElement('div');
+    wnd.dataset.type='wnd';
+    if(active)wnd.className='layout__wnd--active';
+    wnd.innerHTML='<div class="layout-tab-bar"><b data-id="'+id+'" class="item--focus"></b></div>'+
+      '<div class="layout-tab-container"><section class="hermes-reader" data-id="'+id+'"></section></div>';
+    doc.body.append(wnd);
+    const panel=wnd.querySelector('section')!;
+    const slot=p.sidebars.register(panel,id);
+    const pane=doc.createElement('aside');panel.append(pane);
+    slot.publish({workId:id,sourceId:'source-'+id,title:id,chooseWork(){},place:(host:HTMLElement|null)=>(host??panel).append(pane)});
+    return {wnd,slot,pane};
+  }
+  const first=split('A',false),second=split('B',true);
+  p.dockButton.dispatchEvent(new dom.window.Event('pointerdown',{bubbles:true}));
+  second.wnd.classList.remove('layout__wnd--active');
+  p.dockConfig.init.call({element:p.dockElement});
+  assert.ok(p.dockElement.contains(second.pane));
+  assert.ok(!p.dockElement.contains(first.pane));
+  assert.equal(p.dockElement.querySelector('[data-composer]'),null);
+  first.pane.click();
+  assert.ok(p.dockElement.contains(first.pane));
+  assert.ok(second.wnd.contains(second.pane));
+  p.dockConfig.destroy.call({element:p.dockElement});
+  assert.ok(first.wnd.contains(first.pane));
+  first.slot.dispose();second.slot.dispose();
+});

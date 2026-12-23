@@ -33,6 +33,7 @@ import { readerTemplateDialog } from './template-dialog.ts';
 import type { ReaderLibraryPort, ReaderWorkspace, ReaderHeading, ReaderNotesHeading, ReaderTreeNode } from './contracts.ts';
 import { ReaderUiStore, readerGeometry, type ReaderWorkspaceUi, type ReaderRightTab, type ReaderTool, type GuideView, type ReaderPane } from './ui-state.ts';
 import { ReaderMapsPanel,readerMapsMarkup } from './maps-panel.ts';
+import {ReaderToolsPlacement} from './sidebar.ts';
 import {ReaderAiPanel,ReaderQuestionPanel,type ReaderChatMode,type ReaderModelChatOptions,type ReaderNoteAnswer} from './ai-panel.ts';
 import {readReaderExcerpt} from './source-excerpt.ts';
 import {readerPdfModelContext,type ReaderAiContextPort,type ReaderExcerpt,type ReaderPdfQuestionEvidence} from './ai-context.ts';
@@ -62,6 +63,7 @@ export interface ReaderWorkNavigation extends ReaderWorkActions {
   rightTab:ReaderRightTab;
   mapMode:'outline'|'ai';
   chatMode?:ReaderChatMode;
+  toggleSidebar?:()=>void;
   materials:ReaderWorkMaterial[];
   loadMaterials?:()=>Promise<ReaderWorkMaterial[]>;
   onChatMode?:(mode:ReaderChatMode)=>void;
@@ -250,7 +252,24 @@ export class ReaderWorkspaceView {
     this.tabIdPrefix=prefix+'-'+crypto.randomUUID();
     this.noteChangedEvent=prefix+'-note-change';
     this.element=options.custom.element;this.element.classList.add('hermes-reader');this.element.style.position='relative';this.element.textContent='正在读取 Reader Workspace…';void this.editorsReady.catch(()=>{});this.ready=this.mount();void this.ready.catch(error=>{if(!this.disposed){this.dispose();this.element.replaceChildren();const message=this.element.ownerDocument.createElement('div');message.className='reader-error';message.setAttribute('role','alert');message.textContent='Reader 无法打开：'+reason(error);this.element.append(message);const back=this.element.ownerDocument.createElement('button');back.className='reader-button';back.textContent='返回工作区列表';back.onclick=this.options.openPicker;this.element.append(back);}});}
-  private query<T extends HTMLElement=HTMLElement>(selector:string):T{return this.element.querySelector<T>(selector)!;}
+  private placement?:ReaderToolsPlacement;
+  private query<T extends HTMLElement=HTMLElement>(selector:string):T{
+    return (this.placement?this.placement.query<T>(selector):this.element.querySelector<T>(selector))!;
+  }
+  placeSidebar(host:HTMLElement|null){
+    if(this.disposed||!this.placement)return;
+    // The native dock disappears before SiYuan expands the editor. Keep
+    // the tool open across that transient compact width so chat visibility
+    // never drops, which would dispose a live room or its filtered list.
+    if(!host&&this.placement.externalColumn&&!this.notesView&&!this.options.store.layout.rightCollapsed){
+      this.compactToolsOpen=true;
+    }
+    this.placement.place(host,this.sourceMapView);
+    const toggle=this.query<HTMLButtonElement>('[data-toggle-reader-sidebar]');
+    if(toggle)toggle.textContent=host?'收回阅读侧栏':'独立显示阅读侧栏';
+    if(host)this.ensureAi();
+    this.applyLayout();
+  }
   private async mount(){
     const {library,store,workspaceId}=this.options;
     const opening=this.options.opening;
@@ -280,6 +299,7 @@ export class ReaderWorkspaceView {
     this.workspace=workspace;this.note=note;this.ui=ui;this.options.onTitle?.(workspace.title);
     this.element.dataset.readerWorkspace=workspace.workspaceId;
     this.element.innerHTML=`<header class="reader-toolbar"><button class="reader-home-link" data-reader-picker title="返回首页：选择资料或继续阅读">Reader <span>阅读首页</span></button><span class="reader-spacer"></span><button class="reader-workspace-switch" data-reader-switch-workspace aria-haspopup="dialog"><span class="reader-eyebrow">工作区</span><strong class="reader-workspace-title" data-reader-title></strong><span aria-hidden="true">⌄</span></button>${readerViewMarkup}<details class="reader-toolbar-more"><summary title="调整栏位与更多操作">更多</summary><div class="reader-toolbar-menu"><button data-reader-verify>检查保存状态</button></div></details></header><div class="reader-status" data-reader-status data-quiet="true" role="status">更改由思源自动保存 · 原文与笔记独立滚动</div><div class="reader-status" data-reader-storage-status role="alert" hidden></div><div class="reader-body-scroll"><main class="reader-columns" data-reader-columns><section class="reader-column reader-source" aria-label="当前阅读资料"><header class="reader-column-header"><div class="reader-heading-group"><span class="reader-eyebrow" data-reader-source-kind>思源文档</span><strong class="reader-source-title" data-reader-source-title></strong></div><span class="reader-spacer"></span>${readerMaterialSwitch}<button class="reader-button reader-source-select" data-reader-select-source aria-haspopup="dialog">选择资料 <span aria-hidden="true">⌄</span></button></header><div class="reader-source-tools"><div data-reader-document-navigation><div class="reader-chapter-field"><span>本篇章节</span><select class="reader-source-outline" data-reader-source-outline aria-label="原文章节"></select><button data-reader-source-navigation-refresh aria-label="刷新原文章节目录" title="刷新原文章节目录">↻</button></div><p class="reader-navigation-status" data-reader-source-navigation-status role="status" hidden></p></div></div><div class="reader-editor" data-reader-source-editor></div>${readerPdfViewport}</section><div class="reader-divider" data-reader-divider="reading" role="separator" aria-label="调整原文与笔记比例" aria-orientation="vertical" tabindex="0"></div><section class="reader-column reader-notes" aria-label="共享阅读笔记"><header class="reader-column-header reader-note-header"><div class="reader-heading-group"><span class="reader-eyebrow" data-reader-note-kind></span><strong class="reader-section-title reader-note-title" data-reader-note-title></strong></div><button type="button" data-reader-note-compact aria-expanded="false" title="精简目录，收起空标题，不改动正文">精简</button><button type="button" data-reader-notebook-new aria-haspopup="dialog" title="从目录、空白、导图或模板创建笔记">＋ 新笔记</button><button type="button" data-reader-note-picker aria-haspopup="dialog">选择笔记 <span aria-hidden="true">⌄</span></button></header><div class="reader-notes-toc"><div class="reader-notes-tools"><button data-reader-notes-outline-toggle aria-haspopup="true" aria-expanded="false"></button><button type="button" data-reader-structure hidden title="预览分部、章节与编号的调整">整理标题</button><button type="button" data-reader-section-note hidden>记本节</button><button type="button" data-reader-template aria-haspopup="dialog" title="预览并插入笔记模板">写作提示</button></div><p class="reader-navigation-status" data-reader-notes-navigation-status role="status" hidden></p><div class="reader-toc-list" data-reader-notes-outline-list hidden><button data-reader-notes-navigation-refresh>刷新目录</button><div data-reader-notes-heading-list></div></div></div><div class="reader-editor" data-reader-notes-editor></div></section><div class="reader-divider" data-reader-divider="right" role="separator" aria-label="调整工具栏宽度" aria-orientation="vertical" tabindex="0"></div><aside class="reader-column reader-right" data-reader-right><div class="reader-tabs" role="tablist" aria-label="Reader 工具"><button role="tab" data-reader-tab="guide">导读</button><button role="tab" data-reader-tab="ai">AI</button><button role="tab" data-reader-tab="maps">导图</button><button role="tab" data-reader-tab="materials">资料</button><button data-reader-collapse title="收起工具栏" aria-label="收起工具栏">›</button></div><section class="reader-right-panel" data-reader-panel="guide" role="tabpanel" hidden></section><section class="reader-right-panel" data-reader-panel="ai" role="tabpanel"><div class="reader-unavailable"><h3>AI 尚未接通</h3><p>本轮可使用原文、共享笔记及目录图。真实 Agent、聊天、范围选择和结果采纳暂不可用。</p><p>默认 Agent：未配置。本工作区不会发送笔记或资料到 AI。</p></div></section><section class="reader-right-panel reader-map-panel" data-reader-panel="maps" role="tabpanel" hidden>${readerMapsMarkup()}</section><section class="reader-right-panel" data-reader-panel="materials" role="tabpanel" hidden><h3 class="reader-section-title">本篇资料</h3><p class="reader-unavailable">本篇原文与附件由同篇原文的工作区共享。</p><button class="reader-material-card" data-reader-material-current aria-pressed="true"><strong data-reader-material-title></strong><span data-reader-document-card-state>思源原文 · 正在阅读</span></button>${readerPdfCard}</section>${readerPdfTools}</aside></main></div>`;
+    this.placement=new ReaderToolsPlacement(this.element);
     this.query('.reader-toolbar-menu').insertAdjacentHTML('afterbegin',arrangementMarkup);
     this.element.querySelectorAll('button').forEach(button=>button.classList.add('reader-button'));
     // Start both independent native loads before laying out any controls.
@@ -293,7 +313,7 @@ export class ReaderWorkspaceView {
     });
     this.setupDesk();this.addNotesGuide();this.renderWorkContext();this.renderNoteHeader();this.renderOutlines();this.bind();
     this.pdf=new ReaderPdfView({
-      root:this.element,workspace,library,state:()=>this.ui!,persist:patch=>{
+      root:this.element,tools:this.placement.tools,workspace,library,state:()=>this.ui!,persist:patch=>{
         this.persist(patch);
         if(patch.pdfPosition)this.notesGuide?.followPage(patch.pdfPosition.page);
       },
@@ -600,12 +620,12 @@ export class ReaderWorkspaceView {
     this.query('[data-reader-document-navigation]').hidden=!document;
     const reviews=this.element.querySelector<HTMLElement>('.reader-source-actions');if(reviews)reviews.hidden=mode==='loading';
     this.query('[data-reader-source-kind]').textContent=document?'思源文档':mode==='pdf'?'PDF 原页':this.pdf?.primaryOnly?'PDF':'当前资料';
-    const currentWorkRow=this.element.querySelector<HTMLElement>('[data-reader-current-work-source]');if(currentWorkRow)currentWorkRow.hidden=!!this.pdf?.primaryOnly;
+    const currentWorkRow=this.query<HTMLElement>('[data-reader-current-work-source]');if(currentWorkRow)currentWorkRow.hidden=!!this.pdf?.primaryOnly;
     this.query('[data-reader-source-title]').textContent=mode==='pdf'?this.pdf?.fileName??'PDF':this.workspace.sourceTitle;
     this.query('[data-reader-verify]').textContent=document?'检查保存状态':'检查笔记保存状态';
     if(previous!==mode){
       this.closeGuide();this.resetGuideTask();this.readyGuide=undefined;this.guideReady=false;this.notesGuide?.clear();void this.refreshGuideIndicator();
-      this.bookPanel?.dispose();this.bookPanel=undefined;this.element.querySelector('[data-reader-analyze-book]')?.setAttribute('aria-expanded','false');this.reviewPanel?.dispose();this.reviewPanel=undefined;
+      this.bookPanel?.dispose();this.bookPanel=undefined;this.query('[data-reader-analyze-book]')?.setAttribute('aria-expanded','false');this.reviewPanel?.dispose();this.reviewPanel=undefined;
       this.aiPanel?.dispose();this.aiPanel=undefined;this.excerptButton?.remove();this.excerptButton=undefined;
     }
     if(previous==='pdf'&&mode!=='pdf'){
@@ -631,7 +651,7 @@ export class ReaderWorkspaceView {
     this.applyLayout();if(this.pdfAiActive)this.ensureAi();
   }
   private preparePdfTools(){
-    if(this.notesView||this.pdfRange||!this.workspace||!this.options.workContext||!this.options.pdfText)return;
+    if((this.notesView&&!this.placement?.external)||this.pdfRange||!this.workspace||!this.options.workContext||!this.options.pdfText)return;
     const element=this.element.ownerDocument.createElement('section');this.pdfRangeElement=element;
     this.query('.reader-tabs').after(element);
     this.pdfRange=new ReaderPdfRangePanel({whole:this.options.pdfWhole,openModel:source=>this.options.openGenerationSettings?.('map',source),element,workId:this.options.workContext.workId,sourceId:this.workspace.sourceDocumentId,service:this.options.pdfText,
@@ -664,6 +684,13 @@ export class ReaderWorkspaceView {
     this.query('[data-reader-title]').textContent=context.title;
     const picker=this.query('[data-reader-picker]');picker.title=picker.textContent='选择阅读工作区';
     picker.classList.remove('reader-home-link');
+    if(context.toggleSidebar){
+      const toggle=this.element.ownerDocument.createElement('button');
+      toggle.type='button';toggle.className='reader-button';toggle.dataset.toggleReaderSidebar='';
+      toggle.textContent='独立显示阅读侧栏';
+      toggle.onclick=()=>{try{context.toggleSidebar!();}catch(error){this.status(reason(error),true);}};
+      this.query('.reader-toolbar-menu').prepend(toggle);
+    }
     this.query('[data-reader-tab="ai"]').innerHTML='<span>阅读</span>问答';
     this.query('[data-reader-switch-workspace]').title='切换阅读工作区';
     const settings=this.options.openGenerationSettings;
@@ -937,7 +964,7 @@ export class ReaderWorkspaceView {
     catch(error){this.status(reason(error),true);return false;}
     if(this.disposed||this.guideGraph!==panel)return false;
     this.dropGraph();
-    this.element.querySelector<HTMLElement>('[data-notes-guide-map]')?.focus({preventScroll:true});
+    this.query<HTMLElement>('[data-notes-guide-map]')?.focus({preventScroll:true});
     return true;
   }
   private showGraph(value:GuideSelection|undefined,open:boolean){
@@ -1039,7 +1066,7 @@ export class ReaderWorkspaceView {
       observeStatus:redraw=>{
         // Subscribe only on the "continue" page. Avoid polling the editor or
         // looking up progress nodes on each OCR event.
-        const nodes=this.element.querySelectorAll<HTMLElement>('[data-reader-study-progress],[data-reader-work-map-progress]');
+        const nodes=this.placement!.tools.querySelectorAll<HTMLElement>('[data-reader-study-progress],[data-reader-work-map-progress]');
         let pdf='';
         const render=()=>{
           const labels=[...nodes].filter(n=>!n.hidden).map(n=>n.textContent?.trim());
@@ -1134,8 +1161,10 @@ export class ReaderWorkspaceView {
         field.value=value;field.dispatchEvent(new field.ownerDocument.defaultView!.Event('input'));
       });
     };
-    this.element.addEventListener('click',insert);
-    this.cleanup.push(()=>{desk.dispose();this.element.removeEventListener('click',insert);});
+    const tools=this.placement!.tools;
+    tools.dataset.readerMemory='';
+    tools.addEventListener('click',insert);
+    this.cleanup.push(()=>{desk.dispose();tools.removeEventListener('click',insert);});
   }
   private async writeRecall(row:ReadingItem,current:()=>boolean){
     const w=this.workspace!,note=this.note,library=this.options.library,desk=this.desk!;
@@ -1262,7 +1291,7 @@ export class ReaderWorkspaceView {
       this.openPdfPreparation();return;
     }
     if(this.activeTool==='materials'||this.activeTool==='guide')this.openTool('maps');
-    if(this.options.store.layout.rightCollapsed)await this.options.store.updateLayout({rightCollapsed:false});
+    if(!this.placement?.externalColumn&&this.options.store.layout.rightCollapsed)await this.options.store.updateLayout({rightCollapsed:false});
     if(this.compact)this.compactToolsOpen=true;this.applyLayout();
     if(this.pdfAiActive){this.pdfRangeElement?.querySelector<HTMLButtonElement>('[data-pdf-mode="whole"]')?.click();this.pdfRangeElement?.querySelector<HTMLElement>('[data-whole-analyze]')?.focus();return;}
     if(!this.documentActive||this.bookPanel)return;
@@ -1380,14 +1409,14 @@ export class ReaderWorkspaceView {
       if(material&&!preview)this.notesGuide?.progress(material.analysis.activity(material.document));
       this.notesGuide?.update(study,pdf?undefined:this.sourceHeadings.find(h=>h.id===this.ui?.sourceChapterId)?.text);
       this.refreshReviewEntry?.();
-      const button=this.element.querySelector('[data-reader-study-guide-open]');if(button)button.textContent='章节导读 / 题卡'+(ready?' · '+ready+' 节已备':'');
+      const button=this.query('[data-reader-study-guide-open]');if(button)button.textContent='章节导读 / 题卡'+(ready?' · '+ready+' 节已备':'');
     }catch{if(!this.disposed&&revision===this.guideRefreshRevision){this.invalidateGuide('导读暂未就绪，可准备或刷新。你的笔记仍可正常编辑。');}/* Opening the guide reports source/record validation errors in place. */}
   }
   private closeGuide(restore=false){
     ++this.guideRevision;
     this.inlinePdf?.dispose();this.inlinePdf=undefined;
     this.notesGuide?.closeInline(restore);
-    this.guidePanel?.dispose();this.guidePanel=undefined;if(!this.bookPanel)this.element.querySelector('[data-reader-analysis-body]')?.replaceChildren();this.element.classList.remove('reader-guide-open');this.element.querySelector('[data-reader-study-guide-open]')?.setAttribute('aria-expanded','false');}
+    this.guidePanel?.dispose();this.guidePanel=undefined;if(!this.bookPanel)this.query('[data-reader-analysis-body]')?.replaceChildren();this.element.classList.remove('reader-guide-open');this.placement?.guideChanged();this.query('[data-reader-study-guide-open]')?.setAttribute('aria-expanded','false');}
   private async openGuide(review=false,chapterId?:string){
     const workspace=this.workspace,work=this.options.workContext;if(!workspace||!work||this.disposed||this.guidePanel)return;
     const inline=this.guideVisible;
@@ -1414,7 +1443,7 @@ export class ReaderWorkspaceView {
       if(!material)throw Error(pdf?'请先准备整份 PDF，取得正文后即可准备导读与题卡。':'请先连接阅读服务并选择阅读模型。');
       host.replaceChildren();
       if(!inline){
-        this.element.classList.add('reader-guide-open');this.query('[data-reader-study-guide-open]').setAttribute('aria-expanded','true');
+        this.element.classList.add('reader-guide-open');this.placement?.guideChanged();this.query('[data-reader-study-guide-open]').setAttribute('aria-expanded','true');
       }
       this.guidePanel=new ReaderStudyGuidePanel({host,inline,
         rated:this.desk?(card,known)=>{
@@ -1625,7 +1654,7 @@ export class ReaderWorkspaceView {
   private openTool(tab:ReaderTool){
     if(this.disposed||!this.ui)return;
     if(tab!==this.activeTool||this.element.classList.contains('reader-guide-open'))this.closeGuide();
-    if(this.notesView||(this.sourceMapView&&tab!=='maps')){void this.setViewMode('three-column').then(()=>{if(this.options.store.mode==='three-column')this.openTool(tab);});return;}
+    if((this.notesView&&!this.placement?.external)||(this.sourceMapView&&tab!=='maps')){void this.setViewMode('three-column').then(()=>{if(this.options.store.mode==='three-column')this.openTool(tab);});return;}
     const recheck=tab==='maps'&&this.activeTool!==tab?this.map:undefined;
     if(this.compact)this.compactToolsOpen=true;
     if(tab==='guide')this.selectGuideView('guide');
@@ -1638,12 +1667,17 @@ export class ReaderWorkspaceView {
   }
   async showQuestionPanel():Promise<void>{
     if(this.disposed||!this.ui)return;
+    if(this.placement?.external){
+      if(!this.sourceMapView)this.openTool('ai');
+      return;
+    }
     if(this.notesView||this.sourceMapView)await this.setViewMode('three-column');
     if(this.disposed||this.options.store.mode!=='three-column')return;
     this.openTool('ai');
     await this.revealRight();
   }
   private async revealRight(){
+    if(this.placement?.externalColumn)return;
     if(this.compact){
       if(!this.compactToolsOpen){this.compactToolsOpen=true;this.applyLayout();}
     }else if(this.options.store.layout.rightCollapsed){
@@ -1669,7 +1703,7 @@ export class ReaderWorkspaceView {
           pixelsPerUnit:(geometry.contentWidth-geometry.dividerWidth)/(order[0]==='source'?100:-100),
           commit:value=>{if(valid())void (pair?store.updateNotesRatio(value):store.updateView({sourceMapRatio:value})).catch(e=>this.storageError(e));}};
       }
-      const g=readerGeometry(store.layout,this.activeTool,this.measuredWidth,this.compactToolsOpen);
+      const g=this.threeColumnGeometry(this.measuredWidth);
       const readingWidth=g.sourceWidth+g.notesWidth;
       if(!readingWidth)return;
       // With tools in the middle, enlarging them shrinks both reading panes.
@@ -2021,9 +2055,18 @@ export class ReaderWorkspaceView {
     status.dataset.quiet=String(quiet&&!error);status.textContent=message;
     status.dataset.error=String(error);status.setAttribute('role',error?'alert':'status');
   }
+  private threeColumnGeometry(width:number){
+    const store=this.options.store;
+    const geometry=readerGeometry(store.layout,this.activeTool,width,this.compactToolsOpen);
+    if(!this.placement?.externalColumn)return geometry;
+    const reading=geometry.contentWidth-geometry.dividerWidth;
+    const sourceWidth=reading*store.layout.leftRatio/100;
+    return {...geometry,sourceWidth,notesWidth:reading-sourceWidth,rightWidth:0};
+  }
   private arrangeColumns(geometry:ReturnType<typeof readerGeometry>){
     const columns=this.query('[data-reader-columns]');
-    const {order}=this.options.store;
+    const saved=this.options.store.order;
+    const order=this.placement?.externalColumn?saved.filter(pane=>pane!=='tools'):saved;
     const {sourceWidth,notesWidth,rightWidth,dividerWidth}=geometry;
     const widths={source:sourceWidth,notes:notesWidth,tools:rightWidth};
     const tracks=order.map(pane=>widths[pane]);
@@ -2034,7 +2077,7 @@ export class ReaderWorkspaceView {
     const after=tracks.slice(index+1).reduce((n,w)=>n+w+dividerWidth,0);
     columns.style.setProperty('--guide-left',(before>after?0:before+sourceWidth+dividerWidth)+'px');
     columns.style.setProperty('--guide-right',(before>after?after+sourceWidth+dividerWidth:0)+'px');
-    const key=order.join(' ');
+    const key=saved.join(' ')+(this.placement?.externalColumn?' external':'');
     if(columns.dataset.readerOrder===key)return;
     columns.dataset.readerOrder=key;
     // Never detach a native editor, its selection, an iframe or the live map.
@@ -2043,7 +2086,7 @@ export class ReaderWorkspaceView {
     this.query('[data-reader-divider="reading"]').style.gridColumn=order[0]==='tools'?'4':'2';
     this.query('[data-reader-divider="right"]').style.gridColumn=order.length===2||order[0]==='tools'?'2':'4';
     const names={source:'原文',notes:'笔记',tools:this.sourceMapView?'导图':'工具'};
-    const labels=order.map(pane=>names[pane]);
+    const labels=saved.map(pane=>names[pane]);
     const preview=this.query('.reader-pane-order');
     preview.querySelectorAll('span').forEach((label,i)=>{
       label.hidden=!labels[i];label.textContent=labels[i]??'';
@@ -2066,14 +2109,16 @@ export class ReaderWorkspaceView {
     const layout=this.options.store.layout;
     const dual=this.sourceMapView,pair=this.notesView,tab=this.activeTool;
     const previous=this.element.dataset.readerView;
-    const geometry=pair?sourceNotesGeometry(this.measuredWidth,this.options.store.notesView.ratio):dual?sourceMapGeometry(this.measuredWidth,this.options.store.view.sourceMapRatio):readerGeometry(layout,tab,this.measuredWidth,this.compactToolsOpen);
-    const {compact,toolsOpen}=geometry;
-    this.compact=compact;if(!compact)this.compactToolsOpen=false;
+    this.placement?.updateMode(dual);
+    const geometry=pair?sourceNotesGeometry(this.measuredWidth,this.options.store.notesView.ratio):dual?sourceMapGeometry(this.measuredWidth,this.options.store.view.sourceMapRatio):this.threeColumnGeometry(this.measuredWidth);
+    const external=this.placement?.externalColumn;
+    const compact=!external&&geometry.compact,toolsOpen=external||geometry.toolsOpen;
+    this.compact=compact;if(!compact&&!external)this.compactToolsOpen=false;
     const rail=compact&&!toolsOpen;
     this.arrangeColumns(geometry);
     this.element.dataset.readerView=this.options.store.mode;
-    this.query('[data-reader-right]').hidden=pair;
-    this.query('[data-reader-divider="right"]').hidden=pair;
+    this.query('[data-reader-right]').hidden=pair&&!external;
+    this.query('[data-reader-divider="right"]').hidden=pair||!!external;
     this.query('.reader-notes').hidden=dual;this.query('[data-reader-divider="reading"]').hidden=dual;
     this.element.querySelectorAll('[data-reader-view]').forEach(b=>b.setAttribute('aria-pressed',String(b.getAttribute('data-reader-view')===this.options.store.mode)));
     this.element.dataset.readerLayout=compact?'compact':'wide';
@@ -2083,7 +2128,7 @@ export class ReaderWorkspaceView {
     right.dataset.readerToolState=rail?'rail':toolsOpen?'open':'folded';
     this.query('.reader-tabs').setAttribute('role',rail?'group':'tablist');
     const toolIndex=this.options.store.order.indexOf('tools');
-    collapse.hidden=rail||dual;
+    collapse.hidden=rail||dual||!!external;
     collapse.textContent=toolIndex===1?(toolsOpen?'−':'+'):(toolIndex===0)===toolsOpen?'‹':'›';
     collapse.title=toolsOpen?'收起工具栏':'展开工具栏';
     collapse.setAttribute('aria-label',collapse.title);collapse.setAttribute('aria-expanded',String(toolsOpen));
@@ -2091,23 +2136,28 @@ export class ReaderWorkspaceView {
     this.menus?.notesMenu(this.notesHeadings,this.navigation.notes.status,this.ui.notesChapterId,layout.notesOutlineCollapsed||dual);
     this.query('[data-reader-notes-outline-toggle]').setAttribute('aria-expanded',String(!layout.notesOutlineCollapsed));
     const expand=this.query('[data-reader-map-expand]');
-    expand.hidden=compact||dual;expand.textContent=layout.mapExpanded?'还原':'扩大';expand.setAttribute('aria-expanded',String(layout.mapExpanded));
-    const analysisTools=this.element.querySelector<HTMLElement>('[data-reader-analysis-tools]');
+    expand.hidden=compact||dual||!!external;expand.textContent=layout.mapExpanded?'还原':'扩大';expand.setAttribute('aria-expanded',String(layout.mapExpanded));
+    const analysisTools=this.query<HTMLElement>('[data-reader-analysis-tools]');
     const showAnalysis=toolsOpen&&(tab==='ai'||tab==='maps');
     if(analysisTools)analysisTools.hidden=!showAnalysis||(!this.documentActive&&!this.pdfAiActive);
     const materialTools=this.query('[data-reader-pdf-tools]');
     materialTools.hidden=true;
-    if(!pair&&this.pdfAiActive)this.preparePdfTools();
+    if((!pair||external)&&this.pdfAiActive)this.preparePdfTools();
     if(this.pdfRangeElement)this.pdfRangeElement.hidden=!this.pdfAiActive||!showAnalysis;
     if(this.pdfQuestions)this.pdfQuestions.hidden=this.pdf?.mode!=='pdf'||this.activeTool!=='ai';
     materialTools.id=this.tabIdPrefix+'-pdf-tools';
-    this.element.querySelectorAll<HTMLButtonElement>('[data-reader-tab]').forEach(button=>{
+    right.querySelectorAll<HTMLButtonElement>('[data-reader-tab]').forEach(button=>{
       const tab=button.dataset.readerTab,active=tab===this.activeTool,panel=this.query(`[data-reader-panel="${tab}"]`);
       if(rail){button.removeAttribute('role');button.removeAttribute('aria-selected');button.setAttribute('aria-expanded','false');}
       else{button.setAttribute('role','tab');button.setAttribute('aria-selected',String(active));button.removeAttribute('aria-expanded');}
       button.hidden=dual?tab!=='maps':(!compact&&!toolsOpen)||(tab==='guide'&&this.guideInNotes);button.tabIndex=rail||active?0:-1;button.id=`${this.tabIdPrefix}-${tab}-tab`;
       const articleOnly=tab!=='guide'&&tab!=='materials'&&!this.documentActive&&!this.pdfAiActive;
       panel.id=`${this.tabIdPrefix}-${tab}-panel`;panel.hidden=!toolsOpen||!active||articleOnly;
+      if(dual&&this.placement?.external&&tab==='ai'){
+        panel.hidden=articleOnly;
+        panel.removeAttribute('aria-labelledby');
+        return;
+      }
       if(tab==='materials'&&!panel.hidden)this.loadCatalog?.();
       button.setAttribute('aria-controls',articleOnly?materialTools.id:panel.id);panel.setAttribute('aria-labelledby',button.id);
       if(articleOnly&&active&&toolsOpen){
@@ -2137,7 +2187,7 @@ export class ReaderWorkspaceView {
     if(previous!==this.options.store.mode){
       if(previous)this.closeGuide();
       if(!pair&&this.pdf){
-        if(!dual)this.ensureAi();
+        if(!dual||this.placement?.external)this.ensureAi();
         if(this.map&&tab==='maps'&&toolsOpen)this.map.refresh();
       }
     }
@@ -2283,12 +2333,12 @@ export class ReaderWorkspaceView {
       }
     }
     this.guideGraph?.resize();
-    this.pdf?.layoutChanged();if(!this.notesView)this.pdfRange?.activate();
+    this.pdf?.layoutChanged();if(!this.notesView||this.placement?.external)this.pdfRange?.activate();
     if(this.element.clientWidth>0&&this.element.clientHeight>0){
       if(this.documentActive&&this.slots.source.ready)this.slots.source.editor?.resize();
       if(!this.sourceMapView&&this.slots.notes.ready)this.slots.notes.editor?.resize();
     }
-    if(!this.notesView&&this.activeTool==='maps'&&!this.query('[data-reader-panel="maps"]').hidden){
+    if((!this.notesView||this.placement?.externalColumn)&&this.activeTool==='maps'&&!this.query('[data-reader-panel="maps"]').hidden){
       void this.ensureMap();
       this.map?.resize();
     }else this.map?.suspend();
@@ -2296,10 +2346,10 @@ export class ReaderWorkspaceView {
   private ensureAi(){
     const workspace=this.workspace,work=this.options.workContext;
     const {ai,openModelChat,articleContext}=this.options;
-    if(this.notesView||this.sourceMapView||this.aiPanel || (!this.documentActive&&!this.pdfAiActive) || (!ai&&!openModelChat) || !workspace || !work || this.disposed)return;
+    if(((this.notesView||this.sourceMapView)&&!this.placement?.external)||this.aiPanel || (!this.documentActive&&!this.pdfAiActive) || (!ai&&!openModelChat) || !workspace || !work || this.disposed)return;
     const pdfMode=this.pdfAiActive;
     const current=()=>(pdfMode?this.pdfAiActive:this.documentActive) && !this.disposed && this.visible() && !this.element.ownerDocument.hidden && this.element.style.visibility!=='hidden' && (work.isCurrentSource?.()??true);
-    const visible=()=>this.ui?.rightTab==='ai' && !this.query('[data-reader-panel="ai"]').hidden &&
+    const visible=()=>!this.query('[data-reader-panel="ai"]').hidden &&
       !this.disposed && this.visible() && this.element.style.visibility!=='hidden';
     this.aiPanel=new ReaderQuestionPanel({
       element:this.query('[data-reader-panel="ai"]'),mode:work.chatMode??'hermes',current,visible,
@@ -2397,7 +2447,7 @@ export class ReaderWorkspaceView {
     const current=()=>!this.disposed && this.dialog===dialog && active() && this.workspace===workspace;
     const close=()=>{
       this.closeDialog();
-      if(!answer.origin)this.element.querySelector<HTMLElement>(`[data-reader-ai-adopt="${answer.messageId}"]`)?.focus();
+      if(!answer.origin)this.query<HTMLElement>(`[data-reader-ai-adopt="${answer.messageId}"]`)?.focus();
     };
     const dialog:HTMLElement=readerAnswerDialog({
       document:doc,title:workspace.sourceTitle,noteTitle:this.note?.linked?this.note.title:undefined,headings,selected:appendToNote?readerNoteId(workspace):this.ui?.notesChapterId??null,
@@ -2553,6 +2603,8 @@ export class ReaderWorkspaceView {
   dispose(){
     if(this.disposed)return;
     this.publishOutlines();
+    this.placement?.place(null,false);
+    this.placement=undefined;
     this.queuedGuide=undefined;
     this.cancelInactive();
     this.cancelEditors(Error('阅读视图已关闭'));

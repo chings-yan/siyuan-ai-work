@@ -1,5 +1,18 @@
 /** Reader chrome only. Keep the host's body font, document layout and selection. */
 export const READING_SURFACE_CSS=String.raw`
+.hermes-reader[data-reading-sidebar] > .reader-column {flex:1; position:relative;}
+.hermes-reader .reader-dock-header {display:flex;align-items:center;flex:none;gap:6px;padding:9px 10px 0;}
+.hermes-reader .reader-dock-header button {
+  background:transparent;border:none;cursor:pointer;color:var(--b3-theme-on-surface);font:inherit;
+  min-height:28px;padding:3px 6px;border-radius:7px;white-space:nowrap;
+}
+.hermes-reader .reader-dock-header button:hover {background:var(--reading-wash);}
+.hermes-reader .reader-dock-header [data-sidebar-work] {
+  flex:1;min-width:0;text-align:start;color:inherit;font-weight:600;overflow:hidden;text-overflow:ellipsis;
+}
+.hermes-reader .reader-dock-header [data-sidebar-work]::after {content:" ⌄";font-weight:400;}
+.hermes-reader .reader-dock-header [data-sidebar-return] {font-size:20px;line-height:1;min-width:26px;}
+.hermes-reader[data-reading-sidebar] > p {padding:6px 16px;color:var(--b3-theme-on-surface);}
 .hermes-reader {
   --reading-tint:#0866cc;
   --reading-wash:color-mix(in srgb,var(--b3-theme-on-background) 5%,var(--b3-theme-background));

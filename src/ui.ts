@@ -164,9 +164,12 @@ export function bindDockTools(root: HTMLElement): () => void {
   };
 }
 
-export function createChatShell({taskIntegration=true}:{taskIntegration?:boolean}={}):string {
+export function createChatShell({taskIntegration=true,empty=false}:{taskIntegration?:boolean;empty?:boolean}={}):string {
+  return `<section class="hwb-chat" role="application" aria-label="思源 AI 对话">${empty?'':chatShellContents(taskIntegration)}</section>`;
+}
+export function chatShellContents(taskIntegration:boolean):string {
   const selectionTask=taskIntegration?'<button type="button" class="sac-tool" data-action="selection-task-draft" aria-label="从文档选区整理任务草稿">待办草稿</button>':'';
-  return `<section class="hwb-chat" role="application" aria-label="思源 AI 对话">
+  return `
   <header class="sac-header">
     <div class="sac-header-primary">
       <div class="sac-work-menu-anchor" data-work-quick-anchor>
@@ -208,7 +211,7 @@ export function createChatShell({taskIntegration=true}:{taskIntegration?:boolean
   <form class="sac-composer" data-chat-only data-composer><div class="sac-composer-resize" data-composer-resize role="separator" aria-orientation="horizontal" aria-label="调整消息输入框高度" aria-valuemin="38" aria-valuemax="240" aria-valuenow="38" tabindex="0" title="上下拖动调整输入框高度"></div><div class="sac-mention-wrap"><textarea placeholder="输入消息…" aria-label="消息" rows="1"></textarea><div data-mention-list class="sac-mention-list" hidden role="listbox" aria-label="可用引用"></div></div><div class="sac-toolbar"><div class="sac-tools"><button type="button" class="sac-tool" data-action="add-reference" aria-label="引用当前选区"><span>引用选区</span></button><button type="button" class="sac-tool" data-action="mention-reference" aria-label="选择已捕获引用" aria-haspopup="listbox"><span>@ 引用</span></button><button type="button" class="sac-tool" data-action="snapshot" aria-label="刷新当前文档上下文"><span aria-hidden="true">↻</span><span>上下文</span></button>${selectionTask}</div><button type="button" class="sac-send-stop" data-action="send-stop" aria-label="发送"><span data-send-icon aria-hidden="true">↑</span><span data-generating-indicator class="sac-thinking-indicator" hidden aria-live="polite"><i></i><i></i><i></i></span></button></div></form>
   <section data-dock-model-chat aria-label="模型对话" hidden></section>
   <section class="sac-ekko" data-ekko-panel aria-label="EKKO 房间" hidden></section>
-</section>`; }
+`; }
 
 function esc(value:string):string { return value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!)); }
 

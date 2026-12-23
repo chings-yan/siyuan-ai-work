@@ -6,7 +6,7 @@ import type {RecentWorkReading,ReaderWorkReading,ReaderWorkReadingState} from '.
 import type {ReaderWorkspaceUi} from './ui-state.ts';
 import type {FocusPort} from '../work/focus-timer.ts';
 import type {ReaderChatMode} from './ai-panel.ts';
-interface Options extends Omit<ReaderWorkspaceOptions,'workspaceId'|'workContext'>,ReaderWorkActions {openWorkTodos?:ReaderWorkActions['openWorkTasks'];workId:string;context:ReaderWorkContextPort;reading:ReaderWorkReading;openWork:(id:string)=>Promise<void>;pdfSources?:(ids:string[])=>Promise<ReadonlySet<string>>;focusTimer?:FocusPort}
+interface Options extends Omit<ReaderWorkspaceOptions,'workspaceId'|'workContext'>,ReaderWorkActions {sidebars?:import('./sidebar.ts').ReadingSidebars;openWorkTodos?:ReaderWorkActions['openWorkTasks'];workId:string;context:ReaderWorkContextPort;reading:ReaderWorkReading;openWork:(id:string)=>Promise<void>;pdfSources?:(ids:string[])=>Promise<ReadonlySet<string>>;focusTimer?:FocusPort}
 const reason=(e:unknown)=>e instanceof Error?e.message:String(e);
 interface ExplicitSource {
  prefetch?:{existing:ReturnType<ReaderWorkReading['existing']>;scope?:Promise<ReaderWorkScope>};
@@ -18,7 +18,10 @@ export class ReaderWorkView {
  private returnAction?:ReaderReturnAction;
  private chatMode:ReaderChatMode='hermes';
  private staged?:ReaderWorkspaceView;private materials?:ReaderWorkMaterials;private switcher?:HTMLElement;
- constructor(private readonly options:Options){options.custom.element.dataset.readerWorkId=options.workId;options.custom.element.style.position='relative';options.custom.element.textContent='正在读取工作区及其资料…';}
+ private readonly sidebar;
+ constructor(private readonly options:Options){
+  this.sidebar=options.sidebars?.register(options.custom.element,options.workId);
+  options.custom.element.dataset.readerWorkId=options.workId;options.custom.element.style.position='relative';options.custom.element.textContent='正在读取工作区及其资料…';}
  get workId():string|null{return !this.disposed&&this.scope?.work.id===this.options.workId?this.options.workId:null;}
  generationPreferenceChanged(kind:'map'|'review'){this.view?.generationPreferenceChanged(kind);this.staged?.generationPreferenceChanged(kind);}
  private workActions():ReaderWorkActions {
@@ -149,7 +152,7 @@ export class ReaderWorkView {
    candidate=new ReaderWorkspaceView({...this.options,opening,custom:editorOwner,workspaceId:workspace.workspaceId,initialMaterial:requested()?.material,
     workContext:{workId:this.options.workId,sourceId,operationId:state.bindings[sourceId].operationId,title:scope.work.title,rightTab:state.rightTab,mapMode:state.mapMode,materials:scope.materials,
      loadMaterials:context.loadSelection?async()=>(await context.load(workId)).materials:undefined,
-     chatMode:this.chatMode,onChatMode:mode=>{if(published)this.chatMode=mode;},
+     toggleSidebar:this.sidebar?.toggle,chatMode:this.chatMode,onChatMode:mode=>{if(published)this.chatMode=mode;},
      flushWorkState:()=>this.options.reading.flush(this.options.workId),
      verifyMaterial:async()=>{
       const {context,reading,workId}=this.options;
@@ -172,6 +175,10 @@ export class ReaderWorkView {
    for(const child of Array.from(root.childNodes))if(child!==stage)child.remove();stage.style.position='relative';stage.style.visibility='';stage.style.pointerEvents='';
    published=true;candidate.publishOutlines();this.options.custom.editors=editorOwner.editors;candidate.setReturnAction(this.returnAction);candidate.updateWorkTools(selected.rightTab,selected.mapMode);candidate.resize();this.options.onTitle?.(scope.work.title+' · 阅读');
    if(this.options.focusTimer&&this.workId)candidate.mountFocusTimer(this.options.focusTimer);
+   // Publish only after validation and activation. A failed staged selection
+   // must never take the dock or replace the current conversation.
+   const ready=candidate;
+   this.sidebar?.publish({workId,sourceId,title:scope.work.title,chooseWork:()=>void this.chooseWork(),place:host=>ready.placeSidebar(host)});
   }finally{if(!published){candidate?.dispose();stage.remove();}if(this.staged===candidate)this.staged=undefined;}
  }
 
@@ -260,5 +267,5 @@ export class ReaderWorkView {
  async prepareNavigation():Promise<void>{
   await waitForReaderSaves([this.view?.prepareNavigation(),this.staged?.prepareNavigation()]);
  }
- dispose(){if(this.disposed)return;this.disposed=true;this.staged?.dispose();this.staged=undefined;this.materials?.dispose(false);this.switcher?.remove();this.switcher=undefined;this.view?.dispose();this.view=undefined;}
+ dispose(){if(this.disposed)return;this.disposed=true;this.sidebar?.dispose();this.staged?.dispose();this.staged=undefined;this.materials?.dispose(false);this.switcher?.remove();this.switcher=undefined;this.view?.dispose();this.view=undefined;}
 }

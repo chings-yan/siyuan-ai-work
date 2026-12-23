@@ -14,7 +14,7 @@ export class DockModelChat {
  }
  sync(){
   if(this.disposed)return;
-  const visible=this.shell.dataset.dockView==='model-chat';
+  const visible=!this.shell.hidden&&this.shell.dataset.dockView==='model-chat';
   this.area.hidden=!visible;
   for(const button of this.shell.querySelectorAll<HTMLButtonElement>('[data-model-route]')){
    const selected=button.dataset.modelRoute===(visible?'model':'hermes');
@@ -29,7 +29,7 @@ export class DockModelChat {
    return;
   }
   const host=this.area.ownerDocument.createElement('div');this.area.replaceChildren(host);
-  const current=()=>!this.disposed&&host.isConnected&&this.shell.dataset.dockView==='model-chat'&&same(scope,this.resolve());
+  const current=()=>!this.disposed&&host.isConnected&&!this.shell.hidden&&this.shell.dataset.dockView==='model-chat'&&same(scope,this.resolve());
   this.view={scope,panel:this.mount(host,scope,current)};
  }
  dispose(){this.disposed=true;this.view?.panel.dispose();this.view=undefined;this.area.replaceChildren();}
