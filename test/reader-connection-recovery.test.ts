@@ -49,6 +49,17 @@ test('a Studio refusal is visible by the selector; after the authorized file rot
  const bridgeUrl=await listen(t,server);
  const f=await fixture();t.after(()=>f.ai.dispose());
  const ai=new ReaderAiService({...f.serviceOptions,store:f.store,client:undefined,config:()=>({bridgeUrl,capabilityToken:token})});
+ // Hold the directory read until the connection-only phase has been verified.
+ // Then let the real directory client run and check the exact subsequent request.
+ const list=ai.directorySessions.bind(ai);
+ let releaseDirectory!:()=>void, directoryFinished=false;
+ const gate=new Promise<void>(resolve=>{releaseDirectory=resolve;});
+ ai.directorySessions=async (workId,choice)=>{
+  await gate;
+  const result=await list(workId,choice);
+  directoryFinished=true;
+  return result;
+ };
  let settings=0;
  const ui=mount(t,ai,()=>{settings++;});
  await until(()=>!!ui.root.querySelector('[data-reader-ai-connection-status]')?.textContent,'initial inspection finished');
@@ -63,6 +74,10 @@ test('a Studio refusal is visible by the selector; after the authorized file rot
  await until(()=>ui.select.value===studio.id&&!ui.newChat.disabled&&bridgeReads.length>=2,'rotated application credential becomes usable after reinspection');
  assert.equal(detail!.textContent,'');assert.equal(link.hidden,true);
  assert.ok(bridgeReads.length>=2&&bridgeReads.every(r=>r==='GET /connections'),JSON.stringify({bridgeReads,upstreamReads}));
+ const inspected=bridgeReads.length;
+ releaseDirectory();
+ await until(()=>directoryFinished,'restored service returned the read-only directory');
+ assert.deepEqual(bridgeReads.slice(inspected),['GET /connections/studio-default/sessions']);
  assert.ok(upstreamReads.every(r=>r.startsWith('GET /api/studio/sessions')));
  assert.equal((await ai.state(W)).chats.length,0);
 });

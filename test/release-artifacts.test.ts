@@ -125,7 +125,7 @@ test('release artifacts contain only exact tracked source and six verifiable rel
     const setup = await setupFile.async('nodebuffer');
     const sourceSetup = await zip.file('docs/BRIDGE-SETUP.md')!.async('nodebuffer');
     assert.deepEqual(setup.subarray(setup.length - sourceSetup.length), sourceSetup);
-    assert.match(setup.toString('utf8'), /^# Bridge Companion\n\n插件：siyuan-ai-collab  \n版本：0\.4\.30  \n发布轨道：shared-service/);
+    assert.match(setup.toString('utf8'), /^# Bridge Companion\n\n插件：siyuan-ai-collab  \n版本：0\.4\.31  \n发布轨道：shared-service/);
   } finally { await cleanup(root); }
 });
 test('two clean Git checkouts in different time zones produce six byte-identical release assets', async () => {
@@ -188,7 +188,7 @@ test('release artifacts require the current publish workflow in tracked source',
   try {
     git(root, ['rm', '--', '.github/workflows/publish-0.4.31.yml']);
     git(root, ['commit', '-m', 'Omit current synthetic publish workflow']);
-    await rejects(root, /required public source is not tracked: \.github\/workflows\/publish-0\.4\.30\.yml/i);
+    await rejects(root, /required public source is not tracked: \.github\/workflows\/publish-0\.4\.31\.yml/i);
   } finally { await cleanup(root); }
 });
 
