@@ -26,11 +26,17 @@ const ERRORS = {
   read_only: [409, '此群聊当前仅支持读取。'],
   send_unknown: [409, 'Hermes 尚未确认这条消息。请重新打开该群聊核对。'],
   send_refused: [409, 'Hermes 已确认这次发送未被接收。'],
+  roster: [409, '群成员已变化，请刷新后重新点名。'],
+  control_stale: [409, '讨论状态已改变，请刷新后查看。'],
+  control_unknown: [409, '群操作结果未确认，请刷新查看最新状态。'],
+  skill_unavailable: [409, '当前档案没有可用的此项技能，请刷新技能列表。'],
+  skill_unknown: [409, '技能执行结果未确认，请在 Hermes 最近会话查看。'],
   pending: [409, '这个群聊还有一条发送结果待核实的消息。'],
   storage: [503, '无法安全读取或保存群聊的待确认消息。'],
 };
 const problem = key => Object.assign(new Error('hermes_bots_' + key), { code: 'hermes_bots_' + key });
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const skillName = name => typeof name === 'string' && /^[\p{L}\p{N}][\p{L}\p{N}-]{0,127}$/u.test(name);
 const integer = value => Number.isSafeInteger(value) && value >= 0;
 const id = value => typeof value === 'string' && ID.test(value);
 const named = (value, max = 200) => typeof value === 'string' && value.trim() && [...value].length <= max;
@@ -196,6 +202,75 @@ async function installIdentity(connection, fetchImpl, signal) {
   return result.install_id;
 }
 
+const target = row => hasOnly(row,['id','profile','handle']) && id(row.id) && id(row.profile) && id(row.handle);
+function matchingMember(room, expected) {
+  const member = room.members.find(m => m.id === expected.id && m.handle === expected.handle && m.profile === expected.profile);
+  if (!member) throw problem('roster');
+  return member;
+}
+function verifyTargets(room, input) {
+  // Hermes falls back to the default route when a handle no longer resolves.
+  // Never let a formerly targeted message silently turn into a broadcast.
+  if (!input.targets) return;
+  const handles = new Set(Array.from(input.text.matchAll(/@([a-z0-9][a-z0-9._:-]*)/ig), m => m[1].toLowerCase()));
+  const everyone = handles.has('all') || handles.has('everyone');
+  const selected = room.members.filter(m => everyone || handles.has(m.handle.toLowerCase()));
+  const recipients = new Set(input.targets.map(t => matchingMember(room,t).id));
+  if (!recipients.size || recipients.size !== selected.length || selected.some(m => !recipients.has(m.id))) throw problem('roster');
+}
+
+// Only offer a pause we can prove from the already-loaded log, including
+// its exact grant boundary. A later pause is a different user decision.
+function controlsFor(state, capabilities, events) {
+  const driver = state.driver_status, controls = {};
+  if (capabilities.methods.includes('groups.stop') && (driver.working || driver.blocked === true)) controls.stop = true;
+  if (capabilities.methods.includes('groups.continue') && integer(driver.max_continues) && driver.max_continues > 0) {
+    const source = events.findLast(e => e.kind === 'message.user');
+    if (source && source.authority_epoch === state.room.authority_epoch) {
+      const after = events.filter(e => e.seq > source.seq);
+      const updates = after.filter(e => e.payload.discussion_event_id === source.event_id &&
+        (e.kind === 'room.continued' || e.kind === 'room.activity'));
+      const last = updates.at(-1);
+      if (last?.kind === 'room.activity' && last.payload.status === 'bounded' &&
+          id(source.payload.thread_id) && last.payload.thread_id === source.payload.thread_id &&
+          !after.some(e => e.kind === 'room.stop_requested' || e.kind === 'room.members_changed') &&
+          updates.filter(e => e.kind === 'room.continued').length < driver.max_continues) {
+        controls.resume = { discussionId:source.event_id, pauseId:last.event_id };
+      }
+    }
+  }
+  return controls;
+}
+
+async function roomSkills(client, profile, signal, sessionId) {
+  const data = await client.botRoomCatalog(profile,signal,sessionId).catch(() => { throw problem('skill_unavailable'); });
+  if (!record(data?.skills) || !Array.isArray(data.pairs) || !record(data.canon) ||
+      !record(data.commands) || !record(data.plugin_commands) || data.plugin_discovery_error ||
+      /^quick_commands discovery unavailable/i.test(data.warning || '')) throw problem('skill_unavailable');
+  // command.dispatch resolves user commands and plugins before skills.
+  // Exclude aliases, reserved verbs and collisions even if skills also lists them.
+  const blocked = new Set(['/help','/skills','/members','/refresh','/stop','/continue']);
+  for (const map of [data.canon,data.commands,data.plugin_commands,data.retired || {}]) {
+    for (const key of Object.keys(map)) blocked.add('/'+key.replace(/^\/+/,'').toLowerCase());
+  }
+  const descriptions = new Map();
+  for (const pair of data.pairs) {
+    if (!Array.isArray(pair) || typeof pair[0] !== 'string') continue;
+    const key = pair[0].toLowerCase();
+    if (descriptions.has(key)) blocked.add(key);
+    if (Object.hasOwn(data.skills,key) && typeof pair[1] === 'string') descriptions.set(key,label(pair[1].slice(0,180),'Hermes 技能'));
+  }
+  const skills = [];
+  for (const [key,meta] of Object.entries(data.skills)) {
+    const name = key.slice(1);
+    if (key.startsWith('/') && skillName(name) && name === name.toLowerCase() && !blocked.has(key)
+        && descriptions.has(key) && record(meta)) {
+      skills.push({ name, description:descriptions.get(key), usage:integer(meta.usage) ? meta.usage : 0 });
+    }
+  }
+  return skills.sort((a,b) => b.usage-a.usage).slice(0,1024).map(({name,description})=>({name,description}));
+}
+
 async function inputFor(req, operation) {
   if (operation === 'list') return {};
   const chunks = [];
@@ -207,9 +282,19 @@ async function inputFor(req, operation) {
   }
   let parsed;
   try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw problem('invalid'); }
-  if (!hasOnly(parsed, operation === 'send' ? ['ref','messageId','text'] : ['ref'])) throw problem('invalid');
+  const fields = {open:parsed?.afterSeq === undefined ? [] : ['afterSeq'],send:['messageId','text',...(parsed?.targets === undefined ? [] : ['targets'])],
+    skills:['member'],skill:['member','name','instruction'],control:['action',...(parsed?.action === 'continue' ? ['discussionId','pauseId'] : [])]};
+  if (!hasOnly(parsed, ['ref',...fields[operation]])) throw problem('invalid');
   checkRef(parsed.ref);
-  if (operation === 'send' && !validIntent(parsed.messageId, parsed.text)) throw problem('invalid');
+  if (operation === 'open' && parsed.afterSeq !== undefined && !integer(parsed.afterSeq)) throw problem('invalid');
+  if (operation === 'send' && (!validIntent(parsed.messageId, parsed.text) ||
+      (parsed.targets !== undefined && (!Array.isArray(parsed.targets) || parsed.targets.length > 128 || !parsed.targets.every(target))))) throw problem('invalid');
+  if (operation === 'control' && parsed.action !== 'stop' &&
+      !(parsed.action === 'continue' && id(parsed.discussionId) && id(parsed.pauseId))) throw problem('invalid');
+  if ((operation === 'skills' || operation === 'skill') && parsed.member !== null && !target(parsed.member)) throw problem('invalid');
+  if (operation === 'skill' && (!skillName(parsed.name) || typeof parsed.instruction !== 'string' ||
+      !parsed.instruction.isWellFormed() || Buffer.byteLength(parsed.instruction) > TEXT_BYTES ||
+      /^\s*\//u.test(parsed.instruction))) throw problem('invalid');
   return parsed;
 }
 
@@ -218,13 +303,14 @@ export function createHermesBotRoomRoutes({ connections, localGateway, capabilit
   let nativeKey;
   return async (req, res, url, json) => {
     if (!(url.pathname === BASE || url.pathname.startsWith(BASE + '/'))) return false;
-    const op = new Map([[BASE, 'list'], [BASE + '/open', 'open'], [BASE + '/send', 'send']]).get(url.pathname);
+    const op = url.pathname === BASE ? 'list' : ['open','send','skills','skill','control'].find(name => url.pathname === BASE + '/' + name);
     if (!op) { json(404, {error:{code:'not_found',message:'群聊入口不存在。'}}); return true; }
     if (req.method !== (op === 'list' ? 'GET' : 'POST')) { json(405, {error:{code:'method_not_allowed',message:'群聊请求方法无效。'}}); return true; }
     const controller = new AbortController();
     const {signal} = controller;
     let client, timer, confirmed, dispatchPossible = false;
-    const abort = () => controller.abort(problem(dispatchPossible ? 'send_unknown' : 'timeout'));
+    const uncertain = op === 'control' ? 'control_unknown' : op === 'skill' ? 'skill_unknown' : 'send_unknown';
+    const abort = () => controller.abort(problem(dispatchPossible ? uncertain : 'timeout'));
     const cancelled = new Promise((_, reject) => signal.addEventListener('abort', () => { client?.close(); reject(signal.reason); }, {once:true}));
     res.once('close', abort);
     const run = async () => {
@@ -304,6 +390,12 @@ export function createHermesBotRoomRoutes({ connections, localGateway, capabilit
         !capabilities.methods.includes('groups.send') ? 'send_unsupported' :
         capabilities.driver !== true || typeof state.driver_status?.working !== 'boolean' || state.driver_status.running === false ? 'driver_unavailable' : null;
       if (op === 'open') {
+        const activity = !readOnlyReason && capabilities.methods.includes('groups.stop') ?
+          {seq:state.room.latest_seq,working:state.driver_status.working} : undefined;
+        if (activity && input.afterSeq !== undefined && input.afterSeq === activity.seq) {
+          await stillOnSource();
+          return {unchanged:true,working:activity.working};
+        }
         const {events, truncated} = await readRoomLog(client, room, state.room.latest_seq, signal);
         const members = new Map(room.members.map(member => [member.id, member]));
         const visible = displayTail(events.map(event => displayEvent(event, members, ref)).filter(Boolean));
@@ -311,7 +403,8 @@ export function createHermesBotRoomRoutes({ connections, localGateway, capabilit
         let intent = null;
         try {
           intent = await pending.read(ref.accessId);
-          if (intent && !validIntent(intent.messageId, intent.text)) throw problem('storage');
+          if (intent && (!validIntent(intent.messageId, intent.text) || intent.targets !== undefined &&
+              (!Array.isArray(intent.targets) || intent.targets.length > 128 || !intent.targets.every(target)))) throw problem('storage');
           if (intent && events.some(event => acceptedEvent(event, ref, intent))) {
             await pending.confirmed(ref.accessId, intent.messageId, intent.text);
             intent = null;
@@ -322,12 +415,79 @@ export function createHermesBotRoomRoutes({ connections, localGateway, capabilit
           readOnlyReason = 'pending_unavailable';
         }
         await stillOnSource();
+        const controls = readOnlyReason || intent ? {} : controlsFor(state,capabilities,events);
         return {room:{ref:room.ref,name:room.name,members:room.members}, events:visible.events, historyTruncated:truncated || visible.truncated,
+          ...(Object.keys(controls).length ? {controls} : {}),...(activity && !readOnlyReason && !intent ? {activity} : {}),
           canSend:!readOnlyReason, ...(readOnlyReason ? {readOnlyReason} : {}), pending:intent};
       }
       if (readOnlyReason) throw problem('read_only');
       await stillOnSource();
-      await pending.claim(ref.accessId, input.messageId, input.text);
+      if (op === 'control') {
+        const resume = input.action === 'continue';
+        const {events} = resume ? await readRoomLog(client,room,state.room.latest_seq,signal) : {events:[]};
+        const available = controlsFor(state,capabilities,events);
+        if (resume ? available.resume?.discussionId !== input.discussionId || available.resume.pauseId !== input.pauseId
+          : !available.stop) throw problem('control_stale');
+        if (await pending.read(ref.accessId)) throw problem('pending');
+        await stillOnSource();
+        dispatchPossible = true;
+        if (!resume) {
+          const {cancelled} = await client.botRoomStop(ref.roomId,signal);
+          if (!integer(cancelled)) throw problem('control_unknown');
+          return {action:'stop',cancelled};
+        }
+        const result = await client.botRoomContinue(ref.roomId,input.discussionId,signal);
+        const event = result?.event;
+        if (result?.continued !== true || event?.room_id !== ref.roomId || event.authority_epoch !== ref.authorityEpoch ||
+            event.kind !== 'room.continued' || event.payload?.discussion_event_id !== input.discussionId ||
+            !integer(event.seq) || event.seq <= state.room.latest_seq) throw problem('control_unknown');
+        return {action:'continue',discussionId:input.discussionId};
+      }
+      if (op === 'skills' || op === 'skill') {
+        const member = input.member && matchingMember(room,input.member);
+        if (member?.target?.kind === 'peer') throw problem('skill_unavailable');
+        const profile = member?.profile ?? ref.profile;
+        const skills = await roomSkills(client,profile,signal);
+        await stillOnSource();
+        if (op === 'skills') return {profile,skills};
+        if (!skills.some(row => row.name === input.name)) throw problem('skill_unavailable');
+        if (await pending.read(ref.accessId)) throw problem('pending');
+        await stillOnSource();
+        // A room has no model-only field. Resolve the exact skill_view name
+        // against this member's enabled skills, without opening a session.
+        if (member) {
+          const list = await client.botRoomSkillNames(profile,signal).catch(() => { throw problem('skill_unavailable'); });
+          if (!record(list?.skills)) throw problem('skill_unavailable');
+          const matches = Object.values(list.skills).filter(Array.isArray).flat().filter(name =>
+            named(name,160) && !/[\x00-\x1f\x7f@]/.test(name) &&
+            name.toLowerCase().replace(/[_ ]/g,'-').replace(/[^\p{L}\p{N}-]/gu,'').replace(/-+/g,'-').replace(/^-|-$/g,'') === input.name);
+          if (matches.length !== 1) throw problem('skill_unavailable');
+          await stillOnSource();
+          return {kind:'member',name:matches[0]};
+        }
+        // command.dispatch on the native gateway requires a real session.
+        // Use a fresh one so neither room history nor a private chat is reused.
+        const session = await client.create('技能 /'+input.name);
+        if (!session?.runtimeSessionId || !session.storedSessionId) throw problem('skill_unknown');
+        // Project-local skills and command precedence can change when a
+        // session acquires its working directory. Check that exact scope.
+        const liveSkills=await roomSkills(client,profile,signal,session.runtimeSessionId);
+        if (!liveSkills.some(row=>row.name===input.name)) throw problem('skill_unavailable');
+        await stillOnSource();
+        const skill = await client.botRoomSkill(session.runtimeSessionId,input.name,input.instruction,signal)
+          .catch(() => { throw problem('skill_unavailable'); });
+        if (skill?.type !== 'skill' || !named(skill.name,160) || /[\x00-\x1f\x7f@]/.test(skill.name) ||
+            typeof skill.message !== 'string' || !skill.message.trim() || Buffer.byteLength(skill.message) > 1024*1024)
+          throw problem('skill_unavailable');
+        await stillOnSource();
+        dispatchPossible = true;
+        const answer = await client.submit(session.runtimeSessionId,skill.message,{signal});
+        if (answer?.state !== 'complete' || typeof answer.text !== 'string' || !answer.text.trim() ||
+            Buffer.byteLength(answer.text) > 256*1024 || answer.text.includes(skill.message)) throw problem('skill_unknown');
+        return {kind:'private',text:answer.text};
+      }
+      verifyTargets(room,input);
+      await pending.claim(ref.accessId, input.messageId, input.text, input.targets);
       try { await stillOnSource(); }
       catch (error) { await pending.refused(ref.accessId, input.messageId, input.text); throw error; }
       dispatchPossible = true;
@@ -345,7 +505,7 @@ export function createHermesBotRoomRoutes({ connections, localGateway, capabilit
       return confirmed;
     };
     try {
-      timer = setTimeout(abort, timeoutMs);
+      timer = setTimeout(abort, op === 'skill' ? 180000 : op === 'skills' ? Math.max(timeoutMs,15000) : timeoutMs);
       const body = await Promise.race([cancelled,run()]);
       if (!res.destroyed) json(200, body);
     } catch (error) {
@@ -355,7 +515,7 @@ export function createHermesBotRoomRoutes({ connections, localGateway, capabilit
       }
       const prefix = 'hermes_bots_';
       const known = typeof error?.code === 'string' && error.code.startsWith(prefix) && error.code.slice(prefix.length);
-      const key = known && Object.hasOwn(ERRORS, known) ? known : dispatchPossible ? 'send_unknown' :
+      const key = known && Object.hasOwn(ERRORS, known) ? known : dispatchPossible ? uncertain :
         Object.hasOwn(ERRORS, error?.roomFailure) ? error.roomFailure : 'offline';
       const [status,message] = ERRORS[key];
       if (!res.destroyed) json(status,{error:{code:'hermes_bots_'+key,message}});

@@ -406,3 +406,123 @@ test('instructions for other members, fenced examples and quoted text are not su
   const f=fixture(t,{open:async()=>r});await setImmediate();f.click('open');await setImmediate();f.click('read-turns');
   assert.equal(f.action('quote-question'),null);
 });
+
+test('mention picker searches a display name, edits only the caret token, and never treats IME or picker Enter as Send',async t=>{
+  const sent:any[]=[];
+  const f=fixture(t,{send:async(_room,message)=>{sent.push(message);}});
+  await setImmediate();f.click('open');await setImmediate();
+  const field=f.input()!;
+  const press=(key:string,isComposing=false)=>f.input()!.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key,bubbles:true,isComposing,cancelable:true}));
+  const options=()=>[...f.dialog.querySelectorAll('[role=option]')];
+  f.type('请 @校 复核');field.setSelectionRange(4,4);field.click();
+  assert.equal(options().length,1);
+  press('Enter',true);assert.equal(field.value,'请 @校 复核');
+  press('Enter');assert.equal(field.value,'请 @proof 复核');assert.equal(field.selectionStart,9);
+  f.type('请 @proof 复核 @');press('ArrowDown');press('Tab');assert.equal(field.value,'请 @proof 复核 @editor ');
+  assert.equal(sent.length,0);
+  f.click('send');await setImmediate();
+  assert.equal(sent.length,1);assert.deepEqual(sent[0].targets,[{id:'first-bot',profile:'proof',handle:'proof'},{id:'second-bot',profile:'edit',handle:'editor'}]);
+  f.type('hello@example.org');assert.equal(options().length,0);assert.equal(f.action('send')?.disabled,false);
+  f.type('@wrong hello');assert.equal(f.action('send')?.disabled,true);
+  f.type('@all hello');assert.equal(f.action('send')?.disabled,false);
+  f.type('@');press('Escape');assert.equal(f.closed(),0);assert.equal(options().length,0);
+});
+
+test('slash is lazy, deduplicates a search, preserves literal paths and does not publish private results',async t=>{
+  const catalog=deferred<{name:string;description:string}[]>(),runs:any[]=[];
+  let count=0;
+  const f=fixture(t,{skills:async()=>{count++;return catalog.promise;},skill:async(_room,cmd)=>{runs.push(cmd);return {kind:'private',text:'answer <img src="x">'};}});
+  await setImmediate();f.click('open');await setImmediate();
+  f.type('/tmp/notes.md');assert.equal(f.action('send')?.disabled,false);
+  f.type('讲解 /stop 这个例子');assert.equal(count,0);
+  f.type('/');f.type('/read');f.type('/reading');assert.equal(count,1);assert.equal(f.action('send')?.disabled,true);
+  catalog.resolve([{name:'reading-check',description:'核对依据'}]);await setImmediate();
+  f.dialog.querySelector<HTMLElement>('[data-token="/reading-check"]')!.click();
+  assert.equal(f.input()?.value,'/reading-check ');
+  f.type('/reading-check 第一章\n第二章');
+  assert.equal(f.action('send')?.textContent,'运行技能');
+  assert.equal(f.dialog.querySelector('.sac-bot-compose label span')?.textContent,'Hermes 新会话 · 不发到群里');
+  f.click('send');f.click('send');await setImmediate();
+  assert.deepEqual(runs,[{member:null,name:'reading-check',instruction:'第一章\n第二章'}]);
+  assert.equal(f.input()?.value,'');assert.equal(f.dialog.querySelector('img'),null);
+  f.dialog.querySelector<HTMLButtonElement>('[aria-label="放入群消息草稿，确认后再发送"]')!.click();
+  assert.equal(f.input()?.value,'answer <img src="x">');
+  f.type('/unknown');f.click('send');assert.ok(!f.calls.includes('send'));assert.equal(runs.length,1);
+});
+
+test('member skill picks only the current roster profile, ignores late results and leaves an editable request',async t=>{
+  const first=deferred<{name:string;description:string}[]>(),members:string[]=[];
+  const f=fixture(t,{skills:async(_room,m)=>{if(!m)return first.promise;members.push(m.handle);return [{name:'proof-check',description:'检查'}];},
+    skill:async(_room,cmd)=>{assert.deepEqual(cmd.member,{id:'first-bot',profile:'proof',handle:'proof'});return {kind:'member',name:'Proof Check'};}});
+  await setImmediate();f.click('open');await setImmediate();
+  f.type('/');f.type('@proof /');await setImmediate();
+  first.resolve([{name:'old',description:'old'}]);await setImmediate();
+  assert.equal(f.dialog.querySelector('[data-token="/old"]'),null);
+  assert.ok(f.dialog.querySelector('[data-token="/proof-check"]'));
+  f.type('@proof /proof-check 校对');assert.deepEqual(members,['proof']);
+  f.click('send');await setImmediate();
+  assert.match(f.input()!.value,/^@proof .*Proof Check.*skill_view.*\n校对$/);
+  assert.equal(f.calls.includes('send'),false);
+  f.click('send');await setImmediate();assert.equal(f.calls.filter(c=>c==='send').length,1);
+});
+
+test('stop and continue use the room operation after a deliberate click, unsupported commands are never sent',async t=>{
+  const actions:unknown[]=[];
+  const resume={discussionId:'user:1',pauseId:'pause:5'};
+  const f=fixture(t,{open:async()=>({...thread(),controls:{resume,stop:true}}),
+    control:async(_room,input)=>{actions.push(input);return 'done';}});
+  await setImmediate();f.click('open');await setImmediate();
+  f.type('/');f.dialog.querySelector<HTMLElement>('[data-token="/stop"]')!.click();
+  assert.deepEqual(actions,[]);assert.equal(f.action('send')?.textContent,'停止讨论');
+  f.click('send');await setImmediate();
+  f.type('/continue');f.click('send');await setImmediate();
+  assert.deepEqual(actions,[{action:'stop'},{action:'continue',...resume}]);
+  f.type('/disband');f.click('send');assert.equal(f.calls.includes('send'),false);
+  f.type('/refresh');f.click('send');await setImmediate();
+  assert.equal(f.input()?.value,'');
+});
+
+test('a dismissed or closed room never reopens a delayed menu or publishes a late skill answer',async t=>{
+  const wait=deferred<{kind:'private';text:string}>();
+  const f=fixture(t,{skills:async()=>[{name:'check',description:'检查'}],skill:()=>wait.promise});
+  await setImmediate();f.click('open');await setImmediate();f.type('/check question');await setImmediate();
+  f.click('send');f.click('back');await setImmediate();wait.resolve({kind:'private',text:'secret-result'});await setImmediate();
+  assert.doesNotMatch(f.dialog.textContent||'',/secret-result/);assert.equal(f.calls.includes('send'),false);
+});
+
+test('toolbar slash preserves the text on cancel and reuses it when a skill is chosen',async t=>{
+  const f=fixture(t,{skills:async()=>[{name:'read',description:'分析材料'}],skill:async()=>({kind:'private',text:'answer'})});
+  await setImmediate();f.click('open');await setImmediate();
+  const field=f.input()!,slash=f.dialog.querySelector<HTMLButtonElement>('[aria-label="群聊操作和 Hermes 技能"]')!;
+  const draft='请对比两种解释\n保留这段材料。';
+  f.type(draft);field.setSelectionRange(3,3);
+  slash.click();await setImmediate();
+  assert.ok(f.dialog.querySelector('[data-token="/read"]'));
+  assert.equal(f.dialog.querySelector('[data-token="/refresh"]'),null);
+  field.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+  assert.equal(field.value,draft);assert.equal(field.selectionStart,3);
+  slash.click();await setImmediate();
+  f.dialog.querySelector<HTMLElement>('[data-token="/read"]')!.click();
+  assert.equal(field.value,'/read '+draft);
+  assert.equal(f.calls.includes('send'),false);
+});
+
+test('room reply check keeps the exact composer and stops on navigation',async t=>{
+  const original=thread(),message={...original.events[0],seq:2,id:'event-2',text:'后续回复'};
+  const visible={...original,activity:{seq:1,working:true}};
+  let checks=0;
+  const f=fixture(t,{open:async()=>structuredClone(visible),
+    follow:async(_room,afterSeq,live)=>{
+      assert.ok(live());assert.equal(afterSeq,1);checks++;
+      return {...visible,events:[...original.events,message],activity:{seq:2,working:true}};
+    }});
+  await setImmediate();f.click('open');await setImmediate();
+  const field=f.input()!;
+  Object.defineProperty(f.doc,'hidden',{value:false});
+  Object.defineProperty(field,'getClientRects',{value:()=>[{}]});
+  f.type('正在写下一条');
+  await new Promise(resolve=>setTimeout(resolve,1700));
+  assert.equal(checks,1);assert.equal(field,f.input());assert.equal(field.value,'正在写下一条');
+  assert.match(f.dialog.querySelector('[data-bot-room-history]')!.textContent!,/后续回复/);
+  f.click('back');await setImmediate();assert.equal(f.input(),null);
+});

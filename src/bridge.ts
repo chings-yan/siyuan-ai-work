@@ -4,7 +4,7 @@ import { isValidDocumentRootId } from './core.ts';
 import type { ChatThread } from './chat.ts';
 import {boundedModelSettings,MODEL_SETTINGS_MESSAGES,type SessionModelChange,type ModelSettingsTimers} from './session-model-settings.ts';
 
-import type { BotRoomMessage, BotRoomRef } from './work/hermes-bot-rooms.ts';
+import type { BotRoomMessage, BotRoomRef, BotRoomTarget, RoomSkillInput, RoomControl } from './work/hermes-bot-rooms.ts';
 
 export { isValidDocumentRootId } from './core.ts';
 
@@ -169,6 +169,11 @@ const safeNewError:Record<string,string> = {
   hermes_bots_send_refused:'Hermes 已确认未接收本次发送，可以修改草稿后再试',
   hermes_bots_storage:'Bridge 暂时无法核对该房间的待确认消息，请保留原消息并检查私有数据目录',
   hermes_bots_pending:'这个房间有待核对的发送，请先处理原消息',
+  hermes_bots_roster:'群成员已变化，请刷新后重新点名。草稿已保留。',
+  hermes_bots_control_stale:'讨论状态已改变，请刷新后查看。',
+  hermes_bots_control_unknown:'Hermes 尚未确认群操作，请刷新查看讨论状态。',
+  hermes_bots_skill_unavailable:'这个档案无法加载所选技能，请刷新或检查 Hermes 的技能设置。',
+  hermes_bots_skill_unknown:'执行结果未确认，请先查看 Hermes 最近会话，避免重复执行。',
   reader_map_invalid:'阅读生成请求范围或格式无效', reader_map_too_large:'阅读生成请求或结果超出大小限制',
   reader_map_digest_mismatch:'原文快照摘要不符，请重新核对资料', reader_map_unconfigured:'请为新版 Bridge 配置 Hermes A2A 和专用阅读 Agent',
   reader_map_focus_mismatch:'阅读重点与原请求不符，请核对同一份导图生成记录',
@@ -394,6 +399,8 @@ export class HermesBridgeClient {
       if(botRoom&&response.status===403&&remoteCode==='origin_denied')
         throw new BridgeError('Bridge 未允许当前思源来源，请核对配套连接',403,'auth_failed');
       const missingGroupRoute=response.status===404&&!Object.hasOwn(safeNewError,remoteCode??'') || response.status===403&&remoteCode==='document_scope_required';
+      if(botRoom&&missingGroupRoute&&/\/(?:skills?|control)$/.test(path))
+        throw new BridgeError('当前 Bridge 还不支持群聊命令，请使用新版插件内的 Bridge。',404,'hermes_bots_unsupported');
       if(botRoom&&missingGroupRoute)
         throw new BridgeError('当前 Bridge 找不到群聊接口，请核对已安装的配套 Bridge 版本',404,'hermes_bots_unsupported');
       throw bridgeHttpError(response,data,path);
@@ -434,14 +441,17 @@ export class HermesBridgeClient {
     const scope=this.config.signal, controller=new AbortController();
     const abort=()=>controller.abort();
     if(scope?.aborted)abort();else scope?.addEventListener('abort',abort,{once:true});
-    const timeout=setTimeout(abort,30000);
+    const timeout=setTimeout(abort,path==='/hermes-bots/rooms/skill'?190000:30000);
     try{
       return await this.request(path,{signal:controller.signal,...(body?{method:'POST',body:JSON.stringify(body)}:{})});
     }finally{clearTimeout(timeout);scope?.removeEventListener('abort',abort);}
   }
   botRooms(preferLocal=false){return this.groupRequest('/hermes-bots/rooms'+(preferLocal?'?source=hermes-local':''));}
-  openBotRoom(ref:BotRoomRef){return this.groupRequest('/hermes-bots/rooms/open',{ref});}
-  sendBotRoom(ref:BotRoomRef,message:BotRoomMessage){return this.groupRequest('/hermes-bots/rooms/send',{ref,messageId:message.messageId,text:message.text});}
+  openBotRoom(ref:BotRoomRef,afterSeq?:number){return this.groupRequest('/hermes-bots/rooms/open',{ref,afterSeq});}
+  botRoomSkills(ref:BotRoomRef,member:BotRoomTarget|null){return this.groupRequest('/hermes-bots/rooms/skills',{ref,member});}
+  runBotRoomSkill(ref:BotRoomRef,input:RoomSkillInput){return this.groupRequest('/hermes-bots/rooms/skill',{ref,...input});}
+  controlBotRoom(ref:BotRoomRef,input:RoomControl){return this.groupRequest('/hermes-bots/rooms/control',{ref,...input});}
+  sendBotRoom(ref:BotRoomRef,message:BotRoomMessage){return this.groupRequest('/hermes-bots/rooms/send',{ref,messageId:message.messageId,text:message.text,targets:message.targets});}
   private async readerApiRequest(path:'/reader/api-settings'|'/reader/api-providers'|typeof readerModelsRoute,
     input?:ReaderApiSettingsInput|ReaderApiProviderChange|ReaderModelsQuery,caller?:AbortSignal):Promise<unknown>{
     let response:unknown;

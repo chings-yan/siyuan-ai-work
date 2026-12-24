@@ -349,3 +349,136 @@ test('the built-in Hermes Gateway binds and reopens without a Serve token, rejec
  denied=true;assert.equal((await send()).error.code,'hermes_bots_auth');
  assert.equal(calls.filter(c=>c==='send').length,1);assert.ok(!calls.includes('wrong-transport'));
 });
+
+test('room commands never broaden the recipient set, including after an uncertain send and a Bridge restart',async t=>{
+  const h=await fixture(t),ref=(await h.list()).body.rooms[0].ref;
+  const targets=[{id:'writer',profile:'default',handle:'writer'}];
+  const send=(text:string,recipients=targets)=>h.call('/hermes-bots/rooms/send',{ref,messageId:id1,text,targets:recipients});
+  assert.equal((await send('@all test')).body.error.code,'hermes_bots_roster');
+  assert.equal((await send('@writer-other test')).body.error.code,'hermes_bots_roster');
+  assert.equal((await send('@writer test',[{...targets[0],id:'other'}])).body.error.code,'hermes_bots_roster');
+  assert.equal(h.calls.some(row=>row.method==='groups.send'),false);
+  h.override((method,_params,s)=>{if(method==='groups.send'){s.terminate();return {hold:true};}});
+  assert.equal((await send('@writer test')).body.error.code,'hermes_bots_send_unknown');
+  h.override();
+  const other=await h.start(cap);
+  const pending=(await other('/hermes-bots/rooms/open',{ref})).body.pending;
+  assert.deepEqual(pending,{messageId:id1,text:'@writer test',targets});
+  assert.equal((await h.send(ref,id1,'@writer test')).body.error.code,'hermes_bots_pending');
+  h.rooms[0].members=[{...member,member_id:'new-member'},peer];
+  assert.equal((await send('@writer test')).body.error.code,'hermes_bots_roster');
+  h.rooms[0].members=[member,peer];
+  assert.equal((await other('/hermes-bots/rooms/send',{ref,...pending})).body.state,'accepted');
+  assert.equal((await h.open(ref)).body.pending,null);
+  assert.equal((await h.send(ref,id2,'hello')).status,200);
+});
+
+test('stop and continue are scoped RPCs tied to the live driver and exact paused grant, never group posts',async t=>{
+  const h=await fixture(t),ref=(await h.list()).body.rooms[0].ref;
+  const control=(input:object)=>h.call('/hermes-bots/rooms/control',{ref,...input});
+  const resume={action:'continue',discussionId:'user:1',pauseId:'pause:1'};
+  h.capabilities.methods.push('groups.stop','groups.continue');
+  assert.equal((await control({action:'disband'})).body.error.code,'hermes_bots_invalid');
+  assert.equal((await control({action:'stop'})).body.error.code,'hermes_bots_control_stale');
+  let working=true,bad=false;
+  h.override((method,params)=>{
+    if(method==='groups.state')return {result:{room:h.rooms[0],driver_status:{working,max_continues:2}}};
+    if(method==='groups.stop'){
+      assert.equal(params.room_id,'alpha');assert.match(params.cancel_id,/^[a-f0-9-]{36}$/);working=false;return {result:{cancelled:2}};
+    }
+    if(method==='groups.continue'){
+      assert.equal(params.discussion_event_id,'user:1');
+      return {result:{continued:true,event:{...makeEvent(bad?'beta':'alpha',3,''),kind:'room.continued',payload:{discussion_event_id:'user:1'}}}};
+    }
+  });
+  assert.deepEqual((await h.open(ref)).body.controls,{stop:true});
+  assert.deepEqual((await control({action:'stop'})).body,{action:'stop',cancelled:2});
+  const origin={...makeEvent('alpha',1,''),event_id:'user:1',kind:'message.user',actor:{id:'desktop',kind:'user'},payload:{thread_id:'a',text:'hello'}};
+  const pause={...makeEvent('alpha',2,''),event_id:'pause:1',kind:'room.activity',payload:{thread_id:'a',discussion_event_id:'user:1',status:'bounded'}};
+  h.events[0]=[origin,pause];h.rooms[0].latest_seq=2;
+  assert.deepEqual((await h.open(ref)).body.controls.resume,{discussionId:'user:1',pauseId:'pause:1'});
+  assert.equal((await control({...resume,pauseId:'stale'})).body.error.code,'hermes_bots_control_stale');
+  assert.deepEqual((await control(resume)).body,{action:'continue',discussionId:'user:1'});
+  bad=true;assert.equal((await control(resume)).body.error.code,'hermes_bots_control_unknown');
+  h.events[0].push({...makeEvent('alpha',3,''),kind:'room.stop_requested'});h.rooms[0].latest_seq=3;
+  assert.equal((await control(resume)).body.error.code,'hermes_bots_control_stale');
+  assert.equal(h.calls.filter(row=>row.method==='groups.continue').length,2);
+  assert.equal(h.calls.some(row=>row.method==='groups.send'),false);
+});
+
+test('only catalogued non-colliding skills can be run. The expanded message stays in a fresh Hermes session',async t=>{
+  const h=await fixture(t),ref=(await h.list()).body.rooms[0].ref;
+  const cmd=(name:string,instruction='test')=>h.call('/hermes-bots/rooms/skill',{ref,member:null,name,instruction});
+  let enabled=true,type='skill';
+  const secret='INTERNAL SKILL CONTENT';
+  h.override((method,params,s)=>{
+    if(method==='commands.catalog')return {result:{
+      skills:enabled?{'/reading-check':{usage:1},'/local':{},'/dupe':{},'/plugin':{},'/stop':{}}:{},
+      pairs:[['/reading-check','阅读检查'],['/local','danger'],['/dupe','quick'],['/dupe','skill'],['/plugin','x'],['/stop','stop']],
+      canon:{'/local':'/local'},plugin_commands:{plugin:'other'},commands:{}
+    }};
+    if(method==='session.create')return {result:{session_id:'fresh',stored_session_id:'private'}};
+    if(method==='command.dispatch'){
+      assert.deepEqual(params,{session_id:'fresh',name:'reading-check',arg:'test',profile:'desk-profile'});
+      return {result:{type,name:'Reading Check',message:secret}};
+    }
+    if(method==='prompt.submit'){
+      assert.equal(params.session_id,'fresh');assert.equal(params.text,secret);
+      s.send(JSON.stringify({jsonrpc:'2.0',method:'event',params:{type:'message.complete',session_id:'fresh',payload:{status:'complete',text:'my answer'}}}));
+      return {result:{status:'streaming'}};
+    }
+  });
+  assert.deepEqual((await h.call('/hermes-bots/rooms/skills',{ref,member:null})).body,
+    {profile:'desk-profile',skills:[{name:'reading-check',description:'阅读检查'}]});
+  for(const name of ['plugin','local','dupe','stop','not-there','shell.exec','/quick','quick --help'])assert.notEqual((await cmd(name)).status,200);
+  assert.notEqual((await cmd('reading-check',' /other test')).status,200);
+  enabled=false;assert.notEqual((await cmd('reading-check')).status,200);
+  assert.equal(h.calls.some(c=>c.method==='command.dispatch'||c.method==='session.create'),false);
+  enabled=true;type='alias';assert.notEqual((await cmd('reading-check')).status,200);
+  type='skill';assert.deepEqual((await cmd('reading-check')).body,{kind:'private',text:'my answer'});
+  assert.equal(h.calls.filter(c=>c.method==='prompt.submit').length,1);
+  assert.equal(h.calls.some(c=>c.method==='groups.send'||c.method==='slash.exec'),false);
+});
+
+test('member skill resolution uses the verified local member profile, never executes a command or substitutes a peer',async t=>{
+  const h=await fixture(t);
+  h.rooms[0].members=[{...member,profile:'desk-profile',target:{kind:'local',profile:'desk-profile'}},peer];
+  const ref=(await h.list()).body.rooms[0].ref;
+  h.override((method,params)=>{
+    if(method==='commands.catalog')return {result:{skills:{'/name-check':{}},pairs:[['/name-check','read']],commands:{},canon:{},plugin_commands:{}}};
+    if(method==='skills.manage'){assert.equal(params.action,'list');return {result:{skills:{read:['Name Check']}}};}
+  });
+  const call=(member:object)=>h.call('/hermes-bots/rooms/skill',{ref,member,name:'name-check',instruction:'read'});
+  assert.equal((await call({id:'peer-writer',profile:'default',handle:'writer-other'})).body.error.code,'hermes_bots_skill_unavailable');
+  assert.equal((await call({id:'writer',profile:'default',handle:'writer'})).body.error.code,'hermes_bots_roster');
+  assert.deepEqual((await call({id:'writer',profile:'desk-profile',handle:'writer'})).body,{kind:'member',name:'Name Check'});
+  assert.deepEqual(h.calls.filter(c=>!c.method.startsWith('groups.')).map(c=>c.method),['commands.catalog','skills.manage']);
+  assert.equal(h.calls.some(c=>c.method==='groups.send'),false);
+});
+
+test('checking a live room cursor does not download its log twice or reuse an unverified binding',async t=>{
+  const h=await fixture(t),ref=(await h.list()).body.rooms[0].ref;
+  h.capabilities.methods.push('groups.stop');
+  const opened=await h.open(ref);
+  assert.deepEqual(opened.body.activity,{seq:1,working:false});
+  const check=(afterSeq:number)=>h.call('/hermes-bots/rooms/open',{ref,afterSeq});
+  assert.deepEqual((await check(1)).body,{unchanged:true,working:false});
+  assert.equal(h.calls.filter(c=>c.method==='groups.log').length,1);
+  assert.equal((await check(-1)).body.error.code,'hermes_bots_invalid');
+  assert.equal((await check(0)).body.events[0].id,'msg-1');
+  h.rooms[0].authority_epoch++;
+  assert.equal((await check(1)).body.error.code,'hermes_bots_stale');
+});
+
+test('a newly created session with a shadowed command cannot execute an earlier profile skill',async t=>{
+  const h=await fixture(t),ref=(await h.list()).body.rooms[0].ref;
+  h.override((method,params)=>{
+    if(method==='commands.catalog')return {result:{skills:{'/compare':{}},pairs:[['/compare','比较']],commands:{},
+      canon:params.session_id?{'/compare':'/quick'}:{},plugin_commands:{}}};
+    if(method==='session.create')return {result:{session_id:'created',stored_session_id:'private'}};
+  });
+  const response=await h.call('/hermes-bots/rooms/skill',{ref,member:null,name:'compare',instruction:'compare'});
+  assert.equal(response.body.error.code,'hermes_bots_skill_unavailable');
+  assert.deepEqual(h.calls.filter(c=>c.method==='commands.catalog').map(c=>c.params.session_id),[undefined,'created']);
+  assert.equal(h.calls.some(c=>c.method==='command.dispatch'||c.method==='prompt.submit'||c.method==='groups.send'),false);
+});

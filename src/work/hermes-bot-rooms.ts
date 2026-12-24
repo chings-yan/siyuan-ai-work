@@ -9,12 +9,20 @@ export type BotRoomRef = {
 };
 export type BotRoomChoice = {ref:BotRoomRef; name:string};
 export type BotRoomListing = BotRoomChoice & {updatedAt?:number; memberCount?:number};
-export type BotRoomMessage = {messageId:string; text:string};
+export type BotRoomTarget = Pick<BotRoomMember,'id'|'handle'|'profile'>;
+export type BotRoomMessage = {messageId:string; text:string; targets?:BotRoomTarget[]};
+export type RoomSkill = {name:string;description:string};
+export type RoomSkillInput = {member:BotRoomTarget|null;name:string;instruction:string};
+export type RoomSkillResult = {kind:'member';name:string}|{kind:'private';text:string};
+export type RoomPause = {discussionId:string;pauseId:string};
+export type RoomControl = {action:'stop'}|({action:'continue'} & RoomPause);
 export type BotRoomMember = {id:string; profile:string; handle:string; name:string; target?:{kind:'local'|'peer'; profile:string; installationId?:string}};
 export type BotRoomEvent = {id:string; seq:number; kind:string; author:string; text:string; createdAt:number; clientMessageId?:string; discussionId?:string};
 export type BotRoomDetail = {
   room:BotRoomChoice & {members:BotRoomMember[]}; events:BotRoomEvent[]; historyTruncated:boolean;
   canSend:boolean; readOnlyReason?:string; pending:BotRoomMessage|null;
+  controls?:{stop?:true;resume?:RoomPause};
+  activity?:{seq:number;working:boolean};
 };
 type BotRoomLinks = RoomScope & {schemaVersion:1; rooms:BotRoomChoice[]};
 type Ports = {
@@ -22,7 +30,12 @@ type Ports = {
   onUnlink?:(roomKey:string)=>Promise<unknown>;
   withWriter?:<T>(run:()=>Promise<T>)=>Promise<T>;
   preferLocal?:boolean;
-  client:{botRooms(preferLocal?:boolean):Promise<unknown>; openBotRoom(ref:BotRoomRef):Promise<unknown>; sendBotRoom(ref:BotRoomRef,message:BotRoomMessage):Promise<unknown>};
+  client:{
+    botRooms(preferLocal?:boolean):Promise<unknown>; openBotRoom(ref:BotRoomRef,afterSeq?:number):Promise<unknown>; sendBotRoom(ref:BotRoomRef,message:BotRoomMessage):Promise<unknown>;
+    botRoomSkills?(ref:BotRoomRef,member:BotRoomTarget|null):Promise<unknown>;
+    runBotRoomSkill?(ref:BotRoomRef,input:RoomSkillInput):Promise<unknown>;
+    controlBotRoom?(ref:BotRoomRef,input:RoomControl):Promise<unknown>;
+  };
 } & ({workId:string; hasWork:(id:string)=>Promise<boolean>} |
      {workId:null; documentRootId:string; hasDocument:(id:string)=>Promise<boolean>});
 const object = (v:unknown):v is Record<string,unknown> => Boolean(v && typeof v==='object' && !Array.isArray(v));
@@ -109,7 +122,14 @@ function detailFrom(value:unknown,ref:BotRoomRef):BotRoomDetail {
      typeof value.canSend!=='boolean'||typeof value.historyTruncated!=='boolean'||
      (value.readOnlyReason!==undefined&&typeof value.readOnlyReason!=='string')||
      (value.pending!==null&&!isMessage(value.pending)))throw invalid();
+  const controls=value.controls,resume=object(controls)?controls.resume:undefined;
+  if(controls!==undefined && (!object(controls) || (controls.stop!==undefined && controls.stop!==true) ||
+    (resume!==undefined && (!object(resume)||!identifier(resume.discussionId)||!identifier(resume.pauseId)))))throw invalid();
+  const activity=value.activity;
   return {room:{...room,members},events,canSend:value.canSend,historyTruncated:value.historyTruncated,
+    ...(object(activity)&&(activity.seq===0||positive(activity.seq))&&typeof activity.working==='boolean' ?
+      {activity:{seq:activity.seq,working:activity.working}}:{}),
+    ...(controls ? {controls:controls as BotRoomDetail['controls']} : {}),
     ...(value.readOnlyReason?{readOnlyReason:value.readOnlyReason}:{}),pending:value.pending};
 }
 export function createWorkBotRoomPort(options:Ports) {
@@ -145,6 +165,15 @@ export function createWorkBotRoomPort(options:Ports) {
     });
   };
   const openRemote=async(ref:BotRoomRef)=>detailFrom(await client.openBotRoom(ref),ref);
+  const command=async(room:BotRoomChoice,visible:()=>boolean,invoke:(ref:BotRoomRef)=>Promise<unknown>|undefined)=>{
+    const stored=await requireLink(room,visible);check(visible);
+    const req=invoke(stored.ref);
+    if(!req)throw Error('请更新配套 Bridge 后再使用群聊命令。');
+    const result=await req;
+    await requireLink(stored,visible);check(visible);
+    if(!object(result))throw invalid();
+    return result;
+  };
   const discover=async(visible?:()=>boolean)=>{
       await checkOwner(visible);const result=await client.botRooms(options.preferLocal);check(visible);
       if(!object(result)||!object(result.source))throw invalid();
@@ -160,6 +189,11 @@ export function createWorkBotRoomPort(options:Ports) {
       const stored=await requireLink(room);
       const result=await openRemote(stored.ref);
       await requireLink(stored);return result;
+    },
+    follow:async(room:BotRoomChoice,afterSeq:number,visible:()=>boolean)=>{
+      const data=await command(room,visible,ref=>client.openBotRoom(ref,afterSeq));
+      if(data.unchanged===true&&typeof data.working==='boolean')return {working:data.working};
+      return detailFrom(data,room.ref);
     },
     link:async(room:BotRoomChoice,visible:()=>boolean)=>{
       const selected=choice(room);
@@ -180,6 +214,26 @@ export function createWorkBotRoomPort(options:Ports) {
       if(!existing)throw changed();
       await save({...state,rooms:state.rooms.filter(r=>r!==existing)},visible,botRoomRefKey(existing.ref));
     }),
+    skills:async(room:BotRoomChoice,member:BotRoomTarget|null,visible:()=>boolean):Promise<RoomSkill[]>=>{
+      const data=await command(room,visible,ref=>client.botRoomSkills?.(ref,member));
+      if(data.profile!==(member?.profile??room.ref.profile)||!Array.isArray(data.skills)||data.skills.length>1024||
+        !data.skills.every(row=>object(row)&&label(row.name,256)&&/^[\p{L}\p{N}][\p{L}\p{N}-]{0,127}$/u.test(row.name)&&label(row.description,180)))throw invalid();
+      return data.skills;
+    },
+    skill:async(room:BotRoomChoice,input:RoomSkillInput,visible:()=>boolean):Promise<RoomSkillResult>=>{
+      const data=await command(room,visible,ref=>client.runBotRoomSkill?.(ref,input));
+      if(input.member&&data.kind==='member'&&label(data.name,320)&&!data.name.includes('@'))return {kind:'member',name:data.name};
+      if(!input.member&&data.kind==='private'&&typeof data.text==='string'&&data.text.trim()&&data.text.length<=262144)return {kind:'private',text:data.text};
+      throw invalid();
+    },
+    control:async(room:BotRoomChoice,input:RoomControl,visible:()=>boolean)=>exclusive(async()=>{
+      const data=await command(room,visible,ref=>client.controlBotRoom?.(ref,input));
+      if(data.action!==input.action)throw invalid();
+      if(input.action==='continue'&&data.discussionId===input.discussionId)return 'Hermes 已继续讨论。';
+      if(input.action==='stop'&&typeof data.cancelled==='number'&&Number.isSafeInteger(data.cancelled)&&data.cancelled>=0)
+        return data.cancelled ? 'Hermes 已停止 '+data.cancelled+' 个任务。' : 'Hermes 已确认停止，当前没有运行中的任务。';
+      throw invalid();
+    }),
     send:async(room:BotRoomChoice,message:BotRoomMessage,visible:()=>boolean)=>{
       let dispatched=false;
       try{
@@ -187,7 +241,8 @@ export function createWorkBotRoomPort(options:Ports) {
           if(!isMessage(message))throw invalid();
           const stored=await requireLink(room,visible);check(visible);
           dispatched=true;
-          const receipt=await client.sendBotRoom(stored.ref,{messageId:message.messageId,text:message.text});check(visible);
+          const receipt=await client.sendBotRoom(stored.ref,{messageId:message.messageId,text:message.text,
+            ...(message.targets?{targets:message.targets}:{})});check(visible);
           if(!object(receipt)||receipt.state!=='accepted'||receipt.messageId!==message.messageId)
             throw Error('Hermes 尚未确认这条消息，请先核对原房间记录');
         });

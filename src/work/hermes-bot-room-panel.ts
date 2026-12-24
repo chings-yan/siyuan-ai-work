@@ -1,5 +1,6 @@
 import {RoomMemory,type RoomMemoryScope} from './room-memory.ts';
-import type {BotRoomEvent} from './hermes-bot-rooms.ts';
+import type {BotRoomEvent,BotRoomTarget,RoomControl,RoomSkill,RoomSkillInput,RoomSkillResult} from './hermes-bot-rooms.ts';
+import {mountRoomCommands} from './room-commands.ts';
 import { markPluginRoot, scopePluginStyles } from '../plugin-identity.ts';
 import { trapDialogKey } from './dialog-focus.ts';
 import { readingTurns, renderReadingTurn } from './room-reading.ts';
@@ -11,9 +12,13 @@ export type HermesBotRoomPort = {
   listLinked(): Promise<BotRoomChoice[]>;
   discover(): Promise<BotRoomListing[]>;
   open(room: BotRoomChoice): Promise<BotRoomDetail>;
+  follow?(room:BotRoomChoice,afterSeq:number,visible:()=>boolean):Promise<BotRoomDetail|{working:boolean}>;
   link(room: BotRoomChoice, current: () => boolean): Promise<void>;
   unlink(room: BotRoomChoice, current: () => boolean): Promise<void>;
   send(room: BotRoomChoice, message: BotRoomMessage, current: () => boolean): Promise<void>;
+  skills?(room:BotRoomChoice,member:BotRoomTarget|null,current:()=>boolean):Promise<RoomSkill[]>;
+  skill?(room:BotRoomChoice,input:RoomSkillInput,current:()=>boolean):Promise<RoomSkillResult>;
+  control?(room:BotRoomChoice,input:RoomControl,current:()=>boolean):Promise<string>;
 };
 type Options = {
   port: HermesBotRoomPort;
@@ -31,7 +36,7 @@ type Options = {
   signal?: AbortSignal;
   pluginName?: string;
 };
-type Notice = { text: string; error?: boolean };
+type Notice = { text: string; error?: boolean; follow?:boolean };
 function messageOf(error: unknown) {
   if (error instanceof TypeError && /fetch|network/i.test(error.message)) return '无法连接本机 Bridge，请检查服务和连接地址。';
   if (error instanceof Error && error.name === 'AbortError') return '连接请求已中断，请检查本机 Bridge 后刷新。';
@@ -40,7 +45,7 @@ function messageOf(error: unknown) {
 const preDispatchCodes = new Set([
   'hermes_bots_auth', 'hermes_bots_invalid', 'hermes_bots_offline', 'hermes_bots_pending', 'hermes_bots_read_only',
   'hermes_bots_stale', 'hermes_bots_storage', 'hermes_bots_timeout', 'hermes_bots_unconfigured', 'hermes_bots_unsupported',
-  'auth_failed', 'invalid_bridge_url', 'invalid_header_value', 'work_bot_not_dispatched',
+  'auth_failed', 'invalid_bridge_url', 'invalid_header_value', 'work_bot_not_dispatched', 'hermes_bots_roster',
 ]);
 const readOnlyReasons: Record<string, string> = {
   driver_unavailable: '群聊驱动尚未就绪。请在 Hermes Desktop 中检查驱动，再刷新群聊。',
@@ -59,11 +64,13 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
   const attempts = new Map<string, BotRoomMessage & { fromDraft: boolean }>(), sending = new Set<string>();
   const sameMessage = (a: BotRoomMessage | undefined | null, b: BotRoomMessage) => a?.messageId === b.messageId && a.text === b.text;
   let revision = 0, disposed = false, expired = false;
+  let followTimer:ReturnType<typeof setTimeout>|undefined;
   let linked: BotRoomChoice[] = [];
   let memory:RoomMemory|undefined;
   let memoryRoom='';
   let start=options.reading?.start,proposed=options.reading?.draft;
   function flushRoom(){
+    clearTimeout(followTimer);followTimer=undefined;
     if(!memory)return;
     const key=memoryRoom,held=drafts.get(key);
     void memory.flush().then(()=>{
@@ -332,6 +339,8 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
       const log = body.querySelector<HTMLElement>('.sac-bot-messages');
       if (log) log.scrollTop = reading ?? log.scrollHeight;
       notice(result);
+      const field=compose.querySelector('textarea');
+      if(field&&detail.activity&&(result?.follow||detail.activity.working))followReplies(room,detail,field,ticket);
     } catch (error) {
       if (!check(ticket)) return;
       page(room.name).append(back(), button('refresh', '重新读取群聊', () => { void open(room); }));
@@ -339,6 +348,45 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
       const key = botRoomRefKey(room.ref), attempt = attempts.get(key), text = attempt?.text ?? drafts.get(key);
       if (text) body.append(retainedText(attempt ? '上次发送结果待核对' : '未发送的草稿', text));
     }
+  }
+  // Follow only a live discussion for one minute. Unchanged polls read the
+  // driver cursor, never the log. Leave the composer and reading view intact.
+  function followReplies(room:BotRoomChoice,detail:BotRoomDetail,field:HTMLTextAreaElement,ticket:number){
+    const delays=[1500,3000,5500,10000,16000,24000];
+    const visible=()=>live(ticket)&&field.isConnected&&!doc.hidden&&field.getClientRects().length>0;
+    const follow=port.follow;
+    if(!follow)return;
+    async function poll(index:number){
+      if(!visible()||!detail.activity||!follow)return;
+      try{
+        const next=await follow(room,detail.activity.seq,visible);
+        if(!visible())return;
+        if('working' in next){
+          detail.activity.working=next.working;
+          if(next.working)detail.controls={...detail.controls,stop:true};
+          else if(detail.controls)delete detail.controls.stop;
+        }else{
+          const previous=body.querySelector<HTMLElement>('[data-bot-room-history]');
+          const log=previous?.querySelector<HTMLElement>('.sac-bot-messages');
+          if(!next.activity||!next.canSend||next.pending||JSON.stringify(next.room)!==JSON.stringify(detail.room)){
+            notice({text:'群聊状态有变化，请刷新后查看。'});return;
+          }
+          if(!previous||log?.hidden||previous.contains(doc.activeElement)||
+             (log&&log.scrollHeight-log.scrollTop-log.clientHeight>4)){
+            notice({text:'有新消息，刷新可查看。'});return;
+          }
+          Object.assign(detail,{activity:next.activity,controls:next.controls,events:next.events,historyTruncated:next.historyTruncated});
+          const fresh=history(detail,field);
+          previous.replaceWith(fresh);
+          const messages=fresh.querySelector<HTMLElement>('.sac-bot-messages');
+          if(messages)messages.scrollTop=messages.scrollHeight;
+        }
+        field.dispatchEvent(new doc.defaultView!.Event('room-status'));
+        if((detail.activity.working||index===0)&&index+1<delays.length)
+          followTimer=setTimeout(()=>void poll(index+1),delays[index+1]);
+      }catch{if(visible())notice({text:'未能更新回复，可稍后刷新群聊。'});}
+    }
+    followTimer=setTimeout(()=>void poll(0),delays[0]);
   }
   function memberList(detail: BotRoomDetail) {
     const section = el('section', undefined, 'sac-bot-section'); section.append(el('h4', '群成员'));
@@ -483,31 +531,29 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
       return section;
     }
     if (sending.has(key)) { section.append(el('p', '正在等待原消息的发送结果。')); return section; }
-    const label = el('label', '发送到“' + detail.room.name + '”');
+    const label = el('label'), destination=el('span');
     const field = el('textarea'); field.dataset.botRoomDraft = ''; field.rows = 3; field.maxLength = 65536;
-    field.value = draft ?? ''; label.append(field);
-    const submit = button('send', '发送消息', () => {
-      if (validBotRoomText(field.value)) void send(room, { messageId: crypto.randomUUID(), text: field.value }, false);
-    });
-    submit.disabled = !validBotRoomText(field.value);
+    field.value = draft ?? ''; label.append(destination,field);
+    const submit = el('button', '发送消息');submit.type='button';submit.dataset.botRoomAction='send';
     const ticket = revision, hint = el('p', undefined, 'sac-bot-hint');
     field.oninput = () => {
       if (field.readOnly || !dialog.contains(field) || !check(ticket)) return;
       if (field.value) drafts.set(key, field.value); else drafts.delete(key);
       if(field.value.length<=65536)memory?.edit({draft:field.value});
-      submit.disabled = !validBotRoomText(field.value);
-      hint.textContent = submit.disabled && botRoomStoredText(field.value) ? '请检查字符编码，并将消息缩短至 64 KiB 以内。' : '';
     };
-    section.append(label,hint,submit);
+    section.append(label,hint);
     if(proposed&&dock?.initialRoom&&botRoomRefKey(dock.initialRoom.ref)===key){
       const clip=proposed;
       const insert=()=>{if(field.readOnly)return;field.value=[field.value,clip].filter(Boolean).join('\n\n');proposed=undefined;field.dispatchEvent(new doc.defaultView!.Event('input'));};
-      if(!field.value){field.value=clip;proposed=undefined;drafts.set(key,clip);memory?.edit({draft:clip});submit.disabled=!validBotRoomText(clip);}
+      if(!field.value){field.value=clip;proposed=undefined;drafts.set(key,clip);memory?.edit({draft:clip});}
       else if(!field.value.includes(clip)){
         const append=button('append','追加阅读选段',()=>{if(validBotRoomText(field.value+'\n\n'+clip)){insert();append.remove();}else hint.textContent='请先缩短草稿。';});
         section.prepend(append);
       }
     }
+    mountRoomCommands({field,submit,hint,destination,port,room,detail,current:()=>check(ticket),
+      post:(text,targets)=>void send(room,{messageId:crypto.randomUUID(),text,...(targets?{targets}:{})},false),
+      reopen:text=>void open(room,text?{text,follow:true}:undefined)});
     return section;
   }
   async function send(room: BotRoomChoice, message: BotRoomMessage, retry: boolean) {
@@ -541,9 +587,9 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
     const ticket = ++revision; let result: Notice;
     page(room.name, true).append(back()); notice({ text: '正在提交群消息…' });
     try {
-      await port.send(room, { messageId: message.messageId, text: message.text }, () => live(ticket));
+      await port.send(room, { messageId: message.messageId, text: message.text, ...(message.targets?{targets:message.targets}:{}) }, () => live(ticket));
       if (own) retire(key, message);
-      result = { text: 'Hermes 已接收这条消息。' };
+      result = { text: 'Hermes 已接收这条消息。', follow:true };
     } catch (error) {
       const code = (error as {code?: string} | null)?.code ?? '';
       // A pre-dispatch error on a retry says nothing about an earlier ambiguous dispatch.
@@ -650,5 +696,31 @@ const PANEL_CSS = `
 .sac-bot-dock .sac-bot-compose{margin-top:8px;padding-top:8px}
 .sac-bot-dock .sac-bot-compose label{font-size:12px;font-weight:500}
 .sac-bot-dock .sac-bot-compose textarea{font-size:14px;line-height:1.5;min-height:48px;max-height:max(60px,22cqh);border-radius:9px}
-.sac-bot-dock .sac-bot-compose button{float:right}
+.sac-bot-compose{position:relative;--cmd-ink:var(--b3-theme-on-background,#222);--cmd-accent:var(--b3-theme-primary,#1769db);--cmd-line:var(--b3-border-color,#ddd)}
+.sac-bot-compose :is(.sac-room-menu,.sac-room-result)[hidden],.sac-bot-compose .sac-bot-hint:empty{display:none!important}
+.sac-room-tools,.sac-room-result>div{display:flex;align-items:center;gap:5px}
+.sac-bot-compose .sac-room-tools{margin-top:5px}
+.sac-bot-compose .sac-room-tools button:not([data-bot-room-action]),.sac-bot-compose .sac-room-result button{font-weight:600;background:transparent;border:0;color:var(--cmd-accent);padding:4px 8px;min-width:28px;line-height:1.4}
+.sac-bot-compose .sac-room-tools button:not([data-bot-room-action]){font-size:16px}
+.sac-bot-compose .sac-room-tools button:not([data-bot-room-action]):hover,.sac-room-result button:hover{background:var(--b3-theme-surface,#eee)}
+.sac-bot-compose .sac-room-tools [data-bot-room-action=send]{margin-left:auto;padding:5px 13px;border-radius:8px}
+.sac-room-menu,.sac-room-result{box-sizing:border-box;overflow:auto;overscroll-behavior:contain;color:var(--cmd-ink);font-size:13px;line-height:1.5;border:1px solid var(--cmd-line);border-radius:12px;background:var(--b3-theme-background,#fff);padding:5px}
+.sac-room-menu{position:absolute;bottom:calc(100% - 2px);left:0;right:0;z-index:5;max-height:min(280px,35vh);box-shadow:0 4px 20px rgba(0,0,0,.12),0 1px 4px rgba(0,0,0,.05)}
+.sac-room-menu small{display:block;padding:5px 8px;font-size:11px}
+.sac-room-menu [role=option]{display:flex;align-items:baseline;gap:8px;cursor:pointer;border-radius:7px;padding:7px 8px;min-width:0}
+.sac-room-menu [role=option]:hover{background:var(--b3-theme-surface,#eee)}
+.sac-room-menu [role=option][aria-selected=true]{color:var(--cmd-accent);background:color-mix(in srgb,var(--cmd-accent) 11%,transparent)}
+.sac-room-menu [role=option]>*{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sac-room-menu strong{font-weight:600;max-width:62%;flex-shrink:0}
+.sac-room-menu span{color:var(--b3-theme-on-surface,#666);font-size:12px}
+.sac-room-menu .sac-room-shortcut{justify-content:space-between}
+.sac-room-menu .sac-room-shortcut span{font-variant-numeric:tabular-nums}
+.sac-room-menu .sac-room-skill{flex-direction:column;gap:1px}
+.sac-room-menu .sac-room-skill>*{max-width:100%}
+.sac-room-result{margin-bottom:8px;padding:8px 10px}
+.sac-room-result strong{flex:1;min-width:0}
+.sac-room-result>div{font-size:12px;margin-bottom:4px}
+.sac-room-result p{white-space:pre-wrap;max-height:min(200px,22vh);overflow:auto;user-select:text;-webkit-user-select:text}
+.sac-room-menu,.sac-room-result p{scrollbar-width:thin}
+.sac-bot-dock .sac-room-menu{max-height:min(268px,35vh,42cqh)}
 `;

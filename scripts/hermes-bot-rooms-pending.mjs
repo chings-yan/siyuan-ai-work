@@ -34,6 +34,9 @@ export function roomPendingStore(directory) {
         CREATE TABLE IF NOT EXISTS pending (
           scope TEXT PRIMARY KEY, event_id TEXT NOT NULL, body TEXT NOT NULL, attempts INTEGER NOT NULL CHECK(attempts >= 0)
         );
+        CREATE TABLE IF NOT EXISTS room_targets (scope TEXT PRIMARY KEY, recipients TEXT NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS forget_room_targets AFTER DELETE ON pending
+        BEGIN DELETE FROM room_targets WHERE scope=OLD.scope; END;
         BEGIN IMMEDIATE;`);
       const result = action(db);
       if (write) db.exec('COMMIT');
@@ -59,15 +62,24 @@ export function roomPendingStore(directory) {
     },
     read(scope) {
       return access(false, db => {
-        const row = db.prepare('SELECT event_id,body FROM pending WHERE scope=?').get(scope);
-        return row ? { messageId: row.event_id, text: row.body } : null;
+        // Existing journals have only the pending table. Read both the
+        // immutable body and its optional roster snapshot in one statement.
+        const hasTargets = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='room_targets'").get();
+        const row = db.prepare(hasTargets ?
+          'SELECT event_id,body,recipients FROM pending LEFT JOIN room_targets USING(scope) WHERE scope=?' :
+          'SELECT event_id,body FROM pending WHERE scope=?').get(scope);
+        return row ? { messageId: row.event_id, text: row.body, ...(row.recipients?{targets:JSON.parse(row.recipients)}:{}) } : null;
       });
     },
     // Every potentially dispatched attempt is recorded before the WebSocket write.
     // SQLite serializes independent Bridge processes as well as tabs and requests.
-    claim(scope, messageId, text) {
+    claim(scope, messageId, text, targets) {
       return access(true, db => {
-        db.prepare('INSERT INTO pending VALUES(?,?,?,0) ON CONFLICT(scope) DO NOTHING').run(scope, messageId, text);
+        const inserted=db.prepare('INSERT INTO pending VALUES(?,?,?,0) ON CONFLICT(scope) DO NOTHING').run(scope, messageId, text);
+        const recipients=targets && JSON.stringify(targets.map(({id,profile,handle})=>({id,profile,handle})));
+        if (inserted.changes && recipients) db.prepare('INSERT INTO room_targets VALUES(?,?)').run(scope,recipients);
+        if (!inserted.changes && db.prepare('SELECT recipients FROM room_targets WHERE scope=?').get(scope)?.recipients !== recipients)
+          throw knownError('hermes_bots_pending');
         const changed = db.prepare('UPDATE pending SET attempts=attempts+1 WHERE scope=? AND event_id=? AND body=?')
           .run(scope, messageId, text).changes;
         if (!changed) throw knownError('hermes_bots_pending');

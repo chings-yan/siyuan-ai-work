@@ -31,6 +31,7 @@ test('canonical group HTTP is paired, independent of document context, bounded a
     assert.ok(calls.every(c=>c.token===capabilityToken&&c.document===undefined));
     assert.deepEqual(JSON.parse(calls[2].body),{ref,...message});
     mode='missing';await assert.rejects(client.botRooms(),e=>e instanceof BridgeError&&e.code==='hermes_bots_unsupported'&&!e.message.includes('private'));
+    await assert.rejects(client.botRoomSkills(ref,null),e=>e instanceof BridgeError&&e.code==='hermes_bots_unsupported'&&e.message.includes('新版插件'));
     mode='old-scoped';await assert.rejects(client.botRooms(),e=>e instanceof BridgeError&&e.code==='hermes_bots_unsupported'&&/Bridge/.test(e.message));
     for(mode of ['pairing','origin'])await assert.rejects(client.sendBotRoom(ref,message),e=>e instanceof BridgeError&&e.code==='auth_failed'&&/Bridge/.test(e.message)&&!e.message.includes('private'));
     mode='refused';await assert.rejects(client.sendBotRoom(ref,message),e=>e instanceof BridgeError&&e.code==='hermes_bots_send_refused'&&!e.message.includes('private'));

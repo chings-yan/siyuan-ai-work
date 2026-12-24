@@ -216,7 +216,9 @@ export function createGatewayClient({ baseUrl, token, native, profile = 'default
   }
   async function rpc(method, params = {}, signal, responseTimeoutMs = timeoutMs) {
     // Capabilities, room evidence and a possible Send belong to one authenticated socket.
-    const botRoom = method.startsWith('groups.');
+    // A catalog lookup, its resolution and any private skill turn must never
+    // reconnect to a different gateway after the room was checked.
+    const botRoom = method.startsWith('groups.') || Boolean(botRoomSocket);
     if (botRoom && botRoomSocket && (!ready || socket !== botRoomSocket)) throw new Error('Hermes 群聊连接已断开');
     // Reader authorization, profile evidence, and the one-shot must share one socket.
     // Reconnecting here could deliver the material to a replacement installation.
@@ -292,6 +294,11 @@ export function createGatewayClient({ baseUrl, token, native, profile = 'default
     botRooms: (offset, limit, signal) => rpc('groups.list', { offset, limit }, signal),
     botRoom: (roomId, signal) => rpc('groups.state', { room_id: roomId }, signal),
     botRoomLog: (roomId, sinceSeq, limit, signal) => rpc('groups.log', { room_id: roomId, since_seq: sinceSeq, limit }, signal),
+    botRoomStop: (roomId, signal) => rpc('groups.stop', { room_id: roomId, cancel_id: randomUUID() }, signal),
+    botRoomContinue: (roomId, discussionId, signal) => rpc('groups.continue', { room_id: roomId, discussion_event_id: discussionId }, signal),
+    botRoomCatalog: (profile, signal, session_id) => rpc('commands.catalog', { profile, session_id }, signal),
+    botRoomSkillNames: (profile, signal) => rpc('skills.manage', { profile, action:'list' }, signal),
+    botRoomSkill: (session_id, name, arg, signal) => rpc('command.dispatch', { session_id, name, arg }, signal),
     botRoomSend: (roomId, eventId, text, signal) => rpc('groups.send', {
       room_id: roomId, event_id: eventId, payload: { text, thread_id: eventId },
     }, signal),
@@ -427,6 +434,7 @@ export function createGatewayClient({ baseUrl, token, native, profile = 'default
     },
     async submit(runtimeSessionId, text, { onEvent, onAccepted, signal } = {}) {
       if (signal?.aborted) return { state: 'unknown', text: '' };
+      if (botRoomSocket && (!ready || socket !== botRoomSocket)) return { state:'unknown',text:'' };
       try { await connect(); }
       catch { return { state: 'unknown', text: '' }; }
       if (signal?.aborted) return { state: 'unknown', text: '' };
