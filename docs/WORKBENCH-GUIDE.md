@@ -4,7 +4,7 @@
 
 Hermes Workbench 支持 Windows 桌面版思源 3.8.4 及以上，阅读工作台 Reader 需要 3.8.10 及以上。在思源「设置 → 集市」搜索 Hermes Workbench 即可安装。已安装的用户可在「已下载」里更新。升级前请保存草稿，等当前编辑和请求结束。
 
-使用「自动连接」时，插件自带连接组件，更新后按思源提示重新载入插件。单独运行外置 Bridge 的用户，请同时更新到 [0.4.32 配套组件](https://github.com/chings-yan/siyuan-ai-work/releases/download/v0.4.32/bridge-companion.zip)，保留原来的配置与配对。首次连接和外置组件操作见 [Bridge 设置](BRIDGE-SETUP.md)。
+使用「自动连接」时，插件自带连接组件，更新后按思源提示重新载入插件。单独运行外置 Bridge 的用户，请同时更新到 [0.4.33 配套组件](https://github.com/chings-yan/siyuan-ai-work/releases/download/v0.4.33/bridge-companion.zip)，保留原来的配置与配对。首次连接和外置组件操作见 [Bridge 设置](BRIDGE-SETUP.md)。
 
 如果需要手动安装插件，请按以下步骤操作。
 
@@ -95,6 +95,8 @@ Hermes Workbench 支持 Windows 桌面版思源 3.8.4 及以上，阅读工作�
 
 
 ## 在阅读页与独立侧栏之间继续工作
+
+阅读区的配色跟随思源主题。双栏、三栏和独立侧栏切换时，按钮与选中项使用同一套主题色。切换深浅主题后，当前阅读页会同步更新，导图的观点分类颜色仍然保留。
 
 在阅读页点右侧 **H** 或「更多 → 独立显示阅读侧栏」。收起时点 **›**、**H** 或「更多 → 收回阅读侧栏」。阅读页和独立侧栏共用同一个面板，任一时刻只显示一份。
 

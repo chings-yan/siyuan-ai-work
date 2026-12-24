@@ -168,8 +168,8 @@ export const GUIDE_REVISION_CSS=`
 .hermes-reader .reader-revision-history select {flex:1;min-width:0;width:0;font-size:12px;}
 .hermes-reader .reader-revision-actions {justify-content:flex-end;flex-wrap:wrap;margin-top:20px;}
 .hermes-reader .reader-revision-dialog button.reader-button {min-height:31px;font-size:13px;padding:5px 12px;background:var(--reading-wash);border:none;border-radius:9px;}
-.hermes-reader .reader-revision-dialog [data-guide-confirm].reader-button {background:#0866cc;color:white;font-weight:600;}
-.hermes-reader .reader-revision-dialog [data-guide-confirm][data-discard] {background:var(--b3-theme-error);}
+.hermes-reader .reader-revision-dialog [data-guide-confirm].reader-button {background:var(--reading-tint);color:var(--b3-theme-on-primary);font-weight:600;}
+.hermes-reader .reader-revision-dialog [data-guide-confirm][data-discard] {background:var(--b3-theme-error);color:var(--b3-theme-on-error,#fff);}
 .hermes-reader .reader-revision-dialog [data-guide-discard].reader-button {background:none;color:var(--b3-theme-error);margin-right:auto;padding-inline:0;}
 .hermes-reader .reader-revision-dialog :is(button,select):focus-visible {outline:2px solid var(--reading-tint);outline-offset:2px;}
 `;

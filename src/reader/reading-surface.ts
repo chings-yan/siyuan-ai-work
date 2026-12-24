@@ -13,15 +13,15 @@ export const READING_SURFACE_CSS=String.raw`
 .hermes-reader .reader-dock-header [data-sidebar-work]::after {content:" ⌄";font-weight:400;}
 .hermes-reader .reader-dock-header [data-sidebar-return] {font-size:20px;line-height:1;min-width:26px;}
 .hermes-reader[data-reading-sidebar] > p {padding:6px 16px;color:var(--b3-theme-on-surface);}
+/* Both the reading tab and the detached tools inherit SiYuan's live palette. */
 .hermes-reader {
-  --reading-tint:#0866cc;
+  --reading-tint:var(--b3-theme-primary);
   --reading-wash:color-mix(in srgb,var(--b3-theme-on-background) 5%,var(--b3-theme-background));
   --reading-edge:color-mix(in srgb,var(--b3-theme-on-background) 11%,transparent);
   --reading-soft:color-mix(in srgb,var(--reading-tint) 9%,var(--b3-theme-background));
   --reading-raised:0 1px 3px #14192816,0 0 0 1px #1419280a;
   --reading-shadow:0 8px 32px #1118271a,0 2px 8px #1118270d;
 }
-.hermes-reader:is([data-theme-mode="dark"] *,[data-theme-mode="1"] *) {--reading-tint:#75baff;}
 .hermes-reader :is(.reader-column-header,.reader-source-tools,.reader-notes-toc,.reader-study-guide,.reader-structure-dialog) [hidden],
 .hermes-reader .reader-source-tools:has(> [hidden]):not(:has(> :not([hidden]))),
 .hermes-reader.reader-guide-open [data-reader-notes-guide] {display:none!important;}
@@ -78,7 +78,7 @@ export const READING_SURFACE_CSS=String.raw`
 .hermes-reader .reader-source-actions [data-reader-finish-review],
 .hermes-reader [data-inline-study] :is([data-study-next],[data-study-reveal],[data-study-done]),
 .hermes-reader .reader-structure-dialog [data-reader-structure-apply] {
-  background:var(--reading-tint);color:var(--b3-theme-background);padding-inline:12px;font-weight:600;border:0;
+  background:var(--reading-tint);color:var(--b3-theme-on-primary);padding-inline:12px;font-weight:600;border:0;
 }
 .hermes-reader .reader-source-actions [data-reader-finish-review]:hover:not(:disabled) {background:var(--reading-tint);filter:brightness(.93);}
 .hermes-reader .reader-source-actions details[open] {flex-basis:auto;}
@@ -224,11 +224,6 @@ export const READING_SURFACE_CSS=String.raw`
 .hermes-reader .reader-divider:not([data-reader-sizing]):not(:hover)::after {background:var(--reading-edge);}
 .hermes-reader .reader-divider:hover:not([aria-disabled=true])::after,
 .hermes-reader .reader-divider[data-reader-sizing]::after {background:var(--reading-tint);}
-.hermes-reader[data-reader-view=three-column] .reader-right {
-  --b3-theme-primary:var(--reading-tint);
-  --b3-theme-primary-lightest:var(--reading-soft);
-  --b3-list-hover:var(--reading-wash);
-}
 .hermes-reader .reader-right[data-reader-tool-state=open] .reader-tabs {
   flex:none;margin:12px 12px 7px;min-height:34px;gap:2px;padding:3px;
   background:var(--reading-wash);border-radius:10px;
@@ -301,7 +296,7 @@ export const READING_SURFACE_CSS=String.raw`
 .hermes-reader [data-reader-panel=guide] .reader-guide-footer .reader-button {min-height:30px;font-size:13px;}
 .hermes-reader [data-reader-panel=guide] .reader-guide-footer [data-notes-guide-review],
 .hermes-reader [data-reader-panel=guide] .reader-guide-footer [data-notes-guide-review][hidden] ~ [data-notes-guide-open] {
-  background:var(--reading-tint);color:var(--b3-theme-background);
+  background:var(--reading-tint);color:var(--b3-theme-on-primary);
 }
 @container reader-column (max-width:350px) {
   .hermes-reader .reader-right[data-reader-tool-state=open] .reader-tabs {margin-inline:6px;}
@@ -401,7 +396,7 @@ export const RECALL_CSS=String.raw`
   flex:auto;margin:0;min-height:34px;border-radius:10px;background:var(--reading-wash);border:0;font-size:13px;
 }
 .hermes-reader [data-recalling] .reader-recall-actions button:is([data-study-reveal],[data-study-known],[data-study-retry],:only-child) {
-  background:var(--reading-tint);color:var(--b3-theme-background);font-weight:600;
+  background:var(--reading-tint);color:var(--b3-theme-on-primary);font-weight:600;
 }
 .hermes-reader [data-recalling] [data-study-related] {margin-top:14px;text-align:start;white-space:normal;overflow-wrap:anywhere;}
 .hermes-reader [data-recalling] [data-study-compare]+p:empty {display:none;}

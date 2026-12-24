@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { ReaderFeature, type ReaderCustom } from '../src/reader/feature.ts';
+import { ReaderToolsPlacement } from '../src/reader/sidebar.ts';
 import type { ReaderLibraryPort, ReaderWorkspace } from '../src/reader/contracts.ts';
 import type { ReaderEditor, ReaderProtyleOptions } from '../src/reader/workspace.ts';
 import { defaultWorkspaceUi } from '../src/reader/ui-state.ts';
@@ -575,6 +576,37 @@ test('reader-specific styles activate once on first native mount and leave on un
   assert.ok(sheets()[0].sheet?.cssRules.length);
   await h.feature.open();await tick();assert.equal(sheets().length,1);
  }finally{h.feature.dispose();assert.equal(sheets().length,0);h.dom.window.close();}
+});
+
+test('the Reader and its detached sidebar inherit SiYuan accent colors in both theme modes',async()=>{
+ const h=harness(),{document}=h.dom.window;
+ try{
+  await h.feature.openWorkspace(workspace().workspaceId);await tick();
+  const reader=h.customs[0].element;
+  const placement=new ReaderToolsPlacement(reader);
+  const dock=reader.cloneNode(false) as HTMLElement;
+  dock.dataset.readingSidebar='';dock.dataset.readerView='three-column';document.body.append(dock);
+  const css=(el:Element)=>h.dom.window.getComputedStyle(el);
+  // jsdom exposes the local declarations. The browser resolves the theme variables.
+  for(const mode of ['light','dark','1']){
+   document.documentElement.dataset.themeMode=mode;
+   for(const root of [reader,dock]){
+    placement.place(root===dock?dock:null,false);
+    assert.equal(css(root).getPropertyValue('--reading-tint'),'var(--b3-theme-primary)');
+    const style=css(placement.tools);
+    for(const key of ['--b3-theme-primary','--b3-theme-primary-lightest','--b3-list-hover']){
+     assert.equal(style.getPropertyValue(key),'',key+' must stay under host control');
+    }
+   }
+  }
+  placement.place(null,false);
+  const actions=document.createElement('div');
+  actions.innerHTML='<footer class="reader-source-actions"><button data-reader-finish-review></button></footer>'+
+   '<div class="reader-notebook"><footer><button class="reader-button reader-primary"></button></footer></div>'+
+   '<dialog class="reader-revision-dialog"><button class="reader-button" data-guide-confirm></button></dialog>';
+  reader.append(actions);
+  for(const button of actions.querySelectorAll('button'))assert.equal(css(button).color,'var(--b3-theme-on-primary)');
+ }finally{h.feature.dispose();h.dom.window.close();}
 });
 
 test('source and notes has exactly one divider, retains editors and its own ratio across a cold restore',async()=>{

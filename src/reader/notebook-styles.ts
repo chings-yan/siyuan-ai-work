@@ -60,7 +60,7 @@ export const NOTEBOOK_CSS=String.raw`
 .hermes-reader .reader-notebook .reader-button {background:var(--reading-wash);padding:6px 13px;border:0;color:var(--reading-tint);border-radius:9px;flex:none;font-size:13px;line-height:1.6;}
 .hermes-reader .reader-notebook .nb-sheet [data-nb-retry] {background:none;font-size:12px;padding:2px 4px;}
 .hermes-reader .reader-notebook .nb-sheet:has([data-nb-retry]:not([hidden])) [data-nb-preview] {min-height:0;padding-bottom:4px;color:var(--b3-theme-on-background);}
-.hermes-reader .reader-notebook footer .reader-primary {background:#0866cc;color:#fff;font-weight:600;}
+.hermes-reader .reader-notebook footer .reader-primary {background:var(--reading-tint);color:var(--b3-theme-on-primary);font-weight:600;}
 .hermes-reader .reader-notebook button:disabled {opacity:.5;cursor:default;}
 .hermes-reader .reader-notebook [data-nb-status]:not(:empty) {color:var(--b3-theme-on-background);margin-top:10px;}
 `;

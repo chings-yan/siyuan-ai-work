@@ -3,7 +3,7 @@ export const DESK_CSS=`
 .hermes-reader .reading-recall::before{content:"";display:block;height:15px;width:15px;background:currentColor;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='none' stroke='black' stroke-width='1.8'%3E%3Ccircle cx='8.5' cy='8.5' r='6.5'/%3E%3Cpath d='M13.5 13.5L18 18' stroke-linecap='round'/%3E%3C/svg%3E") center/contain no-repeat}
 .hermes-reader [data-personal-prompt]{color:var(--reading-tint);padding-block:5px}
 .hermes-reader .reading-veil{position:absolute;inset:0;z-index:110;display:grid;place-items:start center;padding:clamp(8px,6vh,64px) 10px 12px;background:rgba(20,25,36,.18);overflow:hidden}
-.hermes-reader .reading-sheet{--ink:var(--b3-theme-on-background,#222);--accent:var(--reading-tint,#1766d6);--line:color-mix(in srgb,var(--ink) 11%,transparent);--soft:color-mix(in srgb,var(--ink) 5%,transparent);
+.hermes-reader .reading-sheet{--ink:var(--b3-theme-on-background,#222);--accent:var(--reading-tint);--line:color-mix(in srgb,var(--ink) 11%,transparent);--soft:color-mix(in srgb,var(--ink) 5%,transparent);
  box-sizing:border-box;width:min(600px,100%);min-width:0;min-height:0;max-height:100%;display:flex;flex-direction:column;color:var(--ink);background:var(--b3-theme-background,#fff);border:1px solid var(--line);border-radius:19px;box-shadow:0 24px 72px #11182726,0 4px 18px #11182716;overflow:hidden;font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
 .hermes-reader .reading-sheet [hidden]{display:none!important}
 .hermes-reader .reading-sheet>header{display:flex;align-items:center;padding:12px 18px;gap:8px}
