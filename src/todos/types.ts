@@ -1,7 +1,7 @@
 export interface TodoRef { id:string; title:string; box?:string }
 export interface NativeTodo extends TodoRef { rootId:string; box:string; done:boolean; updated:string; parentId?:string }
 export interface TodoScope extends TodoRef { kind:'document'|'notebook' }
-export interface TodoQuery { ids?:string[]; scopes?:TodoScope[]; cursor?:string; limit:number; done?:boolean }
+export interface TodoQuery { ids?:string[]; scopes?:TodoScope[]; cursor?:string; limit:number; done?:boolean; search?:string }
 export interface TodoKernel {
   notebooks():Promise<TodoRef[]>;
   document(id:string):Promise<TodoRef|null>;

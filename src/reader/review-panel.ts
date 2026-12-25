@@ -24,6 +24,7 @@ export interface ReaderReviewPanelOptions {
   openSettings?: (source: HTMLElement) => void;
   openGenerationSettings?: OpenGenerationSettings;
   autoGenerate?:boolean;
+  expectedOperationId?:string;
   prepareMaterial?:()=>void;
   consentedModel?: WorkMapChoice | null;
   studyStorage?: StoragePort;
@@ -239,6 +240,8 @@ export class ReaderReviewPanel {
     }
     if (saved === undefined) saved = await this.service.read(workId, workspace.sourceDocumentId);
     if (!this.current()) return;
+    if (!this.run && this.options.expectedOperationId && this.options.expectedOperationId !== saved?.operationId)
+      throw Error('原题卡已变化，请从“已有题卡”重新打开。');
     if (!saved) {
       this.run = null;
       await this.chooseAgent(undefined,autoStartRevision);

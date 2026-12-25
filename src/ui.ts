@@ -180,6 +180,8 @@ export function chatShellContents(taskIntegration:boolean):string {
         <button type="button" data-action="dock-tools" aria-label="侧栏工具" aria-expanded="false">工具</button>
         <div class="sac-dock-tools-menu" data-dock-tools-menu role="group" aria-label="侧栏工具" hidden>
           <button type="button" data-dock-tab="associations" aria-label="文档关联">文档关联</button>
+          <button type="button" data-action="shortcut-center" aria-label="快捷操作" aria-haspopup="dialog">快捷操作</button>
+          <button type="button" data-action="ai-task-center" aria-label="AI 任务" aria-haspopup="dialog">AI 任务</button>
           <button type="button" data-action="todo-inbox" aria-label="待办收集箱" aria-haspopup="dialog">待办收集箱</button>
           <button type="button" data-dock-tab="knowledge" aria-label="知识检索">知识检索</button>
           ${taskIntegration?`<div class="sac-task-menu-anchor" data-recent-task-anchor>

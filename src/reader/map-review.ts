@@ -1,5 +1,5 @@
 import type {StoragePort} from '../work/store.ts';
-import {annotatedMap, mapNodeIndex, type MapNoteSnapshot} from './map-annotations.ts';
+import {annotationProjection, type MapNoteSnapshot} from './map-annotations.ts';
 import type {AnnotatableMap} from './work-map-types.ts';
 
 const key=(map:AnnotatableMap)=>'reader-map-review-v1-'+map.mapDocumentId;
@@ -23,7 +23,7 @@ function checkedIds(raw:unknown,map:AnnotatableMap):string[]{
 }
 export function recallCards(map:AnnotatableMap,snapshot:MapNoteSnapshot,ids:string[]){
   if(snapshot.workId!==map.workId||snapshot.sourceDocumentId!==map.sourceDocumentId||snapshot.mapDocumentId!==map.mapDocumentId)throw invalid();
-  const nodes=mapNodeIndex(annotatedMap(map,snapshot.notes)),notes=new Map(snapshot.notes.map(n=>[n.id,n]));
+  const {nodes}=annotationProjection(map,snapshot.notes),notes=new Map(snapshot.notes.map(n=>[n.id,n]));
   return ids.flatMap(id=>{
     const n=notes.get(id);if(!n)return [];
     const parent=nodes.get(n.parentId)!;

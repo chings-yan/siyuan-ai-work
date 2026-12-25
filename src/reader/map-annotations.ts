@@ -21,13 +21,17 @@ export function mapNodeIndex(tree:ReaderTreeNode):Map<string,ReaderTreeNode>{
   const index=new Map<string,ReaderTreeNode>();
   const visit=(n:ReaderTreeNode)=>{if(index.has(n.id))throw bad();index.set(n.id,n);n.children.forEach(visit);};visit(tree);return index;
 }
-export function checkedNotes(map:AnnotatableMap,notes:MapNote[]):MapNote[]{
+function checkedNodeIndex(map:AnnotatableMap,notes:MapNote[]){
   if(notes.length>500||new TextEncoder().encode(JSON.stringify(notes)).length>256000)throw Error('本图笔记较多，请缩短单条笔记后再保存。');
   const base=mapNodeIndex(map.tree),index=new Map<string,MapNote>();
   for(const note of notes){checkedMapNote(note);if(base.has(note.id)||index.has(note.id))throw bad();index.set(note.id,note);}
   for(const note of notes){let parent=note.parentId;const seen=new Set([note.id]);
     while(!base.has(parent)){if(seen.has(parent)||seen.size>20)throw bad();seen.add(parent);const p=index.get(parent);if(!p)throw bad();parent=p.parentId;}
   }
+  return base;
+}
+export function checkedNotes(map:AnnotatableMap,notes:MapNote[]):MapNote[]{
+  checkedNodeIndex(map,notes);
   return notes;
 }
 /** Native per-node attributes preserve the immutable AI payload and unrelated user attributes. */
@@ -65,10 +69,40 @@ export class NativeMapAnnotations {
   }
 }
 
-/** Personal branches are a projection. The AI snapshot, evidence and labels are never rewritten. */
+/** Internal, read-only projection. Copy only the path to an annotation and
+ * reuse the validated index. Evidence and untouched subtrees stay immutable. */
+export function annotationProjection(map:AnnotatableMap,notes:MapNote[]){
+  const nodes=checkedNodeIndex(map,notes);
+  if(!notes.length)return {tree:map.tree,nodes};
+  const extra=new Map<string,ReaderTreeNode[]>();
+  for(const note of notes){
+    const node:ReaderTreeNode={id:note.id,text:note.text,sourceRefs:[],children:[]};
+    nodes.set(node.id,node);
+    const siblings=extra.get(note.parentId);
+    if(siblings)siblings.push(node);else extra.set(note.parentId,[node]);
+  }
+  // Children can arrive before their parent in the native attributes.
+  for(const note of notes){
+    const children=extra.get(note.id);
+    if(children)nodes.get(note.id)!.children=children;
+  }
+  const visit=(node:ReaderTreeNode):ReaderTreeNode=>{
+    let children:ReaderTreeNode[]|undefined;
+    for(let i=0;i<node.children.length;i++){
+      const child=visit(node.children[i]);
+      if(child!==node.children[i])(children??=node.children.slice())[i]=child;
+    }
+    const added=extra.get(node.id);
+    if(added)(children??=node.children.slice()).push(...added);
+    if(!children)return node;
+    const projected={...node,children};
+    nodes.set(node.id,projected);
+    return projected;
+  };
+  return {tree:visit(map.tree),nodes};
+}
+
+/** Callers exporting an editable tree still get their own copy. */
 export function annotatedMap(map:AnnotatableMap,notes:MapNote[]):ReaderTreeNode {
-  checkedNotes(map,notes);const tree=structuredClone(map.tree),nodes=mapNodeIndex(tree);
-  for(const note of notes)nodes.set(note.id,{id:note.id,text:note.text,sourceRefs:[],children:[]});
-  for(const note of notes)nodes.get(note.parentId)!.children.push(nodes.get(note.id)!);
-  return tree;
+  return structuredClone(annotationProjection(map,notes).tree);
 }

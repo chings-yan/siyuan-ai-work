@@ -1,3 +1,4 @@
+import {ReaderAiTasks} from '../src/reader/ai-tasks.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ReaderPdfJobs,PDF_JOBS_KEY} from '../src/reader/pdf-jobs.ts';
@@ -171,4 +172,43 @@ test('progress bursts do not repaint every cached page or lose the terminal stat
   f.runs[0].finish();await until(()=>draws.at(-1)==='completed');
   assert.equal(jobs.get(WORK,SOURCE)?.cached,405);
  }finally{await jobs.dispose();}
+});
+
+test('overview follows existing PDF progress and cannot pause or restart a replacement run',async()=>{
+ const f=fixture(),jobs=f.make(),tasks=new ReaderAiTasks(jobs);
+ const states:string[]=[],off=tasks.observe(()=>{states.push(tasks.list()[0]?.state);});
+ try{
+  await jobs.start();await jobs.enqueue(WORK,SOURCE);await until(()=>f.calls===1);
+  f.runs[0].progress({stage:'ready',page:19,completed:19,total:405,cached:false});
+  const [row]=tasks.list(),run=tasks.target(row.id,'pause').operationId!;
+  assert.equal(row.kind,'pdf');assert.equal(row.done,19);assert.equal(row.total,405);
+  assert.doesNotMatch(JSON.stringify(row),/assets|sha256|assetPath/);
+  await jobs.pause(WORK,SOURCE,run);
+  assert.equal(tasks.target(row.id,'resume').operationId,run);
+  await jobs.enqueue(WORK,SOURCE,run);await until(()=>f.calls===2);
+  assert.throws(()=>tasks.target(row.id));
+  await assert.rejects(jobs.pause(WORK,SOURCE,run),/任务已变化/);
+  await assert.rejects(jobs.enqueue(WORK,SOURCE,run),/任务已变化/);
+  assert.equal(f.runs[1].signal.aborted,false);assert.equal(f.calls,2);
+  assert.ok(states.includes('paused'));off();const count=states.length;
+  f.runs[1].finish();await until(()=>jobs.get(WORK,SOURCE)?.state==='completed');
+  assert.equal(states.length,count);assert.equal(tasks.list()[0].state,'done');
+ }finally{off();tasks.dispose();await jobs.dispose();}
+});
+
+test('overview bounds completed PDF rows without hiding unfinished tasks or shrinking the original ledger',async()=>{
+ const f=fixture(),jobs=f.make(),tasks=new ReaderAiTasks(jobs);
+ const records=Array.from({length:70},(_,index)=>({
+  info:{...info,sourceDocumentId:'20261205000000-'+String(index).padStart(7,'0')},
+  runId:crypto.randomUUID(),state:index===0?'paused':'completed',stage:'ready',completed:index===0?2:405,
+  page:2,cached:0,ocr:0,elapsedMs:1200,updatedAt:index,error:''
+ }));
+ f.data.set(PDF_JOBS_KEY,{schema:1,jobs:records});
+ try{
+  await jobs.start();
+  const list=tasks.list();assert.equal(list.length,13);assert.equal(list[0].state,'paused');
+  assert.equal(list[1].updatedAt,69);assert.equal(list.at(-1)?.updatedAt,58);
+  assert.equal(jobs.list().length,70);assert.equal(f.calls,0);
+  assert.throws(()=>tasks.target(list[0].id+'-stale','resume'));
+ }finally{tasks.dispose();await jobs.dispose();}
 });

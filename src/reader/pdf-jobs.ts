@@ -45,6 +45,7 @@ function ledger(value:unknown):Ledger {
 /** Plugin-owned OCR queue. Persisted states are progress, never authority to publish AI evidence. */
 export class ReaderPdfJobs {
   private state:Ledger={schema:1,jobs:[]};
+  private readonly changes=new Set<()=>void>();
   private readonly listeners=new Set<(jobs:readonly PdfJob[])=>void>();
   private readonly lifetime=new AbortController();
   private readonly locks:LockManager|undefined;
@@ -70,17 +71,27 @@ export class ReaderPdfJobs {
     return structuredClone(a&&id(j)===id(a.job)&&j.runId===a.job.runId&&j.state==='running'?{...a.job,elapsedMs:this.elapsed(a)}:j);
   }
   private hasWork(){return this.state.jobs.some(j=>j.state==='queued'||j.state==='running');}
-  list():readonly PdfJob[]{
-    return this.state.jobs.map(j=>this.snapshot(j));
+  list(recentCompleted?:number):readonly PdfJob[]{
+    const jobs=this.state.jobs;
+    if(recentCompleted===undefined||jobs.length<=recentCompleted)return jobs.map(j=>this.snapshot(j));
+    // Keep the complete ledger in the PDF panel. The central status view only
+    // needs recent results, so trim before cloning any worker metadata.
+    const active=jobs.filter(j=>j.state!=='completed');
+    const recent=jobs.filter(j=>j.state==='completed').sort((a,b)=>b.updatedAt-a.updatedAt).slice(0,recentCompleted);
+    return [...active,...recent].map(j=>this.snapshot(j));
   }
   subscribe(listener:(jobs:readonly PdfJob[])=>void){this.listeners.add(listener);listener(this.list());return ()=>{this.listeners.delete(listener);};}
+  // Task overview requests its own projection only when visible. Don't
+  // clone a second copy of the entire ledger just to signal invalidation.
+  observeChanges(fn:()=>void){this.changes.add(fn);return ()=>{this.changes.delete(fn);};}
   private progress(){
     // The worker updates its snapshot synchronously. Only the UI is sampled.
-    if(!this.listeners.size||this.closed||this.paint!==undefined)return;
+    if(!this.listeners.size&&!this.changes.size||this.closed||this.paint!==undefined)return;
     this.paint=setTimeout(()=>this.emit(),120);this.paint.unref?.();
   }
   private emit(){
     clearTimeout(this.paint);this.paint=undefined;
+    for(const fn of this.changes)try{fn();}catch{/* observer only */}
     for(const fn of this.listeners){try{fn(this.list());}catch{/* A detached view must not kill the worker. */}}}
   private elapsed(a:NonNullable<ReaderPdfJobs['active']>){return a.baseElapsed+Math.max(0,Date.now()-a.started);}
   private fail(e:unknown){this.failure=e instanceof Error?e:Error(String(e));this.active?.controller.abort();this.emit();}
@@ -120,12 +131,13 @@ export class ReaderPdfJobs {
       this.kick();
     }finally{this.refreshing=false;}
   }
-  async enqueue(workId:string,sourceId:string){
+  async enqueue(workId:string,sourceId:string,expectedRun?:string){
     await this.start();if(this.closed)throw Error('资料处理已关闭。');if(this.failure)throw this.failure;
     // Always verify the original and Work membership on an explicit (re)start.
     const info=await this.options.pdf.inspect(workId,sourceId,{signal:this.lifetime.signal});if(this.closed)throw Error('资料处理已关闭。');
     await this.mutate(state=>{
       const old=state.jobs.find(j=>id(j)===key(workId,sourceId));
+      if(expectedRun&&(old?.runId!==expectedRun||old.state!=='paused'&&old.state!=='error'))throw Error('任务已变化，请重新查看任务列表。');
       if(old&&!samePdfJobOriginal(old.info,info))throw Error('PDF 原件或归属已变化，原处理记录已保留，请重新核对资料。');
       if(old&&(old.state==='running'||old.state==='queued'))return;
       if(!old&&state.jobs.length>=512)throw Error('本地资料处理记录已达上限，原记录已保留。');
@@ -133,10 +145,13 @@ export class ReaderPdfJobs {
       if(old)state.jobs[state.jobs.indexOf(old)]=row;else state.jobs.push(row);
     });this.kick();
   }
-  async pause(workId:string,sourceId:string){
+  async pause(workId:string,sourceId:string,expectedRun?:string){
     await this.start();if(this.closed)throw Error('资料处理已关闭。');
-    await this.mutate(state=>{const j=state.jobs.find(j=>id(j)===key(workId,sourceId));if(j&&(j.state==='queued'||j.state==='running')){const a=this.active;if(a&&id(a.job)===id(j)&&a.job.runId===j.runId)Object.assign(j,a.job,{elapsedMs:this.elapsed(a)});j.state='paused';j.updatedAt=Date.now();}});
-    if(this.active&&id(this.active.job)===key(workId,sourceId))this.active.controller.abort();
+    await this.mutate(state=>{
+      const j=state.jobs.find(j=>id(j)===key(workId,sourceId));
+      if(expectedRun&&j?.runId!==expectedRun)throw Error('任务已变化，请重新查看任务列表。');
+      if(j&&(j.state==='queued'||j.state==='running')){const a=this.active;if(a&&id(a.job)===id(j)&&a.job.runId===j.runId)Object.assign(j,a.job,{elapsedMs:this.elapsed(a)});j.state='paused';j.updatedAt=Date.now();}});
+    if(this.active&&id(this.active.job)===key(workId,sourceId)&&(!expectedRun||expectedRun===this.active.job.runId))this.active.controller.abort();
   }
   private kick(){
     if(this.closed||this.hostExiting||this.failure||this.worker||!this.locks||!this.hasWork())return;
@@ -175,7 +190,7 @@ export class ReaderPdfJobs {
   }
   async dispose(){
     if(this.closed){await this.worker;await Promise.allSettled(this.writes);return;}
-    this.closed=true;this.watch?.dispose();clearTimeout(this.paint);this.lifetime.abort();this.workerCancel?.abort();this.active?.controller.abort();this.listeners.clear();
+    this.closed=true;this.watch?.dispose();clearTimeout(this.paint);this.lifetime.abort();this.workerCancel?.abort();this.active?.controller.abort();this.listeners.clear();this.changes.clear();
     // Keep running/queued intent. Native cache writes already completed remain the resume checkpoints.
     await this.worker;await Promise.allSettled(this.writes);
   }

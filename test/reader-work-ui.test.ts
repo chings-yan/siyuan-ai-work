@@ -1,3 +1,4 @@
+import {ReaderAiTasks} from '../src/reader/ai-tasks.ts';
 import {ReadingSidebars} from '../src/reader/sidebar.ts';
 import {fixture as aiFixture} from './helpers/reader-ai-fixture.ts';
 import test, {type TestContext} from 'node:test';
@@ -2093,4 +2094,98 @@ test('shared sidebar keeps the directory during the transient narrow frame when 
   h.toggle(true);
   assert.equal(h.root.querySelector('[data-reader-ai-search]'),search);
   assert.equal(search.value,'未完成的查找');
+});
+
+test('shared sidebar restores the query after closing the dock and hiding questions in source-notes',async t=>{
+  const ai=await aiFixture();await ai.work.registerWork(W);
+  const h=sidebarFixture(t,ai.serviceOptions);t.after(()=>ai.ai.dispose());
+  const reader=await h.openReading(W,A),page=reader.element;
+  h.mount(page);
+  const search=()=>h.root.querySelector<HTMLInputElement>('[data-reader-ai-search]');
+  const ready=async()=>{
+    const end=Date.now()+3000;
+    while(!search()||h.root.querySelector<HTMLButtonElement>('[data-reader-ai-refresh]')?.disabled){
+      assert.ok(Date.now()<end,'directory did not settle');await tick();
+    }
+    return search()!;
+  };
+  const input=await ready();
+  input.value='阅读';input.dispatchEvent(new h.dom.window.Event('input'));
+  h.toggle(false);
+  h.click(page,'button[data-reader-view="source-notes"]');await tick();
+  assert.equal(input.isConnected,false);
+  h.toggle(true);
+  const reopened=await ready();
+  assert.notEqual(reopened,input);
+  assert.equal(reopened.value,'阅读');
+  assert.deepEqual(ai.calls,[]);
+});
+
+test('a hidden reading tab skips guide previews, then refreshes the source once on reveal',async t=>{
+ const h=fixture();t.after(h.dispose);
+ const doc={workId:W,sourceDocumentId:A,analysisVersion:2};
+ let notify:(a:any,d:typeof doc)=>void=()=>{},previews=0,checks=0,refreshes=0;
+ const snapshot=()=>({readyBatches:0,totalBatches:4,complete:false,chapters:[]});
+ const analysis={subscribeSource:(_:string,__:string,fn:typeof notify)=>{notify=fn;return ()=>{};},
+  mayHaveGuide:async()=>++checks>1,
+  study:async()=>{refreshes++;return snapshot();},
+  previewStudy:async()=>{previews++;return snapshot();},
+  subscribe:()=>()=>{},activity:()=>undefined,dispose(){}};
+ (h.feature as any).articleWhole={source:{readPreparedDocument:async()=>doc},analysis};
+ const c=await h.openReading(W,A);await tick();
+ const send=(completed:number)=>notify({state:'running',startedAt:1,progress:{phase:'section',completed,total:5}},doc);
+ send(1);await tick();assert.equal(previews,1);
+ c.element.hidden=true;await tick();
+ send(2);send(3);send(4);await tick();
+ assert.equal(previews,1);assert.equal(refreshes,0);
+ c.element.hidden=false;await tick();
+ assert.equal(refreshes,1);assert.equal(previews,1);
+});
+
+test('task navigation returns to the original source in its own Work without generation or replacing other Work editors',async t=>{
+ const ai=await aiFixture();await ai.work.registerWork(W);await ai.work.registerWork(V);
+ const h=fixture(ai.serviceOptions,{},true);t.after(h.dispose);
+ const tasks=(h.feature as unknown as {tasks:ReaderAiTasks}).tasks;
+ const work=await h.openReading(W,A),workspace=[...h.native.values()].find(ws=>ws.sourceDocumentId===A)!;
+ const other=await h.openReading(V,A),otherEditors=[...other.editors];
+ const draft={workId:W,sourceDocumentId:A,workspaceId:workspace.workspaceId,sourceTitle:'内部 A',state:'pending' as const,operationId:crypto.randomUUID(),
+   agent:{agentId:'agent',profile:'default',name:'合成',installId:null,connectionId:'hermes-a2a-local',identity:'f'.repeat(64)}};
+ let updates=0;
+ const off=h.feature.observeAiTasks(()=>{updates++;});
+ tasks.map(draft);await tick();off();
+ assert.equal(updates,1);
+ const [task]=h.feature.aiTasks();
+ assert.equal(task.workTitle,'合成工作甲');
+ await h.feature.openWorkSource(W,B);await tick();
+ const active=()=>(h.data.get('reader-work-v1-'+W) as {activeSourceId:string}).activeSourceId;
+ assert.equal(active(),B);
+ await h.feature.openAiTask(task.id);await tick();
+ assert.equal(active(),A);
+ assert.equal(work.element.querySelector('[data-reader-map-mode="ai"]')?.getAttribute('aria-selected'),'true');
+ assert.deepEqual(other.editors,otherEditors);
+ await assert.rejects(h.feature.pauseAiTask(task.id));await assert.rejects(h.feature.resumeAiTask(task.id));
+ await h.feature.openWorkSource(W,B);await tick();
+ h.scopes.get(W)!.materials=h.scopes.get(W)!.materials.filter(row=>row.documentId!==A);
+ await assert.rejects(h.feature.openAiTask(task.id));assert.equal(active(),B);
+ assert.deepEqual(other.editors,otherEditors);assert.equal(ai.calls.length,0);
+ tasks.discardMap(W,draft.operationId);await tick();
+ assert.equal(updates,1);await assert.rejects(h.feature.openAiTask(task.id));
+});
+
+test('a Hermes answer task reopens the original Work, source and conversation without a second send',async t=>{
+ const ai=await aiFixture();await ai.work.registerWork(W);
+ const h=fixture(ai.serviceOptions);t.after(()=>{h.dispose();ai.ai.dispose();});
+ const reader=await h.openReading(W,A);
+ const service=(h.feature as unknown as {ai:import('../src/reader/ai-service.ts').ReaderAiService}).ai;
+ const first=await service.create(W,'serve-local');
+ await service.draft(W,first.id,'仅此一次的提问');
+ await service.send(W,first.id,A,'document');
+ const [task]=h.feature.aiTasks();assert.equal(task.state,'done');
+ await service.create(W,'serve-local');
+ await h.feature.openWorkSource(W,B);await tick();
+ await h.feature.openAiTask(task.id);await tick();
+ assert.equal((h.data.get('reader-work-v1-'+W) as {activeSourceId:string}).activeSourceId,A);
+ assert.equal(reader.element.querySelector<HTMLSelectElement>('[data-reader-ai-chat]')?.value,first.id);
+ assert.match(reader.element.querySelector('[data-reader-ai-history]')?.textContent??'',/合成回答/);
+ assert.equal(ai.calls.length,1);
 });

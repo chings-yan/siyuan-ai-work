@@ -1,6 +1,6 @@
 import {mountHermesBotRooms} from '../work/hermes-bot-room-panel.ts';
 import type {BotRoomChoice} from '../work/hermes-bot-rooms.ts';
-import {ReaderSessionDirectory} from './hermes-directory.ts';
+import {ReaderSessionDirectory,type ReaderDirectoryPosition} from './hermes-directory.ts';
 import type {ReaderAiService} from './ai-service.ts';
 import type {ReaderAiChat,ReaderAiState} from './ai-store.ts';
 import {ReaderChatConnections} from './chat-connections.ts';
@@ -64,6 +64,12 @@ export class ReaderQuestionPanel {
   }else this.hermesHost=root;
   this.renderMode();
  }
+ async revealQuestion(id:string,attemptId:string){
+  await this.choose('hermes');
+  if(this.disposed||this.changing||this.mode!=='hermes'||!this.hermes||!this.options.current())
+   throw Error('请先打开阅读问答。');
+  await this.hermes.revealQuestion(id,attemptId);
+ }
  private async choose(mode:ReaderChatMode){
   if(this.disposed||this.changing||this.mode===mode||!this.options.current())return;
   this.changing=true;
@@ -126,6 +132,7 @@ export class ReaderAiPanel {
  private unsubscribe:()=>void;private timer?:ReturnType<typeof setTimeout>;private dirty=false;private editRevision=0;private saving?:Promise<void>;private actionBusy=false;private localNotice='';private state?:ReaderAiState;
  private excerpt?:ReaderExcerpt;
  private directory?:ReaderSessionDirectory;
+ private suspendedDirectory?:ReaderDirectoryPosition;
  private openingFromDirectory=false;
  private offerDirectory=true;
  private rooms?:AbortController;
@@ -181,13 +188,35 @@ export class ReaderAiPanel {
   this.scopeLabel();void this.render().catch(e=>this.notice(e));this.visibilityChanged();
  }
  private live(){return !this.disposed&&this.options.element.isConnected&&(this.options.isVisible?.()??true)&&(this.options.isCurrentSource?.()??true);}
+ async revealQuestion(id:string,attemptId:string){
+  const available=()=>this.live()&&!this.rooms&&!this.openingFromDirectory&&(!this.actionBusy||this.selectedId===id);
+  if(!available())throw Error('当前问答正在切换或群聊已打开，请先返回阅读问答。');
+  const before=this.selectedId,revision=this.editRevision;
+  await this.flushDraft();
+  const lifecycle=await this.options.service.verifyQuestionTask(this.options.workId,id,attemptId);
+  if(!available()||lifecycle==='deleted-local'||before!==this.selectedId||revision!==this.editRevision)
+   throw Error('原会话或草稿已变化，请重新打开任务。');
+  this.offerDirectory=false;this.suspendedDirectory=undefined;
+  if(this.directory)this.showDirectory(false);
+  this.viewMode=lifecycle;
+  this.selectedId=id;
+  this.localNotice='';
+  // The sender owns both the stream and its history check. Showing its
+  // current local state must not start another remote request.
+  this.loadedId=id;
+  await this.render();
+  if(this.selectedId!==id)throw Error('原会话已变化，请重新查看任务。');
+ }
  private offerFirstView(){
   if(!this.offerDirectory||!this.state||!this.live()||this.rooms||this.directory||this.actionBusy)return;
-  if(this.current()){this.offerDirectory=false;return;}
+  const resume=this.suspendedDirectory;
+  this.suspendedDirectory=undefined;
   this.offerDirectory=false;
-  this.showDirectory(true,true);
+  if(resume&&resume.workId===this.options.workId&&resume.sourceId===this.options.source().id){
+   this.showDirectory(true,!this.current(),resume);
+  }else if(!this.current())this.showDirectory(true,true);
  }
- private showDirectory(show:boolean,initial=false){
+ private showDirectory(show:boolean,initial=false,resume?:ReaderDirectoryPosition){
   this.directory?.dispose();this.directory=undefined;this.openingFromDirectory=false;
   this.connections.showDirectory(show);
   this.q('.reader-ai-home').hidden=show;
@@ -211,7 +240,7 @@ export class ReaderAiPanel {
   this.buttons();
   if(!show)return;
   this.directory=new ReaderSessionDirectory({
-   host:this.q('.reader-ai-directory'),service:this.options.service,workId:this.options.workId,
+   host:this.q('.reader-ai-directory'),service:this.options.service,workId:this.options.workId,sourceId:this.options.source().id,
    current:()=>this.live(),selected:()=>this.connections.selected,checking:()=>this.connections.isChecking,
    busy:value=>{this.openingFromDirectory=value;this.buttons();},
    back:initial&&!archives?undefined:()=>{this.showDirectory(false);button.focus({preventScroll:true});},
@@ -222,8 +251,8 @@ export class ReaderAiPanel {
     this.selectedId=chat.id;this.loadedId=null;this.localNotice='';
     void this.render().then(()=>this.q('[data-reader-ai-history]').focus()).catch(e=>this.notice(e));
    }
-  });
-  if(!initial)this.directory.focus();
+  },resume);
+  if(!initial&&!resume)this.directory.focus();
  }
  private openRooms(initialRoom?:BotRoomChoice){
   const {service,workId,element,workTitle,pluginName,openConnectionSettings}=this.options;
@@ -252,13 +281,17 @@ export class ReaderAiPanel {
  visibilityChanged(){
   this.connections.visibilityChanged();
   if(!this.live()){
-   if(this.directory)this.showDirectory(false);
+   if(this.directory){
+    this.suspendedDirectory=this.directory.position();
+    this.showDirectory(false);
+   }
    this.rooms?.abort();this.offerDirectory=true;
   }else this.offerFirstView();
  }
  updateShares(){if(!this.disposed){this.scopeLabel();this.buttons();}}
  useExcerpt(excerpt:ReaderExcerpt){
   if(this.disposed || excerpt.documentId!==this.options.source().id)return;
+  this.suspendedDirectory=undefined;
   if(this.directory)this.showDirectory(false);this.rooms?.abort();
   this.excerpt={...excerpt};this.q<HTMLSelectElement>('[data-reader-ai-scope]').value='selection';
   this.scopeLabel();this.buttons();
@@ -471,5 +504,11 @@ export class ReaderAiPanel {
   this.q('[data-reader-ai-notice]').textContent=this.localNotice||activity?.notice||(c?.run?'上轮结果尚未确认，请核对历史；不会自动重发。':c?.bindingState==='creating'?'会话创建结果待核对，请恢复原请求。':'');this.scopeLabel();this.buttons();this.offerFirstView();
 
  }
- dispose(){if(this.disposed)return;if(this.partialFrame!==undefined)this.options.element.ownerDocument.defaultView?.cancelAnimationFrame(this.partialFrame);void this.flushDraft().catch(()=>{});this.disposed=true;this.directory?.dispose();this.rooms?.abort();this.roomDrafts.clear();this.connections.dispose();clearTimeout(this.timer);this.unsubscribe();this.generation++;}
+ dispose(){
+  if(this.disposed)return;
+  if(this.partialFrame!==undefined)this.options.element.ownerDocument.defaultView?.cancelAnimationFrame(this.partialFrame);
+  void this.flushDraft().catch(()=>{});this.disposed=true;
+  this.directory?.dispose();this.directory=undefined;this.suspendedDirectory=undefined;
+  this.rooms?.abort();this.roomDrafts.clear();this.connections.dispose();clearTimeout(this.timer);this.unsubscribe();this.generation++;
+ }
 }

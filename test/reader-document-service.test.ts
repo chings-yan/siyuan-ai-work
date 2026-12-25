@@ -1,3 +1,4 @@
+import {ReaderAiTasks} from '../src/reader/ai-tasks.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -310,4 +311,61 @@ test('finished analyses release task promises, keep observable status and retry 
     assert.equal((await h.service.start(h.doc)).jobId,done.jobId);
     assert.equal(h.calls.length,count);
   }finally{unsubscribe();h.service.dispose();}
+});
+
+test('task overview pauses a real worker, checks the same receipt on resume and drops stale controls',async()=>{
+  const h=await fixture(),tasks=new ReaderAiTasks();
+  Object.assign(h.options,{aiTasks:tasks});
+  const {workId,sourceDocumentId:sourceId}=h.doc;
+  const client=h.options.client();
+  let first=true;
+  const states:string[]=[];
+  const off=tasks.observe(()=>{states.push(tasks.list()[0].state);});
+  h.options.client=()=>({...client,startDocumentRun:async(input:any)=>{
+    const response=await client.startDocumentRun(input);
+    if(first){
+      first=false;
+      const row=tasks.list()[0];
+      assert.equal(row.state,'running');assert.equal(row.canPause,true);
+      h.service.pauseTracked(workId,sourceId,tasks.target(row.id,'pause').attempt!);
+    }
+    return response;
+  }});
+  try{
+    const running=h.service.start(h.doc),id=tasks.list()[0].id;
+    await assert.rejects(running,/暂停/);
+    assert.equal(h.calls.length,1);
+    const [paused]=tasks.list();
+    assert.equal(paused.id,id);assert.equal(paused.canPause,false);assert.equal(paused.canResume,true);
+    const target=tasks.target(id,'resume');
+    assert.equal(target.material,'pdf');assert.ok(target.jobId);
+    assert.throws(()=>tasks.target(id,'pause'));
+    await assert.rejects(h.service.resumeTracked(workId,sourceId,'1'.repeat(64),false,()=>true));assert.equal(h.calls.length,1);
+    h.state.allowed=false;
+    await assert.rejects(h.service.resumeTracked(workId,sourceId,target.jobId,false,()=>true));
+    h.state.allowed=true;
+    await h.service.resumeTracked(workId,sourceId,target.jobId,false,()=>true);
+    assert.throws(()=>tasks.target(id,'resume'));
+    // Joining the service's own in-flight promise must not start another job.
+    await h.service.start(h.doc);
+    assert.equal(h.state.inspect,1);assert.equal(h.calls.length,h.service.estimate(h.doc));
+    const [done]=tasks.list();
+    assert.equal(done.state,'done');assert.equal(done.total,done.done);
+    assert.equal(done.kind,'analysis');assert.equal(done.workId,workId);
+    assert.deepEqual([...new Set(states)],['running','paused','done']);
+    assert.doesNotMatch(JSON.stringify(done),/合成连续阅读结果|synthetic-capability|documentDigest|operationId/);
+  }finally{off();tasks.dispose();h.service.dispose();}
+});
+
+test('recovered unfinished analysis is visible only after source verification and never dispatches on listing',async()=>{
+  const h=await fixture(),tasks=new ReaderAiTasks();
+  h.state.lose=true;await assert.rejects(h.service.start(h.doc),/response lost/);
+  h.service.dispose();
+  const service=new ReaderDocumentAnalysisService({...h.options,aiTasks:tasks} as any);
+  try{
+    h.state.allowed=false;await assert.rejects(service.study(h.doc));assert.deepEqual(tasks.list(),[]);
+    h.state.allowed=true;await service.study(h.doc);
+    assert.equal(tasks.list()[0].state,'pending');assert.equal(tasks.list()[0].canResume,false);
+    assert.equal(h.calls.length,1);assert.equal(h.state.inspect,0);
+  }finally{tasks.dispose();service.dispose();}
 });

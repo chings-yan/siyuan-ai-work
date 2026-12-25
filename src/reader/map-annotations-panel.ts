@@ -1,7 +1,7 @@
 import type {StoragePort} from '../work/store.ts';
 import type {ReaderTreeNode} from './contracts.ts';
 import type {AnnotatableMap,WorkMapPort} from './work-map-types.ts';
-import {annotatedMap,checkedMapNote,mapNodeIndex,type MapNote,type MapNoteChange} from './map-annotations.ts';
+import {annotationProjection,checkedMapNote,mapNodeIndex,type MapNote,type MapNoteChange} from './map-annotations.ts';
 import {marked,markForReview,recallCards,RecallOverlay} from './map-review.ts';
 import type {ReaderMapEditing} from './mindmap.ts';
 import {canvasStorageKey,canvasViewsKey,readCanvasViews,readCanvasRecord,type CanvasViews,type CanvasMode,type CanvasRecord,type CanvasLayout,type CanvasPoint,type CanvasPresentation} from './map-canvas-state.ts';
@@ -89,8 +89,8 @@ export class MapAnnotationsPanel {
   // Rebuild only when a validated native snapshot changes. A click must not
   // clone the whole graph, walk all parents or encode the entire notes payload.
   private project(map:AnnotatableMap,notes:MapNote[]){
-    const tree=annotatedMap(map,notes);
-    this.projection=tree;this.nodes=mapNodeIndex(tree);
+    const {tree,nodes}=annotationProjection(map,notes);
+    this.projection=tree;this.nodes=nodes;
     this.notes=notes;this.personal=new Set(notes.map(n=>n.id));
   }
   private updateDeck(){

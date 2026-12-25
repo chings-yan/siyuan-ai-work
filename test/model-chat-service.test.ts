@@ -57,3 +57,22 @@ test('a rejected local answer can be recovered without holding a send lease',asy
  await store.recover(scope,chat.id,saved.pending!.id);store.complete=previous;
  await service.send(scope,chat.id,'问',undefined,()=>true);assert.equal((await store.read(scope)).chats[0].messages.length,2);service.dispose();
 });
+test('global activity exposes no prompts and old controls cannot stop the next turn',async()=>{
+ const {service,store}=setup(async()=> '答');
+ const chat=await store.create(scope,target);
+ await store.setDraft(scope,chat.id,'secret');
+ const first=service.send(scope,chat.id,'secret',undefined,()=>true);
+ const [old]=service.running();
+ assert.equal(old.kind,'reader');
+ assert.deepEqual(Object.keys(old).sort(),['id','kind','stop','title']);
+ await first;assert.equal(service.running().length,0);
+ await store.setDraft(scope,chat.id,'more');
+ const second=service.send(scope,chat.id,'more',undefined,()=>true);
+ assert.notEqual(service.running()[0].id,old.id);
+ old.stop();await second;
+ await store.setDraft(scope,chat.id,'stop');
+ const third=service.send(scope,chat.id,'stop',undefined,()=>true);
+ service.running()[0].stop();
+ await assert.rejects(third);
+ assert.equal(service.running().length,0);service.dispose();
+});

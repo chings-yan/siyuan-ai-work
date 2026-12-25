@@ -1,3 +1,4 @@
+import type { HermesRoomTasks,RoomTaskPhase } from './room-tasks.ts';
 import {RoomMemory,type RoomMemoryScope} from './room-memory.ts';
 import type {BotRoomEvent,BotRoomTarget,RoomControl,RoomSkill,RoomSkillInput,RoomSkillResult} from './hermes-bot-rooms.ts';
 import {mountRoomCommands} from './room-commands.ts';
@@ -9,6 +10,8 @@ import {
 } from './hermes-bot-rooms.ts';
 
 export type HermesBotRoomPort = {
+  roomTasks?:HermesRoomTasks;
+  roomCurrent?:()=>boolean;
   listLinked(): Promise<BotRoomChoice[]>;
   discover(): Promise<BotRoomListing[]>;
   open(room: BotRoomChoice): Promise<BotRoomDetail>;
@@ -107,7 +110,11 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
   const body = el('div', undefined, 'sac-bot-body');
   dialog.append(header, feedback, body); overlay.append(style, dialog); host.append(overlay);
 
+  const project=port.roomTasks?.track(()=>!disposed&&!expired&&overlay.isConnected&&
+    !options.signal?.aborted&&options.current()&&(port.roomCurrent?.()??true));
+
   function release() {
+    project?.();
     flushRoom();
     // A submitted message belongs to the Bridge journal. Never restore it as a fresh editable draft.
     if (!dock) drafts.clear();
@@ -135,7 +142,8 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
     feedback.setAttribute('role', value?.error ? 'alert' : 'status');
     feedback.textContent = value?.text ?? '';
   }
-  function page(heading: string, working = false) {
+  function page(heading: string, working = false, phase?:RoomTaskPhase) {
+    project?.(heading,phase);
     flushRoom();
     const hadFocus = body.contains(doc.activeElement);
     const top = el('div', undefined, 'sac-bot-page-heading');
@@ -302,7 +310,9 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
     const previousHistory = body.querySelector<HTMLElement>('.sac-bot-messages');
     const reading = previousHistory && previousHistory.scrollHeight - previousHistory.scrollTop - previousHistory.clientHeight > 4
       ? previousHistory.scrollTop : null;
-    page(room.name, true).append(back()); notice({ text: '正在核对群聊身份、群成员和消息记录…' });
+    const key=botRoomRefKey(room.ref);
+    const checking=sending.has(key)?'sending':attempts.has(key)?'pending':result?.follow?'waiting':undefined;
+    page(room.name, true, checking).append(back()); notice({ text: '正在核对群聊身份、群成员和消息记录…' });
     try {
       const roomStore = options.memory && new RoomMemory(options.memory,botRoomRefKey(room.ref),e=>{
         if(live(ticket)) notice({text:messageOf(e),error:true});
@@ -310,14 +320,15 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
       let readError='';
       const [detail,saved] = await Promise.all([port.open(room),roomStore?.read().catch(e=>{readError=messageOf(e);return undefined;})]);
       if (!check(ticket)) return;
-      const key = botRoomRefKey(room.ref);
       if (botRoomRefKey(detail.room.ref) !== key) throw Error('群聊身份已变化，请重新核对关联。');
       const attempt = attempts.get(key);
       if (attempt && detail.events.some(event => event.kind === 'message.user' && event.clientMessageId === attempt.messageId
         && event.text === botRoomStoredText(attempt.text))) {
         retire(key, attempt); result = { text: '已在群聊记录中核对到原消息。' };
       }
-      const top = page(detail.room.name);
+      const phase = sending.has(key)?'sending':detail.pending||attempts.has(key)?'pending':
+        detail.activity?.working||result?.follow&&detail.activity&&port.follow?'waiting':undefined;
+      const top = page(detail.room.name,false,phase);
       if(saved){
         memory=roomStore;memoryRoom=key;
         if(!attempts.has(key)){
@@ -332,35 +343,36 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
         group.append(el('summary', '群成员 · ' + detail.room.members.length), memberList(detail), identity(detail.room));
         body.append(group);
       } else body.append(identity(detail.room), memberList(detail));
-      const compose = composer(room, detail);
+      const editor = composer(room, detail), compose = editor.section;
       const target=start;start=undefined;
-      body.append(history(detail,compose.querySelector('textarea'),target??saved?.turn,target!==undefined&&target!==saved?.turn?0:saved?.offset),compose);
+      body.append(history(detail,editor,target??saved?.turn,target!==undefined&&target!==saved?.turn?0:saved?.offset),compose);
       if(readError)compose.prepend(el('p','草稿无法恢复。'+readError,'sac-bot-hint'));
       const log = body.querySelector<HTMLElement>('.sac-bot-messages');
       if (log) log.scrollTop = reading ?? log.scrollHeight;
       notice(result);
-      const field=compose.querySelector('textarea');
-      if(field&&detail.activity&&(result?.follow||detail.activity.working))followReplies(room,detail,field,ticket);
+      if(editor.field&&detail.activity&&(result?.follow||detail.activity.working))followReplies(room,detail,editor,ticket);
     } catch (error) {
       if (!check(ticket)) return;
-      page(room.name).append(back(), button('refresh', '重新读取群聊', () => { void open(room); }));
+      page(room.name,false,attempts.has(key)?'pending':undefined).append(back(), button('refresh', '重新读取群聊', () => { void open(room); }));
       notice({ text: [result?.text, messageOf(error)].filter(Boolean).join(' '), error: true });
-      const key = botRoomRefKey(room.ref), attempt = attempts.get(key), text = attempt?.text ?? drafts.get(key);
+      const attempt = attempts.get(key), text = attempt?.text ?? drafts.get(key);
       if (text) body.append(retainedText(attempt ? '上次发送结果待核对' : '未发送的草稿', text));
     }
   }
   // Follow only a live discussion for one minute. Unchanged polls read the
   // driver cursor, never the log. Leave the composer and reading view intact.
-  function followReplies(room:BotRoomChoice,detail:BotRoomDetail,field:HTMLTextAreaElement,ticket:number){
+  function followReplies(room:BotRoomChoice,detail:BotRoomDetail,editor:ReturnType<typeof composer>,ticket:number){
+    const field=editor.field!;
     const delays=[1500,3000,5500,10000,16000,24000];
-    const visible=()=>live(ticket)&&field.isConnected&&!doc.hidden&&field.getClientRects().length>0;
+    const visible=()=>live(ticket)&&field.isConnected&&!doc.hidden&&
+      (field.getClientRects().length>0||editor.section.getClientRects().length>0);
     const follow=port.follow;
     if(!follow)return;
     async function poll(index:number){
-      if(!visible()||!detail.activity||!follow)return;
+      if(!visible()||!detail.activity||!follow){if(live(ticket))project?.();return;}
       try{
         const next=await follow(room,detail.activity.seq,visible);
-        if(!visible())return;
+        if(!visible()){if(live(ticket))project?.();return;}
         if('working' in next){
           detail.activity.working=next.working;
           if(next.working)detail.controls={...detail.controls,stop:true};
@@ -368,23 +380,29 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
         }else{
           const previous=body.querySelector<HTMLElement>('[data-bot-room-history]');
           const log=previous?.querySelector<HTMLElement>('.sac-bot-messages');
-          if(!next.activity||!next.canSend||next.pending||JSON.stringify(next.room)!==JSON.stringify(detail.room)){
+          const sameRoom=JSON.stringify(next.room)===JSON.stringify(detail.room);
+          if(!next.activity||!next.canSend||next.pending||!sameRoom){
+            project?.(room.name,sameRoom&&next.pending?'pending':undefined);
             notice({text:'群聊状态有变化，请刷新后查看。'});return;
           }
           if(!previous||log?.hidden||previous.contains(doc.activeElement)||
              (log&&log.scrollHeight-log.scrollTop-log.clientHeight>4)){
+            project?.(room.name,'refresh');
             notice({text:'有新消息，刷新可查看。'});return;
           }
           Object.assign(detail,{activity:next.activity,controls:next.controls,events:next.events,historyTruncated:next.historyTruncated});
-          const fresh=history(detail,field);
+          const fresh=history(detail,editor);
           previous.replaceWith(fresh);
           const messages=fresh.querySelector<HTMLElement>('.sac-bot-messages');
           if(messages)messages.scrollTop=messages.scrollHeight;
         }
+        // When the existing follow window ends, avoid presenting an old
+        // working flag as a live job. No additional driver reads are needed.
+        project?.(room.name,detail.activity.working?(index+1<delays.length?'waiting':'refresh'):undefined);
         field.dispatchEvent(new doc.defaultView!.Event('room-status'));
         if((detail.activity.working||index===0)&&index+1<delays.length)
           followTimer=setTimeout(()=>void poll(index+1),delays[index+1]);
-      }catch{if(visible())notice({text:'未能更新回复，可稍后刷新群聊。'});}
+      }catch{if(live(ticket))project?.(room.name,'refresh');if(visible())notice({text:'未能更新回复，可稍后刷新群聊。'});}
     }
     followTimer=setTimeout(()=>void poll(0),delays[0]);
   }
@@ -403,13 +421,41 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
     }
     return section;
   }
-  function history(detail: BotRoomDetail, field: HTMLTextAreaElement | null, last?:string, offset=0) {
+  function history(detail: BotRoomDetail, editor: ReturnType<typeof composer>, last?:string, offset=0) {
+    const {field, relay}=editor;
     const journal=memory;
     const section = el('section', undefined, 'sac-bot-section'); section.dataset.botRoomHistory = '';
     section.append(el('h4', '消息记录'));
     if (detail.historyTruncated) section.append(el('p', '这里显示部分记录，可在 Hermes Desktop 查看完整群聊。', 'sac-bot-hint'));
     if (detail.events.length) {
       const list = el('ol', undefined, 'sac-bot-messages'); list.tabIndex = 0; list.setAttribute('aria-label', '群聊消息记录');
+      // Delegate across all pages and turns. Keep transcripts out of DOM attributes.
+      const quotes = new WeakMap<EventTarget,BotRoomEvent>();
+      if (relay) {
+        section.onmousedown = e => {
+          if(e.button===0 && e.target && quotes.has(e.target) && !doc.getSelection()?.isCollapsed) e.preventDefault();
+        };
+        section.onclick = e => {
+          const source = e.target && quotes.get(e.target);
+          if (!source || !section.isConnected) return;
+          const selection = doc.getSelection();
+          const post = (e.target as HTMLElement).closest('li,article');
+          // Only quote a selection verbatim inside this message. Never borrow
+          // selected text from an adjacent document or another room.
+          const excerpt = selection && !selection.isCollapsed && post?.contains(selection.anchorNode)
+            && post.contains(selection.focusNode) ? selection.toString().trim() : '';
+          relay(source,excerpt && source.text.includes(excerpt) ? excerpt : undefined);
+        };
+      }
+      function offerReply(host:HTMLElement, event:BotRoomEvent) {
+        if (!relay || !messageKinds.has(event.kind) || !event.text.trim()) return;
+        const control = el('button','引用回复');
+        control.type='button'; control.dataset.botRoomAction='quote';
+        control.title='引用选段或整条消息，可选成员接力或使用技能';
+        control.setAttribute('aria-label','引用回复'+(event.author ? ' · '+event.author : ''));
+        quotes.set(control,event);
+        host.append(control);
+      }
       let first=detail.events.length;
       const earlier=button('earlier','更早消息',()=>appendBatch(60));
       const formatter=new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'numeric',day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit'});
@@ -417,13 +463,14 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
         const before=list.scrollHeight,from=Math.max(0,first-size);
         const fragment=doc.createDocumentFragment();
         for(const event of detail.events.slice(from,first)){
-        const item = el('li'), byline = el('div', undefined, 'sac-bot-byline');
-        if (!messageKinds.has(event.kind)) byline.append(el('small', '群聊动态'));
-        if (event.author) byline.append(el('strong', event.author));
-        const when = new Date(event.createdAt);
-        if (event.createdAt > 0 && Number.isFinite(when.getTime())) {
-          const time = el('time', formatter.format(when)); time.dateTime = when.toISOString(); byline.append(time);
-        }
+          const item = el('li'), byline = el('div', undefined, 'sac-bot-byline');
+          if (!messageKinds.has(event.kind)) byline.append(el('small', '群聊动态'));
+          if (event.author) byline.append(el('strong', event.author));
+          const when = new Date(event.createdAt);
+          if (event.createdAt > 0 && Number.isFinite(when.getTime())) {
+            const time = el('time', formatter.format(when)); time.dateTime = when.toISOString(); byline.append(time);
+          }
+          offerReply(byline,event);
           item.append(byline, el('p', event.text || '此记录没有可显示的文本。')); fragment.append(item);
         }
         list.prepend(fragment);first=from;earlier.hidden=!first;
@@ -475,10 +522,11 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
             return quote;
           } : undefined);
           if (jump) bar.append(jump);
-          if(options.reading?.capture){
+          if(relay||options.reading?.capture){
             const posts=view.querySelectorAll<HTMLElement>('article');
             items.forEach((event,i)=>{
-              posts[i]?.append(button('keep','记下这条',()=>options.reading?.capture?.(detail.room,event,items[0].id)));
+              offerReply(posts[i],event);
+              if(options.reading?.capture) posts[i]?.append(button('keep','记下这条',()=>options.reading?.capture?.(detail.room,event,items[0].id)));
             });
           }
           const id=items[0].id;
@@ -528,9 +576,9 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
     const draft = drafts.get(key);
     if (!detail.canSend || pending) {
       if (draft && draft !== pending?.text && draft !== local?.text) section.append(retainedText('未发送的草稿', draft));
-      return section;
+      return {section};
     }
-    if (sending.has(key)) { section.append(el('p', '正在等待原消息的发送结果。')); return section; }
+    if (sending.has(key)) { section.append(el('p', '正在等待原消息的发送结果。')); return {section}; }
     const label = el('label'), destination=el('span');
     const field = el('textarea'); field.dataset.botRoomDraft = ''; field.rows = 3; field.maxLength = 65536;
     field.value = draft ?? ''; label.append(destination,field);
@@ -551,10 +599,10 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
         section.prepend(append);
       }
     }
-    mountRoomCommands({field,submit,hint,destination,port,room,detail,current:()=>check(ticket),
+    const relay=mountRoomCommands({field,submit,hint,destination,port,room,detail,current:()=>check(ticket),
       post:(text,targets)=>void send(room,{messageId:crypto.randomUUID(),text,...(targets?{targets}:{})},false),
       reopen:text=>void open(room,text?{text,follow:true}:undefined)});
-    return section;
+    return {section,field,relay};
   }
   async function send(room: BotRoomChoice, message: BotRoomMessage, retry: boolean) {
     const key = botRoomRefKey(room.ref);
@@ -585,7 +633,7 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
     if (own) attempts.set(key, { ...message, fromDraft: previous?.fromDraft ?? !retry });
     sending.add(key);
     const ticket = ++revision; let result: Notice;
-    page(room.name, true).append(back()); notice({ text: '正在提交群消息…' });
+    page(room.name, true, 'sending').append(back()); notice({ text: '正在提交群消息…' });
     try {
       await port.send(room, { messageId: message.messageId, text: message.text, ...(message.targets?{targets:message.targets}:{}) }, () => live(ticket));
       if (own) retire(key, message);
@@ -640,6 +688,9 @@ const PANEL_CSS = `
 .sac-bot-members{display:flex;flex-wrap:wrap;gap:6px}.sac-bot-members li{padding:4px 9px;border-radius:6px;background:var(--b3-theme-surface,#f6f6f6)}
 .sac-bot-messages{max-height:min(36vh,320px);overflow:auto;overscroll-behavior:contain;padding-right:4px}
 .sac-bot-messages li{padding:8px 0}.sac-bot-messages li+li{border-top:1px solid var(--b3-border-color,#ddd)}
+.sac-bot-dialog button[data-bot-room-action=quote]{border:0;background:transparent;color:var(--b3-theme-primary);font-size:12px;line-height:1.5;padding:3px 6px}
+.sac-bot-byline [data-bot-room-action=quote]{margin-left:auto}
+.sac-bot-dialog button[data-bot-room-action=quote]:hover{background:var(--b3-theme-surface)}
 .sac-bot-messages p,.sac-bot-retained blockquote{white-space:pre-wrap}
 .sac-bot-compose label{display:block;font-weight:600}.sac-bot-compose textarea{display:block;width:100%;min-height:64px;resize:vertical;margin:6px 0;font-weight:400;background:var(--b3-theme-background,#fff)}
 .sac-bot-retained blockquote{margin:6px 0 9px;border-left:3px solid var(--b3-border-color,#ddd);padding-left:10px}
@@ -697,7 +748,12 @@ const PANEL_CSS = `
 .sac-bot-dock .sac-bot-compose label{font-size:12px;font-weight:500}
 .sac-bot-dock .sac-bot-compose textarea{font-size:14px;line-height:1.5;min-height:48px;max-height:max(60px,22cqh);border-radius:9px}
 .sac-bot-compose{position:relative;--cmd-ink:var(--b3-theme-on-background,#222);--cmd-accent:var(--b3-theme-primary,#1769db);--cmd-line:var(--b3-border-color,#ddd)}
-.sac-bot-compose :is(.sac-room-menu,.sac-room-result)[hidden],.sac-bot-compose .sac-bot-hint:empty{display:none!important}
+.sac-room-relay{font-size:12px}
+.sac-room-relay>div{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.sac-room-relay>div>strong{flex:1;min-width:0;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+.sac-room-relay select{min-width:120px;flex:1;max-width:100%;color:inherit;font:inherit;text-overflow:ellipsis;border-radius:6px;padding:5px;background:var(--b3-theme-surface);border:0}
+.sac-room-relay [data-bot-room-action=insert-quote]{color:var(--b3-theme-primary);font-weight:600}
+.sac-room-relay button[hidden],.sac-bot-compose :is(label,.sac-room-tools,.sac-room-menu,.sac-room-result)[hidden],.sac-bot-compose .sac-bot-hint:empty{display:none!important}
 .sac-room-tools,.sac-room-result>div{display:flex;align-items:center;gap:5px}
 .sac-bot-compose .sac-room-tools{margin-top:5px}
 .sac-bot-compose .sac-room-tools button:not([data-bot-room-action]),.sac-bot-compose .sac-room-result button{font-weight:600;background:transparent;border:0;color:var(--cmd-accent);padding:4px 8px;min-width:28px;line-height:1.4}

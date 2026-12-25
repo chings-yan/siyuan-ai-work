@@ -1,7 +1,8 @@
+import type {ReaderAiTasks} from './ai-tasks.ts';
 import {linkedSessionIds,sessionSummaries} from '../hermes-session-list.ts';
 import type {HermesBotRoomPort} from '../work/hermes-bot-room-panel.ts';
 import {articleQuestionEvidence} from './article-whole.ts';
-import {BridgeError,BridgeRunRejectedError,checkedBridgeUrl,createBridgeClient,type BridgeConfig,type ChatView,type ConnectionView,type HermesHistorySnapshot,type HermesHistorySnapshotMessage} from '../bridge.ts';
+import {BridgeError,BridgeRunRejectedError,validatedLocalIssue,validatedStudioIssue,createBridgeClient,catalogConfig,type CatalogConfig as Config,type BridgeConfig,type ChatView,type ConnectionView,type HermesHistorySnapshot,type HermesHistorySnapshotMessage} from '../bridge.ts';
 import type {ChatLink,PendingOperation,WorkStore} from '../work/store.ts';
 import {pairedBridgeNamespace} from '../work/reply-sync.ts';
 import {ReaderAiStore,checkedReaderConnection,type ReaderAiChat,type ReaderAiRun,type ReaderAiScope} from './ai-store.ts';
@@ -15,10 +16,10 @@ export type ReaderAiClient=Pick<ReturnType<typeof createBridgeClient>,'listConne
 export interface ReaderAiConnectionChoice extends ConnectionView {pairingNamespace:string}
 export interface ReaderAiConnectionCatalog {
  choices:ReaderAiConnectionChoice[];
- unavailable:Pick<ConnectionView,'id'|'kind'|'state'>[];
+ unavailable:Pick<ConnectionView,'id'|'kind'|'state'|'localIssue'|'studioIssue'>[];
 }
-type Config=Pick<BridgeConfig,'bridgeUrl'|'capabilityToken'>;
 export interface ReaderAiOptions {
+ aiTasks?:ReaderAiTasks;
  preferredConnection?:(choices:ReaderAiConnectionChoice[])=>ConnectionView|undefined;
  botRooms?:(workId:string,current:()=>boolean,signal:AbortSignal,preferLocal:boolean)=>HermesBotRoomPort;
  store:ReaderAiStore;work:ReturnType<WorkStore['checkedChatPort']>;
@@ -103,12 +104,16 @@ export class ReaderAiService {
  async state(workId:string){return this.options.store.read(workId);}
  private async work(workId:string){if(this.disposed)throw fault('Reader AI 已关闭');if(!(await this.options.work.listWorks()).includes(workId))throw fault('Work 正式关系已变化，请返回工作区重新选择');}
  private configuration(origin?:string):Config{
-  const raw=this.options.config(),bridgeUrl=checkedBridgeUrl(raw.bridgeUrl);
-  if(!raw.capabilityToken)throw fault('Hermes Bridge 尚未配对，请先在原助手连接设置中完成配对');
-  if(origin&&origin!==bridgeUrl)throw fault('当前 Bridge 地址与聊天原连接不同；请恢复原连接后核对');
-  return {bridgeUrl,capabilityToken:raw.capabilityToken};
+  const config=catalogConfig(this.options.config());
+  if(!config.capabilityToken)throw fault('Hermes Bridge 尚未配对，请先在原助手连接设置中完成配对');
+  if(origin&&origin!==config.bridgeUrl)throw fault('当前 Bridge 地址与聊天原连接不同；请恢复原连接后核对');
+  return config;
  }
- private current(c:Config){if(this.disposed||!same(c,this.configuration()))throw fault('Bridge 配置已变化；原请求结果须核对，未切换会话');}
+ private current(c:Config){
+  const live=!this.disposed&&this.configuration();
+  if(!live||c.bridgeUrl!==live.bridgeUrl||c.capabilityToken!==live.capabilityToken)
+   throw fault('Bridge 配置已变化；原请求结果须核对，未切换会话');
+ }
  private async pairing(c:ReaderAiChat):Promise<Config>{const config=this.configuration(c.origin),namespace=await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken!);this.current(config);if(namespace!==c.pairingNamespace)throw fault('Bridge 配对已变化，请恢复此聊天的原配对；未创建或发送');return config;}
  private bump(id:string){const n=(this.publications.get(id)??0)+1;this.publications.set(id,n);return n;}
  private publication(id:string,n:number){if(this.disposed||this.publications.get(id)!==n){const error=fault('旧历史读取已失效，保留较新的结果');error.name='ReaderAiStaleReadError';throw error;}}
@@ -129,7 +134,9 @@ export class ReaderAiService {
   if(new Set(choices.map(c=>c.id)).size!==choices.length)throw fault('Bridge 连接目录存在重复身份');
   const unavailable=result.data.filter(c=>c&&typeof c.id==='string'&&typeof c.state==='string'&&
    (c.kind==='legacy-api'||(['serve','studio'].includes(c.kind)&&c.state!=='ready')))
-   .map(({id,kind,state})=>({id,kind,state}));
+   .map(({id,kind,state,localIssue,studioIssue})=>({id,kind,state,
+    ...(id==='hermes-local'&&kind==='serve'&&validatedLocalIssue(localIssue)?{localIssue}:{}),
+    ...(kind==='studio'&&validatedStudioIssue(studioIssue)?{studioIssue}:{})}));
   this.catalogs.set(workId,choices);
   return {choices:structuredClone(choices),unavailable};
  }
@@ -141,7 +148,7 @@ export class ReaderAiService {
  async lifecycle(workId:string,id:string,next:'active'|'archived'|'deleted-local'){
   await this.chat(workId,id,true);if(this.activity(id).busy)throw fault('本轮仍在运行，请先停止并核对历史');
   this.bump(id);await this.mutate(workId,s=>{const c=s.chats.find(c=>c.id===id)!;if(c.lifecycle==='deleted-local'||!['active','archived','deleted-local'].includes(next))throw fault('聊天已删除或状态无效');c.lifecycle=next;if(next==='active')s.activeChatId=id;else if(s.activeChatId===id)s.activeChatId=s.chats.find(c=>c.lifecycle==='active')?.id??null;if(next==='deleted-local'&&!c.run)c.draft='';});
-  if(next==='deleted-local'){this.bump(id);this.activities.delete(id);}
+  if(next==='deleted-local'){this.bump(id);this.activities.delete(id);this.options.aiTasks?.forgetQuestion(workId,id);}
  }
  private checkView(workId:string,c:ReaderAiChat,v:ChatView){
   if(!v||v.chatId!==c.id||v.documentRootId!==workId||v.connectionId!==c.connection.id||v.kind!==c.connection.kind||v.profile!==c.connection.profile||v.installId!==c.connection.installId||!['pending','ready'].includes(v.state)||!(v.storedSessionId===null||typeof v.storedSessionId==='string'&&v.storedSessionId.length>0)||v.state==='ready'&&!v.storedSessionId||c.storedSessionId!==null&&v.storedSessionId!==c.storedSessionId||c.bindingState==='ready'&&v.state!=='ready')throw fault('Bridge Chat 身份或绑定状态不符；已停止发送');
@@ -269,6 +276,7 @@ export class ReaderAiService {
  async history(workId:string,id:string):Promise<HermesHistorySnapshotMessage[]>{
   const generation=this.bump(id),check=()=>this.publication(id,generation);
   const c=await this.chat(workId,id,true),config=await this.pairing(c);await this.formal(workId,c);check();
+  if(c.run&&!this.activities.get(id)?.busy)this.options.aiTasks?.question(workId,id,c.run,'pending');
   const {chat}=await this.request(workId,config,b=>b.chatForChat(id));check();this.checkView(workId,c,chat);
   if(c.bindingState==='pending'&&chat.state==='pending')return [];
   const ready=await this.synchronize(workId,c,chat,config,check),snapshot=await this.request(workId,config,b=>b.historySnapshotForChat(id));check();this.snapshotIdentity(workId,ready,snapshot);
@@ -292,6 +300,13 @@ export class ReaderAiService {
    this.activity(id).answerSources[messageId]!==sourceId)throw fault('这条回答的来源与本篇原文无法核对。');
   return {workId,chatId:id,sessionId:c.storedSessionId,messageId,content:row.content};
  }
+ async verifyQuestionTask(workId:string,id:string,attemptId:string){
+  const c=await this.chat(workId,id,true);
+  if(c.run&&c.run.attemptId!==attemptId)throw fault('本次提问已变化，请重新查看任务。');
+  await this.pairing(c);
+  await this.formal(workId,c);
+  return c.lifecycle;
+ }
  async recover(workId:string,id:string):Promise<void>{if(this.activity(id).busy)throw fault('本次请求仍在运行，请稍后核对');return this.reconcile(workId,id);}
  private async reconcile(workId:string,id:string):Promise<void>{
   let c=await this.chat(workId,id,true);const config=await this.pairing(c),a=this.activity(id);
@@ -299,7 +314,9 @@ export class ReaderAiService {
   try{remote=(await this.request(workId,config,b=>b.chatForChat(id))).chat;}
   catch(e){if(c.bindingState==='creating'&&e instanceof BridgeError&&e.status===404){remote=(await this.request(workId,config,b=>b.createChat(id,c.connection.id,c.title))).chat;}else throw e;}
   c=await this.synchronize(workId,c,remote,config);
-  if(c.bindingState==='pending'){a.notice='会话已建立；首次发送后产生 Hermes 持久会话。';this.emit(workId);return;}
+  if(c.bindingState==='pending'){
+   if(c.run&&!a.busy)this.options.aiTasks?.question(workId,id,c.run,'pending');
+   a.notice='会话已建立；首次发送后产生 Hermes 持久会话。';this.emit(workId);return;}
   const messages=await this.history(workId,id),published=a.history,status=await this.request(workId,config,b=>b.statusForChat(id));
   if(!status||status.chatId!==id||status.state!=='ready'||!(status.lastRunState===null||typeof status.lastRunState==='string')||Object.hasOwn(status,'run')&&(!status.run||typeof status.run!=='object'||!['intent','streaming','queued','unknown'].includes(status.run.state)||typeof status.run.isOwner!=='boolean'))throw fault('远端运行状态不可核验');
   if(c.run){
@@ -324,6 +341,7 @@ export class ReaderAiService {
       messageId:final.id,answerDigest:await adoptionDigest(final.content)};
     }
     await this.clearRun(workId,c,c.run,true,proof);
+    this.options.aiTasks?.question(workId,id,c.run,complete?'done':'error');
     if(proof&&published&&a.history===published){
      // A terminal reply may be the first proof when the initial receipt was lost.
      const next=published.materialUserRows.has(proof.userId)?published:
@@ -369,7 +387,7 @@ export class ReaderAiService {
    await this.formal(workId,c);await this.options.context.revalidate(workId,sourceId,context);
    this.current(config);if(!isCurrent())throw fault('资料已切换，未提交；草稿保留');
    const controller=new AbortController();a.controller=controller;a.config=config;timer=setTimeout(()=>controller.abort(),180000);
-   const client=(this.options.client??createBridgeClient)({...config,signal:controller.signal},workId);submitted=true;a.notice='已提交，等待 Hermes 回复…';this.emit(workId);
+   const client=(this.options.client??createBridgeClient)({...config,signal:controller.signal},workId);submitted=true;this.options.aiTasks?.question(workId,id,run,'running');a.notice='已提交，等待 Hermes 回复…';this.emit(workId);
    let receipt:Promise<unknown>=Promise.resolve(),receiptError:unknown;
    const result=await client.streamChatForChat(id,wire.input,{systemMessage:wire.instructions},event=>{
     try{this.current(config!);}catch{controller.abort();return;}
@@ -391,13 +409,16 @@ export class ReaderAiService {
    a.notice=outcome==='complete'?'回复已收到，正在核对权威历史…':'本轮结果待核对；不会自动重发。';
    await this.reconcile(workId,id);
   }catch(e){
+   if(submitted&&run&&e instanceof BridgeRunRejectedError)this.options.aiTasks?.question(workId,id,run,'error');
    if(c&&run&&(!submitted||e instanceof BridgeRunRejectedError)){
     // A known admission refusal or cancellation before POST cannot have run upstream.
     // Keep the exact draft; clear only this attempt's own durable blocker.
     try{const current=(await this.state(workId)).chats.find(x=>x.id===id);if(current?.run?.attemptId===run.attemptId)await this.clearRun(workId,current,run,false);}catch{a.notice='未决记录暂不能清除，请核对原请求。';}
    }
    a.notice=submitted&&!(e instanceof BridgeRunRejectedError)?'本轮结果未确认；请核对历史，勿重复发送。':e instanceof BridgeRunRejectedError?'Hermes 未接受本轮，草稿保留；请先核对远端运行。':e instanceof Error?e.message:'发送前检查失败，草稿保留';throw e;
-  }finally{clearTimeout(timer);a.busy=false;a.canStop=false;a.controller=undefined;a.runId=undefined;a.config=undefined;this.emit(workId);}
+  }finally{
+   if(submitted&&run)this.options.aiTasks?.question(workId,id,run,'waiting');
+   clearTimeout(timer);a.busy=false;a.canStop=false;a.controller=undefined;a.runId=undefined;a.config=undefined;this.emit(workId);}
  }
  async stop(workId:string,id:string){await this.chat(workId,id);const a=this.activity(id);if(!a.busy||!a.runId||!a.config)throw fault('没有本次运行的停止凭证；请核对历史');
   const response=await this.request(workId,a.config,b=>b.stopChat(id,a.runId));a.notice=response.state==='interrupted'?'Hermes 已确认停止，请核对历史后继续。':'停止结果未确认，请核对历史。';this.emit(workId);

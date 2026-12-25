@@ -1,5 +1,5 @@
 import type { HermesBotRoomPort } from './hermes-bot-room-panel.ts';
-import { validBotRoomText, type BotRoomChoice, type BotRoomDetail, type BotRoomMember, type BotRoomTarget,
+import { validBotRoomText, type BotRoomChoice, type BotRoomDetail, type BotRoomEvent, type BotRoomMember, type BotRoomTarget,
   type RoomControl, type RoomSkill } from './hermes-bot-rooms.ts';
 
 type Composer = {
@@ -28,13 +28,13 @@ function memberAtCaret(field:HTMLTextAreaElement){
   const tail=/^[\w.:-]*/.exec(field.value.slice(end,end+128))![0];
   return {query:match[1].toLowerCase(),start:end-match[1].length-1,end:end+tail.length};
 }
-function selection(value:string,members:BotRoomMember[]){
+function selection(value:string,members:BotRoomMember[],byHandle:ReadonlyMap<string,BotRoomMember>){
   if(!value.includes('@'))return {};
   const handles=new Set<string>();
   for(const match of value.matchAll(handlePattern)){
     const name=match[1].toLowerCase();
     if(reserved.has(name))return {targets:members.map(target)};
-    if(members.some(m=>m.handle.toLowerCase()===name))handles.add(name);
+    if(byHandle.has(name))handles.add(name);
     else if(!match.index || /\s/.test(value[match.index-1]))return {error:'群里没有 @'+match[1]+'，请从名单中重新选择。'};
   }
   if(/(?:^|\s)@(?:[\p{Script=Han}]|\s|$)/u.test(value))return {error:'请用 @ 从名单中选择成员。'};
@@ -171,7 +171,7 @@ export function mountRoomCommands(options:Composer){
     let palette=false;
     let heading='发送到“'+detail.room.name+'”';
     if(!cmd){
-      const {targets,error}=selection(text,members);
+      const {targets,error}=selection(text,members,byHandle);
       if(error)setAction('发送消息',address&&!dismissed?'':error);
       else if(valid){
         const names=targets?.slice(0,2).map(m=>byHandle.get(m.handle.toLowerCase())!.name).join('、');
@@ -338,4 +338,85 @@ export function mountRoomCommands(options:Composer){
   };
   field.onkeyup=e=>{if(!busy&&!composing&&['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){dismissed=false;update();}};
   dismissed=true;update();
+
+  // A quote is a local, cancellable edit. Its text is never a command and
+  // never a source of recipients, including when Gateway parses the message.
+  let closeRelay:(()=>void)|undefined;
+  return function relay(event:BotRoomEvent,excerpt?:string){
+    if(!live()||composing)return;
+    closeRelay?.();
+    if(busy||field.readOnly)return;
+    const draft=field.value;
+    if(command(draft)){
+      hint.textContent='请先完成或移除草稿中的 / 命令，再引用消息。';
+      return;
+    }
+    const addressed=selection(draft,members,byHandle);
+    const hasAddress=!!(addressed.error||addressed.targets);
+    const author=event.author.trim().replace(/\s+/g,' ')||'群消息';
+    const card=doc.createElement('section'),head=doc.createElement('div'),bar=doc.createElement('div');
+    card.className='sac-room-relay';card.setAttribute('aria-label','引用回复');
+    const title=doc.createElement('strong');title.textContent='引用 · '+author;
+    const quote=doc.createElement('textarea');
+    quote.setAttribute('aria-label','引用原文，可删减');quote.rows=3;quote.value=excerpt||event.text.trim();
+    const who=doc.createElement('select');
+    who.setAttribute('aria-label','选择接力成员，消息对全群可见');
+    const option=(label:string)=>{
+      const item=doc.createElement('option');item.textContent=label;who.append(item);
+    };
+    option(hasAddress?'沿用草稿点名':'群内讨论 · 可选成员接力');
+    // Only offer unambiguous, individually addressable members.
+    const duplicates=new Set<string>();
+    if(members.length!==byHandle.size)for(const member of members){
+      const key=member.handle.toLowerCase();
+      if(byHandle.get(key)!==member)duplicates.add(key);
+    }
+    const roster=hasAddress?[]:members.filter(m=>!reserved.has(m.handle.toLowerCase())&&!duplicates.has(m.handle.toLowerCase()));
+    for(const member of roster)option(member.name+' · @'+member.handle);
+    who.disabled=!roster.length;
+    const selected=()=>roster[who.selectedIndex-1];
+    const close=()=>{
+      card.remove();box.hidden=footer.hidden=false;closeRelay=undefined;unlock();
+    };
+    const cancel=()=>{close();field.focus();};
+    const action=(name:string,label:string,run:()=>void)=>{
+      const control=doc.createElement('button');control.type='button';control.textContent=label;
+      control.dataset.botRoomAction=name;
+      control.onclick=()=>{if(card.isConnected&&live()&&!control.disabled&&!control.hidden)run();};
+      return control;
+    };
+    function insert(withSkill:boolean){
+      const member=selected();
+      if(field.value!==draft||withSkill&&!member)return;
+      if(!quote.value.trim()){hint.textContent='请保留要引用的原文。';quote.focus();return;}
+      const attribution=('引用 '+author+'：\n> '+quote.value.trim().replace(/\n/g,'\n> ')).replace(/@/g,'＠');
+      const message=(member?'@'+member.handle+' ':'')+(draft?draft+'\n\n':'')+attribution+'\n\n';
+      if(!validBotRoomText(withSkill?message+'/ ':message)){
+        hint.textContent='消息超过 64 KiB，请缩短引用或草稿。';quote.focus();return;
+      }
+      close();
+      edit(message);
+      if(withSkill)slash();
+    }
+    const skills=action('quote-skill','选用技能',()=>insert(true));
+    const accept=action('insert-quote','放入草稿',()=>insert(false));
+    const refresh=()=>{
+      const member=selected();
+      skills.hidden=!member||member.target?.kind==='peer'||!port.skills||!port.skill;
+      hint.textContent=(member?'将点名 '+member.name+'，':'')+'全群可见。确认发送前可以继续编辑。';
+    };
+    who.onchange=refresh;
+    card.onkeydown=e=>{
+      if(e.key==='Escape'&&!e.isComposing){
+        e.preventDefault();e.stopPropagation();
+        if(card.isConnected&&live())cancel();
+      }
+    };
+    head.append(title,action('cancel-quote','取消',cancel));
+    bar.append(who,skills,accept);
+    card.append(head,quote,bar);
+    lock('');box.hidden=footer.hidden=true;closeRelay=close;
+    hint.before(card);refresh();
+    (who.disabled?quote:who).focus();
+  };
 }

@@ -19,7 +19,14 @@ const key=(scope:ModelChatScope,id:string)=>scope.kind+'/'+scope.id+'/'+id;
 
 export class ModelChatService {
  readonly store:ModelChatStore;
- private readonly active=new Map<string,AbortController>();
+ private readonly active=new Map<string,{controller:AbortController;kind:ModelChatScope['kind'];id:number;title?:string}>();
+ private sequence=0;
+ // Project only the current attempt. A stale stop control must never cancel the next prompt.
+ running(){
+  return Array.from(this.active,([slot,row])=>({kind:row.kind,id:row.id,title:row.title,
+   stop:()=>{if(this.active.get(slot)===row)row.controller.abort();}
+  }));
+ }
  private readonly listeners=new Set<()=>void>();
  private disposed=false;
  constructor(private readonly options:Options){this.store=options.store;}
@@ -41,12 +48,12 @@ export class ModelChatService {
  subscribe(listener:()=>void){this.listeners.add(listener);return ()=>{this.listeners.delete(listener);};}
  changed(){for(const listener of this.listeners)listener();}
  busy(scope:ModelChatScope,chatId:string){return this.active.has(key(scope,chatId));}
- stop(scope:ModelChatScope,chatId:string){this.active.get(key(scope,chatId))?.abort();}
+ stop(scope:ModelChatScope,chatId:string){this.active.get(key(scope,chatId))?.controller.abort();}
  async send(scope:ModelChatScope,chatId:string,question:string,prepare:(()=>Promise<ModelChatContext>)|undefined,current:()=>boolean):Promise<void>{
   const slot=key(scope,chatId), origin=this.pairing();
   if(this.active.has(slot))throw Error('此对话正在等待答复。');
   const controller=new AbortController(),signal=controller.signal;
-  this.active.set(slot,controller);this.changed();
+  this.active.set(slot,{controller,kind:scope.kind,id:++this.sequence});this.changed();
   let operation:string|undefined, dispatched=false;
   const check=()=>{signal.throwIfAborted();this.connected(origin);if(!current())throw changed();};
   const verify=async()=>{check();await this.options.verifyScope?.(scope);check();};
@@ -54,7 +61,7 @@ export class ModelChatService {
    await verify();const prepared=await prepare?.(),context=prepared?.article?{...prepared,article:structuredClone(prepared.article)}:prepared?.pdf?{...prepared,pdf:structuredClone(prepared.pdf)}:prepared;
    await verify();await context?.revalidate?.();await verify();
    const attempt=await this.store.begin(scope,chatId,question,context?.sourceDocumentId??null,question,context?.pdf,context?.article);
-   operation=attempt.id;this.changed();
+   operation=attempt.id;this.active.get(slot)!.title=attempt.title;this.changed();
    const client=this.client(origin,scope.id);
    const answer=await runModelConversation({history:attempt.messages,question:attempt.question,context,signal,verify,
     step:async input=>{await verify();dispatched=true;return client.modelChatTurn({...input,target:attempt.target},signal);}});
@@ -78,5 +85,5 @@ export class ModelChatService {
   if(!message||this.disposed)throw Error('无法核对本条模型回答与当前原文的归属。');
   return {workId:scope.id,sessionId:chatId,chatId,messageId,content:message.content};
  }
- dispose(){this.disposed=true;this.listeners.clear();for(const controller of this.active.values())controller.abort();this.store.dispose();}
+ dispose(){this.disposed=true;this.listeners.clear();for(const {controller} of this.active.values())controller.abort();this.store.dispose();}
 }

@@ -87,7 +87,7 @@ export class TodoService {
       return {...s,scopes};
     });
   }
-  async page(state:TodoState,view:TodoView,workId?:string,cursor?:string):Promise<TodoPage> {
+  async page(state:TodoState,view:TodoView,workId?:string,cursor?:string,search?:string):Promise<TodoPage> {
     const scopes=scopesOf(state);
     const items=state.items;
     // Dated and Work views need only the explicitly enriched IDs. Stopping
@@ -108,7 +108,7 @@ export class TodoService {
       // Bound one click even with thousands of already checked or deleted tasks.
       for(let i=0;i<3 && end<ids.length && rows.length<PAGE;i++){
         const batch=ids.slice(end,end+PAGE-rows.length);
-        const found=await this.kernel.list({ids:batch,limit:batch.length,done:view==='done'});
+        const found=await this.kernel.list({ids:batch,limit:batch.length,done:view==='done',search});
         const byId=new Map(found.map(t=>[t.id,t]));
         for(const id of batch){
           const t=byId.get(id);
@@ -124,7 +124,7 @@ export class TodoService {
     let next=cursor;
     for(let i=0;i<3 && rows.length<PAGE;i++){
       const limit=PAGE-rows.length;
-      const batch=await this.kernel.list({ids,scopes,cursor:next,limit,done:view==='done'});
+      const batch=await this.kernel.list({ids,scopes,cursor:next,limit,done:view==='done',search});
       for(const t of batch){
         if(view!=='inbox' || !items[t.id]?.workId) rows.push(t);
       }

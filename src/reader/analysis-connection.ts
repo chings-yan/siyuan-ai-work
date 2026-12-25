@@ -1,14 +1,6 @@
-import {BridgeError} from '../bridge.ts';
+import {interruptedRead} from '../transport.ts';
+export {interruptedRead} from '../transport.ts';
 
-// Fetch can reject before headers or while consuming the body. Only retry a
-// transport failure. An HTTP refusal, a validation error and an abort all keep
-// their own semantics, even if a server message mentions the network.
-export function interruptedRead(error:unknown){
-  if(error instanceof BridgeError)return false;
-  const message=error instanceof Error?error.message:String(error);
-  return error instanceof Error&&error.name==='TimeoutError'||
-    /^(?:TypeError: )?(?:failed to fetch|fetch failed|load failed|networkerror when attempting to fetch resource\.?|network error|network request failed|the network connection was lost\.?)$/i.test(message.trim());
-}
 export function guideError(error:unknown){
   if(interruptedRead(error))return '连接中断，暂时无法核对进度。请检查思源和阅读服务连接后继续。';
   return error instanceof Error?error.message:String(error);

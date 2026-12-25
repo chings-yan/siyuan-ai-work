@@ -4,10 +4,12 @@ export const TODO_CSS=`
 .hwb-inbox::backdrop{background:rgba(20,25,36,.24)}
 .hwb-inbox [hidden]{display:none!important}
 .hwb-inbox header,.hwb-inbox footer,.to-row,.to-line,.hwb-inbox nav{display:flex;align-items:center;gap:6px}
-.hwb-inbox header strong{font-size:19px;font-weight:650;max-width:58%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hwb-inbox header strong{font-size:19px;font-weight:650;min-width:0;max-width:58%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hwb-inbox button,.hwb-inbox input,.hwb-inbox select{font:inherit;box-sizing:border-box;color:inherit;min-width:0;background:transparent;border:0;border-radius:9px;padding:6px 8px;line-height:1.45}
 .hwb-inbox button{font-size:13px;cursor:pointer;color:var(--blue);flex-shrink:0}
 .hwb-inbox .to-icon{font:21px/1 sans-serif;width:30px;height:30px;padding:0;color:var(--hint)}
+.hwb-inbox :is([data-to=search],[data-to=open]) svg{fill:none;display:block;margin:auto}
+.hwb-inbox [data-to=search][aria-expanded=true]{color:var(--blue);background:color-mix(in srgb,var(--blue) 9%,transparent)}
 .hwb-inbox button:hover,.hwb-inbox select,.hwb-inbox input:not([data-title]){background:var(--mist)}
 .hwb-inbox button:disabled{opacity:.4;cursor:default}
 .hwb-inbox button:focus-visible,.hwb-inbox input:focus-visible,.hwb-inbox select:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
@@ -15,9 +17,9 @@ export const TODO_CSS=`
 .hwb-inbox nav{border-radius:11px;padding:3px;background:var(--mist);gap:0}
 .hwb-inbox nav button{flex:1 1 auto;color:var(--hint);min-height:30px;padding:4px 2px}
 .hwb-inbox nav [aria-pressed=true]{color:var(--ink);background:var(--b3-theme-background,#fff);font-weight:600;box-shadow:0 1px 4px #0001}
-.hwb-inbox [data-add]>.to-line{border:1px solid var(--line);padding:4px 6px;border-radius:13px;flex-wrap:nowrap}
-.hwb-inbox [data-add]>.to-line:focus-within{border-color:var(--blue);box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 9%,transparent)}
-.hwb-inbox input[data-title]{flex:1;outline:0;box-shadow:none;font-size:15px}
+.hwb-inbox :is([data-add],[data-search])>.to-line{border:1px solid var(--line);padding:4px 6px;border-radius:13px;flex-wrap:nowrap}
+.hwb-inbox :is([data-add],[data-search])>.to-line:focus-within{border-color:var(--blue);box-shadow:0 0 0 3px color-mix(in srgb,var(--blue) 9%,transparent)}
+.hwb-inbox input:is([data-title],[data-query]){background:transparent;flex:1;outline:0;box-shadow:none;font-size:15px}
 .hwb-inbox .to-submit,.hwb-inbox .to-primary{background:var(--blue);color:var(--b3-theme-on-primary,#fff);padding:5px 14px}
 .hwb-inbox .to-submit{border-radius:50%;width:28px;height:28px;padding:0;font:20px/1 sans-serif}
 .hwb-inbox [data-results],.hwb-inbox [data-settings]{overflow:auto;overscroll-behavior:contain;min-height:130px;scrollbar-width:thin}
@@ -47,5 +49,5 @@ export const TODO_CSS=`
 .hwb-inbox .to-empty{text-align:center;padding:42px 0}
 .hwb-inbox [role=status]{min-height:18px}
 .hwb-inbox[aria-busy=true] [role=status]:empty::before{content:'处理中…'}
-@media(max-width:480px){.hwb-inbox{padding:14px}.hwb-inbox nav button{font-size:12px}.hwb-inbox .to-line{gap:3px}}
+@media(max-width:480px){.hwb-inbox{padding:14px}.hwb-inbox header{gap:2px}.hwb-inbox header button{padding-inline:3px}.hwb-inbox nav button{font-size:12px}.hwb-inbox .to-line{gap:3px}}
 `;

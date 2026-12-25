@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {createHash} from 'node:crypto';
 import {setTimeout as wait} from 'node:timers/promises';
 import {JSDOM} from 'jsdom';
 import * as analysis from '../scripts/reader-document-analysis.mjs';
-import {ReaderDocumentAnalysisService} from '../src/reader/document-analysis-service.ts';
+import {ReaderDocumentAnalysisService,type GuideSnapshot} from '../src/reader/document-analysis-service.ts';
 import {learningSections,renderExplanation} from '../src/reader/learning-answer.ts';
 import {guideNote} from '../src/reader/guide-note.ts';
 
@@ -15,7 +16,7 @@ const answer='观点｜试点数量衡量活动，不能说明结果。\n路径�
 const reflection='如果节约工时却增加返工，你会怎样重新判定成效？';
 const sentence='要从目标出发选试点，再复核返工成本。';
 const article=(n:number)=>Array.from({length:n},(_,i)=>'## 第'+(i+1)+'章 试点和效果\n'+sentence.repeat(20)).join('\n');
-function fixture(n=91,text=article(n)){
+function fixture(n=91,text=article(n),onRead?:(key:string)=>void){
  const doc=Object.freeze({analysisVersion:2 as const,workId:'20261207000000-work001',sourceDocumentId:'20261207000000-source1',sha256:sha(text),digest:sha(text),fileName:'测试',text});
  const data=new Map<string,any>(),calls:any[]=[],receipts=new Map<string,any>(),events:string[]=[];
  const state={peak:0,live:0,lose:false,models:[local],current:local,plans:['learning-v4','outline-v5'],block:false,malformed:false};
@@ -40,7 +41,7 @@ function fixture(n=91,text=article(n)){
   },
   inspectDocumentRun:async(b:any)=>{events.push('inspect');return {data:receipts.get(b.operationId)};}
  };
- const opts={storage:{loadData:async(k:string)=>structuredClone(data.get(k)),saveData:async(k:string,v:any)=>data.set(k,structuredClone(v))},
+ const opts={storage:{loadData:async(k:string)=>{onRead?.(k);return structuredClone(data.get(k));},saveData:async(k:string,v:any)=>data.set(k,structuredClone(v))},
    article:{readPreparedDocument:async()=>doc,checkDocumentBinding:async()=>{if(state.block)throw Error('changed source');}},
    config:()=>({bridgeUrl:'http://127.0.0.1:8782',capabilityToken:'synthetic'}),
    preferredAgent:async()=>state.current,withWriter:async<T>(_:string,run:()=>Promise<T>)=>run(),client:()=>client};
@@ -446,4 +447,92 @@ test('opening the guide validates the original on both sides of the journal and 
   view.clear();assert.equal(host.querySelectorAll('[data-thread-chapter]').length,0);
   f.state.block=true;await assert.rejects(f.service.openArticleStudy(f.doc.workId,f.doc.sourceDocumentId),/changed source/);
  }finally{f.service.dispose();view.dispose();dom.window.close();}
+});
+
+test('progress checks only new receipts, including out-of-order multi-batch chapters, and final reads always revalidate',async()=>{
+ const measure=new AsyncLocalStorage<boolean>();
+ const f=fixture(91,'## 很长的一章\n'+sentence.repeat(1600)+'\n'+article(91),key=>{
+   if(measure.getStore()&&/-s[0-9]+$/.test(key))reads++;
+ });
+ f.state.plans=['learning-v4']; // A serial local model gives every update a chance to paint.
+ const sections=analysis.analysisBatches(analysis.articlePassages(f.doc.text),'learning-v4').length;
+ assert.ok(sections>10);
+ let prior:GuideSnapshot|undefined,checked=0,reads=0;
+ let painted=Promise.resolve();
+ const start=f.client.startDocumentRun;
+ // Keep tests independent of timer order. Finish each paint before allowing the next result.
+ f.client.startDocumentRun=async b=>{await painted;return start(b);};
+ const watch=f.service.subscribeSource(f.doc.workId,f.doc.sourceDocumentId,(activity,doc)=>{
+   const p=activity.progress;
+   if(!doc||p?.phase!=='section'||p.completed===checked)return;
+   checked=p.completed;
+   painted=painted.then(async()=>{
+     const next=await measure.run(true,()=>f.service.previewStudy(doc,prior));
+     assert.equal(next.readyBatches,p.completed);
+     assert.deepEqual(next,await f.service.study(doc));
+     // A view must not be able to corrupt the next frame's checked evidence.
+     const first=next.chapters.find(c=>c.questions.length)?.questions[0];
+     if(first)first.support[0].quote='modified by consumer';
+     prior=next;
+   });
+ });
+ try{
+   await f.service.start(f.doc,true,{chapterTitle:'第76章 试点和效果'});
+   await painted;
+   assert.equal(checked,sections);
+   assert.ok(reads<=2*sections,'read '+reads+' receipts across '+sections+' previews');
+   assert.ok(prior?.chapters.every(c=>c.ready));
+   const before=reads;
+   const complete=await measure.run(true,()=>f.service.previewStudy(f.doc,prior));
+   assert.ok(complete.complete);assert.equal(reads-before,sections);
+   f.state.block=true;
+   await assert.rejects(f.service.previewStudy(f.doc,prior),/changed source/);
+   f.state.block=false;
+   const key=[...f.data.keys()].find(k=>k.endsWith('-s0'))!;
+   f.data.get(key).result.guides[0].questions[0].support[0].quote='伪造';
+   await assert.rejects(f.service.study(f.doc));
+ }finally{watch();f.service.dispose();measure.disable();}
+});
+
+test('preview rows cannot cross a paused worker, changed source or a new run with the same job ID',async()=>{
+ const f=fixture(30);
+ f.state.plans=['learning-v4'];
+ const deferred=()=>{
+   let release!:()=>void;
+   const wait=new Promise<void>(resolve=>release=resolve);
+   return {wait,release};
+ };
+ const blocks=[1,2].map(()=>({entered:deferred(),resume:deferred()}));
+ const send=f.client.startDocumentRun;
+ f.client.startDocumentRun=async b=>{
+   const block=blocks[f.calls.length-1];
+   if(block){block.entered.release();await block.resume.wait;}
+   return send(b);
+ };
+ try{
+   const first=f.service.start(f.doc,true);
+   await blocks[0].entered.wait;
+   const prior=await f.service.previewStudy(f.doc);
+   assert.equal(prior.readyBatches,1);
+   f.state.block=true;
+   await assert.rejects(f.service.previewStudy(f.doc,prior),/changed source/);
+   f.state.block=false;
+   f.service.pause(f.doc);blocks[0].resume.release();
+   await assert.rejects(first,/暂停/);
+   const key=[...f.data.keys()].find(k=>k.endsWith('-s0'))!;
+   const changed='如何避免将试点数量误认作成效？';
+   f.data.get(key).result.guides[0].questions[0].question=changed;
+   const second=f.service.start(f.doc,true);
+   await blocks[1].entered.wait;
+   const updated=await f.service.previewStudy(f.doc,prior);
+   assert.equal(updated.jobId,prior.jobId);
+   assert.equal(updated.chapters[0].questions[0].question,changed);
+   assert.deepEqual(updated,await f.service.study(f.doc));
+   blocks[1].resume.release();
+   await second;
+   assert.equal(f.calls.length,new Set(f.calls.map(i=>JSON.stringify(i))).size);
+ }finally{
+   for(const b of blocks)b.resume.release();
+   f.service.dispose();
+ }
 });

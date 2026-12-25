@@ -29,6 +29,7 @@ type RelationAction = 'task-material' | 'material-task';
 type RelationOrigin = { action: RelationAction; workId: string; taskId: string; documentId: string; role: Relation['role'] };
 type PageFocus = { action: 'detail' | 'work-settings' | 'reading-materials'; workId: string } | RelationOrigin;
 export type WorkPageActions = {
+  shortcuts?():void;
   todos?(workId?:string):void;
   resumeReading?(workId:string,reading:RecentWorkReading,current:()=>boolean):Promise<void>;
   resumeDocument?(workId:string,documentId:string,current:()=>boolean):Promise<void>;
@@ -813,6 +814,7 @@ export class WorkPage {
     if (!target || this.disposed || target.matches(':disabled')) return;
     const action = target.dataset.pageAction, id = target.dataset.workId || '';
     if (!this.tasksEnabled && action?.split('-').includes('task')) return;
+    if(action==='shortcuts'){this.options.actions.shortcuts?.();return;}
     if(action==='todos'){
       this.options.actions.todos?.(this.route.kind==='detail'?this.route.workId:undefined);
       return;
@@ -1456,7 +1458,7 @@ export class WorkPage {
     const section = this.route.kind === 'detail' ? '工作区' : this.route.kind === 'list' ? '工作区列表' : '';
     const screen = `<div class="sac-work-page"><div class="sac-page-inner">
       <header class="sac-page-row sac-page-header"><nav class="sac-breadcrumb" aria-label="工作台导航"><strong>Hermes Workbench</strong>${home}${section ? `<span>›</span><span>${section}</span>` : ''}</nav>
-      <div class="sac-page-actions">${back}${this.options.actions.todos ? button('todos',this.route.kind==='detail'?'工作区待办':'收集箱','aria-haspopup="dialog"') : ''}${button('refresh','刷新')}${this.options.actions.settings ? button('settings','全局设置') : ''}</div></header>
+      <div class="sac-page-actions">${back}${this.options.actions.shortcuts ? button('shortcuts','快捷操作','aria-haspopup="dialog"') : ''}${this.options.actions.todos ? button('todos',this.route.kind==='detail'?'工作区待办':'收集箱','aria-haspopup="dialog"') : ''}${button('refresh','刷新')}${this.options.actions.settings ? button('settings','全局设置') : ''}</div></header>
       ${this.loading ? '<p role="status">正在读取工作区…</p>' : ''}${data?.error ? errorMarkup(data.error) : ''}${this.notice ? `<p role="status" aria-live="polite" class="sac-page-notice" data-page-notice>${esc(this.notice)}</p>` : ''}${body}</div></div>`;
     if (!this.renderAroundFocusedTimer(screen)) {
       const previous=this.root.firstElementChild;

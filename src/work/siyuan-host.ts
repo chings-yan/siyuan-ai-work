@@ -1,11 +1,15 @@
 import { isValidDocumentRootId, normalizeForReadback } from '../core.ts';
-import type { WorkHost } from './service.ts';
+import { WORK_ATTR_BATCH_SIZE, type WorkHost } from './service.ts';
 import type { ExistingDocument, Notebook } from './create.ts';
 import { assertWorkTemplateSnapshot, type WorkTemplateSnapshot } from './templates.ts';
 
 export type SiYuanApi = (path: string, body: Record<string, unknown>) => Promise<unknown>;
 function row(value: unknown): Record<string, unknown> | null { return Array.isArray(value) && value[0] && typeof value[0] === 'object' ? value[0] as Record<string, unknown> : null; }
 function requireId(id: string): void { if (!isValidDocumentRootId(id)) throw new Error('无效的思源文档 ID'); }
+function blockAttrs(value: unknown): Record<string, string> {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.values(value).some(v => typeof v !== 'string')) throw new Error('块属性读取返回格式错误，请重试');
+  return value as Record<string,string>;
+}
 function nativeKramdown(value: unknown): string {
   if (typeof value === 'string') return value;
   if (Array.isArray(value) && value.length) return nativeKramdown(value[0]);
@@ -24,9 +28,21 @@ export class SiYuanWorkHost implements WorkHost {
     finally { if(timer)clearTimeout(timer); }
   }
   async getAttrs(id: string): Promise<Record<string, string>> {
-    const value = await this.api('/api/attr/getBlockAttrs', { id });
-    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.values(value).some(v => typeof v !== 'string')) throw new Error('块属性读取返回格式错误，请重试');
-    return value as Record<string,string>;
+    return blockAttrs(await this.api('/api/attr/getBlockAttrs', { id }));
+  }
+  async getAttrsBatch(ids: string[]): Promise<Map<string, Record<string,string>>> {
+    const requested = new Set(ids);
+    if (!ids.length || ids.length > WORK_ATTR_BATCH_SIZE || requested.size !== ids.length) throw new Error('块属性读取范围无效');
+    ids.forEach(requireId);
+    const value = await this.api('/api/attr/batchGetBlockAttrs', { ids });
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('批量块属性读取返回格式错误，请重试');
+    const result = new Map<string, Record<string,string>>();
+    for (const [id, entry] of Object.entries(value)) {
+      const attrs = blockAttrs(entry);
+      if (!requested.has(id) || (Object.hasOwn(attrs,'id') && attrs.id !== id)) throw new Error('批量块属性与请求不符，请重试');
+      result.set(id, attrs);
+    }
+    return result;
   }
   async setAttrs(id: string, attrs: Record<string, string>): Promise<void> { await this.api('/api/attr/setBlockAttrs', { id, attrs }); }
   async getChildren(id: string): Promise<string[]> {
@@ -54,6 +70,55 @@ export class SiYuanWorkHost implements WorkHost {
     if (value.length !== 1 || typeof path !== 'string' || !path.startsWith('/') || !path.endsWith(`/${id}.sy`) ||
         !path.slice(1, -3).split('/').every(isValidDocumentRootId)) throw new Error('文档路径读取返回格式错误，请重试');
     return path;
+  }
+  /** Only the already registered IDs are eligible. Older kernels may lack
+   * batch attrs, so degrade per item with a bounded number of requests. */
+  async selectableWorks(ids:readonly string[], signal?:AbortSignal) {
+    type Choice={id:string;title:string;unavailable?:boolean};
+    const choices:Choice[]=[];
+    const unavailable=(id:string):Choice=>({id,title:'暂不可读取的工作区 · '+id,unavailable:true});
+    const single=async(id:string):Promise<Choice>=>{
+      try{
+        requireId(id);
+        const attrs=await this.getAttrs(id);
+        if(!signal?.aborted&&attrs['custom-ai-work-v0']==='1'){
+          const title=await this.getDocumentTitle(id);
+          if(title)return {id,title};
+        }
+      }catch{/* Keep the remaining registered choices usable. */}
+      return unavailable(id);
+    };
+    for(let offset=0;offset<ids.length;offset+=WORK_ATTR_BATCH_SIZE){
+      if(signal?.aborted)break;
+      const batch=ids.slice(offset,offset+WORK_ATTR_BATCH_SIZE);
+      if(batch.length>2){
+        try{
+          const attrs=await this.getAttrsBatch(batch);
+          if(signal?.aborted)break;
+          const active=batch.filter(id=>attrs.get(id)?.['custom-ai-work-v0']==='1');
+          const titles=new Map<string,string>();
+          if(active.length){
+            const rows=await this.api('/api/query/sql',{stmt:`select id, content from blocks where id in (${active.map(id=>"'"+id+"'").join(',')}) and type = 'd' limit ${active.length+1}`});
+            if(!Array.isArray(rows)||rows.length>active.length)throw Error('工作区标题读取失败');
+            const requested=new Set(active);
+            for(const row of rows){
+              if(!row||!requested.delete(row.id)||typeof row.content!=='string')throw Error('工作区标题与请求不符');
+              if(row.content)titles.set(row.id,row.content);
+            }
+          }
+          for(const id of batch){
+            if(signal?.aborted)break;
+            const title=titles.get(id);
+            choices.push(title?{id,title}:attrs.has(id)?unavailable(id):await single(id));
+          }
+          continue;
+        }catch{/* Retry validated IDs individually on old or incompatible hosts. */}
+      }
+      for(let i=0;i<batch.length&&!signal?.aborted;i+=4){
+        choices.push(...await Promise.all(batch.slice(i,i+4).map(single)));
+      }
+    }
+    return choices;
   }
   async getDocumentTitle(id: string): Promise<string> {
     requireId(id);

@@ -1,3 +1,4 @@
+import {interruptedRead} from './transport.ts';
 import type {PdfMapScope,PdfPageSpan} from '../scripts/reader-map-passages.mjs';
 import {isModelChatTarget,type ModelChatTarget} from './model-chat/contracts.ts';
 import { isValidDocumentRootId } from './core.ts';
@@ -10,7 +11,12 @@ export { isValidDocumentRootId } from './core.ts';
 
 export type HermesSession = { id:string; title?:string; source?:string; message_count?:number; last_active?:number|string; preview?:string; [key:string]:unknown };
 export type HermesMessage = { id?:string|number; session_id?:string; role:string; content?:string; timestamp?:number|string; [key:string]:unknown };
-export type BridgeConfig = { bridgeUrl:string; capabilityToken?:string; documentRootId?:string; signal?:AbortSignal; modelSettingsTimers?:ModelSettingsTimers };
+export type BridgeConfig = { bridgeUrl:string; capabilityToken?:string; documentRootId?:string; signal?:AbortSignal; modelSettingsTimers?:ModelSettingsTimers; resumeCatalog?:()=>Promise<boolean> };
+export type CatalogConfig = Pick<BridgeConfig,'bridgeUrl'|'capabilityToken'|'resumeCatalog'>;
+export function catalogConfig(raw:CatalogConfig):CatalogConfig{
+  return {bridgeUrl:checkedBridgeUrl(raw.bridgeUrl),capabilityToken:raw.capabilityToken,
+    ...(raw.resumeCatalog?{resumeCatalog:raw.resumeCatalog}:{})};
+}
 export interface ReaderApiSettings {revision:number;baseUrl:string;model:string;keyPresent:boolean;configured:boolean}
 export interface ReaderApiSettingsInput {expectedRevision:number;baseUrl:string;model:string;apiKey?:string}
 export type ReaderApiProtocol = 'openai-chat' | 'openai-responses' | 'anthropic-messages';
@@ -389,9 +395,35 @@ export class HermesBridgeClient {
   }
   private async request<T>(path:string, init:RequestInit={}):Promise<T>{
     const headers=this.requestHeaders(path,init.headers);
-    const base=checkedBridgeUrl(this.config.bridgeUrl); const response=await fetch(`${base}${path}`,{...init,signal:init.signal??this.config.signal,headers,redirect:'error',credentials:'omit'});
+    const base=checkedBridgeUrl(this.config.bridgeUrl),signal=init.signal??this.config.signal;
     const botRoom=path.startsWith('/hermes-bots/');
-    const data:any=path.startsWith('/reader/')||path.startsWith('/model-chat/')||botRoom?await readerResponseJson(response,botRoom,path==='/reader/map-agents'):await response.json().catch(()=>({}));
+    const catalog=(init.method??'GET')==='GET'&&(path==='/connections'||path==='/reader/map-agents');
+    const read=async()=>{
+      const response=await fetch(`${base}${path}`,{...init,signal,headers,redirect:'error',credentials:'omit'});
+      // A failed body on an HTTP denial is still a denial. Do not promote it
+      // to a transport failure or discard the original status.
+      let data:any;
+      try{
+        data=path.startsWith('/reader/')||path.startsWith('/model-chat/')||botRoom
+          ?await readerResponseJson(response,botRoom,path==='/reader/map-agents')
+          :await response.json();
+      }catch(error){
+        if(catalog&&!response.ok)data={};
+        else if(path.startsWith('/reader/')||path.startsWith('/model-chat/')||botRoom||
+                catalog&&interruptedRead(error))throw error;
+        else data={};
+      }
+      return {response,data};
+    };
+    let result;
+    try{result=await read();}
+    catch(error){
+      // Never replay submissions, inspect POSTs, HTTP denials or stopped reads.
+      if(!catalog||!this.config.resumeCatalog||signal?.aborted||!interruptedRead(error))throw error;
+      if(!await this.config.resumeCatalog()||signal?.aborted)throw error;
+      result=await read();
+    }
+    const {response,data}=result;
     if(!response.ok){
       const remoteCode=data?.error?.code;
       if(botRoom&&response.status===401&&remoteCode==='unauthorized')

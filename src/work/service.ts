@@ -14,8 +14,10 @@ export type WorkRecord = { id: string; title: string; goal: string; status: Work
 export class WorkGoalError extends Error {
   constructor(readonly workId: string, readonly goalCount: number) { super('Work 目标角色块重复，已停止更新'); }
 }
+export const WORK_ATTR_BATCH_SIZE = 100;
 export type WorkHost = {
   getAttrs(id: string): Promise<Record<string, string>>;
+  getAttrsBatch?(ids: string[]): Promise<Map<string, Record<string, string>>>;
   setAttrs(id: string, attrs: Record<string, string>): Promise<void>;
   getChildren(id: string): Promise<string[]>;
   getBlockMarkdown(id: string): Promise<string>;
@@ -44,11 +46,26 @@ export class WorkService {
   constructor(private readonly host: WorkHost, private readonly store: WorkStore) {}
   private async roleBlocks(workId: string, ...roles: string[]) {
     const ids = await this.host.getChildren(workId);
-    const rows = await readWorkRows(ids,8,async id=>{
-      const attrs=await this.host.getAttrs(id);
-      return roles.includes(attrs['custom-ai-work-role']) ? {id,attrs} : undefined;
-    });
-    return rows.filter(row=>row!==undefined);
+    const matches: {id:string; attrs:Record<string,string>}[] = [];
+    // Consume one native batch at a time. Only retain matched roles, and never
+    // reuse attributes across the separate checks before and after a write.
+    for (let start = 0; start < ids.length; start += WORK_ATTR_BATCH_SIZE) {
+      const batch = ids.slice(start, start + WORK_ATTR_BATCH_SIZE);
+      const observed = batch.length > 2 && this.host.getAttrsBatch
+        ? await this.host.getAttrsBatch(batch) : new Map<string, Record<string,string>>();
+      // SiYuan may omit individual unmarked blocks from the batch.
+      const missing = batch.filter(id => !observed.has(id));
+      if (missing.length) await readWorkRows(missing, 8, async id => {
+        const attrs = await this.host.getAttrs(id);
+        if (Object.hasOwn(attrs,'id') && attrs.id !== id) throw new Error('块属性与原文档不符，请重试');
+        observed.set(id, attrs);
+      });
+      for (const id of batch) {
+        const attrs = observed.get(id)!;
+        if (roles.includes(attrs['custom-ai-work-role'])) matches.push({id,attrs});
+      }
+    }
+    return matches;
   }
   async readWork(workId: string): Promise<WorkRecord | null> {
     return (await this.readCatalogWork(workId)).work;

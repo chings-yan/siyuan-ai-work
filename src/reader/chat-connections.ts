@@ -1,3 +1,5 @@
+import {connectionFailureMessage} from '../status.ts';
+import {interruptedRead} from '../transport.ts';
 import {BridgeError} from '../bridge.ts';
 import {connectionAdvice,connectionLabel} from '../work/connection-settings.ts';
 import type {ReaderAiConnectionCatalog,ReaderAiConnectionChoice,ReaderAiService} from './ai-service.ts';
@@ -26,6 +28,7 @@ function readError(error:unknown) {
   if(error.code==='origin_denied')return 'Bridge 拒绝了当前思源来源。请核对连接设置。';
   if(error.status===401||error.status===403)return 'Bridge 配对凭证未通过。请在 Hermes 连接设置中核对现有配对。';
  }
+ if(interruptedRead(error))return connectionFailureMessage(error);
  if(error instanceof TypeError)return '未能连接本机 Bridge。请检查原 Bridge 是否正在运行。';
  return error instanceof Error?error.message:'未能读取本机 Bridge 连接列表。';
 }
@@ -41,7 +44,7 @@ export class ReaderChatConnections {
  private preferred?:ReaderAiConnectionChoice;
  private explicit=false;
  private timer?:number;
- private delay=30_000;
+ private retries=0;
  private wasVisible=false;
  private disposed=false;
  private checking=false;
@@ -57,7 +60,7 @@ export class ReaderChatConnections {
   this.settings.onclick=()=>options.openConnectionSettings?.(this.settings);
   this.select.onchange=()=>{
    const choice=this.selected;
-   if(choice){this.explicit=true;this.preferred=choice;this.clearTimer();this.delay=30_000;this.notice('');}
+   if(choice){this.explicit=true;this.preferred=choice;this.clearTimer();this.retries=0;this.notice('');}
    options.changed();
   };
   this.win.addEventListener('focus',this.onFocus);
@@ -72,7 +75,7 @@ export class ReaderChatConnections {
   const visible=this.visible();
   if(visible===this.wasVisible)return;
   this.wasVisible=visible;this.clearTimer();
-  if(visible)void this.refresh();
+  if(visible){this.retries=0;void this.refresh();}
  };
  private clearTimer(){this.win.clearTimeout(this.timer);this.timer=undefined;}
  private notice(message:string){
@@ -115,14 +118,22 @@ export class ReaderChatConnections {
  }
  async refresh(reloadSessions=false){
   if(this.checking||!this.visible())return;
+  if(reloadSessions)this.retries=0;
   this.clearTimer();this.checking=true;this.refreshButton.textContent='检查中…';this.refreshButton.disabled=true;this.select.disabled=true;
   this.options.changed();
+  let retryable=true;
   try{
    const catalog=await this.options.service.connectionCatalog(this.options.workId);
    if(this.disposed)return;
    this.apply(catalog);
+   const pending=this.preferred?catalog.unavailable.filter(c=>c.id===this.preferred!.id):catalog.unavailable;
+   retryable=pending.some(c=>c.kind!=='legacy-api'&&c.state==='offline'&&
+    !['authorization','profile_mismatch','protocol','gateway_elevated','gateway_other_session'].includes(c.localIssue??''));
   }catch(error){
    if(this.disposed)return;
+   // An empty startup pairing may become available when desktop setup
+   // finishes. A rejected pairing needs an explicit or foreground check.
+   retryable=!(error instanceof BridgeError)||[408,429,502,503,504].includes(error.status);
    this.choices=[];
    const option=this.select.ownerDocument.createElement('option');option.value='';option.textContent='连接列表暂不可用';this.select.replaceChildren(option);
    this.notice(readError(error));
@@ -131,10 +142,9 @@ export class ReaderChatConnections {
    if(!this.disposed){
     this.refreshButton.textContent=this.refreshLabel;this.refreshButton.disabled=false;this.select.disabled=!this.choices.length;
     this.options.changed(reloadSessions);
-    if(this.selected)this.delay=30_000;
-    else if(this.visible()){
-     this.timer=this.win.setTimeout(()=>void this.refresh(),this.delay);
-     this.delay=Math.min(this.delay*2,300_000);
+    if(this.selected)this.retries=0;
+    else if(retryable&&this.visible()&&this.retries<5){
+     this.timer=this.win.setTimeout(()=>void this.refresh(),2000*2**this.retries++);
     }
    }
   }

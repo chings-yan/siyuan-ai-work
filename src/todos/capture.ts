@@ -80,6 +80,21 @@ function taskOf(block:HTMLElement) {
   if (block.matches(prose) && block.parentElement?.matches(taskItem)) return block.parentElement;
 }
 
+export function selectedTodoSeed(key:string,ctx?:CommandContext):TodoSeed {
+    const live = !ctx && globalThis.document?.getSelection();
+    const range = ctx?.range ?? (live && live.rangeCount === 1 ? live.getRangeAt(0) : undefined);
+    if (!range || range.collapsed) return {};
+    const start = elementOf(firstNode(range));
+    if (!start?.isConnected || start.closest(ignored)) return {};
+    const root = owner(start);
+    const block = selectedBlock(range);
+    let source:TodoSeed|undefined;
+    if (root?.dataset.hermesPlugin === key && start.closest(messageOrMap)?.contains(range.endContainer)) source = workOf(root);
+    else if (block && ctx?.focus !== 'dock' && ctx?.focus !== 'fileTree') source = nativeSource(block, ctx?.protyle, key);
+    const text = source && readTitle(range);
+    return text ? {...source, text} : {};
+}
+
 export function bindTodoCapture(plugin:Plugin, open:(seed:TodoSeed)=>void):()=>void {
   const {key} = pluginIdentity(plugin.name);
   let active = true;
@@ -128,18 +143,7 @@ export function bindTodoCapture(plugin:Plugin, open:(seed:TodoSeed)=>void):()=>v
   }
   function capture(ctx?:CommandContext) {
     if (!active) return;
-    const live = !ctx && globalThis.document?.getSelection();
-    const range = ctx?.range ?? (live && live.rangeCount === 1 ? live.getRangeAt(0) : undefined);
-    if (!range || range.collapsed) return open({});
-    const start = elementOf(firstNode(range));
-    if (!start?.isConnected || start.closest(ignored)) return open({});
-    const root = owner(start);
-    const block = selectedBlock(range);
-    let source:TodoSeed|undefined;
-    if (root?.dataset.hermesPlugin === key && start.closest(messageOrMap)?.contains(range.endContainer)) source = workOf(root);
-    else if (block && ctx?.focus !== 'dock' && ctx?.focus !== 'fileTree') source = nativeSource(block, ctx?.protyle, key);
-    const text = source && readTitle(range);
-    open(text ? {...source, text} : {});
+    open(selectedTodoSeed(key,ctx));
   }
   plugin.addCommand?.({langKey:key+'-capture-todo', langText:'添加待办到收集箱', callback:capture});
   plugin.eventBus.on('click-blockicon', onBlock);

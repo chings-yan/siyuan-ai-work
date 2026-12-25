@@ -161,7 +161,7 @@ export async function prepareDistribution(root, tracked) {
   const pluginJson = await regularFile(join(root, 'plugin.json'));
   const manifest = JSON.parse(pluginJson);
   if (manifest.name !== 'siyuan-ai-collab' || manifest.name !== pkg.name || manifest.version !== pkg.version) throw new Error('Plugin identity and version must match package.json');
-  const official = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33'].includes(manifest.version);
+  const official = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37'].includes(manifest.version);
   const license = await readProjectLicense(root, pkg);
   const lock = official ? JSON.parse(await regularFile(join(root, 'package-lock.json'))) : null;
   if (official && (!license || manifest.icon !== 'icon.png' || manifest.author !== 'chings-yan' ||
@@ -189,21 +189,22 @@ export async function prepareDistribution(root, tracked) {
     companion.set(name, await readFile(join(root, 'scripts', name)));
   }
 
-  const desktopRuntime = ['0.4.30', '0.4.31', '0.4.32', '0.4.33'].includes(manifest.version);
+  const desktopRuntime = ['0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37'].includes(manifest.version);
   let frontendProof;
   if (pkg.dependencies?.['simple-mind-map'] || tracked) {
+    const desktop = desktopRuntime ? await import(pathToFileURL(join(root, 'scripts/desktop-runtime.mjs')).href) : null;
     const frontend = await build({absWorkingDir: root, entryPoints: ['src/index.ts'], outfile: 'dist/index.js', write: false,
-      bundle: true, format: 'cjs', platform: 'browser', external: ['siyuan'], minify: true, charset: desktopRuntime ? 'ascii' : 'utf8', ...(desktopRuntime ? {supported: {'template-literal': false}} : {}), preserveSymlinks: true, metafile: true, logLevel: 'silent'});
-    const bytes = Buffer.from(frontend.outputFiles[0].contents);
+      bundle: true, format: 'cjs', platform: 'browser', minify: true, preserveSymlinks: true, metafile: true, logLevel: 'silent',
+      ...(desktop ? {external: desktop.desktopExternals, charset: 'ascii', supported: {'template-literal': false}}
+        : {external: ['siyuan'], charset: 'utf8'})});
+    if (desktop) {
+      desktop.installDesktopRuntime({plugin}, manifest, frontend, (await import('typescript')).default, root);
+    } else {
+      if (frontend.outputFiles.length !== 1 || Object.values(frontend.metafile.outputs)[0].imports.some(item => item.path !== 'siyuan')) throw new Error('Unexpected external frontend entry');
+      plugin.set('index.js', Buffer.from(frontend.outputFiles[0].contents));
+    }
     const inputs = Object.keys(frontend.metafile.inputs).map(slash);
     if (inputs.some(path => /(?:^|\/)node_modules\/(?:pdf-lib|pdfjs[^/]*|tesseract[^/]*)\//.test(path))) throw new Error('Reader frontend must not bundle a PDF/OCR engine');
-    if (frontend.outputFiles.length !== 1 || Object.values(frontend.metafile.outputs)[0].imports.some(item => item.path !== 'siyuan')) throw new Error('Unexpected external frontend entry');
-    plugin.set('index.js', bytes);
-    if (desktopRuntime) {
-      const {installDesktopRuntime} = await import(pathToFileURL(join(root, 'scripts/desktop-runtime.mjs')).href);
-      const ts = (await import('typescript')).default;
-      installDesktopRuntime({plugin}, manifest, frontend, ts);
-    }
     const dependencies = inspectInputs(frontend.metafile.inputs, tracked);
     // Historical Reader manifests predate EPUB. Require the complete declared
     // runtime graph, while still rejecting undeclared/unreviewed bundle inputs.

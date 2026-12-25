@@ -42,6 +42,7 @@ function fixture(rows:NativeTodo[] = [], raw:unknown = '') {
       const { scopes, ids, done, cursor, limit } = query;
       assert.ok(ids?.length || scopes?.length);
       return rows.filter(r => (!cursor || r.id < cursor) && (done === undefined || r.done === done)
+        && (!query.search || r.title.includes(query.search))
         && (ids?.includes(r.id) || scopes?.some(s => s.kind === 'document'
           ? s.id === r.rootId && (!s.box || s.box === r.box) : s.id === r.box)))
         .sort((a,b) => b.id.localeCompare(a.id)).slice(0, limit);
@@ -233,4 +234,29 @@ test('保留首次创建的文档身份，设置写入失败不会再次新建�
   assert.deepEqual(reserved,[rootId]);
   assert.deepEqual(calls,['inbox','create']);
   assert.equal((await service.read()).pendingInbox,undefined);
+});
+
+
+test('搜索跨页但限定当前标签、工作区和收集范围，不创建索引或保存查询词',async()=>{
+  const rows=Array.from({length:160},(_,i)=>task(i+1,{title:i<3?'合同复核':'回信'}));
+  const state:TodoState={schema:1,scopes:[scope],items:{}};
+  for(const row of rows) state.items[row.id]={rootId,box,workId,due:'2000-01-01'};
+  state.items[rows[1].id].workId=id(307);
+  rows[2].done=true;
+  const {service,disk,queries}=fixture(rows,state);
+  assert.deepEqual((await service.page(state,'all',undefined,undefined,'合同')).rows,[rows[1],rows[0]]);
+  const dated=await service.page(state,'today',workId,undefined,'合同');
+  assert.deepEqual(dated.rows,[]);
+  assert.ok(dated.next);
+  assert.equal(queries.length,4);
+  const next=await service.page(state,'today',workId,dated.next,'合同');
+  assert.deepEqual(next.rows,[rows[0]]);
+  const done=await service.page(state,'done',workId,undefined,'合同');
+  assert.ok(done.next);
+  assert.deepEqual((await service.page(state,'done',workId,done.next,'合同')).rows,[rows[2]]);
+  assert.ok(queries.every(q=>q.search==='合同'));
+  const count=queries.length;
+  assert.deepEqual((await service.page({...state,scopes:[]},'all',workId,undefined,'合同')).rows,[]);
+  assert.equal(queries.length,count);
+  assert.equal(disk.saves,0);
 });

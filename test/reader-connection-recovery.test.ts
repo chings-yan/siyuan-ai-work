@@ -114,7 +114,7 @@ test('a Bridge pairing denial and a legacy-only catalog have distinct recovery i
 test('visible failed panels back off and recover without a click; hiding or disposing the panel cancels its timer',async t=>{
  const f=await fixture();t.after(()=>f.ai.dispose());let live=false,reads=0;
  const ai=new ReaderAiService({...f.serviceOptions,store:f.store,client:(config,root)=>({...f.serviceOptions.client(config,root),listConnections:async()=>{
-  reads++;return {data:[{...studio,state:live?'ready':'auth_failed'}]};
+  reads++;return {data:[{...studio,state:live?'ready':'offline'}]};
  }})});
  const ui=mount(t,ai),timers=new Map<number,{fire:()=>void,delay:number}>();let next=0;
  t.mock.method(ui.dom.window,'setTimeout',(fire:()=>void,delay:number)=>{timers.set(++next,{fire,delay});return next;});
@@ -177,4 +177,36 @@ test('an unrelated installation with the same connection ID does not inherit the
  await until(()=>ui.select.options.length===2,'both services loaded');
  assert.equal(ui.select.value,local.id);
  assert.deepEqual(f.creates,[]);
+});
+
+test('Reader rechecks the same connection after a lost listener even when each snapshot has its own recovery callback',async t=>{
+ const f=await fixture();t.after(()=>f.ai.dispose());
+ let resumes=0,reads=0;
+ const ai=new ReaderAiService({...f.serviceOptions,store:f.store,client:undefined,config:()=>({
+  bridgeUrl:'http://127.0.0.1:8782',capabilityToken:'fixture',
+  resumeCatalog:async()=>{resumes++;return true;}
+ })});
+ t.after(()=>ai.dispose());
+ t.mock.method(globalThis,'fetch',async()=>{
+  reads++;if(reads===1)throw new TypeError('Failed to fetch');
+  return Response.json({data:[serve,{...serve,id:'hermes-local',state:'offline',localIssue:'gateway_elevated'}]});
+ });
+ const catalog=await ai.connectionCatalog(W);
+ assert.deepEqual(catalog.choices.map(choice=>choice.id),[serve.id]);
+ assert.equal(catalog.unavailable[0].localIssue,'gateway_elevated');
+ assert.equal(resumes,1);assert.equal(reads,2);
+});
+
+test('explicit authorization failure waits for user action or foreground instead of polling',async t=>{
+ const f=await fixture();t.after(()=>f.ai.dispose());let allowed=false;
+ const ai=new ReaderAiService({...f.serviceOptions,store:f.store,client:(config,root)=>({...f.serviceOptions.client(config,root),listConnections:async()=>{
+  return {data:[{...studio,state:allowed?'ready':'auth_failed'}]};
+ }})});
+ const ui=mount(t,ai);let timers=0;
+ t.mock.method(ui.dom.window,'setTimeout',()=>{timers++;return 1;});
+ await until(()=>!!ui.root.querySelector('[data-reader-ai-connection-status]')?.textContent,'denied');
+ assert.equal(timers,0);assert.equal(ui.newChat.disabled,true);
+ allowed=true;ui.dom.window.dispatchEvent(new ui.dom.window.Event('focus'));
+ await until(()=>ui.select.value===studio.id,'rechecked in foreground');
+ assert.equal(timers,0);
 });

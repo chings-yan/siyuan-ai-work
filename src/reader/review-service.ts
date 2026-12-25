@@ -1,7 +1,8 @@
+import type {ReaderAiTasks} from './ai-tasks.ts';
 import {enqueueReaderWrite} from './write-queue.ts';
 import {checkedWholeContext} from '../../scripts/reader-document-analysis.mjs';
 import {readReadingModelCatalog} from './generation-catalog.ts';
-import {BridgeError,checkedBridgeUrl,createBridgeClient,isValidDocumentRootId,type BridgeConfig,type ReaderReviewRunInput,type ReaderReviewRunKey} from '../bridge.ts';
+import {BridgeError,checkedBridgeUrl,createBridgeClient,isValidDocumentRootId,catalogConfig,type CatalogConfig as Config,type BridgeConfig,type ReaderReviewRunInput,type ReaderReviewRunKey} from '../bridge.ts';
 import {adoptionDigest as sha256Text} from '../work/answer-adoption.ts';
 import {pairedBridgeNamespace} from '../work/reply-sync.ts';
 import type {StoragePort} from '../work/store.ts';
@@ -12,7 +13,6 @@ import {parseReviewCards} from './review-cards.ts';
 import {decodeReview,hermesTaskId,isRating,isStoredReady,reviewAgentMatches,reviewUsesNotes,sameReviewChoice,type ReviewCaptureOptions,type ReviewNotesBinding,type ReviewPort,type ReviewRating,type ReviewRun,type ReviewSelection,type ReviewVersion,type StoredReview} from './review-types.ts';
 import {hash,label,operation,generationFailure,usesBridgeReceipt,readerRunSource,record,validateChoice,type WorkMapChoice} from './work-map-types.ts';
 
-type Config=Pick<BridgeConfig,'bridgeUrl'|'capabilityToken'>;
 type Client=Pick<ReturnType<typeof createBridgeClient>,'mapAgents'|'startReviewRun'|'inspectReviewRun'>;
 type Current=(()=>boolean)|undefined;
 type CatalogRequirement=ReviewVersion|'work-preference';
@@ -20,6 +20,7 @@ interface Session {config:Config;pairing:string}
 interface ReviewRuntime {controller:AbortController;queues:Map<string,Promise<void>>}
 interface SelectedNotes extends ReviewNotesBinding {canonicalNotesDocumentId:string}
 export interface ReviewServiceOptions {
+  aiTasks?:ReaderAiTasks;
   storage:StoragePort;
   config:()=>Config;
   context:ReaderAiContextPort;
@@ -124,7 +125,7 @@ class ScopedReviews implements ReviewPort {
     const native=await mixed.scope(workId,sourceId,workspaceId,isCurrent);
     const saved=await mixed.entry(workId,sourceId);this.current(isCurrent);
     // Existing mixed cards and pending receipts can open without reading the notes body again.
-    if(saved)return {service:mixed,includesNotes:true,saved:visible(saved)};
+    if(saved){this.options.aiTasks?.review(saved,this.pdf);return {service:mixed,includesNotes:true,saved:visible(saved)};}
     const text=await mixed.notesText(native,isCurrent);
     await mixed.scope(workId,sourceId,workspaceId,isCurrent);
     const latest=await mixed.entry(workId,sourceId);this.current(isCurrent);
@@ -134,7 +135,7 @@ class ScopedReviews implements ReviewPort {
     return {service:this,includesNotes:false,saved:article?visible(article):null};
   }
   private async session():Promise<Session>{
-    this.current();const raw=this.options.config(),config={bridgeUrl:checkedBridgeUrl(raw.bridgeUrl),capabilityToken:raw.capabilityToken};
+    this.current();const config=catalogConfig(this.options.config());
     if(!config.capabilityToken)throw new BridgeError('请先在 Hermes 助手连接设置中配对 Bridge',401,'reader_bridge_unpaired');
     return {config,pairing:await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken)};
   }
@@ -196,6 +197,7 @@ class ScopedReviews implements ReviewPort {
   async read(workId:string,sourceId:string){
     const run=await this.entry(workId,sourceId);
     await this.scope(workId,sourceId,run?.workspaceId);
+    if(run)this.options.aiTasks?.review(run,this.pdf);
     return run?visible(run):null;
   }
   private async write(workId:string,sourceId:string,run:StoredReview|null){
@@ -294,7 +296,14 @@ class ScopedReviews implements ReviewPort {
         });
       }catch(error){await this.write(workId,sourceId,previous);throw error;}
     });
-    return this.receive(submission.run,s,submission.response,isCurrent,false,()=>progress('validate'));
+    const {run,response}=submission,tasks=this.options.aiTasks;
+    tasks?.review(run,this.pdf,'request');
+    try{
+      const result=await this.receive(run,s,response,isCurrent,false,()=>{
+        tasks?.review(run,this.pdf,'validate');progress('validate');
+      });
+      tasks?.review(result,this.pdf,'received');return result;
+    }catch(error){tasks?.review(run,this.pdf,'received');throw error;}
   }
   async inspect(workId:string,sourceId:string,id:string,isCurrent?:Current){
     this.current(isCurrent);const run=await this.expected(workId,sourceId,id);
@@ -312,7 +321,8 @@ class ScopedReviews implements ReviewPort {
       }
       throw error;
     });
-    return this.receive(run,s,response,isCurrent,true);
+    const result=await this.receive(run,s,response,isCurrent,true);
+    this.options.aiTasks?.review(result,this.pdf);return result;
   }
   private async receive(run:StoredReview,s:Session,response:Promise<Record<string,unknown>>,isCurrent:Current,inspecting=false,validating?:()=>void){
     let outcome:Record<string,unknown>|string;
@@ -385,7 +395,8 @@ class ScopedReviews implements ReviewPort {
       this.current(isCurrent);const latest=await this.expected(workId,sourceId,id);
       await this.scope(workId,sourceId,latest.workspaceId,isCurrent);
       if(latest.state==='ready'||!latest.previousReady)throw Error('本篇复习没有可恢复的上一套卡片');
-      return this.update(latest,latest.previousReady,()=>this.current(isCurrent));
+      const result=await this.update(latest,latest.previousReady,()=>this.current(isCurrent));
+      this.options.aiTasks?.review(result,this.pdf);return result;
     });
   }
 }

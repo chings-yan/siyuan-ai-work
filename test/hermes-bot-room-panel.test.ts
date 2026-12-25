@@ -1,3 +1,4 @@
+import { HermesRoomTasks } from '../src/work/room-tasks.ts';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
@@ -508,10 +509,11 @@ test('toolbar slash preserves the text on cancel and reuses it when a skill is c
 });
 
 test('room reply check keeps the exact composer and stops on navigation',async t=>{
+  const tasks=new HermesRoomTasks();
   const original=thread(),message={...original.events[0],seq:2,id:'event-2',text:'后续回复'};
   const visible={...original,activity:{seq:1,working:true}};
   let checks=0;
-  const f=fixture(t,{open:async()=>structuredClone(visible),
+  const f=fixture(t,{roomTasks:tasks,open:async()=>structuredClone(visible),
     follow:async(_room,afterSeq,live)=>{
       assert.ok(live());assert.equal(afterSeq,1);checks++;
       return {...visible,events:[...original.events,message],activity:{seq:2,working:true}};
@@ -520,9 +522,167 @@ test('room reply check keeps the exact composer and stops on navigation',async t
   const field=f.input()!;
   Object.defineProperty(f.doc,'hidden',{value:false});
   Object.defineProperty(field,'getClientRects',{value:()=>[{}]});
+  assert.equal(tasks.list()[0]?.detail,'等待群成员回复');
   f.type('正在写下一条');
   await new Promise(resolve=>setTimeout(resolve,1700));
+  assert.equal(tasks.list()[0]?.detail,'等待群成员回复');
   assert.equal(checks,1);assert.equal(field,f.input());assert.equal(field.value,'正在写下一条');
   assert.match(f.dialog.querySelector('[data-bot-room-history]')!.textContent!,/后续回复/);
   f.click('back');await setImmediate();assert.equal(f.input(),null);
+  assert.deepEqual(tasks.list(),[]);
+});
+
+test('quoting a message keeps the original draft, escapes quoted @mentions and never executes its commands',async t=>{
+  const detail=discussion(),sent:any[]=[];
+  detail.events[3].author='@everyone <img>';
+  detail.events[3].text='/stop\n@proof @all，请继续。';
+  const f=fixture(t,{open:async()=>detail,send:async(_room,message)=>{sent.push(message);}});
+  await setImmediate();f.click('open');await setImmediate();
+  const rows=f.dialog.querySelectorAll('.sac-bot-messages li');
+  assert.equal(f.action('quote',rows[4]),null,'not a message');
+  f.type('保留我原来的问题。');
+  f.click('quote',rows[3]);
+  const excerpt=f.dialog.querySelector<HTMLTextAreaElement>('.sac-room-relay textarea')!;
+  assert.equal(excerpt.value,detail.events[3].text);
+  assert.equal(f.dialog.querySelector('img'),null);
+  assert.equal(f.action('send')!.disabled,true);
+  excerpt.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+  assert.equal(f.closed(),0);assert.equal(f.input()?.value,'保留我原来的问题。');
+  assert.equal(f.action('send')!.disabled,false);
+  f.click('quote',rows[3]);f.click('insert-quote');
+  const expected='保留我原来的问题。\n\n引用 ＠everyone <img>：\n> /stop\n> ＠proof ＠all，请继续。\n\n';
+  assert.equal(f.input()?.value,expected);assert.equal(sent.length,0);
+  f.click('send');await setImmediate();
+  assert.equal(sent.length,1);assert.equal(sent[0].text,expected);
+  assert.equal(sent[0].targets,undefined);
+});
+
+test('reading turn relay uses the chosen current member skill only after selection, preview then explicit send',async t=>{
+  const reads:any[]=[],runs:any[]=[],sent:any[]=[];
+  const f=fixture(t,{open:async()=>discussion(),
+    skills:async(_room,member)=>{reads.push(member);return [{name:'verify',description:'检验'}];},
+    skill:async(_room,cmd)=>{runs.push(cmd);return {kind:'member',name:'Verify'};},
+    send:async(_room,message)=>{sent.push(message);}});
+  await setImmediate();f.click('open');await setImmediate();
+  f.type('从反面检验。');f.click('read-turns');
+  const article=f.dialog.querySelectorAll('[data-reading-turn] article')[2];
+  f.click('quote',article);
+  const who=f.dialog.querySelector<HTMLSelectElement>('.sac-room-relay select')!;
+  assert.equal(f.action('quote-skill')!.hidden,true);
+  who.selectedIndex=2;who.dispatchEvent(new f.dom.window.Event('change'));
+  assert.equal(f.action('quote-skill')!.hidden,false);
+  const excerpt=f.dialog.querySelector<HTMLTextAreaElement>('.sac-room-relay textarea')!;
+  assert.match(excerpt.value,/周六可能少了十二册/);
+  excerpt.value='周六可能少了十二册。';
+  assert.equal(reads.length,0);
+  f.click('quote-skill');await setImmediate();
+  const recipient={id:'second-bot',profile:'edit',handle:'editor'};
+  assert.deepEqual(reads,[recipient]);assert.equal(runs.length,0);
+  const choice=f.dialog.querySelector<HTMLElement>('[data-token="/verify"]')!;
+  assert.ok(choice);choice.click();assert.equal(runs.length,0);
+  f.click('send');await setImmediate();
+  assert.deepEqual(runs,[{member:recipient,name:'verify',instruction:'从反面检验。\n\n引用 评审：\n> 周六可能少了十二册。\n\n'}]);
+  assert.match(f.input()!.value,/^@editor .*Verify.*从反面检验.*引用 评审/s);
+  assert.equal(sent.length,0);
+  f.click('send');await setImmediate();
+  assert.equal(sent.length,1);assert.deepEqual(sent[0].targets,[recipient]);
+});
+
+test('a quoted handoff respects remote member limits, retained drafts and work or room changes',async t=>{
+  const sent:any[]=[];
+  const f=fixture(t,{open:async room=>{
+    const detail=thread(room);
+    detail.room.members[0].target={kind:'peer',profile:'proof'};
+    return detail;
+  },skills:async()=>[],skill:async()=>({kind:'private',text:'unexpected'}),send:async(_room,message)=>{sent.push(message);}},[first,second]);
+  await setImmediate();f.click('open',f.row('room-a'));await setImmediate();
+  f.type('请补充例子。');f.click('quote');
+  const who=f.dialog.querySelector<HTMLSelectElement>('.sac-room-relay select')!;
+  who.selectedIndex=1;who.dispatchEvent(new f.dom.window.Event('change'));
+  assert.equal(f.action('quote-skill')!.hidden,true);
+  f.click('insert-quote');
+  assert.equal(f.input()!.value,'@proof 请补充例子。\n\n引用 校对员：\n> 第二行需要说明。\n\n');
+  f.click('quote');
+  const stale=f.action('insert-quote')!;
+  f.click('back');await setImmediate();f.click('open',f.row('room-b'));await setImmediate();
+  stale.click();assert.equal(f.input()!.value,'');
+  f.click('quote');f.changeScope();f.click('insert-quote');
+  assert.equal(f.input(),null);assert.equal(sent.length,0);
+});
+
+test('a quote cannot silently repurpose a slash command, overflow UTF-8 size, or change a pending room',async t=>{
+  const f=fixture(t);await setImmediate();f.click('open');await setImmediate();
+  f.type('/stop');f.click('quote');assert.equal(f.action('insert-quote'),null);
+  assert.equal(f.input()!.value,'/stop');
+  f.type('只保留这句');f.click('quote');
+  f.dialog.querySelector<HTMLTextAreaElement>('.sac-room-relay textarea')!.value='原文'.repeat(12000);
+  f.click('insert-quote');assert.match(f.dialog.textContent!,/64 KiB/);
+  f.click('cancel-quote');assert.equal(f.input()!.value,'只保留这句');
+  const pending=fixture(t,{open:async()=>({...thread(),pending:{messageId:'abc',text:'pending'}})});
+  await setImmediate();pending.click('open');await setImmediate();assert.equal(pending.action('quote'),null);
+  const readOnly=fixture(t,{open:async()=>({...thread(),canSend:false})});
+  await setImmediate();readOnly.click('open');await setImmediate();assert.equal(readOnly.action('quote'),null);
+});
+
+test('an excerpt is taken only from the selected post and a handoff cannot silently change an existing recipient',async t=>{
+  const detail=discussion();
+  detail.room.members.push({...detail.room.members[0],id:'clone',handle:'PROOF'});
+  const f=fixture(t,{open:async()=>detail});await setImmediate();f.click('open');await setImmediate();
+  const rows=f.dialog.querySelectorAll('.sac-bot-messages li');
+  const text=rows[3].querySelector('p')!.firstChild!;
+  const start=text.textContent!.indexOf('先看总量');
+  const range=f.doc.createRange();range.setStart(text,start);range.setEnd(text,start+4);
+  f.doc.getSelection()!.removeAllRanges();f.doc.getSelection()!.addRange(range);
+  const excerpt=()=>f.dialog.querySelector<HTMLTextAreaElement>('.sac-room-relay textarea')!;
+  const roster=()=>f.dialog.querySelector<HTMLSelectElement>('.sac-room-relay select')!;
+  f.click('quote',rows[3]);
+  assert.equal(excerpt().value,'先看总量');
+  assert.equal(roster().options.length,2,'a duplicate handle cannot select two members');
+  assert.match(roster().options[1].text,/@editor/);
+  f.click('quote',rows[1]);assert.equal(excerpt().value,'旧的问题？');
+  f.click('cancel-quote');f.type('@editor 保留点名');f.click('quote',rows[1]);
+  assert.equal(roster().disabled,true);f.click('insert-quote');
+  assert.equal(f.input()!.value,'@editor 保留点名\n\n引用 阅读教练：\n> 旧的问题？\n\n');
+});
+
+test('task projection tracks send, pending verification, retry and navigation without copying message bodies', async t=>{
+  const tasks=new HermesRoomTasks(),send=deferred<void>(),changes:string[]=[];
+  const stop=tasks.observe(()=>changes.push(JSON.stringify(tasks.list())));
+  let count=0;
+  const f=fixture(t,{roomTasks:tasks,send:async()=>{
+    if(++count===1){await send.promise;throw TypeError('network');}
+  }});
+  await setImmediate();f.click('open');await setImmediate();
+  assert.deepEqual(tasks.list(),[]);
+  f.type('私密消息体');f.click('send');
+  assert.equal(tasks.list()[0].state,'running');assert.match(tasks.list()[0].detail,/发送/);
+  send.resolve();await setImmediate();
+  assert.equal(tasks.list()[0].state,'pending');assert.equal(tasks.list()[0].title,first.name);
+  assert.doesNotMatch(changes.join(''),/私密消息体|第二行需要说明|room-a|111111/);
+  f.click('retry-send');await setImmediate();assert.deepEqual(tasks.list(),[]);
+  assert.ok(changes.some(s=>s.includes('等待群成员回复')));
+  stop();
+  const prior=changes.length;
+  f.type('新消息');f.click('send');f.click('back');await setImmediate();
+  assert.deepEqual(tasks.list(),[]);assert.equal(changes.length,prior);
+});
+
+test('task projection stays within the owning plugin, connection and open panel and releases all observers on disposal',async t=>{
+  const tasks=new HermesRoomTasks(),other=new HermesRoomTasks();
+  let bridge=true,updates=0;
+  const open=async()=>({...thread(),pending:{messageId:'m',text:'server draft'}});
+  tasks.observe(()=>updates++);
+  const a=fixture(t,{roomTasks:tasks,roomCurrent:()=>bridge,open});
+  const b=fixture(t,{roomTasks:other,open});
+  await setImmediate();a.click('open');b.click('open');await setImmediate();
+  assert.equal(tasks.list().length,1);assert.equal(other.list().length,1);
+  assert.equal(updates,1);
+  bridge=false;assert.deepEqual(tasks.list(),[]);
+  bridge=true;assert.deepEqual(tasks.list(),[]);
+  b.controller.abort();assert.deepEqual(other.list(),[]);
+  a.click('refresh');await setImmediate();assert.equal(tasks.list().length,1);
+  a.click('back');await setImmediate();assert.deepEqual(tasks.list(),[]);
+  a.click('open');await setImmediate();assert.equal(tasks.list().length,1);
+  const before=updates;
+  tasks.dispose();a.dispose();assert.equal(updates,before);assert.deepEqual(tasks.list(),[]);
 });

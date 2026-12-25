@@ -173,3 +173,26 @@ test('内核拒绝、截断和异常数据不会被当成空待办列表', async
     await assert.rejects(kernel.list({ids:[task],limit:1}));
   }
 });
+
+
+test('搜索仅在收集范围内按待办标题匹配，先搜索再分页，标点按字面量处理', async t => {
+  const {kernel,add,requests}=fixture(t);
+  const text="周报 100%_项目'🚩";
+  add(uid(13),list,'i',text,'- [ ] '+text);
+  add(uid(14),list,'i','周报 100项项目','- [ ] 周报 100项项目');
+  add(uid(15),list,'i','周报 SQL','- [ ] 周报 SQL');
+  add(uid(16),list,'i','最近待办','- [ ] 最近待办');
+  const q={scopes:[scope],limit:1,done:false};
+  assert.deepEqual(await kernel.list({search:'周报',limit:48}),[]);
+  await assert.rejects(kernel.list({...q,search:'a'.repeat(121)}));
+  await assert.rejects(kernel.list({...q,search:'a\0b'}));
+  assert.equal(requests.length,0);
+  const first=await kernel.list({...q,search:'周报'});
+  assert.equal(first[0].id,uid(15));
+  assert.equal((await kernel.list({...q,search:'周报',cursor:first[0].id}))[0].id,uid(14));
+  assert.equal((await kernel.list({...q,search:'sql'}))[0].id,uid(15));
+  assert.equal((await kernel.list({...q,search:"%_项目'🚩"}))[0].id,uid(13));
+  assert.deepEqual(await kernel.list({...q,search:"' OR 1=1 --"}),[]);
+  assert.deepEqual(await kernel.list({...q,search:'子任务'}),[]);
+  assert.deepEqual(await kernel.list({...q,ids:[uid(11)],search:'未授权'}),[]);
+});

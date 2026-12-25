@@ -1,3 +1,4 @@
+import type { HermesRoomTasks } from './room-tasks.ts';
 import { isValidDocumentRootId } from '../core.ts';
 import type { StoragePort } from './store.ts';
 import { roomScopeFields, validRoomScope, type RoomScope } from './room-store.ts';
@@ -26,6 +27,7 @@ export type BotRoomDetail = {
 };
 type BotRoomLinks = RoomScope & {schemaVersion:1; rooms:BotRoomChoice[]};
 type Ports = {
+  roomTasks?:HermesRoomTasks;
   current:()=>boolean; storage:StoragePort; onLinksChanged?:()=>void;
   onUnlink?:(roomKey:string)=>Promise<unknown>;
   withWriter?:<T>(run:()=>Promise<T>)=>Promise<T>;
@@ -183,6 +185,7 @@ export function createWorkBotRoomPort(options:Ports) {
       return rows;
   };
   return {
+    roomTasks:options.roomTasks,roomCurrent:options.current,
     listLinked:async()=>(await read()).rooms,
     discover,
     open:async(room:BotRoomChoice)=>{

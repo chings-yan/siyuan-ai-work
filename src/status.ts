@@ -1,3 +1,5 @@
+import {interruptedRead} from './transport.ts';
+
 export type BridgeSettings = { bridgeUrl: string; bridgeToken: string };
 
 export function connectionStatus(input: { hasToken: boolean; syncOk: boolean; error?: unknown }): string {
@@ -14,6 +16,9 @@ export function mergeSettings(current: BridgeSettings, patch: Partial<BridgeSett
 }
 
 export function connectionFailureMessage(error: unknown): string {
+  if(interruptedRead(error)) return error instanceof Error && error.name==='TimeoutError'
+    ? '本机连接响应超时，已保留当前会话'
+    : '本机连接中断，已保留当前会话';
   const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
   if (code === 'install_mismatch' || code === 'install_changed') return 'Hermes 安装身份已变化，请核对连接';
   if (code === 'auth_failed') return 'Hermes 认证失败，请核对凭证';

@@ -2,11 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { createRequire } from 'node:module';
-import Module from 'node:module';
+import { compileFunction } from 'node:vm';
 import { buildSync } from 'esbuild';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { createServer, type ServerResponse } from 'node:http';
 
 test('observed reply activity is local and acknowledgement never clears durable send evidence',async()=>{
@@ -99,13 +96,14 @@ test('proposal success cannot clear a replacement pending marker',async()=>{
 });
 
 const A='20261012120000-aaaaaaa', B='20261012120001-bbbbbbb', W='20261012120002-ccccccc';
-const temp=mkdtempSync(join(tmpdir(),'document-chat-plugin-'));
-const bundle=join(temp,'index.cjs');
-// Exercise the same minified browser bundle shape as the installed plugin. This
-// suite loads fresh modules for each host fixture; repeatedly transpiling the
-// unminified vendor bundle through tsx otherwise exhausts V8's test-process heap.
-buildSync({entryPoints:['src/index.ts'],bundle:true,minify:true,platform:'browser',format:'cjs',external:['siyuan'],outfile:bundle});
-process.on('exit',()=>rmSync(temp,{recursive:true,force:true}));
+// Compile the browser bundle once. Each invocation still has independent
+// CommonJS module state and its own SiYuan host. Avoid global loader patches
+// and a fresh tsx transform of the complete vendor bundle for each test.
+const loadBundle=compileFunction(buildSync({
+ entryPoints:['src/index.ts'],bundle:true,minify:true,platform:'browser',
+ format:'cjs',external:['siyuan'],write:false,
+}).outputFiles[0].text,['module','exports','require'],{filename:'document-chat-plugin.cjs'});
+const requireFromTest=createRequire(import.meta.url);
 const tick=()=>new Promise(resolve=>setTimeout(resolve,5));
 async function until(predicate:()=>boolean){for(let i=0;i<100&&!predicate();i++)await tick();assert.ok(predicate(),'expected asynchronous operation to start');}
 function gate(){let release!:()=>void;const promise=new Promise<void>(resolve=>release=resolve);return {promise,release};}
@@ -117,9 +115,16 @@ async function fixture(data=new Map<string,any>(),earlyDraft=''){
  dom.window.confirm=()=>false;
  let active=A;const app={plugins:[]};const editor={protyle:{app,element:dom.window.document.querySelector('#editor'),block:{rootID:A}}};
  const openedDocuments:string[]=[],navigation:{open?: (id:string)=>Promise<void>}={};
- const original=(Module as any)._load;
- (Module as any)._load=function(request:string,parent:any,isMain:boolean){if(request==='siyuan')return {Plugin:class{app=app;},getAllEditor:()=>[editor],openTab:async(input:any)=>{if(!navigation.open)assert.fail('document Chat must not navigate');const id=input.doc.id;openedDocuments.push(id);await navigation.open(id);}};return original.call(this,request,parent,isMain);};
- let C:any;try{const require=createRequire(import.meta.url);delete require.cache[require.resolve(bundle)];C=require(bundle).default;}finally{(Module as any)._load=original;}
+ const sdk={
+  Plugin:class{app=app;},getAllEditor:()=>[editor],
+  openTab:async(input:any)=>{
+   if(!navigation.open)assert.fail('document Chat must not navigate');
+   const id=input.doc.id;openedDocuments.push(id);await navigation.open(id);
+  },
+ };
+ const localModule={exports:{} as {default:new()=>any}};
+ loadBundle.call(localModule.exports,localModule,localModule.exports,(name:string)=>name==='siyuan'?sdk:requireFromTest(name));
+ const C=localModule.exports.default;
  const p:any=new C();p.loadData=async(key:string)=>data.get(key);p.saveData=async(key:string,value:any)=>data.set(key,structuredClone(value));p.workflowStorage={loadData:(key:string)=>p.loadData(key),saveData:(key:string,value:any)=>p.saveData(key,value)};
  const paths=new Map([[A,`/${A}.sy`],[B,`/${B}.sy`],[W,`/${W}.sy`]]),marks=new Set<string>();let readError='';
  // Stub only SiYuan's API port; controller, host, WorkService and WorkStore stay real.

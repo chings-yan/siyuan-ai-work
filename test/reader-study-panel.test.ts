@@ -191,3 +191,23 @@ test('deep guide explicitly scopes the reader view and clears it when switching 
   assert.deepEqual(changes,[{kind:'regenerate',current:'base',unit:1,discussion:'我的判断'}]);
  }finally{panel.dispose();f.dom.window.close();}
 });
+
+test('a suspended guide panel defers progress reads and checks the latest result on reveal',async()=>{
+ const f=fixture();
+ let notify:(a:unknown)=>void=()=>{},reads=0,previews=0;
+ const service={...f.service,
+   subscribe:(_:unknown,callback:typeof notify)=>{notify=callback;return ()=>{};},
+   study:()=>{reads++;return f.service.study();},
+   previewStudy:()=>{previews++;return f.service.study();}
+ };
+ const p=new ReaderStudyGuidePanel({host:f.host,analysis:service as any,document:{} as any,close:()=>{}});
+ const report=(completed:number)=>notify({state:'running',startedAt:Date.now(),progress:{phase:'section',completed,total:5}});
+ try{
+   await tick();assert.equal(reads,1);
+   report(1);await tick();assert.equal(previews,1);
+   p.setSuspended(true);report(2);report(3);await tick();assert.equal(previews,1);
+   p.setSuspended(false);await tick();assert.equal(previews,2);
+   p.setSuspended(true);report(4);notify({state:'complete'});await tick();assert.equal(reads,1);
+   p.setSuspended(false);await tick();assert.equal(reads,2);assert.equal(previews,2);
+ }finally{p.dispose();f.dom.window.close();}
+});

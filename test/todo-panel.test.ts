@@ -13,7 +13,7 @@ function fixture(seed:TodoSeed={},gate?:Promise<void>){
   const trigger=doc.querySelector('button')!;
   trigger.focus();
   let data:unknown, listeners=0, reads=0, writes=0, closed=0, works=0;
-  const rows:NativeTodo[]=[];
+  const rows:NativeTodo[]=[],opened:string[]=[];
   const kernel:TodoKernel={
     async notebooks(){return [{id:box,title:'笔记本 A'},{id:id(6),title:'笔记本 B'}];},
     async createInbox(target){assert.equal(target,box);writes++;return {id:rootId,box,title:'待办收集箱'};},
@@ -21,7 +21,7 @@ function fixture(seed:TodoSeed={},gate?:Promise<void>){
     async list(q){
       reads++;
       return rows.filter(t=>q.ids?.includes(t.id)||q.scopes?.some(s=>s.id===t.rootId))
-        .filter(t=>t.done===q.done).slice(0,q.limit);
+        .filter(t=>t.done===q.done && (!q.search || t.title.includes(q.search))).slice(0,q.limit);
     },
     async get(key){return rows.find(r=>r.id===key)??null;},
     async create(parentId,title){
@@ -41,7 +41,7 @@ function fixture(seed:TodoSeed={},gate?:Promise<void>){
     name:'test-plugin',doc,
     async works(){works++;return [{id:work,title:'实例工作区'}];},
     listen(){listeners++;return ()=>listeners--;},
-    async openBlock(){},
+    async openBlock(target){opened.push(target);},
   },seed,()=>closed++);
   const el=doc.querySelector('dialog')!;
   const input=el.querySelector<HTMLInputElement>('[data-title]')!;
@@ -57,7 +57,7 @@ function fixture(seed:TodoSeed={},gate?:Promise<void>){
     if(choose) (query('[data-destination]') as HTMLSelectElement).value=box;
     await click('.to-submit');
   };
-  return {dom,doc,trigger,panel,el,input,query,rows,service,idle,click,add,
+  return {dom,doc,trigger,panel,el,input,query,rows,service,idle,click,add,opened,
     counts:()=>({reads,writes,works,listeners,closed})};
 }
 
@@ -157,5 +157,98 @@ test('unconfirmed writes block repeated Enter and preserve the draft until expli
   await f.click('[data-to=checked]');
   await f.click('.to-submit');
   assert.equal(attempts,2);
+  await f.panel.dispose();
+});
+
+
+test('搜索按回车提交，保留新增草稿并支持跨标签找回和一键回到选区来源', async t=>{
+  const f=fixture({blockId:id(77),text:'合同复核'});t.after(()=>f.dom.window.close());
+  await f.idle();
+  await f.add('合同复核',true);
+  await f.add('联系客户');
+  f.input.value='明天收款';
+  const reads=f.counts().reads;
+  const key=(key:string,ctrlKey=false)=>f.el.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key,ctrlKey,bubbles:true,cancelable:true}));
+  key('f',true);
+  await f.idle();
+  const search=f.query('[data-query]') as HTMLInputElement;
+  assert.equal(f.doc.activeElement,search);
+  assert.equal(f.query('[data-add]').hidden,true);
+  search.value=' 合同 ';
+  search.dispatchEvent(new f.dom.window.Event('input'));
+  assert.equal(f.counts().reads,reads);
+  await f.click('[data-search] [type=submit]');
+  assert.equal(f.el.querySelectorAll('article').length,1);
+  assert.match(f.query('article').textContent!,/合同复核/);
+  await f.click('[data-tab=done]');
+  assert.match(f.query('[data-results]').textContent!,/没有匹配/);
+  await f.click('[data-tab=all]');
+  assert.equal(f.el.querySelectorAll('article').length,1);
+  key('Escape');
+  await f.idle();
+  assert.equal(f.doc.activeElement,f.input);
+  assert.equal(f.input.value,'明天收款');
+  assert.equal(f.el.querySelectorAll('article').length,2);
+  assert.equal(f.counts().works,0);
+  assert.equal(f.rows.length,2);
+  await f.click('[data-to=search]');
+  assert.equal(search.value,'');
+  f.query('[data-to=source]').click();
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(f.el.isConnected,false);
+  assert.deepEqual(f.opened,[id(77)]);
+  assert.equal(f.counts().listeners,0);
+});
+
+test('查找不会丢弃正在编辑的内容，搜索结果也能添加子任务',async t=>{
+  const f=fixture();t.after(()=>f.dom.window.close());
+  await f.idle();
+  await f.add('合同复核',true);
+  await f.click('[data-to=edit]');
+  const date=f.query('[name=day]') as HTMLInputElement;
+  date.value='2030-01-01';
+  await f.click('[data-to=search]');
+  assert.equal(date.isConnected,true);
+  assert.equal(date.value,'2030-01-01');
+  assert.equal(f.query('[data-search]').hidden,true);
+  await f.click('[data-to=cancel]');
+  await f.click('[data-to=search]');
+  (f.query('[data-query]') as HTMLInputElement).value='合同';
+  await f.click('[data-search] [type=submit]');
+  await f.click('[data-to=edit]');
+  await f.click('[data-to=child]');
+  assert.equal(f.query('[data-add]').hidden,false);
+  assert.equal(f.doc.activeElement,f.input);
+  await f.add('找法务');
+  assert.equal(f.rows[1].parentId,f.rows[0].id);
+  await f.panel.dispose();
+});
+
+test('搜索请求未返回时按 Esc 仍回到新增草稿，输入法组合中的 Esc 不会退出',async t=>{
+  const f=fixture();t.after(()=>f.dom.window.close());
+  await f.idle();
+  await f.add('合同复核',true);
+  f.input.value='稍后再写';
+  await f.click('[data-to=search]');
+  const query=f.query('[data-query]') as HTMLInputElement;
+  const escape=(isComposing=false)=>query.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'Escape',isComposing,bubbles:true,cancelable:true}));
+  escape(true);
+  await f.idle();
+  assert.equal(f.query('[data-search]').hidden,false);
+  const list=f.service.kernel.list;
+  let release!:()=>void;
+  const gate=new Promise<void>(r=>{release=r;});
+  f.service.kernel.list=async q=>{await gate;return list(q);};
+  query.value='不匹配';
+  f.query('[data-search] [type=submit]').click();
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(f.el.hasAttribute('aria-busy'),true);
+  escape();
+  release();
+  await f.idle();
+  assert.equal(f.el.isConnected,true);
+  assert.equal(f.doc.activeElement,f.input);
+  assert.equal(f.input.value,'稍后再写');
+  assert.equal(f.el.querySelectorAll('article').length,1);
   await f.panel.dispose();
 });

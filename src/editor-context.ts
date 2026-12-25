@@ -156,3 +156,48 @@ export async function enrichEditorContext(input: ContextInput, fetchKramdown: Kr
   };
   return { ...input, nearby: await Promise.all(input.nearby.slice(0,5).map(enrich)), recent: await Promise.all(input.recent.filter(x => input.nearby.some(y => y.blockId === x.blockId)).slice(0,5).map(enrich)) };
 }
+
+// Share one ordered mutation queue across native document splits. Changes to
+// Reader, the dock, and other plugins must never enter this queue.
+export class RecentEditorObserver {
+  private readonly targets=new Set<WeakRef<Element>>();
+  private readonly observer:MutationObserver;
+  private closed=false;
+  constructor(private collect:(records:MutationRecord[])=>void,doc:Document){
+    const Observer=doc.defaultView?.MutationObserver??MutationObserver;
+    this.observer=new Observer(records=>{if(!this.closed)this.collect(records);});
+    doc.querySelectorAll('.protyle').forEach(el=>this.watch(el));
+  }
+  watch(el?:Element|null){
+    if(this.closed||!el||!el.matches('.protyle')||el.closest('.hermes-reader'))return;
+    for(const ref of this.targets){
+      const target=ref.deref();
+      if(target===el)return;
+      if(!target)this.targets.delete(ref);
+    }
+    this.targets.add(new WeakRef(el));
+    this.observer.observe(el,{subtree:true,childList:true});
+  }
+  release(el?:Element){
+    if(this.closed||!el)return;
+    let found=false;
+    for(const ref of this.targets){
+      const target=ref.deref();
+      if(target===el)found=true;
+      if(!target||target===el)this.targets.delete(ref);
+    }
+    if(!found)return;
+    // There is no unobserve(target) on MutationObserver. Preserve queued
+    // edits from other windows before disconnecting and rebinding.
+    const pending=this.observer.takeRecords().filter(r=>!el.contains(r.target));
+    this.observer.disconnect();
+    for(const ref of this.targets){
+      const target=ref.deref();
+      if(target)this.observer.observe(target,{subtree:true,childList:true});
+    }
+    if(pending.length)this.collect(pending);
+  }
+  disconnect(){
+    this.closed=true;this.observer.disconnect();this.targets.clear();
+  }
+}

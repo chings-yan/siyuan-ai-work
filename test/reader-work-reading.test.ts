@@ -59,3 +59,21 @@ test('closing during creation never activates a late source, and retry reuses it
  assert.equal((await h.reading.read(W)).activeSourceId,null);assert.equal(h.creates,1);
  h.library.createWorkspace=create;await h.make().open(W,D,()=>true);assert.equal(h.creates,1);
 });
+
+test('new bindings check just the selected path twice, and refuse a change after creation',async()=>{
+ const h=fixture();
+ let reads=0;
+ const selected=h.context.assertSource;
+ h.context.assertSource=async()=>{throw Error('unexpected full material scan');};
+ h.context.assertReviewSource=async(w,d)=>{
+  const source=await selected(w,d);
+  return ++reads===2?{...source,documentId:V}:source;
+ };
+ await assert.rejects(h.reading.open(W,D,()=>true),/归属/);
+ assert.equal(reads,2);
+ assert.equal((await h.reading.read(W)).bindings[D].workspaceId,null);
+ assert.equal(h.creates,1);
+ await h.reading.open(W,D,()=>true);
+ assert.equal(reads,4);
+ assert.equal(h.creates,1);
+});

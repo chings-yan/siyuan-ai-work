@@ -1,9 +1,10 @@
+import type {ReaderAiTasks} from './ai-tasks.ts';
 import {enqueueReaderWrite} from './write-queue.ts';
 import type {ReaderPdfWhole} from './pdf-whole.ts';
 import {checkedPdfPageSpans,mapPassages} from '../../scripts/reader-map-passages.mjs';
 import type {ReaderPdfTextService} from './pdf-text.ts';
 import {readReadingModelCatalog} from './generation-catalog.ts';
-import {BridgeError,checkedBridgeUrl,createBridgeClient,isValidDocumentRootId,type BridgeConfig,type ReaderMapRunKey} from '../bridge.ts';
+import {BridgeError,checkedBridgeUrl,createBridgeClient,isValidDocumentRootId,catalogConfig,type CatalogConfig as Config,type BridgeConfig,type ReaderMapRunKey} from '../bridge.ts';
 import {adoptionDigest as sha256Text} from '../work/answer-adoption.ts';
 import {pairedBridgeNamespace} from '../work/reply-sync.ts';
 import type {StoragePort} from '../work/store.ts';
@@ -14,9 +15,9 @@ import {ReaderGenerationModelService,sameGenerationChoice} from './generation-mo
 import {isMapQualityIssue,MapQualityError,readQualityTree} from './map-quality.ts';
 import {generationAgentMatches,generationReceiptId,hash,isGenerationFailure,label,operation,readGeneratedTree,generationFailure,usesBridgeReceipt,readerRunSource,record,validateChoice,validateWorkMapPreview,type GenerationReceipt,type WorkMapArchive,type WorkMapCaptureOptions,type WorkMapChoice,type WorkMapDraft,type WorkMapPort} from './work-map-types.ts';
 
-type Config=Pick<BridgeConfig,'bridgeUrl'|'capabilityToken'>;
 type Client=Pick<ReturnType<typeof createBridgeClient>,'mapAgents'|'startMapRun'|'inspectMapRun'>&Partial<Pick<ReturnType<typeof createBridgeClient>,'documentAgents'>>;
 interface Options {
+  aiTasks?:ReaderAiTasks;
   wholePdf?:()=>ReaderPdfWhole|undefined;storage:StoragePort;config:()=>Config;context:ReaderAiContextPort;pdfContext?:Pick<ReaderPdfTextService,'capture'>;archive:WorkMapArchive;
   checkWork:(workId:string)=>Promise<void>;
   workspace:(workId:string,sourceId:string,workspaceId:string)=>Promise<ReaderWorkspace>;
@@ -114,7 +115,7 @@ export class WorkMapService implements WorkMapPort {
   }
   private async work(id:string){if(this.lifetime.signal.aborted)throw Error('Reader 导图已关闭');if(!isValidDocumentRootId(id))throw Error('Work 标识无效');await this.options.checkWork(id);}
   private async session():Promise<Session>{
-    const raw=this.options.config(),config={bridgeUrl:checkedBridgeUrl(raw.bridgeUrl),capabilityToken:raw.capabilityToken};
+    const config=catalogConfig(this.options.config());
     if(!config.capabilityToken)throw new BridgeError('请先在 Hermes 助手连接设置中配对 Bridge',401,'reader_bridge_unpaired');
     return {config,pairing:await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken)};
   }
@@ -161,7 +162,7 @@ export class WorkMapService implements WorkMapPort {
     }
     return draft;
   }
-  async current(workId:string){await this.work(workId);const e=await this.entry(workId);if(e?.state==='pending')this.watch(e);return e?this.visibleDraft(e):null;}
+  async current(workId:string){await this.work(workId);const e=await this.entry(workId);if(e?.state==='pending')this.watch(e);if(e)this.options.aiTasks?.map(e);return e?this.visibleDraft(e):null;}
   private async write(workId:string,entry:Entry|null){
     const value={schemaVersion:1,workId,draft:entry};await decode(value,workId);
     await this.options.storage.saveData(key(workId),value);
@@ -277,7 +278,12 @@ export class WorkMapService implements WorkMapPort {
         throw err;
       }
     });
-    try{return await this.receive(e,s,submission.response,()=>progress('validating'));}
+    const tasks=this.options.aiTasks;
+    tasks?.map(e,'waiting');
+    try{
+      const result=await this.receive(e,s,submission.response,()=>{tasks?.map(e,'validating');progress('validating');});
+      tasks?.map(result,'received');return result;
+    }catch(error){tasks?.map(e,'received');throw error;}
     finally{this.watch(e);}
   }
   async inspect(workId:string){
@@ -344,7 +350,7 @@ export class WorkMapService implements WorkMapPort {
       if(outcome.state==='pending'&&receipt&&previous?.contextId===receipt.contextId&&previous.taskId===receipt.taskId)return publicDraft(current);
       const updated:Entry={...draft,...outcome};
       if(outcome.state==='pending'&&receipt)updated.apiReceipt=receipt;
-      await this.write(e.workId,updated);return publicDraft(updated);
+      await this.write(e.workId,updated);this.options.aiTasks?.map(updated);return publicDraft(updated);
     });
   }
   async discard(workId:string,id:string){
@@ -353,7 +359,7 @@ export class WorkMapService implements WorkMapPort {
       if(!owns(e,id))throw Error('待放弃的导图草稿已变化');
       if(e.savePending&&await this.options.archive.workMapSaveStarted?.(workId,id)!==false)
         throw Error('原生保存已经开始，请继续保存并核对同一份成果');
-      await this.write(workId,null);
+      await this.write(workId,null);this.options.aiTasks?.discardMap(workId,id);
     });
   }
   async save(workId:string,id:string){
@@ -369,7 +375,7 @@ export class WorkMapService implements WorkMapPort {
       if(map.operationId!==id||map.workId!==workId||map.workspaceId!==e.workspaceId||map.sourceDocumentId!==e.sourceDocumentId||!isValidDocumentRootId(map.mapDocumentId)||
         map.agentIdentity!==e.agent.identity||!generationAgentMatches(map.generatedBy?.agent,e.agent)||map.sourceSnapshotDigest!==e.sourceDigest||!sameMapScope(e.scope,map.scope)||
         map.generatedBy.runId!==e.preview.generatedBy.runId||map.generatedBy.originChatId!==e.preview.generatedBy.originChatId)throw Error('保存结果与当前预览归属不符');
-      await this.write(workId,null);return map;
+      await this.write(workId,null);this.options.aiTasks?.map(e,'saved',map.mapDocumentId);return map;
     });
   }
   async list(workId:string){await this.work(workId);return this.options.archive.listWorkMaps(workId);}

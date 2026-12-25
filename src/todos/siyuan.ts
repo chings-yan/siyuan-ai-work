@@ -91,9 +91,10 @@ export class SiyuanTodoKernel implements TodoKernel {
     return doc;
   }
 
-  async list({ids = [], scopes = [], cursor, done, limit}: TodoQuery): Promise<NativeTodo[]> {
+  async list({ids = [], scopes = [], cursor, done, limit, search}: TodoQuery): Promise<NativeTodo[]> {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 256 ||
         !Array.isArray(ids) || !Array.isArray(scopes) || ids.length > 1024 || scopes.length > 64 ||
+        (search !== undefined && (typeof search !== 'string' || search.length>120 || /[\x00-\x1f\x7f]/.test(search))) ||
         (done !== undefined && typeof done !== 'boolean')) throw Error('待办查询参数无效');
     const filters: string[] = [];
     if (ids.length) filters.push(`b.id in (${ids.map(value => `'${id(value)}'`).join(',')})`);
@@ -107,7 +108,11 @@ export class SiyuanTodoKernel implements TodoKernel {
     const before = cursor === undefined ? '' : ` and b.id<'${id(cursor)}'`;
     if (!filters.length) return [];
     const status = done === undefined ? '' : ` and substr(b.markdown,4,1) ${done ? 'not in' : 'in'} (' ','/')`;
-    const rows = await this.rows(`${taskSelect} and (${filters.join(' or ')})${before}${status} order by b.id desc`, limit);
+    // Match the displayed title before limiting the page. A UTF-8 hex literal keeps
+    // punctuation out of the SQL syntax and instr treats % and _ as plain text.
+    const bytes=search && Array.from(new TextEncoder().encode(search),b=>b.toString(16).padStart(2,'0')).join('');
+    const match=bytes ? ` and instr(lower(substr(b.fcontent,1,512)),lower(cast(x'${bytes}' as text)))>0` : '';
+    const rows = await this.rows(`${taskSelect} and (${filters.join(' or ')})${before}${status}${match} order by b.id desc`, limit);
     const tasks = rows.map(nativeTodo);
     let previous = cursor;
     for (const task of tasks) {

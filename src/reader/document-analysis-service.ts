@@ -1,9 +1,10 @@
+import type {ReaderAiTasks} from './ai-tasks.ts';
 import {beginRevision,guideBatch,guidePasses,guideHistoryKey,guideSources,guideUnits,guideVersions,readGuideHistory,switchRevision,type GuideChange,type GuideHistory,type GuideVersions} from './guide-revisions.ts';
 import {analysisWorkers,batchSourceChecks,mergeGroups,planSize} from './analysis-schedule.ts';
 import {catalogInterrupted,guideError,interruptedRead,receiptInterrupted,retryAnalysisRead} from './analysis-connection.ts';
 import {analysisIndex,immutablePdf} from './analysis-index.ts';
-import {analysisPlans,checkedAnalysisInput,guidedPlan,checkedAnalysisResult,checkedSectionGuides,mergeAnalysisInput,type AnalysisResult,type DocumentPassage,type SectionInput,type MergeInput,type AnalysisPlan,type ReadingQuestion} from '../../scripts/reader-document-analysis.mjs';
-import {BridgeError,checkedBridgeUrl,createBridgeClient,type BridgeConfig,type ReaderDocumentRunKey} from '../bridge.ts';
+import {analysisPlans,checkedAnalysisInput,guidedPlan,checkedAnalysisResult,checkedSectionGuides,mergeAnalysisInput,type AnalysisResult,type DocumentPassage,type SectionInput,type MergeInput,type AnalysisPlan,type ReadingQuestion,type ReadingGuide} from '../../scripts/reader-document-analysis.mjs';
+import {BridgeError,checkedBridgeUrl,createBridgeClient,catalogConfig,type CatalogConfig as Config,type BridgeConfig,type ReaderDocumentRunKey} from '../bridge.ts';
 import {adoptionDigest as hashText} from '../work/answer-adoption.ts';
 import {pairedBridgeNamespace} from '../work/reply-sync.ts';
 import type {StoragePort} from '../work/store.ts';
@@ -13,7 +14,6 @@ import {generationAgentMatches,generationReceiptId,hash,operation,readerRunSourc
 import {readReadingModelCatalog} from './generation-catalog.ts';
 
 type Client=Pick<ReturnType<typeof createBridgeClient>,'documentAgents'|'startDocumentRun'|'inspectDocumentRun'>;
-type Config=Pick<BridgeConfig,'bridgeUrl'|'capabilityToken'>;
 export interface ReadingFocus {chapterTitle?:string;page?:number;chapterId?:string}
 export interface DocumentAnalysisProgress {priority?:string;phase:'section'|'merge';completed:number;total:number;cached:boolean;model:string;active:number;plan?:AnalysisPlan}
 export interface ReaderDocumentAnalysis {schema:1;plan?:AnalysisPlan;jobId:string;workId:string;sourceId:string;fileDigest:string;documentDigest:string;agent:WorkMapChoice;pairing:string;state:'working'|'complete';result?:AnalysisResult}
@@ -46,6 +46,15 @@ function readingThread(rows:ChapterGuide[],result?:AnalysisResult):GuideThread|u
 interface ArticlePort {readPreparedDocument(workId:string,sourceId:string,options?:{signal?:AbortSignal}):Promise<ReaderArticleDocument|null>;checkDocumentBinding(doc:ReaderArticleDocument,options?:{signal?:AbortSignal}):Promise<void>}
 const native=(doc:AnalysisDocument):doc is ReaderArticleDocument=>'analysisVersion' in doc&&doc.analysisVersion===2;
 const version=(doc:AnalysisDocument):1|2=>native(doc)?2:1;
+// Only a live progress view may reuse its own verified question rows. A fresh
+// read, a new worker (even the same job ID) and a different source get no hit.
+type SectionRows=Map<string,ReadingGuide[]|null>;
+interface RunningPreview {
+  doc:AnalysisDocument;
+  jobId?:string;
+  completed:Set<string>;
+  rows:WeakMap<GuideSnapshot,SectionRows>;
+}
 type ProgressObserver=(activity:AnalysisActivity,preview?:AnalysisDocument,published?:GuideSnapshot)=>void;
 // Store input digests separately from the immutable passage index. They are
 // scoped by snapshot, digest and negotiated plan, never by document ID.
@@ -60,6 +69,7 @@ function sectionInput(doc:AnalysisDocument,unitCount:number,plan:AnalysisPlan|un
 }
 const prefix=(doc:AnalysisDocument)=>analysisPrefix(!native(doc));
 interface Options {
+  aiTasks?:ReaderAiTasks;
   storage:StoragePort;config:()=>Config;
   pdf?:Pick<ReaderPdfTextService,'readPreparedDocument'|'checkDocumentBinding'>;article?:ArticlePort;
   preferredAgent:(workId:string)=>Promise<WorkMapChoice|null>;
@@ -108,7 +118,8 @@ export function preferredBatches(batches:{passages:DocumentPassage[]}[],job:stri
 /** Each stage has its own existing Bridge receipt semantics. No unknown paid request is recreated. */
 export class ReaderDocumentAnalysisService {
   private readonly lifetime=new AbortController();
-  private readonly tasks=new Map<string,{work:string;source:string;article:boolean;guideChange?:GuideChange;focus?:ReadingFocus;controller:AbortController;activity:AnalysisActivity;promise:Promise<ReaderDocumentAnalysis>}>();
+  private sequence=0;
+  private readonly tasks=new Map<string,{attempt:number;work:string;source:string;article:boolean;preview:RunningPreview;guideChange?:GuideChange;focus?:ReadingFocus;controller:AbortController;activity:AnalysisActivity;promise:Promise<ReaderDocumentAnalysis>}>();
   // Status is available after a tab is reopened. Never keep settled promises
   // (which own the complete response or a rejection with its cause) alive.
   private readonly settled=new Map<string,AnalysisActivity>();
@@ -151,7 +162,7 @@ export class ReaderDocumentAnalysisService {
   changeGuide(doc:AnalysisDocument,change:GuideChange){
     return this.launch(doc,{prepareGuides:true,guideChange:{...change}});
   }
-  private launch(doc:AnalysisDocument,{prepareGuides,focus,continueJobId,guideChange}:{prepareGuides:boolean;focus?:ReadingFocus;continueJobId?:string;guideChange?:GuideChange}){
+  private launch(doc:AnalysisDocument,{prepareGuides,focus,continueJobId,guideChange,retryRejected=true}:{retryRejected?:boolean;prepareGuides:boolean;focus?:ReadingFocus;continueJobId?:string;guideChange?:GuideChange}){
     const key=this.taskKey(doc),old=this.tasks.get(key);
     if(old?.activity.state==='running'){
       if(guideChange||old.activity.guideChange){
@@ -161,17 +172,44 @@ export class ReaderDocumentAnalysisService {
       if(focus)this.prioritize(doc,focus);return old.promise;
     }
     const controller=new AbortController(),activity:AnalysisActivity={state:'running',startedAt:Date.now(),...(guideChange?{guideChange:guideChange.kind}:{})};
-    const task={work:doc.workId,source:doc.sourceDocumentId,article:native(doc),controller,activity,guideChange,focus,promise:undefined as unknown as Promise<ReaderDocumentAnalysis>};
+    const preview:RunningPreview={doc,completed:new Set(),rows:new WeakMap()};
+    const task={attempt:++this.sequence,preview,work:doc.workId,source:doc.sourceDocumentId,article:native(doc),controller,activity,guideChange,focus,promise:undefined as unknown as Promise<ReaderDocumentAnalysis>};
     this.settled.delete(key);this.tasks.set(key,task);
-    let published:GuideSnapshot|undefined;
-    task.promise=Promise.resolve().then(()=>this.analyze(doc,{signal:controller.signal,retryRejected:true,prepareGuides,continueJobId,guideChange,onPublish:study=>{published=study;},focus:()=>task.focus,onProgress:progress=>{activity.progress=progress;this.notify(doc);}}))
+    let published:GuideSnapshot|undefined,jobId:string|undefined;
+    const publishActivity=()=>this.options.aiTasks?.analysis(doc,prepareGuides,task.attempt,activity,jobId);
+    task.promise=Promise.resolve().then(()=>this.analyze(doc,{signal:controller.signal,retryRejected,prepareGuides,continueJobId,guideChange,onReserved:id=>{jobId=id;},onPublish:study=>{published=study;},focus:()=>task.focus,onProgress:(progress,section)=>{
+      if(section&&!guideChange){preview.jobId=section.jobId;preview.completed.add(section.key);}
+      activity.progress=progress;publishActivity();this.notify(doc);
+    }}))
       .then(result=>{activity.state='complete';return result;},error=>{activity.state=controller.signal.aborted||this.lifetime.signal.aborted?'paused':'error';activity.error=activity.state==='paused'?stopped().message:guideError(error);throw error;})
       .finally(()=>{
         if(this.tasks.get(key)!==task)return;
         this.tasks.delete(key);this.settled.set(key,activity);
+        if(this.settled.size>64)this.settled.delete(this.settled.keys().next().value!);
+        publishActivity();
         this.notify(doc,activity.state==='complete'?published:undefined);
       });
-    void task.promise.catch(()=>{});this.notify(doc);return task.promise;
+    void task.promise.catch(()=>{});publishActivity();this.notify(doc);return task.promise;
+  }
+  pauseTracked(workId:string,sourceId:string,attempt:number){
+    for(const task of this.tasks.values()){
+      if(task.work===workId&&task.source===sourceId&&task.attempt===attempt&&task.activity.state==='running'){
+        task.controller.abort();return;
+      }
+    }
+    throw Error('分析任务已变化，请重新查看任务列表。');
+  }
+  /** Resume the exact reservation. Never re-create a missing job, switch
+   * models, or silently authorize a rejected step from the task list. */
+  async resumeTracked(workId:string,sourceId:string,jobId:string,guide:boolean,current:()=>boolean){
+    const source=this.options.article??this.options.pdf;
+    const doc=await source?.readPreparedDocument(workId,sourceId,{signal:this.lifetime.signal});
+    if(!doc||doc.workId!==workId||doc.sourceDocumentId!==sourceId||!current())throw invalid();
+    await this.binding(doc);
+    const job=await this.activeJob(doc);
+    if(!job||job.jobId!==jobId||job.state!=='working'||!current()||this.tasks.has(this.taskKey(doc)))
+      throw Error('原任务或资料已变化，请打开原文核对。');
+    void this.launch(doc,{prepareGuides:guide,continueJobId:jobId,retryRejected:false});
   }
   pauseSource(workId:string,sourceId:string,startedAt:number){
     for(const task of this.tasks.values()){
@@ -238,12 +276,33 @@ export class ReaderDocumentAnalysisService {
     await this.binding(doc);
     return this.studyAfterBinding(doc);
   }
+  /** Progress only. The first paint includes all recovered receipts. Later
+   * paints load newly committed sections, even when completions coalesce or
+   * arrive out of order. Keep both binding checks and re-read the active job. */
+  async previewStudy(doc:AnalysisDocument,prior?:GuideSnapshot):Promise<GuideSnapshot>{
+    const key=this.taskKey(doc),task=this.tasks.get(key);
+    if(!task||task.preview.doc!==doc||!task.preview.jobId||task.activity.state!=='running'||
+      task.guideChange||!(native(doc)?Object.isFrozen(doc):immutablePdf(doc)))return this.study(doc);
+    await this.binding(doc);
+    const job=await this.activeJob(doc);
+    if(!job||job.jobId!==task.preview.jobId||job.state!=='working'||!guidedPlan(job.plan)||
+        this.tasks.get(key)!==task)return this.studyAfterBinding(doc);
+    const old=prior&&task.preview.rows.get(prior),rows:SectionRows=new Map();
+    const study=await this.readStudy(doc,job,await this.history(job),{old,rows,completed:task.preview.completed});
+    if(this.tasks.get(key)!==task)return this.study(doc);
+    task.preview.rows.set(study,rows);
+    return study;
+  }
   private async studyAfterBinding(doc:AnalysisDocument):Promise<GuideSnapshot>{
     const job=await this.activeJob(doc);
-    if(!job||!guidedPlan(job.plan))return {complete:false,readyBatches:0,totalBatches:0,chapters:[]};
-    return this.readStudy(doc,job,await this.history(job));
+    if(!job||!guidedPlan(job.plan)){
+      if(job)this.options.aiTasks?.recovered(doc,job);
+      return {complete:false,readyBatches:0,totalBatches:0,chapters:[]};
+    }
+    const study=await this.readStudy(doc,job,await this.history(job));
+    this.options.aiTasks?.recovered(doc,job,study);return study;
   }
-  private async readStudy(doc:AnalysisDocument,job:ReaderDocumentAnalysis,history:GuideHistory):Promise<GuideSnapshot>{
+  private async readStudy(doc:AnalysisDocument,job:ReaderDocumentAnalysis,history:GuideHistory,progress?:{old?:SectionRows;rows:SectionRows;completed:Set<string>}):Promise<GuideSnapshot>{
     const plan=job.plan;if(!guidedPlan(plan))throw invalid();
     const index=analysisIndex(doc),passages=index.passages,batches=index.batches(plan),chapters=new Map<number,ChapterGuide>();
     const unitCount=count(doc,passages),owner=guideSources(history),ready=new Set<number>();
@@ -267,12 +326,14 @@ export class ReaderDocumentAnalysisService {
         .map(pass=>({index,run,units:units.filter(u=>owner(u)===run),...pass})));
     });
     const readBatch=async({index,run,units,key,discussion}:typeof reads[number])=>{
+      const cached=progress?.old?.get(key);
+      if(cached!==undefined&&(cached||!progress!.completed.has(key)))return {index,id:run.id,units,guides:cached,key,lens:discussion?.lens};
       const previous=await this.options.storage.loadData(prefix(doc)+'v1-'+run.id+'-'+key);
       // A chapter still waiting to start has nothing to verify. Do not
       // serialize the rest of the book to paint the first completed rows.
       if(previous===undefined){
         if(job.state==='complete')throw invalid();
-        return {index,id:run.id,units,result:null,key,lens:discussion?.lens};
+        return {index,id:run.id,units,guides:null,key,lens:discussion?.lens};
       }
       const batch=guideBatch(batches[index],run.unit,!!discussion);
       const input=sectionInput(doc,unitCount,plan,batch,discussion);
@@ -280,19 +341,20 @@ export class ReaderDocumentAnalysisService {
       const entry=readStep(previous,run.id,digest,'section');
       const result=entry.state==='complete'?checkedSectionGuides(checkedAnalysisResult(entry.result,batch.passages),input):null;
       if(!result&&job.state==='complete')throw invalid();
-      return {index,id:run.id,units,result,key,lens:discussion?.lens};
+      return {index,id:run.id,units,guides:result?.guides??null,key,lens:discussion?.lens};
     };
     for(let offset=0;offset<reads.length;offset+=6){
       const group=await Promise.all(reads.slice(offset,offset+6).map(readBatch));
-      for(const {index,id,units,result,key,lens} of group){
-        if(result)ready.add(index);
+      for(const {index,id,units,guides,key,lens} of group){
+        progress?.rows.set(key,guides);
+        if(guides)ready.add(index);
         for(const unit of units){
           const row=chapters.get(unit)!;
-          row.ready&&=!!result;
-          const guide=result?.guides?.find(g=>g.unit===unit);
+          row.ready&&=!!guides;
+          const guide=guides?.find(g=>g.unit===unit);
           for(const [i,q] of (guide?.questions??[]).entries()){
             if(lens&&row.questions.some(old=>old.question.trim()===q.question.trim()))continue;
-            row.questions.push({...q,id:id+'-'+key+'-'+unit+'-q'+i,...(lens?{lens}:{})});
+            row.questions.push({...q,...(progress?{support:q.support.map(s=>({...s}))}:{}),id:id+'-'+key+'-'+unit+'-q'+i,...(lens?{lens}:{})});
           }
         }
       }
@@ -321,7 +383,7 @@ export class ReaderDocumentAnalysisService {
     return {id:await this.jobId(doc,agent,pairing,plan),plan,legacy:false};
   }
   async describe(doc:AnalysisDocument,prepareGuides=false){
-    const raw=this.options.config(),config={bridgeUrl:checkedBridgeUrl(raw.bridgeUrl),capabilityToken:raw.capabilityToken};
+    const config=catalogConfig(this.options.config());
     const preferred=await this.options.preferredAgent(doc.workId);
     if(!config.capabilityToken||!preferred)return {...planSize(analysisIndex(doc).batches().length),concurrency:1,legacy:false};
     const agent=validateChoice(preferred);
@@ -332,7 +394,7 @@ export class ReaderDocumentAnalysisService {
     const selected=await this.selection(doc,agent,await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken),reply.data,prepareGuides);
     return {...selected,...planSize(analysisIndex(doc).batches(selected.plan).length,selected.plan),concurrency:analysisWorkers(agent,catalog,Array.isArray(reply.data.analysisPlans)?reply.data.analysisPlans:[])};
   }
-  async analyze(doc:AnalysisDocument,options:{guideChange?:GuideChange;onPublish?:(study:GuideSnapshot)=>void;signal?:AbortSignal;retryRejected?:boolean;prepareGuides?:boolean;continueJobId?:string;focus?:()=>ReadingFocus|undefined;onProgress?:(p:DocumentAnalysisProgress)=>void}={}):Promise<ReaderDocumentAnalysis>{
+  async analyze(doc:AnalysisDocument,options:{onReserved?:(jobId:string)=>void;guideChange?:GuideChange;onPublish?:(study:GuideSnapshot)=>void;signal?:AbortSignal;retryRejected?:boolean;prepareGuides?:boolean;continueJobId?:string;focus?:()=>ReadingFocus|undefined;onProgress?:(p:DocumentAnalysisProgress,section?:{jobId:string;key:string})=>void}={}):Promise<ReaderDocumentAnalysis>{
     const signal=AbortSignal.any([this.lifetime.signal,...(options.signal?[options.signal]:[])]);
     const check=()=>{if(signal.aborted)throw stopped();};check();
     const fresh=await this.fresh(doc,{signal});check();
@@ -356,7 +418,7 @@ export class ReaderDocumentAnalysisService {
         return original;
       });
     }
-    const raw=this.options.config(),config={bridgeUrl:checkedBridgeUrl(raw.bridgeUrl),capabilityToken:raw.capabilityToken};
+    const config=catalogConfig(this.options.config());
     if(!config.capabilityToken)throw Error('请先连接本机 Bridge，再选择阅读模型。');
     const pairing=await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken);check();
     const preferred=await this.options.preferredAgent(doc.workId);check();if(!preferred)throw Error('请先选择工作区的阅读模型。');
@@ -404,7 +466,7 @@ export class ReaderDocumentAnalysisService {
         if(!resuming)await this.write(guideHistoryKey(revision.original.jobId),{...revision.history,pending:attempt});
       }else{
         if(!job){job={schema:1,...(plan?{plan}:{}),jobId:id,workId:doc.workId,sourceId:doc.sourceDocumentId,fileDigest:doc.sha256,documentDigest:doc.digest,agent,pairing,state:'working'};await this.write(jobKey(id,doc),job);}
-        await this.publish(doc,id,true);
+        await this.publish(doc,id,true);options.onReserved?.(id);
         if(job.state==='complete'){await verify();await this.publish(doc,id);return job;}
       }
       if(concurrency>1&&native(doc))verifySource=batchSourceChecks(readSource);
@@ -413,6 +475,9 @@ export class ReaderDocumentAnalysisService {
         // Hashing and journal lookup are entirely local. Check ownership on
         // each cache hit and immediately before any network operation.
         checkConnection();const text=JSON.stringify(input),inputDigest=await hashText(text),storageKey=prefix(doc)+'v1-'+id+'-'+name;
+        const committed=(cached:boolean)=>options.onProgress?.({
+          phase:input.kind,completed:++completed,total,cached,model:agent.name,active:Math.max(0,active-1),plan
+        },input.kind==='section'?{jobId:id,key:name}:undefined);
         const validate=(value:unknown)=>{
           const result=checkedAnalysisResult(value,input.kind==='section'?input.passages:passages,input);
           if(input.kind==='section')checkedSectionGuides(result,input);
@@ -426,7 +491,7 @@ export class ReaderDocumentAnalysisService {
         if(previous!==undefined){
           entry=readStep(previous,id,inputDigest,input.kind);
           if(entry.state==='complete'){
-            await verify();const result=validate(entry.result);check();options.onProgress?.({phase:input.kind,completed:++completed,total,cached:true,model:agent.name,active:Math.max(0,active-1),plan});return result;
+            await verify();const result=validate(entry.result);check();committed(true);return result;
           }
           if(entry.state==='rejected'){
             if(!options.retryRejected)throw Error('有一段分析未通过核验，点击重试此步骤可保留其他进度。');
@@ -494,7 +559,7 @@ export class ReaderDocumentAnalysisService {
           result=validate(reply.output);
         }catch(error){entry.state='rejected';await this.write(storageKey,entry);throw error;}
         await verify();entry.state='complete';entry.result=result;await this.write(storageKey,entry);check();
-        options.onProgress?.({phase:input.kind,completed:++completed,total,cached:false,model:agent.name,active:Math.max(0,active-1),plan});return result;
+        committed(false);return result;
       };
       const scheduled=attempt?targets.map(t=>t.batch):batches;
       const ordered=async<T>(items:T[],work:(item:T,index:number,priority?:string)=>Promise<AnalysisResult>,stage='s'):Promise<AnalysisResult[]>=>{

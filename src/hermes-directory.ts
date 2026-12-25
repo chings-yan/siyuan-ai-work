@@ -7,6 +7,7 @@ export type DirectoryChat=Summary & {linked:boolean;archived?:boolean;unavailabl
 export type DirectoryItem=({kind:'chat'} & DirectoryChat) |
  (Summary & {kind:'group';room:BotRoomListing;linked:boolean});
 type Filter='all'|DirectoryItem['kind'];
+export type DirectoryPosition={query:string;filter:Filter;limit:number;top:number};
 type Feed={
  connection:ConnectionView;
  chats:(live:()=>boolean)=>Promise<{rows:DirectoryChat[];partial?:boolean;linksUnavailable?:boolean}>;
@@ -46,6 +47,9 @@ export class HermesSessionDirectory {
  private picked?:DirectoryItem;
  private busy=false;
  private limit=batch;
+ private lastTop=0;
+ private pendingTop?:number;
+ private edited=false;
  private chats:DirectoryItem[]=[];
  private rooms:DirectoryItem[]=[];
  private loadingChats=false;
@@ -82,11 +86,19 @@ export class HermesSessionDirectory {
    host.append(note);
   }
   this.retry.onclick=()=>this.retryFailed();
-  this.search.oninput=()=>{this.limit=batch;this.list.scrollTop=0;this.draw();};
+  // A hidden list no longer has a layout box. Capture its offset while visible.
+  if(mode==='open')this.list.onscroll=()=>{
+   const top=this.list.scrollTop;
+   if(!top&&!this.list.clientHeight)return;
+   if(top!==this.lastTop)this.pendingTop=undefined;
+   this.lastTop=top;
+  };
+  const changed=()=>{this.edited=true;this.resetPosition();this.draw();};
+  this.search.oninput=changed;
   this.search.onkeydown=e=>{
    if(e.key!=='Escape'||e.isComposing||this.busy)return;
    e.preventDefault();e.stopPropagation();
-   if(this.search.value){this.search.value='';this.limit=batch;this.list.scrollTop=0;this.draw();}
+   if(this.search.value){this.search.value='';changed();}
    else options.back?.();
   };
   for(const button of this.filters.querySelectorAll('button')){
@@ -94,18 +106,26 @@ export class HermesSessionDirectory {
    button.onclick=()=>{
     if(this.busy)return;
     this.filter=button.dataset.sessionFilter as Filter;
-    this.limit=batch;this.list.scrollTop=0;this.draw();
+    changed();
    };
   }
  }
  focus(){this.search.focus({preventScroll:true});}
  dispose(){this.controller?.abort();this.options.host.replaceChildren();}
+ position():DirectoryPosition|undefined{
+  if(this.search.value.length>512)return;
+  const top=this.pendingTop??(this.list.scrollTop||(this.list.clientHeight?0:this.lastTop));
+  return {query:this.search.value,filter:this.filter,limit:Math.min(this.limit,10*batch),top};
+ }
+ private resetPosition(){
+  this.pendingTop=undefined;this.lastTop=0;this.limit=batch;this.list.scrollTop=0;
+ }
  private reset(){
   this.controller?.abort();
   this.controller=undefined;
   this.feed=undefined;
   this.chats=[];this.rooms=[];this.partial=false;this.issues={chat:'',group:''};
-  this.limit=batch;this.list.scrollTop=0;
+  this.resetPosition();
   if(this.busy)this.setBusy(false);
  }
  wait(checking:boolean){
@@ -116,9 +136,14 @@ export class HermesSessionDirectory {
   this.loadingChats=checking;this.loadingRooms=false;
   this.draw();
  }
- async load(feed:Feed){
+ async load(feed:Feed,position?:DirectoryPosition){
   if(this.feed&&this.feed.connection!==feed.connection){this.filter='all';this.search.value='';}
   this.reset();this.feed=feed;
+  // Typing during account verification takes precedence over the suspended search.
+  if(position&&!this.edited){
+   this.search.value=position.query;this.filter=position.filter;
+   this.limit=position.limit;this.pendingTop=position.top;
+  }
   const controller=this.controller=new AbortController();
   const groups=feed.connection.kind==='serve'&&!!feed.rooms;
   this.filters.hidden=!groups;
@@ -215,7 +240,13 @@ export class HermesSessionDirectory {
    const more=doc.createElement('button');more.type='button';more.className='reader-button';more.textContent='显示更多';
    more.onclick=()=>{this.limit+=batch;this.draw();};fragment.append(more);
   }
-  this.list.replaceChildren(fragment);this.list.scrollTop=previous;
+  this.list.replaceChildren(fragment);
+  // Rooms and chats finish independently. A short first batch may clamp the offset.
+  this.list.scrollTop=rows.length?(this.pendingTop??previous):0;
+  if(this.pendingTop!==undefined){
+   this.lastTop=this.list.scrollTop;
+   if(!waiting)this.pendingTop=undefined;
+  }
  }
  private setBusy(value:boolean){
   this.busy=value;

@@ -1,3 +1,4 @@
+import type {ReaderTaskTarget} from './ai-tasks.ts';
 import {isReaderViewVisible,readerWorkActionButtons,ReaderWorkspaceView,waitForReaderSaves,type ReaderWorkspaceOptions} from './workspace.ts';
 import {ReaderWorkMaterials} from './work-materials.ts';
 import {workCard} from './work-home.ts';
@@ -6,9 +7,10 @@ import type {RecentWorkReading,ReaderWorkReading,ReaderWorkReadingState} from '.
 import type {ReaderWorkspaceUi} from './ui-state.ts';
 import type {FocusPort} from '../work/focus-timer.ts';
 import type {ReaderChatMode} from './ai-panel.ts';
-interface Options extends Omit<ReaderWorkspaceOptions,'workspaceId'|'workContext'>,ReaderWorkActions {sidebars?:import('./sidebar.ts').ReadingSidebars;openWorkTodos?:ReaderWorkActions['openWorkTasks'];workId:string;context:ReaderWorkContextPort;reading:ReaderWorkReading;openWork:(id:string)=>Promise<void>;pdfSources?:(ids:string[])=>Promise<ReadonlySet<string>>;focusTimer?:FocusPort}
+interface Options extends Omit<ReaderWorkspaceOptions,'workspaceId'|'workContext'>,ReaderWorkActions {workOpened?:(name:string)=>void;sidebars?:import('./sidebar.ts').ReadingSidebars;openWorkTodos?:ReaderWorkActions['openWorkTasks'];workId:string;context:ReaderWorkContextPort;reading:ReaderWorkReading;openWork:(id:string)=>Promise<void>;pdfSources?:(ids:string[])=>Promise<ReadonlySet<string>>;focusTimer?:FocusPort}
 const reason=(e:unknown)=>e instanceof Error?e.message:String(e);
 interface ExplicitSource {
+ task?:ReaderTaskTarget;
  prefetch?:{existing:ReturnType<ReaderWorkReading['existing']>;scope?:Promise<ReaderWorkScope>};
  isRequested:()=>boolean;validateSource?:()=>Promise<void>;material?:'document'|'pdf';expectedReading?:RecentWorkReading}
 interface Selection {sourceId:string;explicit?:ExplicitSource;done:Promise<void>}
@@ -66,6 +68,11 @@ export class ReaderWorkView {
    const message='指定资料未能打开：'+reason(error)+'。请核对资料关联，或选择其他阅读资料。';
    if(this.view)this.view.status(message,true);else this.showContext(message);
    throw error;
+  }
+  if(request.task){
+   if(!this.disposed&&this.entry===entry&&request.isRequested()&&this.state?.activeSourceId===sourceId)
+    await this.view?.revealAiTask(request.task);
+   return;
   }
   if(!this.disposed&&this.entry===entry&&request.isRequested())this.view?.status('已打开指定的工作区资料。',false,true);
  }
@@ -173,7 +180,7 @@ export class ReaderWorkView {
    this.view?.dispose();this.view=candidate;this.staged=undefined;this.scope=scope;this.state=selected;
    // Keep the ready native editors connected: detaching and reinserting resets browser scroll.
    for(const child of Array.from(root.childNodes))if(child!==stage)child.remove();stage.style.position='relative';stage.style.visibility='';stage.style.pointerEvents='';
-   published=true;candidate.publishOutlines();this.options.custom.editors=editorOwner.editors;candidate.setReturnAction(this.returnAction);candidate.updateWorkTools(selected.rightTab,selected.mapMode);candidate.resize();this.options.onTitle?.(scope.work.title+' · 阅读');
+   published=true;this.options.workOpened?.(scope.work.title);candidate.publishOutlines();this.options.custom.editors=editorOwner.editors;candidate.setReturnAction(this.returnAction);candidate.updateWorkTools(selected.rightTab,selected.mapMode);candidate.resize();this.options.onTitle?.(scope.work.title+' · 阅读');
    if(this.options.focusTimer&&this.workId)candidate.mountFocusTimer(this.options.focusTimer);
    // Publish only after validation and activation. A failed staged selection
    // must never take the dock or replace the current conversation.

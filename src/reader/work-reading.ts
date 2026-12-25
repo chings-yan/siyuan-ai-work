@@ -89,15 +89,24 @@ export class ReaderWorkReading {
  }
  open(workId:string,sourceId:string,isCurrent:()=>boolean,expected?:RecentWorkReading):Promise<ReaderWorkspace>{return this.mutate(workId,async()=>{
   const check=()=>{if(!isCurrent())throw Error('阅读页面已关闭或发生变化，未切换资料');};
-  check();const source=await this.options.context.assertSource(workId,sourceId);check();
-  if(source.documentId!==sourceId)throw Error('资料归属不一致');
+  const {context}=this.options;
+  // Check the selected document on each side of creation. The picker alone
+  // needs all sibling documents, references and titles.
+  const verifySource=async()=>{
+   check();
+   const source=await (context.assertReviewSource??context.assertSource).call(context,workId,sourceId);
+   check();
+   if(source.documentId!==sourceId)throw Error('资料归属不一致');
+   return source;
+  };
+  const source=await verifySource();
   const state=await this.read(workId);check();let binding=state.bindings[sourceId];
   if(expected&&(expected.workId!==workId||expected.sourceId!==sourceId||state.activeSourceId!==sourceId||
      binding?.workspaceId!==expected.workspaceId||binding?.operationId!==expected.operationId))throw Error('上次阅读记录已变化，请返回首页刷新。');
   if(!binding){binding={operationId:crypto.randomUUID(),workspaceId:null};state.bindings[sourceId]=binding;await this.save(state);check();}
   const workspace=binding.workspaceId?await this.options.library.loadWorkspace(binding.workspaceId,binding.operationId):await this.options.library.createWorkspace(sourceId,source.title+' · 阅读',binding.operationId,{remember:false});
   if(workspace.sourceDocumentId!==sourceId||binding.workspaceId&&workspace.workspaceId!==binding.workspaceId||!id(workspace.workspaceId)||!id(workspace.notesDocumentId))throw Error('阅读记录与资料归属不一致，未绑定');
-  check();await this.options.context.assertSource(workId,sourceId);check();
+  await verifySource();check();
   binding.workspaceId=workspace.workspaceId;await this.save(state);check();return workspace;
  });}
  activate(workId:string,sourceId:string,workspaceId:string,isCurrent:()=>boolean,firstTaskId?:string|null,validate?:()=>Promise<void>,staged?:{workspace:ReaderWorkspace;operationId:string}):Promise<ReaderWorkReadingState>{return this.mutate(workId,async()=>{

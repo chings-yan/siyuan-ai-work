@@ -1,3 +1,4 @@
+import type {ReaderTaskTarget} from './ai-tasks.ts';
 import type {ReaderOpening} from './contracts.ts';
 import {notebookLabels,outlineLines,chapterAnchors} from './notebook.ts';
 import {notebookMaps} from './notebook-maps.ts';
@@ -25,6 +26,7 @@ import {guideNote} from './guide-note.ts';
 import {ReaderArticleAnalysisPanel} from './article-analysis-panel.ts';
 import type {ReaderArticleWhole} from './article-whole.ts';
 import type {ReaderPdfWhole} from './pdf-whole.ts';
+import {createEmbeddedEditor,releaseEmbeddedDrag} from './protyle-drag.ts';
 import type { Protyle } from 'siyuan';
 import { pluginIdentity } from '../plugin-identity.ts';
 import { readerNoteId, type ReaderNoteSelection } from './contracts.ts';
@@ -98,7 +100,9 @@ const arrangementMarkup=`<section data-reader-arrange aria-label="调整阅读�
   <small>点箭头换位，拖动分隔线调宽</small>
 </section>`;
 export type OpenGenerationSettings = (kind:'map'|'review',source:HTMLElement,onSaved?:()=>void)=>void;
-export interface ReaderWorkspaceOptions extends ReaderModelChatOptions {opening?:ReaderOpening;articleWhole?:ReaderArticleWhole;pdfWhole?:ReaderPdfWhole;pdfText?:ReaderPdfTextPort;articleContext?:ReaderAiContextPort;studyStorage?:StoragePort;pluginName?:string;initialMaterial?:'pdf'|'document';openNativePdf?:(assetPath:string,page?:number)=>Promise<void>;openGenerationSettings?:OpenGenerationSettings;openConnectionSettings?:(source:HTMLElement)=>void;workMaps?:WorkMapPort;reviews?:ReviewPort;ai?:ReaderAiService;workContext?:ReaderWorkNavigation;custom:ReaderEditorOwner;workspaceId:string;library:ReaderLibraryPort;store:ReaderUiStore;createProtyle:(element:HTMLElement,options:ReaderProtyleOptions)=>ReaderEditor;openPicker:()=>void;createWorkspace:(sourceId:string,title:string)=>Promise<ReaderWorkspace>;pendingCreation:(sourceId:string)=>Promise<{sourceId:string;title:string;operationId:string}|null>;resumeCreation:(sourceId:string,operationId:string)=>Promise<ReaderWorkspace>;openWorkspace:(workspaceId:string)=>Promise<void>;onError:(error:unknown)=>void;onTitle?:(title:string)=>void}
+export interface ReaderWorkspaceOptions extends ReaderModelChatOptions {
+  openActions?:(view:'actions'|'tasks')=>void;
+  opening?:ReaderOpening;articleWhole?:ReaderArticleWhole;pdfWhole?:ReaderPdfWhole;pdfText?:ReaderPdfTextPort;articleContext?:ReaderAiContextPort;studyStorage?:StoragePort;pluginName?:string;initialMaterial?:'pdf'|'document';openNativePdf?:(assetPath:string,page?:number)=>Promise<void>;openGenerationSettings?:OpenGenerationSettings;openConnectionSettings?:(source:HTMLElement)=>void;workMaps?:WorkMapPort;reviews?:ReviewPort;ai?:ReaderAiService;workContext?:ReaderWorkNavigation;custom:ReaderEditorOwner;workspaceId:string;library:ReaderLibraryPort;store:ReaderUiStore;createProtyle:(element:HTMLElement,options:ReaderProtyleOptions)=>ReaderEditor;openPicker:()=>void;createWorkspace:(sourceId:string,title:string)=>Promise<ReaderWorkspace>;pendingCreation:(sourceId:string)=>Promise<{sourceId:string;title:string;operationId:string}|null>;resumeCreation:(sourceId:string,operationId:string)=>Promise<ReaderWorkspace>;openWorkspace:(workspaceId:string)=>Promise<void>;onError:(error:unknown)=>void;onTitle?:(title:string)=>void}
 const reason=(error:unknown)=>error instanceof Error?error.message:String(error);
 export async function waitForReaderSaves(writes:Array<Promise<void>|undefined>):Promise<void>{
   const results=await Promise.allSettled(writes);
@@ -221,6 +225,7 @@ export class ReaderWorkspaceView {
   private noteRefreshDeferred=false;
   private wasVisible=false;
   private inactiveTimer?:ReturnType<typeof setTimeout>;
+  private inactiveElapsed=false;
   private visibilityEpoch=0;
   private layoutPending=false;
   private readonly destroyed=new WeakSet<ReaderEditor>();private scrollTimer?:ReturnType<typeof setTimeout>;
@@ -328,7 +333,7 @@ export class ReaderWorkspaceView {
     this.initialSourceOutline=opening?.initialSourceOutline;
     if(note.unavailable)this.openNoteEditor();
     else void this.refreshNavigation('notes',false,opening?.initialOutline);
-    this.wasVisible=this.visible();this.observe();this.pdf.start(opening?.noPdf);
+    this.observe();this.pdf.start(opening?.noPdf);
     if(this.options.workContext){let timeout:ReturnType<typeof setTimeout>|undefined;try{await Promise.race([this.editorsReady,new Promise<void>((_,reject)=>{timeout=setTimeout(()=>reject(Error('原生编辑器未能及时就绪，当前资料保留')),30000);})]);}finally{if(timeout)clearTimeout(timeout);}}
   }
   async showPdf(location?:Parameters<ReaderPdfView['showPdf']>[0]):Promise<void>{await this.ready;await this.pdf?.showPdf(location);}
@@ -452,11 +457,14 @@ export class ReaderWorkspaceView {
   private async refreshNoteSelection(){
     const workspace=this.workspace,library=this.options.library;
     if(!workspace||this.disposed||this.noteChanging)return;
-    if(this.slots.notes.parked&&!this.visible())return;
+    // A shared notebook can change many times while another tab is active.
+    // Wake already checks its latest binding before restoring the editor.
+    if(!this.visible()||this.element.ownerDocument.hidden)return;
     if(!library.noteSelection){if(!this.note?.linked)await this.resumeEditor('notes');return;}
     if(this.composingNote){this.noteRefreshDeferred=true;return;}
     const revision=++this.noteRevision;
-    const current=()=>!this.disposed&&!this.noteChanging&&!this.composingNote&&this.noteRevision===revision&&this.workspace===workspace;
+    const current=()=>!this.disposed&&!this.noteChanging&&!this.composingNote&&this.noteRevision===revision&&this.workspace===workspace&&
+      this.visible()&&!this.element.ownerDocument.hidden;
     try{
       // Background focus and note-change notifications must revalidate the
       // native selection, but need only one fresh inventory for this Work.
@@ -475,7 +483,6 @@ export class ReaderWorkspaceView {
         await this.slots.notes.editor?.flushPendingTransactions?.();
         if(!current())return;
       }
-      if(this.slots.notes.parked&&!this.visible())return;
       this.applyNoteSelection(latest,note);
       await this.resumeEditor('notes');
     }catch(error){
@@ -741,7 +748,7 @@ export class ReaderWorkspaceView {
   private guidePanel?:ReaderStudyGuidePanel;private guideRevision=0;private guideReady=false;private guideRefreshRevision=0;private openCombinedReview?:()=>void;
   private notesGuide?:ReaderNotesGuide;
   private readyGuide?:{document:ReaderArticleDocument;analysis:ReaderDocumentAnalysisService;study:GuideSnapshot};
-  private openExistingReview?:()=>void;
+  private openExistingReview?:(task?:ReaderTaskTarget)=>void;
   private refreshReviewModel?:()=>void;
   private refreshReviewEntry?:()=>void;
   private addReviewEntry(work:ReaderWorkNavigation,service:ReviewPort){
@@ -809,7 +816,7 @@ export class ReaderWorkspaceView {
       footer.insertBefore(recall,detail);sheet.prepend(saved);
     }else footer.insertBefore(saved,detail);
     this.refreshReviewModel?.();
-    const open=(existingOnly=false)=>{
+    const open=(existingOnly=false,task?:ReaderTaskTarget)=>{
       const workspace=this.workspace;
       if(!workspace||this.reviewPanel||this.dialog||!current())return;
       const pdfMode=this.pdfAiActive,activeService=service.forMaterial?.(pdfMode)??service;
@@ -821,7 +828,7 @@ export class ReaderWorkspaceView {
           const row=this.recallEntry(card.question,[card.answer,card.quote].join('\n'),'全篇自测');
           void this.desk?.memory.rateChapter({...row,kind:'自测'},known).catch(e=>this.status(reason(e),true));
         }:undefined,
-        host:this.element,workId:work.workId,workspace,service:activeService,autoGenerate:!existingOnly,prepareMaterial:()=>{this.reviewPanel?.dispose();this.reviewPanel=undefined;void this.openBookAnalysis(analysis).catch(e=>this.status(reason(e),true));},noteTitle:this.note?.title,isCurrent:sameReading,
+        host:this.element,workId:work.workId,workspace,service:activeService,autoGenerate:!existingOnly,expectedOperationId:task?.operationId,prepareMaterial:()=>{this.reviewPanel?.dispose();this.reviewPanel=undefined;void this.openBookAnalysis(analysis).catch(e=>this.status(reason(e),true));},noteTitle:this.note?.title,isCurrent:sameReading,
         ...(openSettings?{consentedModel:shownModel}:{}),
         studyStorage:this.options.studyStorage,
         noteWrite:this.reviewNoteWriter(workspace,work.workId,()=>selectedService,()=>sameReading()&&this.reviewPanel===panel),
@@ -852,7 +859,7 @@ export class ReaderWorkspaceView {
           } else this.mountEditor(side,block);
           locatedEvidence=true;
         } : undefined,
-        resolveScope:scope.value==='combined'?async isCurrent=>{
+        resolveScope:(task?!!task.notesDocumentId:scope.value==='combined')?async isCurrent=>{
           await this.flushReviewEditors(true);
           if(!isCurrent())throw Error('阅读资料已切换，请返回当前资料复习。');
           if(!activeService.forReading)throw Error('当前版本缺少合并笔记复习能力，可选择仅原文。');
@@ -871,7 +878,7 @@ export class ReaderWorkspaceView {
       this.reviewPanel=panel;
     };
     this.openCombinedReview=()=>{scope.value='combined';explain();open();};
-    this.openExistingReview=()=>open(true);
+    this.openExistingReview=task=>open(true,task);
     const generate=doc.createElement('button');
     generate.type='button';generate.className='reader-button';generate.textContent='按所选范围生成题卡';
     generate.title='使用当前阅读模型，可能产生新的模型请求';
@@ -985,6 +992,40 @@ export class ReaderWorkspaceView {
       this.query('.reader-notes').inert=true;this.query('[data-reader-right]').inert=true;
     }
     void this.guideGraph?.update(value);
+  }
+  /** Reveal the existing result. Never reuse a generation button here. */
+  async revealAiTask(task:ReaderTaskTarget){
+    const {workspace,options}=this;
+    if(this.disposed||!workspace||!this.ui||options.workContext?.workId!==task.workId||
+      workspace.sourceDocumentId!==task.sourceId||task.workspaceId&&task.workspaceId!==workspace.workspaceId||
+      (task.material==='pdf'?!this.pdfAiActive:!this.documentActive)||options.workContext.isCurrentSource?.()===false)
+      throw Error('原任务的资料已变化，请在工作区重新选择。');
+    if(task.kind==='question'){
+      await this.showQuestionPanel();
+      this.ensureAi();
+      if(!task.chatId||!task.operationId||!this.aiPanel)throw Error('原问答暂不可用。');
+      await this.aiPanel.revealQuestion(task.chatId,task.operationId);
+    }else if(task.kind==='review'){
+      if(task.notesDocumentId&&task.notesDocumentId!==readerNoteId(workspace))
+        throw Error('这套题卡关联另一篇笔记，请先切回原笔记。');
+      this.openExistingReview?.(task);
+    }else if(task.kind==='map'){
+      if(!await this.closeGraph()||this.disposed)return;
+      if(this.notesView)await this.setViewMode('source-map');
+      if(this.disposed||this.notesView)return;
+      await this.map?.flushAnnotations();
+      if(this.disposed||options.workContext.isCurrentSource?.()===false)return;
+      const refresh=this.activeTool==='maps'?this.map:undefined;
+      this.persist({mapMode:'ai',...(task.mapDocumentId?{activeAiMapDocumentId:task.mapDocumentId}:{})});
+      this.map?.selectTask(task.mapDocumentId);
+      this.openTool('maps');await this.revealRight();this.ensureMap();
+      refresh?.refresh();
+    }else if(task.kind==='guide'){
+      if(!this.sourceMapView&&!this.guideInNotes){this.openTool('guide');await this.revealRight();}
+      await this.openGuide();
+    }else{
+      await this.openBookAnalysis(this.query('[data-reader-analyze-book]'));
+    }
   }
   private async openDeepMap(id?:string){
     try{
@@ -1270,6 +1311,14 @@ export class ReaderWorkspaceView {
           return;
         }
         if(a.state!=='running'||!a.guideChange&&a.progress?.phase==='section'&&count!==a.progress.completed&&a.progress.completed>0){count=a.progress?.completed??0;
+          // Keep preparing in the background. A hidden workspace will recheck
+          // the latest persisted guide once on reveal, not once per receipt.
+          if(!this.visible()||this.element.ownerDocument.hidden){
+            this.queuedGuide=undefined;
+            ++this.guideRefreshRevision;
+            this.guideDeferred=true;
+            return;
+          }
           if(a.state==='running'&&preview)this.queuePreview(preview);
           else void this.refreshGuideIndicator(preview);
         }
@@ -1400,7 +1449,10 @@ export class ReaderWorkspaceView {
         ?await analysis.openArticleStudy(work.workId,workspace.sourceDocumentId):undefined;
       const material=article&&analysis?{document:article.document,analysis}:same&&analysis?{document:preview,analysis}:possible?await this.guideMaterial():null;
       if(this.disposed||revision!==this.guideRefreshRevision)return;
-      const study=article?.study??(same&&published?published:material?await material.analysis.study(material.document):null);
+      const study=article?.study??(same&&published?published:!material?null:
+        queued&&same&&material.analysis.previewStudy
+          ?await material.analysis.previewStudy(material.document,this.notesGuide?.prepared)
+          :await material.analysis.study(material.document));
       if(this.disposed||revision!==this.guideRefreshRevision||pdf!==this.pdfAiActive)return;
       if(work.isCurrentSource?.()===false){this.guideDeferred=true;return;}
       const ready=study?.chapters.filter(c=>c.ready&&c.questions.length).length??0;this.guideReady=ready>0;
@@ -1570,6 +1622,17 @@ export class ReaderWorkspaceView {
     this.query('[data-reader-select-source]').onclick=()=>this.selectOriginal();
     this.query('[data-reader-switch-workspace]').onclick=()=>this.selectWorkspace();
     this.query('[data-reader-verify]').onclick=()=>void this.verify();
+    const openActions=this.options.openActions;
+    if(openActions){
+      const menu=this.query('.reader-toolbar-menu');
+      for(const [view,title] of [['tasks','AI 任务'],['actions','快捷操作']] as const){
+        const button=menu.ownerDocument.createElement('button');
+        button.type='button';button.className='reader-button';button.textContent=title;
+        button.dataset.readerCenter=view;button.setAttribute('aria-haspopup','dialog');
+        button.onclick=()=>openActions(view);
+        menu.prepend(button);
+      }
+    }
     this.query('[data-reader-note-picker]').onclick=()=>this.chooseNote();
     this.query('[data-reader-notebook-new]').onclick=()=>this.newNotebook();
     const compact=this.query<HTMLButtonElement>('[data-reader-note-compact]');
@@ -1913,9 +1976,25 @@ export class ReaderWorkspaceView {
     if(side==='notes')this.followedNote=undefined;
     this.persist(side==='source'?{sourceChapterId:id}:{notesChapterId:id});this.renderOutlines();if(side==='source')this.focusReading(this.sourceHeadings.find(h=>h.id===id)?.text);if(side==='notes')this.layout({notesOutlineCollapsed:true});
     if(side==='source')void this.alignNote(id);
-    const slot=this.slots[side],node=slot.scroller?.querySelector<HTMLElement>(`[data-node-id="${id}"]`);
-    if(node&&slot.scroller){slot.scroller.scrollTop+=node.getBoundingClientRect().top-slot.scroller.getBoundingClientRect().top;this.capture(side);return;}
-    try{await slot.editor?.flushPendingTransactions?.();if(this.disposed||generation!==this.chapterGeneration[side])return;this.mountEditor(side,id);}catch(error){this.status(reason(error),true);}
+    try{await this.visitBlock(side,id,()=>generation===this.chapterGeneration[side]);}
+    catch(error){if(!this.disposed&&generation===this.chapterGeneration[side])this.status(reason(error),true);}
+  }
+  private async visitBlock(side:NavigationSide,id:string,current:()=>boolean,savePosition=false){
+    const slot=this.slots[side],generation=slot.generation;
+    const scroll=()=>{
+      const body=slot.scroller,node=body?.querySelector<HTMLElement>(`[data-node-id="${id}"]`);
+      if(!body||!node)return false;
+      body.scrollTop+=node.getBoundingClientRect().top-body.getBoundingClientRect().top;
+      this.capture(side);
+      if(savePosition)this.scheduleScroll();
+      return true;
+    };
+    if(scroll())return;
+    await slot.editor?.flushPendingTransactions?.();
+    if(this.disposed||this.slots[side]!==slot||slot.generation!==generation||!current())return;
+    // Native pagination can fill the missing block while edits are saving.
+    // Reuse that editor and its selection/undo history whenever possible.
+    if(!scroll())this.mountEditor(side,id);
   }
   private mountEditor(side:'source'|'notes',blockId?:string,afterReady?:()=>void,resume=false){if(this.disposed||!this.workspace||!this.ui)return;const slot=this.slots[side],generation={};slot.generation=generation;slot.removeScroll?.();if(slot.editor)this.destroyEditor(slot.editor);slot.editor=undefined;slot.ready=false;slot.scroller=undefined;
     slot.edited=slot.unmeasured=slot.parked=slot.restoring=slot.restorePending=false;
@@ -1958,16 +2037,18 @@ export class ReaderWorkspaceView {
         if(this.slots.source.ready&&(this.slots.notes.ready||this.note?.unavailable))this.finishEditors();
         if(side==='notes')this.pdf?.refreshCitation();
         this.resize();afterReady?.();
+        if(this.inactiveElapsed&&slot.generation===generation)void this.parkEditor(side,this.visibilityEpoch);
       });
     });
-    const editor=this.options.createProtyle(host,{blockId:range?rootId:blockId??rootId,rootId,
-      ...(range?{scrollAttr:range}:{}),action:range?['cb-get-rootscroll']:blockId?['cb-get-context']:[],render:{title:false,breadcrumb:false,gutter:true,scroll:true},after:ready.after});
+    const editor=createEmbeddedEditor(host,()=>this.options.createProtyle(host,{blockId:range?rootId:blockId??rootId,rootId,
+      ...(range?{scrollAttr:range}:{}),action:range?['cb-get-rootscroll']:blockId?['cb-get-context']:[],render:{title:false,breadcrumb:false,gutter:true,scroll:true},after:ready.after}));
     this.detachEditor.set(editor,ready.detach);
     if(this.disposed||slot.generation!==generation){this.destroyEditor(editor);return;}slot.editor=editor;this.options.custom.editors.push(editor);
   }
   private destroyEditor(editor:ReaderEditor,flushed=false){
     if(this.destroyed.has(editor))return;
     this.destroyed.add(editor);
+    releaseEmbeddedDrag(editor);
     this.detachEditor.get(editor)?.();
     this.detachEditor.delete(editor);
     this.options.custom.editors=this.options.custom.editors.filter(item=>item!==editor);
@@ -2195,7 +2276,7 @@ export class ReaderWorkspaceView {
   }
   private visible(){return isReaderViewVisible(this.element);}
   private cancelInactive(){
-    clearTimeout(this.inactiveTimer);this.inactiveTimer=undefined;
+    clearTimeout(this.inactiveTimer);this.inactiveTimer=undefined;this.inactiveElapsed=false;
     ++this.visibilityEpoch;
   }
   private canPark(side:NavigationSide,slot:EditorSlot){
@@ -2297,14 +2378,19 @@ export class ReaderWorkspaceView {
     this.aiPanel?.visibilityChanged();
     this.pdfChat?.visibilityChanged?.();
     const visible=this.visible();
-    if(!visible||this.element.ownerDocument.visibilityState==='hidden'){
-      if(this.wasVisible&&!visible&&this.element.isConnected&&this.element.style.visibility!=='hidden'){
+    const hidden=!visible||this.element.ownerDocument.visibilityState==='hidden';
+    this.guidePanel?.setSuspended(hidden);
+    if(hidden){
+      // A tab can finish opening in the background, or be hidden after the
+      // window was minimized. Its grace period belongs to the tab itself.
+      const background=!visible&&this.element.isConnected&&this.element.style.visibility!=='hidden';
+      if(background&&this.inactiveTimer===undefined&&!this.inactiveElapsed){
         const epoch=++this.visibilityEpoch;
         this.inactiveTimer=setTimeout(()=>{
-          this.inactiveTimer=undefined;
+          this.inactiveTimer=undefined;this.inactiveElapsed=true;
           void this.parkEditor('source',epoch);void this.parkEditor('notes',epoch);
         },READER_INACTIVE_MS);
-      }
+      }else if(!background&&(this.inactiveTimer!==undefined||this.inactiveElapsed))this.cancelInactive();
       this.wasVisible=false;
       this.map?.suspend();this.guideGraph?.suspend();
       this.readyGuide=undefined;
@@ -2514,10 +2600,8 @@ export class ReaderWorkspaceView {
     if(ref.kind==='block'&&ref.blockId){try{
       await this.options.library.verifySourceBlock(this.workspace.sourceDocumentId,ref.blockId);
       if(this.disposed||generation!==this.chapterGeneration.source||!isCurrent())return;
-      const slot=this.slots.source,node=slot.scroller?.querySelector<HTMLElement>(`[data-node-id="${ref.blockId}"]`);
       if(this.sourceHeadings.some(h=>h.id===ref.blockId)){this.persist({sourceChapterId:ref.blockId});this.renderOutlines();}
-      if(node&&slot.scroller){slot.scroller.scrollTop+=node.getBoundingClientRect().top-slot.scroller.getBoundingClientRect().top;this.capture('source');this.scheduleScroll();}
-      else{await slot.editor?.flushPendingTransactions?.();if(!this.disposed&&generation===this.chapterGeneration.source&&isCurrent())this.mountEditor('source',ref.blockId);}
+      await this.visitBlock('source',ref.blockId,()=>generation===this.chapterGeneration.source&&isCurrent(),true);
     }catch(error){if(generation===this.chapterGeneration.source&&isCurrent())this.status(reason(error),true);}}
     else if(ref.kind==='document'){this.slots.source.scroller?.scrollTo?.({top:0});}
   }

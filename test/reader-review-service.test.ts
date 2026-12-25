@@ -1,3 +1,4 @@
+import {ReaderAiTasks} from '../src/reader/ai-tasks.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -63,7 +64,7 @@ test('progress listeners cannot prevent a durable review request, and pending re
  }finally{h.service.dispose();}
 });
 
-function fixture(bridgeUrl?:string){
+function fixture(bridgeUrl?:string,aiTasks?:ReaderAiTasks){
   const files=new Map<string,unknown>(), submits:ReaderReviewRunInput[]=[], inspections:ReaderReviewRunKey[]=[], writes:string[]=[], captures:string[]=[], noteReads:string[]=[], workspaceReads:string[]=[];
   const f={token,online:true,text:sourceText,notesText,nativeNotesId:'',linkedNotesId:'',noteBodies:new Map<string,string>(),notesError:null as Error|null,notesHook:()=>{},sourceTitle:'蒸发实验',validSource:true,formalWork:true,validWorkspace:true,
     catalog:[choice],qualityVersions:undefined as number[]|undefined,versions:[1,2,3,4,5] as number[]|undefined,output,mode:'complete' as 'complete'|'pending',
@@ -79,7 +80,7 @@ function fixture(bridgeUrl?:string){
     f.editReply(body);return {data:body};
   }
   function make(notesAvailable=true){
-    return new ReviewService({
+    return new ReviewService({aiTasks,
       config:()=>{if(!f.online)throw Error('Bridge offline');return {bridgeUrl:bridgeUrl??url,capabilityToken:f.token};},
       storage:{loadData:k=>structuredClone(files.get(k)),saveData:(k,v)=>{writes.push(k);if(!f.dropWrites)files.set(k,structuredClone(v));f.afterSave();}},
       checkWork:async w=>{if(!f.formalWork||![work,otherWork].includes(w))throw Error('Work 未关联');},
@@ -989,4 +990,30 @@ test('native reviews preserve uncertain requests and only allow regeneration for
   const record=await service.read(work,article);
   assert.equal(record?.state,expected);assert.ok(!record?.issue?.includes('untrusted'));assert.equal(submits.length,1);
  }
+});
+
+test('the shared task list isolates work and notes decks, carries no answers and inspects only the original operation',async()=>{
+ const tasks=new ReaderAiTasks(),h=fixture(undefined,tasks);
+ const off=tasks.observe(()=>{throw Error('detached dialog');});
+ try{
+  h.f.mode='pending';const pending=await h.generate(),[row]=tasks.list();
+  assert.equal(row.kind,'review');assert.equal(row.state,'pending');
+  assert.equal(row.canResume,false);assert.equal(row.canPause,false);
+  assert.equal(row.done,undefined);assert.equal(row.total,undefined);
+  assert.equal(tasks.target(row.id).operationId,pending.operationId);
+  h.f.mode='complete';
+  await h.service.inspect(work,article,pending.operationId);
+  assert.equal(tasks.list()[0].state,'done');assert.equal(tasks.list()[0].id,row.id);
+  assert.equal(h.submits.length,1);assert.equal(h.inspections.length,1);
+  await h.generate(otherWork);
+  const mixed=await h.service.forReading(work,workspace());
+  h.f.output=mixedOutput;await mixed.service.agents(work);
+  const deck=await mixed.service.generate(work,workspace(),choice);
+  const all=tasks.list();assert.equal(all.length,3);
+  assert.equal(new Set(all.map(t=>t.id)).size,3);
+  assert.equal(all.filter(t=>t.workId===work).length,2);
+  assert.equal(all.find(t=>tasks.target(t.id).notesDocumentId===deck.notesDocumentId)?.state,'done');
+  assert.ok(Object.isFrozen(all)&&all.every(Object.isFrozen));
+  assert.doesNotMatch(JSON.stringify(all),/室温|甲组|草稿标识|synthetic-pair|sourceDigest|operationId|notesDocumentId/);
+ }finally{off();h.service.dispose();tasks.dispose();}
 });

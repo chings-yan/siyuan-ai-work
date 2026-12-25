@@ -3,7 +3,7 @@
 import {readFile,open,lstat} from 'node:fs/promises';
 import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {spawn} from 'node:child_process';
-import {Worker, parentPort, workerData} from 'node:worker_threads';
+import {Worker, parentPort, workerData, resourceLimits} from 'node:worker_threads';
 import {get} from 'node:http';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -165,6 +165,11 @@ async function start(input){
   if(threaded){
    try{
     const worker=new Worker(launch.args[0],{
+     // History pages create many short-lived strings. Collect them sooner
+     // in the embedded service without reducing the old-generation budget
+     // for live sessions or overriding a smaller host default.
+     resourceLimits:desktopPort && resourceLimits.maxYoungGenerationSizeMb>12
+      ? {maxYoungGenerationSizeMb:12} : undefined,
      argv:launch.args.slice(1),env:launch.options.env,execArgv:[],stdout:true,stderr:true
     });
     worker.stdout.resume();worker.stderr.resume();

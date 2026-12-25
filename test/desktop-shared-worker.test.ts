@@ -29,8 +29,11 @@ test('packaged monitor survives a service restart, is reusable across renderers 
  // Fault injection occurs only in this temporary copy, after the listener
  // has accepted a request. The monitor must acquire no second pairing.
  const trigger=path.join(data,'restart-once');
+ const budgets=path.join(data,'service-heap-limits.jsonl');
  await appendFile(path.join(root,'scripts','bridge.mjs'),'\n'+
-  'import {existsSync as testExists,unlinkSync as testUnlink} from "node:fs";'+
+  'import {existsSync as testExists,unlinkSync as testUnlink,appendFileSync as testAppend} from "node:fs";'+
+  'import {resourceLimits as testLimits} from "node:worker_threads";'+
+  'testAppend('+JSON.stringify(budgets)+',JSON.stringify(testLimits)+"\\n");'+
   'const testTrigger='+JSON.stringify(trigger)+';'+
   'setInterval(()=>{if(testExists(testTrigger)){testUnlink(testTrigger);process.exit(7)}},40).unref();\n');
  const server=createServer();server.listen(0,'127.0.0.1');await once(server,'listening');
@@ -66,6 +69,15 @@ test('packaged monitor survives a service restart, is reusable across renderers 
   await delay(80);recovered=await status(active.token).then(code=>code===200,()=>false);
  }
  assert.equal(recovered,true);
+ const limits=(await readFile(budgets,'utf8')).trim().split('\n').map(row=>JSON.parse(row));
+ assert.equal(limits.length,2);
+ const monitor=workers.at(-1)!.resourceLimits;
+ assert.ok(monitor?.maxYoungGenerationSizeMb);
+ const expectedYoung=Math.min(12,monitor.maxYoungGenerationSizeMb);
+ for(const limit of limits){
+  assert.equal(limit.maxYoungGenerationSizeMb,expectedYoung);
+  assert.equal(limit.maxOldGenerationSizeMb,monitor.maxOldGenerationSizeMb);
+ }
  const b=await start('resume',active.token);
  assert.equal(b.started,false);assert.equal(b.token,active.token);
  assert.equal(process.cwd(),cwd);assert.equal(process.env.SIYUAN_BRIDGE_PORT,original);

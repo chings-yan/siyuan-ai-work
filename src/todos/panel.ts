@@ -42,6 +42,8 @@ export class TodoPanel {
   private activeWork?:string;
   private workName?:string;
   private view:TodoView;
+  private keyword?:string;
+  private exitSearch=false;
   private next?:string;
   private stack:(string|undefined)[]=[undefined];
   private parent?:NativeTodo;
@@ -67,12 +69,17 @@ export class TodoPanel {
     this.el.setAttribute('aria-label','待办收集箱');
     this.el.innerHTML=`<style>${scopePluginStyles(TODO_CSS,ui.name)}</style>
       <header><strong data-heading>待办</strong>${button('work','返回工作区','hidden')}<span class="to-spacer"></span>
+      ${button('search','<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4.7"/><path d="m10 10 4 4"/></svg>','aria-label="搜索待办" aria-expanded="false" title="搜索待办" class="to-icon"')}
       ${button('settings','收集范围','aria-expanded="false"')}
       ${button('reload','↻','aria-label="刷新待办" title="刷新待办" class="to-icon"')}
       ${button('close','×','aria-label="关闭" class="to-icon"')}</header>
       <div data-settings hidden></div>
       <div data-main>
         <nav aria-label="待办筛选"></nav>
+        <form data-search hidden role="search"><div class="to-line">
+          <input maxlength="120" autocomplete="off" data-query role="searchbox" aria-label="搜索待办标题" placeholder="按标题搜索当前列表">
+          <button type="submit">搜索</button>${button('end-search','取消','aria-label="退出搜索"')}
+        </div></form>
         <form data-add><div class="to-line">
           <input maxlength="500" autocomplete="off" data-title aria-label="新待办" placeholder="添加待办，例如「明天下午3点联系供应商」">
           <button aria-label="添加待办" type="submit" class="to-submit">↑</button>
@@ -82,14 +89,28 @@ export class TodoPanel {
       </div><div role="status" aria-live="polite"></div>`;
     this.el.addEventListener('cancel',event=>{event.preventDefault();if(!this.writing) this.escape();});
     this.el.addEventListener('keydown',event=>{
-      if(event.key==='Enter' && event.isComposing) {event.preventDefault();return;}
+      if(event.isComposing && (event.key==='Enter' || event.key==='Escape')) {event.preventDefault();return;}
+      if(!event.isComposing && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey &&
+         event.key.toLowerCase()==='f' && !this.get('[data-main]').hidden){
+        event.preventDefault();
+        event.stopPropagation();
+        this.run(()=>this.searchMode(true));
+        return;
+      }
       trapDialogKey(event,this.el,this.writing,()=>this.escape());
     });
     this.el.addEventListener('click',event=>this.click(event));
     this.el.addEventListener('submit',event=>{
       event.preventDefault();
       const form=event.target as HTMLFormElement;
-      if(form.hasAttribute('data-add')) this.run(()=>this.add(),true);
+      if(form.hasAttribute('data-search')) this.run(async()=>{
+        if(this.keyword===undefined) return;
+        this.guardSearch();
+        this.keyword=this.query.value.trim();
+        this.query.value=this.keyword;
+        await this.load();
+      });
+      else if(form.hasAttribute('data-add') && this.keyword===undefined) this.run(()=>this.add(),true);
       else if(form.hasAttribute('data-edit')) this.run(()=>this.save(form),true);
       else if(form.hasAttribute('data-doc')) this.run(()=>this.collectDocument(scopeId(this.get<HTMLInputElement>('[data-link]').value)),true);
     });
@@ -112,6 +133,22 @@ export class TodoPanel {
   }
   private get<T extends HTMLElement=HTMLElement>(selector:string) {return this.el.querySelector<T>(selector)!;}
   private get title(){return this.get<HTMLInputElement>('[data-title]');}
+  private get query(){return this.get<HTMLInputElement>('[data-query]');}
+  private guardSearch(){
+    if(this.el.querySelector('[data-edit]')) throw Error('请先保存或取消正在编辑的待办。');
+  }
+  private async searchMode(open:boolean){
+    this.guardSearch();
+    if(open && this.keyword!==undefined){this.query.focus();this.query.select();return;}
+    const filtered=!!this.keyword;
+    this.keyword=open?'':undefined;
+    this.query.value='';
+    this.get('[data-add]').hidden=open;
+    this.get('[data-search]').hidden=!open;
+    this.get('[data-to=search]').setAttribute('aria-expanded',String(open));
+    this.focus();
+    if(filtered) await this.load();
+  }
   private notice(text=''){this.get('[role=status]').textContent=text;}
   private run(fn:()=>Promise<void>,write=false){
     if(this.job || this.closed) return;
@@ -119,17 +156,20 @@ export class TodoPanel {
     this.el.setAttribute('aria-busy','true');
     this.writing=write;
     this.title.readOnly=write;
+    this.query.readOnly=true;
     this.job=Promise.resolve().then(fn).catch(e=>{if(!this.closed)this.notice(message(e));}).finally(()=>{
       this.job=undefined;
       this.writing=false;
       if(this.closed) return;
       this.el.removeAttribute('aria-busy');
       this.title.readOnly=false;
+      this.query.readOnly=false;
       // Removing the focused scope/row leaves Electron's focus on body.
       // Return it to a visible control so Escape still reaches the dialog.
-      if(this.ui.doc.activeElement===this.ui.doc.body){
-        const target=this.get('[data-main]').hidden ? this.get('[data-to=settings]') : this.title;
-        target.focus({preventScroll:true});
+      if(this.ui.doc.activeElement===this.ui.doc.body) this.focus();
+      if(this.exitSearch){
+        this.exitSearch=false;
+        if(this.keyword!==undefined) this.run(()=>this.searchMode(false));
       }
       if(this.dirty) this.requestRefresh();
     });
@@ -162,9 +202,12 @@ export class TodoPanel {
     },450);
   }
   private escape(){
-    if(this.job) void this.dispose();
+    // Escape during a search read must not close the dialog and lose the add draft.
+    if(this.job && this.keyword!==undefined && this.get('[data-settings]').hidden) this.exitSearch=true;
+    else if(this.job) void this.dispose();
     else if(!this.get('[data-settings]').hidden) this.run(()=>this.backFromSettings());
     else if(this.el.querySelector('[data-edit]')) this.cancelEdit();
+    else if(this.keyword!==undefined) this.run(()=>this.searchMode(false));
     else if(this.parent) this.resetInput();
     else void this.dispose();
   }
@@ -179,7 +222,11 @@ export class TodoPanel {
     if(this.returnFocus?.isConnected) this.returnFocus.focus({preventScroll:true});
     await this.job;
   }
-  focus(){this.title.focus();}
+  focus(){
+    const input=this.keyword===undefined ? this.title : this.query;
+    const target=this.get('[data-main]').hidden ? this.get('[data-to=settings]') : input;
+    target.focus({preventScroll:true});
+  }
   private async load(first=true){
     if(this.closed) return;
     const seq=++this.sequence;
@@ -204,7 +251,7 @@ export class TodoPanel {
     this.tabs();
     this.preview();
     if(!this.get('[data-settings]').hidden) this.renderSettings();
-    const page=await this.api.page(state,this.view,work,this.stack.at(-1));
+    const page=await this.api.page(state,this.view,work,this.stack.at(-1),this.keyword);
     if(this.closed || seq!==this.sequence) return;
     this.rows=page.rows;
     this.next=page.next;
@@ -282,7 +329,7 @@ export class TodoPanel {
       const m=state.items[t.id];
       const due=m?.due;
       const parent=t.parentId && byId.get(t.parentId);
-      const titles=[parent?'子任务 · '+esc(parent.title.slice(0,34)):t.parentId && '子任务',m?.workId && !this.activeWork && '已分配',m?.source && '关联原文'].filter(Boolean);
+      const titles=[parent?'子任务 · '+esc(parent.title.slice(0,34)):t.parentId && '子任务',m?.workId && !this.activeWork && '已分配'].filter(Boolean);
       return `<article data-id="${t.id}">
         <div class="to-row">
           ${button('toggle',t.done?'✓':'',`role="checkbox" aria-checked="${t.done}" aria-label="${esc(t.title)}"`)}
@@ -291,13 +338,16 @@ export class TodoPanel {
             ${titles.length?' <small>'+titles.join(' · ')+'</small>':''}
           </button>
           ${due?`<time datetime="${due}" class="${!t.done && due.slice(0,10)<today?'to-late':''}">${dateText(due)}</time>`:''}
-          ${button('open','<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13 13 3M4 3h9v9"/></svg>','aria-label="在思源中编辑原文" title="在思源中编辑原文"')}
+          ${m?.source?button('source','来源','aria-label="查看来源" title="查看来源"'):''}
+          ${button('open','<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13 13 3M4 3h9v9"/></svg>','aria-label="在思源中打开待办" title="在思源中打开待办"')}
         </div></article>`;
     }).join('');
     const pagination=(this.stack.length>1 || this.next) ? `<footer>
       ${button('prev','上一页',this.stack.length===1?'disabled':'')}
       第 ${this.stack.length} 页 ${button('next','下一页',this.next?'':'disabled')}</footer>`:'';
-    this.get('[data-results]').innerHTML=(list || `<p class="to-empty">${this.next?'本页没有符合条件的待办，可继续翻页。':empty[this.view]}</p>`)+pagination;
+    const hint=this.next?'本页没有符合条件的待办，可继续翻页。':this.stack.length>1?'已到最后一页。'
+      :this.keyword?'当前列表没有匹配的待办。':empty[this.view];
+    this.get('[data-results]').innerHTML=(list || `<p class="to-empty">${hint}</p>`)+pagination;
     this.get('[data-results]').scrollTop=0;
   }
   private cancelEdit(){
@@ -324,7 +374,6 @@ export class TodoPanel {
         ${m?.workId?`<option value="${m.workId}" selected>保留原工作区</option>`:''}</select></label>
         ${button('works',m?.workId?'更改工作区':'分配到工作区')}</div>
       <div class="to-line">
-        ${m?.source?button('source','查看来源'):''}
         ${button('child','＋ 子任务')}
         ${m?.manual?button('unlink','停止单独收集','title="只取消单独关联，保留思源原文"'):''}
         <span class="to-spacer"></span>
@@ -375,6 +424,7 @@ export class TodoPanel {
     btn.setAttribute('aria-expanded',String(on));
     btn.textContent=on?'返回待办':'收集范围';
     this.get('[data-to=reload]').hidden=on;
+    this.get('[data-to=search]').hidden=on;
     this.get('[data-to=work]').hidden=on || !!this.activeWork || !this.seed.workId;
     this.notice();
     if(!on && this.dirty) this.requestRefresh();
@@ -424,9 +474,14 @@ export class TodoPanel {
     if(!btn || this.closed || btn.disabled) return;
     const action=btn.dataset.to;
     if(action==='close'){if(!this.writing)void this.dispose();return;}
-    if(this.job) return;
+    if(this.job){
+      if(action==='end-search' && !this.writing) this.exitSearch=true;
+      return;
+    }
     this.run(async()=>{
       switch(action){
+        case 'search': return this.searchMode(this.keyword===undefined);
+        case 'end-search': return this.searchMode(false);
         case 'tab':
           this.view=btn.dataset.tab as TodoView;
           if(this.view==='inbox') this.activeWork=undefined;
@@ -488,6 +543,8 @@ export class TodoPanel {
         case 'child':
           if(this.title.value.trim()) throw Error('请先保存上方正在输入的待办。');
           this.cancelEdit();
+          if(this.keyword!==undefined) await this.searchMode(false);
+          if(this.closed) return;
           this.parent=task;
           this.title.placeholder='添加子任务';
           this.title.focus();

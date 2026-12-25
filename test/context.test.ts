@@ -207,3 +207,30 @@ test('recent and nearby blocks share reads within one operation only',async()=>{
   assert.equal(calls,2);
   assert.equal((await enrichEditorContext(input,fetch)).nearby[0].sourceMarkdown,'a3');
 });
+
+test('native split observer drops unrelated UI churn, keeps queued edits across destruction and disconnects on unload',async()=>{
+  const {RecentEditorObserver}=await import('../src/editor-context.ts');
+  document.body.innerHTML='<main class="protyle"><div data-node-id="doc"></div></main><aside class="hermes-reader"><div class="protyle"><div data-node-id="reader"></div></div></aside>';
+  const main=document.querySelector('main')!,reader=document.querySelector('aside .protyle')!;
+  let ids:string[]=[],count=0;
+  const observer=new RecentEditorObserver(records=>{count+=records.length;ids=recentEditorBlocks(records,ids);},document);
+  observer.watch(reader);observer.watch(main);
+  for(let i=0;i<2000;i++)reader.firstElementChild!.append('x');
+  await Promise.resolve();
+  assert.equal(count,0);
+  const other=main.cloneNode(true) as HTMLElement;
+  other.firstElementChild!.setAttribute('data-node-id','other');
+  document.body.append(other);observer.watch(other);observer.watch(other);
+  main.firstElementChild!.append('saved');
+  other.firstElementChild!.append('last');
+  observer.release(reader);observer.release(other);
+  other.firstElementChild!.append('gone');
+  await Promise.resolve();
+  assert.equal(count,1);assert.deepEqual(ids,['doc']);
+  observer.watch(other);
+  other.firstElementChild!.append('back');
+  await Promise.resolve();
+  assert.equal(count,2);assert.deepEqual(ids,['other','doc']);
+  observer.disconnect();observer.watch(other);other.firstElementChild!.append('gone');
+  await Promise.resolve();assert.equal(count,2);
+});

@@ -366,6 +366,15 @@ export class ReaderWorkMapsPanel {
       ...this.rows.filter(row=>!this.sameOrigin(row)).map(row=>this.option('其他资料 · '+row.title+' · '+row.sourceTitle,row.mapDocumentId)));
     this.savedSelect.disabled = !this.rows.length;
   }
+  // Reset transient comparisons before revealing the original task. The
+  // normal row loader still verifies that a saved ID belongs to this source.
+  selectTask(savedId?:string){
+    ++this.choiceRevision;
+    this.preparingNew=false;
+    this.comparePreviewId=this.compareSavedId=undefined;
+    this.prefersSaved=!!savedId;
+    if(savedId)this.savedId=savedId;
+  }
   selectSaved(id: string) {
     if (!this.active()) return;
     ++this.choiceRevision;

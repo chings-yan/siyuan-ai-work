@@ -113,8 +113,23 @@ export class ReaderStudyGuidePanel {
  }
  private resetCard(){this.deck=undefined;this.index=0;}
  private currentChapter():ChapterGuide|undefined{return this.snapshot?.chapters.find(c=>c.id===this.selected);}
+ private suspended=false;
+ private deferred?:AnalysisActivity;
+ setSuspended(hidden:boolean){
+  if(this.disposed||this.suspended===hidden)return;
+  this.suspended=hidden;
+  if(hidden){
+    if(this.timer!==undefined)this.deferred=this.options.analysis.activity(this.options.document);
+    clearInterval(this.timer);this.timer=undefined;
+  }else if(this.deferred){
+    const latest=this.deferred;this.deferred=undefined;
+    this.changed(latest);
+  }
+ }
  private changed(a:AnalysisActivity){
-  if(this.disposed)return;clearInterval(this.timer);this.timer=undefined;
+  if(this.disposed)return;
+  if(this.suspended){this.deferred=a;return;}
+  clearInterval(this.timer);this.timer=undefined;
   this.q<HTMLButtonElement>('prepare').disabled=a.state==='running'||this.rechecking;
   this.regenerate?.update(this.submitting||this.rechecking,a.state==='running');
   this.q('connection').hidden=a.state!=='error'||!this.options.openConnection;
@@ -122,15 +137,20 @@ export class ReaderStudyGuidePanel {
   if(this.root.hasAttribute('data-quiz-only'))return;
   const show=()=>{const p=a.progress,seconds=Math.floor((Date.now()-a.startedAt)/1000);this.q('status').textContent=a.state==='running'?(a.guideChange?'正在更新导读 · ':'')+(p?(p.priority?p.priority+' · ':'')+'已完成 '+p.completed+'/'+p.total+' 步'+(p.active>1?' · '+p.active+' 批并行':''):'正在核对阅读模型')+' · 后台继续 · '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0'):a.state==='complete'?'分析完成，正在核对已备题卡。':a.error?guideError(a.error):'已暂停，已备章节仍可阅读。';};
   show();if(a.state==='running')this.timer=setInterval(show,1000);
-  if(a.state!=='running'||!a.guideChange&&a.progress?.phase==='section'&&this.progressCount!==a.progress.completed){this.progressCount=a.progress?.completed??0;void this.refresh();}
+  if(a.state!=='running'||!a.guideChange&&a.progress?.phase==='section'&&this.progressCount!==a.progress.completed){
+    this.progressCount=a.progress?.completed??0;
+    void this.refresh(a.state==='running'&&this.progressCount>0&&!this.rechecking);
+  }
  }
  private get rechecking(){return this.root.hasAttribute('data-study-rechecking');}
- private async refresh(){
+ private async refresh(preview=false){
   const revision=++this.revision;
   try{
    if(this.rechecking&&this.options.beforeRecheck)await this.options.beforeRecheck();
    if(this.disposed||revision!==this.revision)return;
-   const value=await this.options.analysis.study(this.options.document);
+   const value=preview&&this.options.analysis.previewStudy
+     ?await this.options.analysis.previewStudy(this.options.document,this.snapshot)
+     :await this.options.analysis.study(this.options.document);
    if(this.disposed||revision!==this.revision)return;
    delete this.root.dataset.studyRechecking;delete this.root.dataset.checkFailed;
    this.q('connection').hidden=this.options.analysis.activity(this.options.document)?.state!=='error'||!this.options.openConnection;

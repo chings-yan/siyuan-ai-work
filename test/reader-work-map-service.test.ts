@@ -1,3 +1,4 @@
+import {ReaderAiTasks} from '../src/reader/ai-tasks.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -17,7 +18,7 @@ const digest=(s:string)=>createHash('sha256').update(s).digest('hex');
 const sourceText='月亮影响潮汐。'+'原始记录的前言。'.repeat(24)+'观测只覆盖满月当晚。';
 const legacyOutput=JSON.stringify({title:'潮汐',root:{text:'结论',quote:'潮汐',children:[]}});
 const qualityOutput=JSON.stringify({version:2,title:'潮汐',root:{text:'观测只覆盖满月当晚。',role:'claim',passage:'P1',quote:'观测只覆盖满月当晚。',children:[]}});
-function fixture(nativeContext?:ReaderAiContextPort){
+function fixture(nativeContext?:ReaderAiContextPort,aiTasks?:ReaderAiTasks){
  const data=new Map(),calls:string[]=[],saved:SavedWorkMap[]=[];
  const submitted:ReaderMapRunInput[]=[],inspected:ReaderMapRunKey[]=[];
  const f={text:sourceText,token:'synthetic-pair',mode:'ready',nativeAckLost:false,nativeBusy:false,corrupt:false,abortSource:false,
@@ -34,7 +35,7 @@ function fixture(nativeContext?:ReaderAiContextPort){
   f.editReply(body);return {data:body};
  }
  function make(){
-  return new WorkMapService({storage,config:()=>({bridgeUrl:'http://127.0.0.1:8782',capabilityToken:f.token}),
+  return new WorkMapService({aiTasks,storage,config:()=>({bridgeUrl:'http://127.0.0.1:8782',capabilityToken:f.token}),
    checkWork:async(id:string)=>{if(id!==W&&id!==V)throw Error('Work');},
    workspace:async(_workId:string,sourceDocumentId:string,workspaceId:string)=>({...ws,sourceDocumentId,workspaceId}),
    context:nativeContext??{capture:async(_workId,documentId)=>{f.afterCapture();return {kind:'document',documentId,title:'原文',digest:digest(f.text),text:f.text};},revalidate:async()=>{if(f.abortSource)throw Error('资料被移除');}},
@@ -489,4 +490,23 @@ test('automatic receipt checks are bounded and display reads cannot restart an e
   assert.equal(h.inspected.length,40);assert.equal(h.submitted.length,1);assert.equal((await h.service.current(W))?.operationId,draft.operationId);
   h.f.mode='ready';assert.equal((await h.service.inspect(W)).state,'preview','explicit recovery still checks the original request');assert.equal(h.submitted.length,1);
  }finally{h.service.dispose();}
+});
+
+test('global task projection follows the map receipt through disconnect, inspection and discard',async()=>{
+ const tasks=new ReaderAiTasks(),{f,calls,service}=fixture(undefined,tasks);
+ const states:string[]=[],off=tasks.observe(()=>states.push(tasks.list()[0]?.state));
+ try{
+  const [agent]=await service.agents(W);f.mode='lost';
+  await assert.rejects(service.generate(W,ws,agent,{focus:'仅此一次的私有问题'}));
+  const [pending]=tasks.list();
+  assert.deepEqual(states,['running','pending']);
+  assert.equal(pending.kind,'map');assert.equal(pending.canResume,false);
+  assert.equal(tasks.target(pending.id).workspaceId,R);assert.throws(()=>tasks.target(pending.id,'resume'));
+  assert.doesNotMatch(JSON.stringify(pending),/私有问题|月亮|synthetic-pair|actual-task|operationId/);
+  f.mode='ready';const preview=await service.inspect(W);
+  assert.deepEqual(calls,['send','inspect']);assert.equal(tasks.list()[0].state,'done');
+  assert.equal(tasks.list()[0].id,pending.id);
+  await service.discard(W,preview.operationId);
+  assert.deepEqual(tasks.list(),[]);assert.throws(()=>tasks.target(pending.id));
+ }finally{off();tasks.dispose();service.dispose();}
 });

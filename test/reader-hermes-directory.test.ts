@@ -4,7 +4,7 @@ import {JSDOM} from 'jsdom';
 import {ReaderAiPanel} from '../src/reader/ai-panel.ts';
 import {ReaderAiService} from '../src/reader/ai-service.ts';
 import type {ChatView} from '../src/bridge.ts';
-import {fixture,W,S,V} from './helpers/reader-ai-fixture.ts';
+import {fixture,W,S,T,V} from './helpers/reader-ai-fixture.ts';
 import type {HermesBotRoomPort} from '../src/work/hermes-bot-room-panel.ts';
 
 const until=async(condition:()=>boolean)=>{
@@ -30,15 +30,86 @@ async function lab(t:TestContext,botRooms?:(workId:string,current:()=>boolean,si
  })});
  const dom=new JSDOM('<main></main>',{pretendToBeVisual:true}),root=dom.window.document.querySelector('main')!;
  let visible=true;
- const mount=()=>new ReaderAiPanel({element:root,workId:W,service:ai,isVisible:()=>visible,source:()=>({id:S,title:'原文'})});
+ const scope={sourceId:S,workId:W};
+ const mount=()=>new ReaderAiPanel({element:root,workId:scope.workId,service:ai,isVisible:()=>visible,source:()=>({id:scope.sourceId,title:'原文'})});
  let panel:ReaderAiPanel|undefined;
  t.after(()=>{panel?.dispose();ai.dispose();f.ai.dispose();dom.window.close();});
  const el=(sel:string)=>root.querySelector<HTMLButtonElement>(sel)!;
  const start=async(show=true)=>{panel?.dispose();visible=show;panel=mount();if(show)await until(()=>!el('[data-reader-ai-new]').disabled);};
  const reveal=()=>{visible=true;panel?.visibilityChanged();};
+ const hide=()=>{visible=false;panel?.visibilityChanged();};
  const choice=(await ai.connections(W))[0];
- return {ai,f,binds,reads,ids,dom,root,el,start,reveal,choice,set loseReceipt(v:boolean){loseReceipt=v;}};
+ return {ai,f,binds,reads,ids,dom,root,el,start,reveal,hide,scope,candidates,choice,set loseReceipt(v:boolean){loseReceipt=v;}};
 }
+test('hiding the Reader releases the directory and resumes its search, filter, page and scroll without binding or sending',async t=>{
+ const signals:AbortSignal[]=[];
+ const h=await lab(t,(_work,_current,signal)=>{
+  signals.push(signal);
+  return {listLinked:async()=>[],discover:async()=>[],link:async()=>assert.fail(),unlink:async()=>assert.fail(),
+   open:async()=>assert.fail(),send:async()=>assert.fail()};
+ });
+ for(let i=0;i<40;i++)h.candidates.push({id:'match-'+i,title:'阅读位置 '+i,message_count:1});
+ await h.start();await until(()=>!!h.el('[data-reader-ai-bind]'));
+ const search=h.el('[data-reader-ai-search]');
+ search.value='阅读位置';search.dispatchEvent(new h.dom.window.Event('input'));
+ h.el('[data-reader-ai-filter="chat"]').click();
+ h.el('.reader-ai-results > button').click();
+ const results=h.el('.reader-ai-results');
+ results.scrollTop=937;results.dispatchEvent(new h.dom.window.Event('scroll'));
+ results.scrollTop=0; // display:none can make scrollTop return zero before visibilityChanged.
+ h.hide();h.hide();
+ assert.equal(signals[0].aborted,true);assert.equal(h.el('[data-reader-ai-search]'),null);
+ h.candidates.push({id:'match-new',title:'阅读位置 新消息',message_count:1});
+ h.reveal();await until(()=>!!h.el('[data-reader-ai-bind]'));
+ assert.notEqual(h.el('[data-reader-ai-search]'),search);
+ assert.equal(h.el('[data-reader-ai-search]').value,'阅读位置');
+ assert.equal(h.el('[data-reader-ai-filter="chat"]').getAttribute('aria-pressed'),'true');
+ assert.equal(h.root.querySelectorAll('[data-reader-ai-bind]').length,41);
+ assert.equal(h.el('.reader-ai-results').scrollTop,937);
+ assert.equal(h.reads.length,2);assert.deepEqual(h.binds,[]);assert.deepEqual(h.f.calls,[]);
+ assert.doesNotMatch(JSON.stringify([...h.f.data.values()]),/阅读位置/);
+});
+test('a manually opened search survives hiding over an active chat, but returning to the chat dismisses it',async t=>{
+ const h=await lab(t);const chat=await h.ai.create(W,h.choice.id);await h.start();
+ h.el('[data-reader-ai-existing]').click();await until(()=>!!h.el('[data-reader-ai-bind]'));
+ h.el('[data-reader-ai-search]').value='ext-2';h.hide();h.reveal();
+ await until(()=>!!h.el('[data-reader-ai-bind]'));
+ assert.equal(h.el('[data-reader-ai-search]').value,'ext-2');
+ assert.equal(h.root.querySelectorAll('[data-reader-ai-bind]').length,1);
+ h.el('[data-reader-ai-existing]').click();await until(()=>!h.el('[data-reader-ai-search]'));
+ h.hide();h.reveal();await until(()=>!h.el('[data-reader-ai-refresh]').disabled);
+ assert.equal(h.el('[data-reader-ai-search]'),null);assert.equal(h.el('[data-reader-ai-chat]').value,chat.id);
+});
+test('new input while rechecking a suspended directory wins over the previous search',async t=>{
+ const h=await lab(t);await h.start();await until(()=>!!h.el('[data-reader-ai-bind]'));
+ h.el('[data-reader-ai-search]').value='ext-1';h.hide();
+ const catalog=h.ai.connectionCatalog.bind(h.ai);
+ let release!:()=>void;
+ const held=new Promise<void>(resolve=>{release=resolve;});
+ h.ai.connectionCatalog=async work=>{await held;return catalog(work);};
+ try{
+  h.reveal();const input=h.el('[data-reader-ai-search]');
+  assert.equal(input.value,'');assert.equal(h.reads.length,1);
+  input.value='ext-2';input.dispatchEvent(new h.dom.window.Event('input'));
+  release();await until(()=>!!h.el('[data-reader-ai-bind]'));
+  assert.equal(h.el('[data-reader-ai-search]').value,'ext-2');
+  assert.equal(h.root.querySelectorAll('[data-reader-ai-bind]').length,1);
+  assert.equal(h.reads.length,2);
+ }finally{release();}
+});
+test('a suspended query never crosses sources, workspaces or a replaced pairing',async t=>{
+ const h=await lab(t);await h.start();await until(()=>!!h.el('[data-reader-ai-bind]'));
+ h.el('[data-reader-ai-search]').value='私密搜索';h.hide();h.scope.sourceId=T;h.reveal();
+ await until(()=>!!h.el('[data-reader-ai-bind]'));assert.equal(h.el('[data-reader-ai-search]').value,'');
+ h.el('[data-reader-ai-search]').value='旧配对';h.hide();
+ h.f.config={bridgeUrl:'http://127.0.0.1:8782',capabilityToken:'replacement'};h.reveal();
+ await until(()=>!h.el('[data-reader-ai-refresh]').disabled);
+ assert.equal(h.el('[data-reader-ai-search]').value,'');assert.equal(h.reads.length,2);
+ const select=h.el('[data-reader-ai-connection]');select.value=h.choice.id;select.dispatchEvent(new h.dom.window.Event('change'));
+ await until(()=>!!h.el('[data-reader-ai-bind]'));assert.equal(h.el('[data-reader-ai-search]').value,'');
+ h.el('[data-reader-ai-search]').value='新配对';h.hide();h.scope.workId=V;await h.start();
+ await until(()=>!!h.el('[data-reader-ai-bind]'));assert.equal(h.el('[data-reader-ai-search]').value,'');
+});
 test('Reader can discover and bind a selected Hermes conversation inline without creating a thread or sending material',async t=>{
  const h=await lab(t);await h.start(false);
  await new Promise(r=>setTimeout(r,15));assert.deepEqual(h.reads,[]);

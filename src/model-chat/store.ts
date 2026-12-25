@@ -38,6 +38,7 @@ export interface ModelChatSnapshot {
 }
 export interface ModelChatAttempt {
   id: string;
+  title: string;
   target: ModelChatTarget;
   messages: ModelChatMessage[];
   question: string;
@@ -304,7 +305,7 @@ export class ModelChatStore {
       });
       if (this.disposed) throw changed();
       const chat = findChat(next, chatId);
-      return { id, target: chat.target, messages: chat.messages, question, sourceDocumentId };
+      return { id, title: chat.title, target: chat.target, messages: chat.messages, question, sourceDocumentId };
     } catch (error) {
       await this.release(id);
       throw error;
