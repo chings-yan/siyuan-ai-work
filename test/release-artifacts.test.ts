@@ -32,7 +32,7 @@ async function fixture() {
     'licenses/simple-mind-map-MIT.txt': await readFile(join(project, 'licenses/simple-mind-map-MIT.txt')),
     'tsconfig.json': '{}',
     'src/example.ts': 'export const publicSource = true;\n',
-    'src/index.ts': "export {default as MindMap} from 'simple-mind-map/index.js'; export * from './example'; export * from './model-chat/contracts'; export * from './reader/pdf-question'; export const loadPdf = (specifier) => import(specifier);",
+    'src/index.ts': "export const loadMindMap = () => import('simple-mind-map/index.js'); export * from './example'; export * from './model-chat/contracts'; export * from './reader/pdf-question'; export const loadPdf = (specifier) => import(specifier);",
     'src/model-chat/contracts.ts': "export type ModelChatScope = 'work' | 'reader';",
     'src/reader/pdf-question.ts': "export {pdfRange} from './pdf-range'; export {pdfText} from './pdf-text';",
     'src/reader/pdf-range.ts': "export const pdfRange = [1, 2];",

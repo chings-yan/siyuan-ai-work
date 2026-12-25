@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, mkdir, readFile, writeFile, copyFile, rm, symlink, stat } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, copyFile, rm, symlink, unlink, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -255,7 +255,7 @@ test('extracted actual companion imports without side effects and serves control
     await copyFile(join(project, 'package-lock.json'), join(root, 'package-lock.json'));
     // Include every browser runtime declared by the actual package manifest.
     await mkdir(join(root,'src'));await mkdir(join(root,'licenses'));
-    await writeFile(join(root,'src/index.ts'),"import MindMap from 'simple-mind-map/index.js';import JSZip from 'jszip';export {sha256} from '@noble/hashes/sha2';export const read=(bytes)=>JSZip.loadAsync(bytes);export const render=(options)=>new MindMap(options);export const loadPdf=(specifier)=>import(specifier);");
+    await writeFile(join(root,'src/index.ts'),"export {sha256} from '@noble/hashes/sha2';export const read=async(bytes)=>(await import('jszip')).default.loadAsync(bytes);export const render=async(options)=>new (await import('simple-mind-map/index.js')).default(options);export const loadPdf=(specifier)=>import(specifier);");
     await copyFile(join(project,'licenses/simple-mind-map-MIT.txt'),join(root,'licenses/simple-mind-map-MIT.txt'));
     await copyFile(join(project,'licenses/epub-ZIP-notices.txt'),join(root,'licenses/epub-ZIP-notices.txt'));
     await copyFile(join(project, 'LICENSE'), join(root, 'LICENSE'));
@@ -273,8 +273,17 @@ test('extracted actual companion imports without side effects and serves control
         await copyFile(join(project, 'scripts', name), join(root, 'scripts', name));
       }
     }
-    await execute(process.execPath, [join(root, 'scripts/package.mjs')], { cwd: root, timeout: 20000 });
+    // Resolve deferred browser libraries from the fixture root only while building.
+    const modules = join(root, 'node_modules');
+    await symlink(join(project, 'node_modules'), modules, process.platform === 'win32' ? 'junction' : 'dir');
+    try {
+      await execute(process.execPath, [join(root, 'scripts/package.mjs')], { cwd: root, timeout: 20000 });
+    } finally {
+      await unlink(modules);
+    }
     const frontend = await JSZip.loadAsync(await readFile(join(root, 'dist/package.zip')), { checkCRC32: true });
+    assert.equal(frontend.file(/^reader-map-[a-f0-9]{64}\.cjs$/).length, 1);
+    assert.equal(frontend.file(/^reader-epub-[a-f0-9]{64}\.cjs$/).length, 1);
     assert.deepEqual(await frontend.file('LICENSES/_noble_hashes-LICENSE')!.async('nodebuffer'),
       await readFile(join(project, 'node_modules/@noble/hashes/LICENSE')));
     assert.match(await frontend.file('THIRD-PARTY-NOTICES.md')!.async('string'), /@noble\/hashes.*1\.8\.0/);
