@@ -205,3 +205,10 @@ export class CheckedPluginStorage implements StoragePort {
     finally { deadline.close(); }
   }
 }
+
+// The native adapter reads and compares the entire record before resolving.
+// A custom writer still needs the caller's independent verification.
+const checkedWriter = CheckedPluginStorage.prototype.saveData;
+export function hasVerifiedReadback(storage: StoragePort): boolean {
+  return storage instanceof CheckedPluginStorage && storage.saveData === checkedWriter;
+}

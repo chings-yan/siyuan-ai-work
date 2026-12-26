@@ -120,16 +120,16 @@ export class ReplySyncPanel {
 }
 
 export const REPLY_SYNC_CSS = `
-.hwb-chat .sac-reply-sync{min-width:0;margin-top:10px;border-top:1px solid var(--b3-border-color,#ddd);padding-top:6px}
+.hwb-chat .sac-reply-sync{min-width:0;margin-top:10px;border-top:1px solid var(--b3-border-color,color-mix(in srgb,currentColor 14%,transparent));padding-top:6px}
 .hwb-chat .sac-reply-sync>summary{cursor:pointer;padding:4px 0;font-weight:600}
 .hwb-chat .sac-reply-sync-body{min-width:0;max-height:min(260px,45vh);overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;padding:0 3px 4px 0}
 .hwb-chat .sac-reply-sync p{margin:6px 0}
-.hwb-chat .sac-reply-sync-help,.hwb-chat [data-reply-sync-time],.hwb-chat [data-reply-sync-note]{font-size:12px;color:var(--b3-theme-on-surface,#666)}
+.hwb-chat .sac-reply-sync-help,.hwb-chat [data-reply-sync-time],.hwb-chat [data-reply-sync-note]{font-size:12px;color:var(--b3-theme-on-surface,color-mix(in srgb,currentColor 68%,var(--b3-theme-background,Canvas)))}
 .hwb-chat .sac-reply-sync-controls,.hwb-chat .sac-reply-sync-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .hwb-chat .sac-reply-sync-controls label{display:flex;gap:5px;align-items:flex-start;flex-basis:100%;min-width:0;white-space:normal}
 .hwb-chat .sac-reply-sync-controls input{flex:0 0 auto;margin-top:4px}
 .hwb-chat .sac-reply-sync button{max-width:100%;padding:4px 7px;font-size:12px;white-space:normal}
-.hwb-chat [data-reply-sync-list] article{padding:8px 0;border-bottom:1px solid var(--b3-border-color,#ddd)}
+.hwb-chat [data-reply-sync-list] article{padding:8px 0;border-bottom:1px solid var(--b3-border-color,color-mix(in srgb,currentColor 14%,transparent))}
 .hwb-chat [data-reply-sync-list] strong,.hwb-chat [data-reply-sync-list] small{display:block;overflow-wrap:anywhere}
 .hwb-chat .sac-reply-sync-actions{margin-top:5px}
 .hwb-chat [data-reply-sync-note]:empty,.hwb-chat [data-reply-sync-feedback]:empty{display:none}

@@ -38,15 +38,17 @@ function readTitle(range:Range) {
       const from = node === range.startContainer ? range.startOffset : 0;
       const raw = node.nodeValue ?? '';
       const to = node === range.endContainer ? range.endOffset : raw.length;
-      const limit = Math.min(to, from + 501);
+      const limit = Math.min(to, from + 8001);
       value += raw.slice(from, limit).replace(/[\u200b\ufeff]/g, '');
-      if (limit < to || value.length > 500) { clipped = true; break; }
+      if (limit < to || value.length > 8000) { clipped = true; break; }
     }
     if (!walker.nextNode()) break;
     if (i === 1023) clipped = true;
   }
   const text = value.replace(/\s+/g, ' ').trim();
-  return clipped && text ? text.slice(0,499).replace(/[\ud800-\udbff]$/, '') + '…' : text;
+  if(!text)return;
+  const excerpt=(size:number)=>text.slice(0,size-1).replace(/[\ud800-\udbff]$/, '')+'…';
+  return clipped || text.length>500 ? {text:excerpt(500),aiText:clipped?excerpt(8000):text} : {text};
 }
 
 function workOf(root:HTMLElement|null):TodoSeed {
@@ -92,7 +94,7 @@ export function selectedTodoSeed(key:string,ctx?:CommandContext):TodoSeed {
     if (root?.dataset.hermesPlugin === key && start.closest(messageOrMap)?.contains(range.endContainer)) source = workOf(root);
     else if (block && ctx?.focus !== 'dock' && ctx?.focus !== 'fileTree') source = nativeSource(block, ctx?.protyle, key);
     const text = source && readTitle(range);
-    return text ? {...source, text} : {};
+    return text ? {...source, ...text} : {};
 }
 
 export function bindTodoCapture(plugin:Plugin, open:(seed:TodoSeed)=>void):()=>void {
@@ -115,7 +117,7 @@ export function bindTodoCapture(plugin:Plugin, open:(seed:TodoSeed)=>void):()=>v
         }
         if (snapshot && !block.contains(selectedBlock(snapshot) ?? null)) return;
         const text = snapshot && readTitle(snapshot);
-        open(text ? {...source, text} : source);
+        open(text ? {...source, ...text} : source);
       },
     });
   }

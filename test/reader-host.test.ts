@@ -14,6 +14,7 @@ function requests(change?:(path:string,body:Record<string,unknown>)=>Response|un
     if(path==='/api/query/sql')return ok([root(source)]);
     if(path==='/api/block/getBlockInfo')return ok({rootID:body.id,box,path:`/${body.id}.sy`});
     if(path==='/api/attr/getBlockAttrs')return ok({id:body.id,type:'doc'});
+    if(path==='/api/attr/batchGetBlockAttrs')return ok(Object.fromEntries((body.ids as string[]).map(id=>[id,{id,type:'doc'}])));
     throw Error('Unexpected request '+path);
   }) as typeof fetch;
 }
@@ -128,4 +129,74 @@ test('the read-only opening index rejects moved, duplicate and cross-root payloa
  rows=[root(source),make(),make()];await assert.rejects(openingIndex(kernel,source,child));
  rows=[{id:payload,root_id:child}];await checkAnchor(kernel,child,payload);
  await assert.rejects(checkAnchor(kernel,source,payload));
+});
+
+test('a creation checks the planned ID and its parent with one fresh query, verifying the selected native root',async()=>{
+  for(const exists of [false,true]){
+    const paths:string[]=[];
+    const host=new SiYuanReaderHost(requests((path,body)=>{
+      paths.push(path);
+      if(path==='/api/query/sql'){
+        const stmt=String(body.stmt);
+        assert.ok(stmt.includes(source)&&stmt.includes(child));
+        return ok(exists?[root(source),root(child)]:[root(source)]);
+      }
+      if(path.endsWith('getBlockInfo')||path.endsWith('getBlockAttrs'))assert.equal(body.id,exists?child:source);
+    }));
+    assert.equal((await host.readCreationTarget(child,source)).id,exists?child:source);
+    assert.deepEqual(paths,['/api/sqlite/flushTransaction','/api/query/sql','/api/block/getBlockInfo','/api/attr/getBlockAttrs']);
+  }
+});
+
+test('missing, foreign, duplicate, truncated or inconsistent creation rows cannot authorize a create',async()=>{
+  for(const rows of [[],[root(box)],[root(child),root(box)],[root(source),root(source)],[root(source),{...root(child),type:'p'}]]){
+    await assert.rejects(new SiYuanReaderHost(requests(p=>p.endsWith('/sql')?ok(rows):undefined)).readCreationTarget(child,source));
+  }
+  await assert.rejects(new SiYuanReaderHost(requests(p=>p.endsWith('/sql')?
+    new Response(JSON.stringify({code:0,data:[root(source)],truncated:true,limit:1})):undefined)).readCreationTarget(child,source));
+  await assert.rejects(new SiYuanReaderHost(requests(p=>p.endsWith('/getBlockInfo')?ok({rootID:child,box,path:'/'+child+'.sy'}):undefined)).readCreationTarget(child,source));
+  const invalid=new SiYuanReaderHost(async()=>assert.fail('invalid document pair reached the kernel'));
+  for(const [a,b] of [[source,source],[source,"bad'"],['bad',source]])await assert.rejects(invalid.readCreationTarget(a,b));
+});
+
+test('role attribute batches still require native path checks and complete, correctly keyed document identities',async()=>{
+  const attrs={[source]:{id:source,type:'doc'},[child]:{id:child,type:'doc'}};
+  const read=async(batch:unknown,badPath=false)=>{
+    const checked:string[]=[];
+    const host=new SiYuanReaderHost(requests((path,body)=>{
+      if(path.endsWith('/sql'))return ok([root(child),root(source)]);
+      if(path.endsWith('/getBlockInfo')){
+        checked.push(String(body.id));
+        if(badPath&&body.id===source)return ok({rootID:source,box,path:'/'+child+'.sy'});
+      }
+      if(path.endsWith('/getBlockAttrs'))assert.fail('unexpected single read');
+      if(path.endsWith('/batchGetBlockAttrs'))return ok(batch);
+    }));
+    const docs=await host.findRoleDocuments(box);
+    assert.deepEqual(checked,[child,source]);
+    return docs.map(doc=>doc.attrs.id);
+  };
+  assert.deepEqual(await read(attrs),[child,source]);
+  await assert.rejects(read(attrs,true));
+  for(const bad of [null,[],{}, {[source]:attrs[source]}, {...attrs,[box]:{}},
+    {...attrs,[child]:attrs[source]}, {...attrs,[child]:{id:child,type:'p'}}, {...attrs,[child]:{...attrs[child],title:1}}]){
+    await assert.rejects(read(bad));
+  }
+});
+
+test('only an oversized aggregate can split into smaller verified reads within the original response budget',async()=>{
+  for(const response of [
+    new Response('{}',{headers:{'content-length':String(2*1024*1024+1)}}),
+    new Response(' '.repeat(2*1024*1024+1)),
+  ]){
+    const singles:string[]=[];
+    const host=new SiYuanReaderHost(requests((path,body)=>{
+      if(path.endsWith('/batchGetBlockAttrs'))return response;
+      if(path.endsWith('/getBlockAttrs'))singles.push(String(body.id));
+    }));
+    assert.equal((await host.readDocumentAttrs([source,child]))[child].id,child);
+    assert.deepEqual(singles,[source,child]);
+  }
+  const bad=new SiYuanReaderHost(requests(p=>p.endsWith('/getBlockAttrs')?new Response(' '.repeat(2*1024*1024+1)):undefined));
+  await assert.rejects(bad.readDocumentAttrs([source]),/上限/);
 });

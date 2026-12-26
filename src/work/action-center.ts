@@ -1,18 +1,21 @@
 import {markPluginRoot,scopePluginStyles} from '../plugin-identity.ts';
 import type {ReaderAiTask} from '../reader/ai-tasks.ts';
+import {actionCenterStyles} from './action-center-styles.ts';
 
 type Action=()=>void|Promise<void>;
 export type Shortcut={label:string;hint:string;keywords?:string;run:Action};
 export type CenterTask=Pick<ReaderAiTask,'id'|'state'|'title'|'detail'|'done'|'total'> & {
-  kind:string; location?:string; open?:Action; pause?:Action; resume?:Action; stop?:Action;
+  kind:string; location?:string; open?:Action; pause?:Action; resume?:Action; stop?:Action; dismiss?:Action;
 };
 export type CenterView='actions'|'tasks';
 export interface ActionPort {
+  captureTodo?:(draft:string)=>void;
   name:string;
   doc:Document;
   shortcuts:Shortcut[];
   works:(signal:AbortSignal)=>Promise<Shortcut[]>;
   tasks:()=>readonly CenterTask[];
+  restoreTasks?:()=>Promise<void>|undefined;
   observe:(notify:()=>void)=>()=>void;
   report:(message:string)=>void;
   closed:()=>void;
@@ -21,50 +24,44 @@ const statuses={running:'进行中',queued:'排队中',pending:'待核对',pause
 const urgency={running:0,queued:1,pending:2,error:3,paused:4,done:5};
 const isActive=(t:CenterTask)=>t.state==='running'||t.state==='queued';
 const errorText=(e:unknown)=>e instanceof Error?e.message:'操作未完成，请重新打开后再试。';
-const css=`
-.hwb-actions{width:min(520px,92vw);padding:0;max-height:86vh;border-radius:17px;background:var(--b3-theme-surface);color:var(--b3-theme-on-surface);border:1px solid var(--b3-border-color);box-shadow:0 14px 58px #0002;overscroll-behavior:contain;font:inherit;font-size:14px;--act:var(--b3-theme-primary);--wash:color-mix(in srgb,var(--act) 9%,transparent);--sub:var(--b3-theme-on-surface-light)}
-.hwb-actions::backdrop{background:#0002}
-.hwb-actions button,.hwb-actions input{border:0;background:none;box-shadow:none;color:inherit;font:inherit;padding:0;margin:0;min-width:0}
-.hwb-actions button{cursor:pointer;border-radius:8px;padding:6px 10px}
-.hwb-actions button:focus-visible{outline:2px solid var(--act);outline-offset:-2px}
-.hwb-actions button:hover,.hwb-actions button[aria-pressed=true]{background:var(--wash);color:var(--act)}
-.hwb-actions header{display:flex;align-items:center;gap:4px;padding:12px 14px 6px;font-weight:600}
-.hwb-actions header button:last-child{margin-left:auto;color:var(--sub);font-size:18px}
-.hwb-actions input{padding:10px 22px 14px;box-sizing:border-box;width:100%;font-size:16px;border-radius:0;border-bottom:1px solid var(--b3-border-color);outline:none}
-.hwb-actions input:focus{border-color:var(--act)}
-.hwb-choices{padding:8px;max-height:min(48vh,412px);overflow:auto;min-height:52px}
-.hwb-choices button[data-main]{text-align:left;display:flex;align-items:center;gap:12px;flex:1;padding:10px 14px}
-.hwb-choices button[data-main] span{overflow-wrap:anywhere}
-.hwb-choices small,.hwb-actions footer{font-size:12px;color:var(--sub);line-height:1.55}
-.hwb-choices small{margin-left:auto;overflow-wrap:anywhere}
-.hwb-choices article{display:flex;align-items:center;border-radius:10px;padding-right:4px}
-.hwb-choices article[data-current]{background:var(--wash)}
-.hwb-choices article[data-current] button[data-main]{color:var(--act)}
-.hwb-choices article button:disabled{cursor:default;color:inherit}
-.hwb-choices article[data-job] button[data-main]{display:grid;gap:4px;grid-template-columns:minmax(0,1fr) auto;align-items:center}
-.hwb-choices article[data-job] button[data-main] .hwb-open{grid-area:1/2/4/3;color:var(--act);font-size:13px;font-weight:400;align-self:center;margin-left:8px}
-.hwb-choices article[data-job] button[data-main]>*{grid-column:1}
-.hwb-choices article[data-job] button[data-main] span{font-weight:550;line-height:1.45}
-.hwb-choices article[data-job] button[data-main] small{display:block}
-.hwb-choices article[data-state=running] small,.hwb-choices article[data-state=queued] small{color:var(--act)}
-.hwb-choices article[data-state=pending] small,.hwb-choices article[data-state=error] small{color:var(--b3-theme-error)}
-.hwb-choices article[data-job] + article{margin-top:3px}
-.hwb-choices article[data-job] button[data-main] span{color:var(--b3-theme-on-background)}
-.hwb-choices article[data-job] small{margin:0}
-.hwb-choices article[data-job] button:not([data-main]){flex:none;font-size:13px;color:var(--act)}
-.hwb-choices progress{appearance:none;width:100%;height:4px;margin-top:4px;overflow:hidden;border:none;border-radius:6px;background:var(--b3-border-color);accent-color:var(--act)}
-.hwb-choices progress::-webkit-progress-bar{background:transparent}
-.hwb-choices progress::-webkit-progress-value{background:var(--act);border-radius:6px}
-.hwb-choices article[data-state=paused] progress::-webkit-progress-value{background:var(--sub)}
-.hwb-choices p{margin:18px 14px;color:var(--sub)}
-.hwb-actions footer{padding:9px 20px 12px;border-top:1px solid var(--b3-border-color)}
-.hwb-actions footer[data-error]{color:var(--b3-theme-error)}
-`;
+const symbols={
+  search:'M17 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0ZM15 16l6 6',
+  close:'M5 5l14 14M19 5 5 19',
+  inbox:'M3 13l3-8h12l3 8v6H3zM3 13h6l1 2h4l1-2h6',
+  check:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12l3 3 5-6',
+  add:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 8v8m-4-4h8',
+  calendar:'M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2ZM8 3v4m8-4v4M3 10h18M7 14h1m3 0h1m3 0h1m-9 3h1m3 0h1',
+  clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l4 2',
+  workspace:'M3 5h7v6H3zm11 0h7v6h-7zM3 15h7v5H3zm11 0h7v5h-7z',
+  folder:'M3 7q0-2 2-2h5l2 2h7q2 0 2 2v9q0 2-2 2H5q-2 0-2-2zM3 10h18',
+  book:'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
+  chat:'M8 17l-5 3 1.5-5A7 7 0 0 1 3 11a9 7.5 0 1 1 9 7.5Q10 18.5 8 17ZM8 11h.2m3.8 0h.2m3.8 0h.2',
+  sidebar:'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2Zm10 0v16',
+  link:'M9 8l2-2a5 5 0 0 1 7 7l-2 2M8 9l-2 2a5 5 0 0 0 7 7l2-2M9 15l6-6',
+  settings:'M3 7h4m6 0h8M3 17h8m6 0h4M13 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0Zm4 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z',
+  pause:'M8 5v14m8-14v14',
+  notice:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v6m0 3v.15',
+  activity:'M2 12h5l3-8 4 16 3-8h5',
+};
+type SymbolName=keyof typeof symbols;
+const glyph=(name:SymbolName)=>`<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${symbols[name]}"/></svg>`;
+type SymbolStyle=[SymbolName,('schedule'|'success'|'info'|'muted')?];
+const jobSymbol:Record<CenterTask['state'],SymbolStyle>={
+  running:['activity'],queued:['clock','muted'],pending:['notice'],paused:['pause','schedule'],done:['check','success'],error:['notice']
+};
+const shortcutSymbol:Record<string,SymbolStyle>={
+  '待办收集箱':['inbox'],'今日待办':['check','schedule'],'待办计划':['calendar','schedule'],'工作区待办':['check'],
+  '选中文字添加待办':['add'],'工作区首页':['workspace'],'切换工作区':['folder'],'专注计时':['clock','schedule'],
+  '打开协作侧栏':['sidebar','info'],'关联已有会话':['link','info'],'连接设置':['settings','muted'],'AI 任务':['activity','info']
+};
+const keyHints='<span><kbd>↑</kbd><kbd>↓</kbd>选择</span><span><kbd>↵</kbd>打开</span><span><kbd>Esc</kbd>关闭</span>';
 
 // A short-lived projection. No editor subscriptions, local index, or timer when closed.
 export class WorkbenchActionCenter {
   private readonly el:HTMLDialogElement;
   private readonly input:HTMLInputElement;
+  private readonly filter:HTMLSelectElement;
+  private readonly prefixes:HTMLElement;
   private readonly list:HTMLElement;
   private readonly status:HTMLElement;
   private readonly previous:HTMLElement|null;
@@ -78,6 +75,7 @@ export class WorkbenchActionCenter {
   private disposed=false;
   private working=false;
   private queued=false;
+  private recovery:'idle'|'loading'|'ready'|'error'='idle';
   private tasks:readonly CenterTask[]=[];
   constructor(private port:ActionPort,view:CenterView){
     const doc=port.doc;
@@ -86,13 +84,50 @@ export class WorkbenchActionCenter {
     markPluginRoot(this.el,port.name);
     this.el.className='hwb-actions';
     this.el.setAttribute('aria-label','快捷操作与 AI 任务');
-    this.el.innerHTML=`<style>${scopePluginStyles(css,port.name)}</style>
-      <header><button data-tab="actions">快捷操作</button><button data-tab="tasks">AI 任务</button>
-      <button data-close aria-label="关闭">×</button></header>
-      <input type="text" autocomplete="off" spellcheck="false" aria-label="搜索">
+    this.el.innerHTML=`<style>${scopePluginStyles(actionCenterStyles,port.name)}</style>
+      <header>
+        <div class="hwb-search">${glyph('search')}<input type="text" autocomplete="off" spellcheck="false" aria-label="搜索">
+          <button data-close aria-label="关闭" title="关闭 (Esc)">${glyph('close')}</button>
+        </div>
+        <div class="hwb-tools">
+          <div class="hwb-switch" role="group" aria-label="视图">
+            <button data-tab="actions">快捷操作</button><button data-tab="tasks">AI 任务</button>
+          </div>
+          <div class="hwb-prefixes">
+            ${port.captureTodo?'<button data-prefix="+" title="预填待办"><kbd>+</kbd>待办</button>':''}
+            <button data-prefix="#" title="查找工作区"><kbd>#</kbd>工作区</button>
+            <button data-prefix="@" title="筛选 Hermes 操作"><kbd>@</kbd>Hermes</button>
+          </div>
+          <select data-job-filter aria-label="按任务状态筛选" hidden><option value="">全部状态</option></select>
+        </div>
+      </header>
       <div class="hwb-choices" role="group" aria-label="结果"></div><footer role="status"></footer>`;
     this.input=this.el.querySelector('input')!;
+    this.filter=this.el.querySelector('select')!;
+    for(const [state,title] of Object.entries(statuses)){
+      const option=doc.createElement('option');
+      option.value=state;option.textContent=title;this.filter.append(option);
+    }
+    this.filter.onchange=()=>{this.resetSelection();this.input.focus();};
     this.list=this.el.querySelector('.hwb-choices')!;
+    this.list.id=this.el.dataset.hermesPlugin+'-action-results';
+    this.input.setAttribute('aria-controls',this.list.id);
+    this.prefixes=this.el.querySelector('.hwb-prefixes')!;
+    this.prefixes.id=this.el.dataset.hermesPlugin+'-action-prefixes';
+    this.prefixes.querySelectorAll<HTMLButtonElement>('[data-prefix]').forEach(button=>{
+      button.onclick=()=>{
+        const prefix=button.getAttribute('aria-pressed')==='true'?'':button.dataset.prefix!;
+        const query=this.input.value.trimStart().replace(this.port.captureTodo?/^[#@+＋/]/:/^[#@/]/,'');
+        this.input.value=prefix+query;
+        this.resetSelection();this.input.focus();
+      };
+    });
+    this.list.addEventListener('focusin',event=>{
+      const item=(event.target as HTMLElement).closest('article');
+      if(!item||item.hasAttribute('data-current'))return;
+      this.current=Array.prototype.indexOf.call(this.list.children,item);
+      this.highlight();
+    });
     this.status=this.el.querySelector('footer')!;
     this.el.querySelector<HTMLButtonElement>('[data-close]')!.onclick=()=>this.dispose();
     this.el.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach(b=>b.onclick=()=>this.show(b.dataset.tab as CenterView));
@@ -100,7 +135,7 @@ export class WorkbenchActionCenter {
     this.el.onclick=e=>{if(e.target===this.el){const b=this.el.getBoundingClientRect();if(e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom)this.dispose();}};
     this.el.onclose=()=>this.dispose();
     this.el.onkeydown=e=>this.key(e);
-    this.input.oninput=()=>{this.current=0;this.list.scrollTop=0;this.paint();};
+    this.input.oninput=()=>this.resetSelection();
     doc.body.append(this.el);
     if(this.el.showModal)this.el.showModal();else this.el.open=true;
     this.show(view);
@@ -108,10 +143,27 @@ export class WorkbenchActionCenter {
   }
   show(view:CenterView){
     this.view=view;this.current=0;this.list.scrollTop=0;
+    this.filter.hidden=view!=='tasks';
+    this.filter.value='';
     this.input.value='';
-    this.input.placeholder=view==='tasks'?'搜索任务、资料或工作区':'搜索操作，# 工作区，@ Hermes';
+    const prefixes=this.prefixes;
+    prefixes.hidden=view!=='actions';
+    if(prefixes.hidden)this.input.removeAttribute('aria-describedby');
+    else this.input.setAttribute('aria-describedby',prefixes.id);
+    this.input.placeholder=view==='tasks'?'搜索任务、资料或工作区':'搜索操作';
     this.el.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.tab===view)));
+    if(view==='tasks'&&this.recovery==='idle'&&this.port.restoreTasks){
+      this.recovery='loading';void this.restore();
+    }
     this.sync();this.input.focus();
+  }
+  private resetSelection(){
+    this.current=0;this.list.scrollTop=0;this.paint();
+  }
+  private async restore(){
+    try{await this.port.restoreTasks?.();this.recovery='ready';}
+    catch{this.recovery='error';}
+    if(!this.disposed&&this.view==='tasks')this.refresh();
   }
   refresh(){
     if(this.queued||this.disposed)return;
@@ -119,8 +171,19 @@ export class WorkbenchActionCenter {
     queueMicrotask(()=>{this.queued=false;if(!this.disposed)this.sync(true);});
   }
   private sync(update=false){
-    this.tasks=this.port.tasks();
-    const count=this.tasks.filter(isActive).length;
+    const jobs=this.port.tasks();
+    this.tasks=this.view==='tasks'?jobs:[];
+    let count=0;
+    for(const job of jobs)if(isActive(job))count++;
+    if(this.view==='tasks'){
+      const counts=new Map<string,number>();
+      for(const job of jobs)counts.set(job.state,(counts.get(job.state)??0)+1);
+      for(const option of Array.from(this.filter.options)){
+        const state=option.value as CenterTask['state'];
+        const label=state?statuses[state]+' · '+(counts.get(state)??0):'全部状态';
+        if(option.textContent!==label)option.textContent=label;
+      }
+    }
     const tab=this.el.querySelector<HTMLButtonElement>('[data-tab=tasks]')!;
     const title='AI 任务'+(count?' · '+count:'');
     if(tab.textContent!==title)tab.textContent=title;
@@ -134,19 +197,31 @@ export class WorkbenchActionCenter {
   }
   private paint(keep=false){
     const doc=this.port.doc,frag=doc.createDocumentFragment(),q=this.input.value.trim().toLowerCase();
+    if(this.view==='actions'){
+      const prefix=q[0]==='＋'?'+':q[0];
+      this.prefixes.querySelectorAll<HTMLButtonElement>('[data-prefix]').forEach(button=>
+        button.setAttribute('aria-pressed',String(button.dataset.prefix===prefix)));
+    }
     const job=keep&&this.list.children[this.current]?.getAttribute('data-job');
     const active=doc.activeElement as HTMLButtonElement|null;
     const focused=keep&&active&&this.list.contains(active)&&active.closest('article')?.dataset.job;
     const matches=(value:string,query=q)=>value.toLowerCase().includes(query);
     if(!this.working){
       this.status.removeAttribute('data-error');
-      this.status.textContent=this.view==='tasks'?'本次运行 · 打开任务查看详情，待核对的请求不会自动重发':'↑ ↓ 选择　↵ 打开　Esc 关闭';
+      const hint=this.recovery==='error'?'上次任务暂时无法读取，仍可查看本次任务。':
+        this.recovery==='loading'?'正在查找上次未完成的任务…':'打开查看进度，待核对的请求不会自动重发。';
+      if(this.view==='tasks')this.status.textContent=hint;
+      else this.status.innerHTML=keyHints;
     }
-    const row=(label:string,hint:string,run?:Action,task?:CenterTask)=>{
+    const row=(label:string,hint:string,run?:Action,task?:CenterTask,symbol?:SymbolStyle)=>{
       const item=doc.createElement('article'),main=doc.createElement('button');
       const title=doc.createElement('span'),detail=doc.createElement('small');
-      title.textContent=label;detail.textContent=hint;
-      main.dataset.main='';main.append(title,detail);
+      const icon=doc.createElement('i');
+      const [shape,tint]:SymbolStyle=task?jobSymbol[task.state]:symbol??['activity'];
+      icon.className='hwb-symbol';icon.setAttribute('aria-hidden','true');icon.innerHTML=glyph(shape);
+      if(tint)icon.dataset.tint=tint;
+      title.className='hwb-choice-label';title.textContent=label;detail.textContent=hint;
+      main.dataset.main='';main.append(icon,title,detail);
       main.disabled=!run;
       if(run)main.onclick=()=>this.launch(run);
       item.append(main);
@@ -159,9 +234,10 @@ export class WorkbenchActionCenter {
         const add=(text:string,act?:Action)=>{
           if(!act)return;
           const b=doc.createElement('button');b.textContent=text;
+          if(text==='移除')b.title='仅移除上次任务的入口，保留原资料与生成记录';
           b.dataset.control=text;b.disabled=this.working;b.onclick=()=>void this.change(act);item.append(b);
         };
-        add('暂停',task.pause);add('继续',task.resume);add('停止',task.stop);
+        add('暂停',task.pause);add('继续',task.resume);add('停止',task.stop);add('移除',task.dismiss);
         if(run){
           const cue=doc.createElement('span');cue.className='hwb-open';cue.textContent=task.state==='done'?'查看结果':'打开';
           main.prepend(cue);
@@ -171,14 +247,21 @@ export class WorkbenchActionCenter {
     };
     let empty='没有匹配项，换个关键词试试。';
     if(this.view==='tasks'){
-      if(!this.tasks.length)empty='暂无任务。生成导读、题卡或导图后，可以在这里查看进度。';
-      for(const t of [...this.tasks].sort((a,b)=>urgency[a.state]-urgency[b.state])){
+      if(!this.tasks.length)empty=this.recovery==='loading'?'正在读取任务…':'暂无任务。生成导读、题卡或导图后，可以在这里查看进度。';
+      const filter=this.filter.value;
+      const rows=filter?this.tasks.filter(t=>t.state===filter):[...this.tasks].sort((a,b)=>urgency[a.state]-urgency[b.state]);
+      if(filter&&!rows.length)empty='暂无该状态的任务。';
+      for(const t of rows){
         const progress=t.total&&t.total>0&&t.done!==undefined?t.done+' / '+t.total:'';
         const state=statuses[t.state];
         const detail=t.detail===state?'':t.detail.startsWith(state+'，')?t.detail.slice(state.length+1):t.detail;
         const info=[state,progress,t.location,detail].filter(Boolean).join(' · ');
         if(matches([t.kind,t.title,info].join(' ')))row(t.title,info,t.open,t);
       }
+    }else if(this.port.captureTodo && /^[+＋]/.test(q)){
+      const draft=this.input.value.trim().slice(1).trim();
+      if(draft.length>500)empty='待办请控制在 500 字内。';
+      else row(draft||'新建待办','预览后添加到收集箱',()=>this.port.captureTodo!(draft),undefined,['add']);
     }else{
       const works=q.startsWith('#'),hermes=q.startsWith('@');
       const query=q.replace(/^[#@/]\s*/,'');
@@ -186,16 +269,20 @@ export class WorkbenchActionCenter {
       if(works)empty=this.workError||(this.loading?'正在读取工作区…':'没有匹配的工作区。');
       for(const s of works?this.workChoices??[]:this.port.shortcuts){
         const value=[s.label,s.hint,s.keywords].join(' ');
-        if((!hermes||matches(value,'hermes'))&&matches(value,query))row(s.label,s.hint,s.run);
+        if((!hermes||matches(value,'hermes'))&&matches(value,query)){
+          const icon:SymbolStyle=works?['folder']:shortcutSymbol[s.label]??(s.hint==='Hermes'?['chat','info']:['book','success']);
+          row(s.label,s.hint,s.run,undefined,icon);
+        }
       }
       if(!works&&!hermes&&query&&matches('AI 任务 导读 分析 题卡 导图 PDF 暂停 继续 进度',query)){
-        const button=row('AI 任务','查看进度');button.disabled=false;button.onclick=()=>this.show('tasks');
+        const button=row('AI 任务','查看进度',undefined,undefined,shortcutSymbol['AI 任务']);button.disabled=false;button.onclick=()=>this.show('tasks');
       }
       if(!works&&!hermes&&matches('切换工作区',query)){
-        const button=row('切换工作区','#');button.disabled=false;button.onclick=()=>{this.input.value='#';this.current=0;this.paint();this.input.focus();};
+        const button=row('切换工作区','#',undefined,undefined,shortcutSymbol['切换工作区']);button.disabled=false;button.onclick=()=>{this.input.value='#';this.resetSelection();this.input.focus();};
       }
     }
     if(!frag.childElementCount){const msg=doc.createElement('p');msg.textContent=empty;frag.append(msg);}
+    this.list.toggleAttribute('data-shortcuts',this.view==='actions'&&!q.startsWith('#')&&!/^[+＋]/.test(q));
     this.list.replaceChildren(frag);
     const rows=Array.from(this.list.children) as HTMLElement[];
     this.current=Math.max(0,Math.min(this.current,rows.length-1));
@@ -211,7 +298,7 @@ export class WorkbenchActionCenter {
     const row=this.list.children[this.current];
     this.list.querySelector('[data-current]')?.removeAttribute('data-current');
     const main=row?.querySelector('button');
-    if(main){row.setAttribute('data-current','');main.id=this.port.name+'-choice-'+this.current;this.input.setAttribute('aria-activedescendant',main.id);}
+    if(main){row.setAttribute('data-current','');main.id=this.el.dataset.hermesPlugin+'-choice-'+this.current;this.input.setAttribute('aria-activedescendant',main.id);}
     else this.input.removeAttribute('aria-activedescendant');
   }
   private key(e:KeyboardEvent){

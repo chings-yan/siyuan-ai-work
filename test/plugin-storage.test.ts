@@ -452,3 +452,34 @@ test('actual adoption persists its ledger and pending fence before one native wr
   await assert.rejects(reloaded.controller.prepare({ ...f.source, messageId: undefined }, f.target), /已采纳/);
   assert.equal(reloaded.writes(), 0); assert.equal(reloaded.legacyCalls(), 0);
 });
+
+test('Reader mutations reuse one verified disk roundtrip and still check overridden writers',async()=>{
+  const {ReaderAiStore}=await import('../src/reader/ai-store.ts');
+  const workId='20261123000000-tests01';
+  const k=kernel(), port=new CheckedPluginStorage({request:k.request});
+  const store=new ReaderAiStore(port,async (_work,run)=>run());
+  await store.mutate(workId,()=>{});
+  assert.deepEqual(k.calls.map(call=>call.url),['/api/file/getFile','/api/file/putFile','/api/file/getFile']);
+  port.saveData=async()=>{k.files.set(ROOT+'reader-ai-v1-'+workId,'{}');};
+  await assert.rejects(store.mutate(workId,()=>{}),/索引无效/);
+  assert.equal(k.calls.length,5);
+});
+
+test('verified map saves notify current views once without a redundant read',async()=>{
+  const {WorkMapService}=await import('../src/reader/work-map-service.ts');
+  const workId='20261123000000-tests01';
+  const k=kernel(), storage=new CheckedPluginStorage({request:k.request});
+  const unexpected=():never=>{throw Error("A local draft update must not request a workspace or connection");};
+  const maps=new WorkMapService({storage,config:unexpected,checkWork:unexpected,workspace:unexpected,
+    context:{} as never,archive:{} as never});
+  let changes=0;
+  const unsubscribe=maps.subscribe(workId,()=>{changes++;});
+  try{
+    await maps['write'](workId,null);
+    assert.equal(changes,1);
+    assert.deepEqual(k.calls.map(call=>call.url),['/api/file/putFile','/api/file/getFile']);
+    unsubscribe();
+    await maps['write'](workId,null);
+    assert.equal(changes,1);
+  }finally{maps.dispose();}
+});

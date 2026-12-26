@@ -479,6 +479,12 @@ export class HermesBridgeClient {
     }finally{clearTimeout(timeout);scope?.removeEventListener('abort',abort);}
   }
   botRooms(preferLocal=false){return this.groupRequest('/hermes-bots/rooms'+(preferLocal?'?source=hermes-local':''));}
+  reminderRooms(local:boolean){
+    return this.groupRequest('/hermes-bots/rooms?'+(local?'source=hermes-local&':'')+'audience=reminder');
+  }
+  sendRoomReminder(ref:BotRoomRef,messageId:string,text:string,expectedAudience:string){
+    return this.groupRequest('/hermes-bots/rooms/send',{ref,messageId,text,expectedAudience});
+  }
   openBotRoom(ref:BotRoomRef,afterSeq?:number){return this.groupRequest('/hermes-bots/rooms/open',{ref,afterSeq});}
   botRoomSkills(ref:BotRoomRef,member:BotRoomTarget|null){return this.groupRequest('/hermes-bots/rooms/skills',{ref,member});}
   runBotRoomSkill(ref:BotRoomRef,input:RoomSkillInput){return this.groupRequest('/hermes-bots/rooms/skill',{ref,...input});}

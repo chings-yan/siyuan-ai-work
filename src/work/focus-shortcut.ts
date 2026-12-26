@@ -99,6 +99,12 @@ export class WorkFocusShortcut {
       '<label class="sac-focus-choose"><span>计入工作区</span><select data-focus-choose-work disabled></select></label>'+
       '<p data-focus-picker-status role="status">正在读取工作区…</p><button type="button" data-focus-picker-retry hidden>重新读取</button><div data-focus-shortcut-body></div>';
     this.doc.body.append(popup);
+    // Use the native non-modal top layer where available. The timer still
+    // dismisses on outside interaction, without locking the editor.
+    if(typeof popup.showPopover==='function'){
+      popup.setAttribute('popover','manual');
+      try{popup.showPopover();}catch{popup.removeAttribute('popover');}
+    }
     this.launcher.setAttribute('aria-expanded','true');
     this.position();
     popup.querySelector<HTMLButtonElement>('[data-focus-close]')!.addEventListener('click',()=>this.close(true));
@@ -106,6 +112,7 @@ export class WorkFocusShortcut {
     popup.querySelector<HTMLButtonElement>('[data-focus-close]')!.focus({preventScroll:true});
     this.doc.addEventListener('pointerdown',this.outside,true);
     this.doc.addEventListener('click',this.outside,true);
+    this.doc.addEventListener('focusin',this.outside,true);
     this.doc.addEventListener('keydown',this.keydown,true);
     this.doc.defaultView?.addEventListener('resize',this.position);
     void this.load(popup);
@@ -180,6 +187,7 @@ export class WorkFocusShortcut {
     this.panel?.dispose();this.panel=undefined;
     this.doc.removeEventListener('pointerdown',this.outside,true);
     this.doc.removeEventListener('click',this.outside,true);
+    this.doc.removeEventListener('focusin',this.outside,true);
     this.doc.removeEventListener('keydown',this.keydown,true);
     this.doc.defaultView?.removeEventListener('resize',this.position);
     popup.remove();
@@ -201,7 +209,7 @@ export const FOCUS_SHORTCUT_CSS=`
 .sac-focus-launcher.sac-focus-counting{display:inline-flex;align-items:center;gap:4px;width:auto;padding-inline:5px}
 .sac-focus-launcher [data-focus-badge]{font:600 11px/1.2 var(--b3-font-family);font-variant-numeric:tabular-nums;white-space:nowrap}
 .sac-focus-launcher [data-focus-badge][hidden],.sac-focus-popover [hidden]{display:none}
-.sac-focus-popover{position:fixed;z-index:var(--b3-dialog-z-index,1200);box-sizing:border-box;width:min(352px,calc(100vw - 16px));max-height:calc(100vh - 60px);overflow:auto;padding:14px;border:1px solid var(--b3-border-color);border-radius:10px;box-shadow:var(--b3-dialog-shadow,0 8px 28px #0002);background:var(--b3-theme-surface);color:var(--b3-theme-on-background)}
+.sac-focus-popover{position:fixed;inset:auto;margin:0;z-index:var(--b3-dialog-z-index,1200);box-sizing:border-box;width:min(352px,calc(100vw - 16px));max-height:calc(100vh - 60px);overflow:auto;padding:14px;border:1px solid var(--b3-border-color);border-radius:10px;box-shadow:var(--b3-dialog-shadow,0 8px 28px color-mix(in srgb,currentColor 13%,transparent));background:var(--b3-theme-surface);color:var(--b3-theme-on-background)}
 .sac-focus-popover header,.sac-focus-choose{display:flex;gap:12px;align-items:center;justify-content:space-between}
 .sac-focus-popover header{margin-bottom:12px}.sac-focus-popover header strong{font-size:15px}.sac-focus-choose{font-size:13px}
 .sac-focus-choose select{flex:1;min-width:0}.sac-focus-popover select,.sac-focus-popover button{font:inherit;color:inherit;background:var(--b3-theme-background);border:1px solid var(--b3-border-color);border-radius:5px;padding:4px 7px}

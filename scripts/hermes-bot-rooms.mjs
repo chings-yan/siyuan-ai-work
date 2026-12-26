@@ -164,7 +164,14 @@ async function readRoomLog(client, room, latest, signal) {
   return {events, truncated: start > 0};
 }
 
-async function listRooms(client, source, seal, signal) {
+// A reminder is authorized for one named audience. Reordering alone does not
+// invalidate it. No message history or member identities leave this endpoint.
+function audienceDigest(ref, name, members) {
+  const recipients = members.map(m => JSON.stringify([m.id, m.profile, m.handle, m.target?.kind, m.target?.installationId])).sort();
+  return createHash('sha256').update(JSON.stringify(['room-reminder-v1', ref.accessId, name, recipients])).digest('hex');
+}
+
+async function listRooms(client, source, seal, signal, audience) {
   const rooms = new Map();
   let offset = 0;
   for (let number = 0; number < 32; number++) {
@@ -174,7 +181,8 @@ async function listRooms(client, source, seal, signal) {
     for (const raw of page.rooms) {
       const {ref, name, members, updatedAt} = canonicalRoom(raw, source, seal);
       if (rooms.has(ref.roomId) && rooms.get(ref.roomId).ref.accessId !== ref.accessId) throw problem('stale');
-      rooms.set(ref.roomId, {ref, name, memberCount: members.length, updatedAt});
+      rooms.set(ref.roomId, {ref, name, memberCount: members.length, updatedAt,
+        ...(audience ? {audienceDigest:audienceDigest(ref, name, members)} : {})});
     }
     if (rooms.size > ROOM_LIMIT) throw problem('protocol');
     if (page.next_offset === null) return { source, rooms:[...rooms.values()] };
@@ -282,13 +290,16 @@ async function inputFor(req, operation) {
   }
   let parsed;
   try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw problem('invalid'); }
-  const fields = {open:parsed?.afterSeq === undefined ? [] : ['afterSeq'],send:['messageId','text',...(parsed?.targets === undefined ? [] : ['targets'])],
+  const fields = {open:parsed?.afterSeq === undefined ? [] : ['afterSeq'],send:['messageId','text',...(parsed?.expectedAudience !== undefined ? ['expectedAudience'] : parsed?.targets === undefined ? [] : ['targets'])],
     skills:['member'],skill:['member','name','instruction'],control:['action',...(parsed?.action === 'continue' ? ['discussionId','pauseId'] : [])]};
   if (!hasOnly(parsed, ['ref',...fields[operation]])) throw problem('invalid');
   checkRef(parsed.ref);
   if (operation === 'open' && parsed.afterSeq !== undefined && !integer(parsed.afterSeq)) throw problem('invalid');
   if (operation === 'send' && (!validIntent(parsed.messageId, parsed.text) ||
       (parsed.targets !== undefined && (!Array.isArray(parsed.targets) || parsed.targets.length > 128 || !parsed.targets.every(target))))) throw problem('invalid');
+  if (operation === 'send' && parsed.expectedAudience !== undefined && (
+      typeof parsed.expectedAudience !== 'string' || !/^[a-f0-9]{64}$/.test(parsed.expectedAudience) ||
+      /[@/]/u.test(parsed.text.normalize('NFKC')))) throw problem('invalid');
   if (operation === 'control' && parsed.action !== 'stop' &&
       !(parsed.action === 'continue' && id(parsed.discussionId) && id(parsed.pauseId))) throw problem('invalid');
   if ((operation === 'skills' || operation === 'skill') && parsed.member !== null && !target(parsed.member)) throw problem('invalid');
@@ -314,8 +325,9 @@ export function createHermesBotRoomRoutes({ connections, localGateway, capabilit
     const cancelled = new Promise((_, reject) => signal.addEventListener('abort', () => { client?.close(); reject(signal.reason); }, {once:true}));
     res.once('close', abort);
     const run = async () => {
-      const preferLocal = op === 'list' && url.search === '?source=hermes-local';
-      if (url.search && !preferLocal) throw problem('invalid');
+      const audience = op === 'list' && ['?audience=reminder','?source=hermes-local&audience=reminder'].includes(url.search);
+      const preferLocal = op === 'list' && (url.search === '?source=hermes-local' || url.search === '?source=hermes-local&audience=reminder');
+      if (url.search && !preferLocal && !audience) throw problem('invalid');
       const input = await inputFor(req, op);
       // Select once on discovery. An existing binding can only use its original transport.
       const native = input.ref ? input.ref.connectionId === 'hermes-local' : preferLocal ||
@@ -379,7 +391,8 @@ export function createHermesBotRoomRoutes({ connections, localGateway, capabilit
         signal.throwIfAborted();
       };
       if (op === 'list') {
-        const list = await listRooms(client, source, seal, signal);
+        if (audience && (capabilities.driver !== true || !capabilities.methods.includes('groups.send'))) throw problem('read_only');
+        const list = await listRooms(client, source, seal, signal, audience);
         await stillOnSource(); return list;
       }
       const ref = input.ref;
@@ -486,6 +499,8 @@ export function createHermesBotRoomRoutes({ connections, localGateway, capabilit
             Buffer.byteLength(answer.text) > 256*1024 || answer.text.includes(skill.message)) throw problem('skill_unknown');
         return {kind:'private',text:answer.text};
       }
+      if (input.expectedAudience !== undefined && (!room.members.length ||
+          input.expectedAudience !== audienceDigest(room.ref, room.name, room.members))) throw problem('roster');
       verifyTargets(room,input);
       await pending.claim(ref.accessId, input.messageId, input.text, input.targets);
       try { await stillOnSource(); }

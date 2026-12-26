@@ -22,9 +22,9 @@ function nativeKramdown(value: unknown): string {
 
 export class SiYuanWorkHost implements WorkHost {
   constructor(private readonly api: SiYuanApi, private readonly creationTimeoutMs = 12000) {}
-  private async creationRead<T>(promise: Promise<T>, timeoutMessage = '创建接口超时，结果未知；请核对，不要重新提交'): Promise<T> {
+  private async creationRead<T>(promise: Promise<T>, timeoutMessage = '创建接口超时，结果未知；请核对，不要重新提交', timeoutMs=this.creationTimeoutMs): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    try { return await Promise.race([promise,new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error(timeoutMessage)),this.creationTimeoutMs);})]); }
+    try { return await Promise.race([promise,new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error(timeoutMessage)),timeoutMs);})]); }
     finally { if(timer)clearTimeout(timer); }
   }
   async getAttrs(id: string): Promise<Record<string, string>> {
@@ -221,12 +221,34 @@ export class SiYuanWorkHost implements WorkHost {
     if (await readIdentity(documentId) !== documentPath || JSON.stringify(await readChildren()) !== JSON.stringify(ids))
       throw new Error('模板文档在核验期间发生变化，请重新核对');
   }
-  async findCreatedDocuments(notebook: string, operation: string): Promise<string[]> {
+  async findCreatedDocuments(notebook: string, operation: string, receipt?:string): Promise<string[]> {
     requireId(notebook);
     if (!/^work-create:[a-f0-9-]+$/u.test(operation)) throw new Error('无效的创建操作标记');
     // SiYuan 3.8.5 exports omit custom IAL attributes; use persisted attrs, never exported Markdown.
-    const value = await this.creationRead(this.api('/api/query/sql', {stmt:`select block_id, root_id from attributes where box = '${notebook}' and name = 'custom-ai-work-create-op' and value = '${operation}' limit 101`}));
-    if (!Array.isArray(value) || value.length > 100 || value.some(r => !isValidDocumentRootId(r?.block_id) || !isValidDocumentRootId(r?.root_id))) throw new Error('创建标记读取格式错误或结果过多');
+    if(receipt!==undefined)requireId(receipt);
+    const stmt=`select block_id, root_id from attributes where box = '${notebook}' and name = 'custom-ai-work-create-op' and value = '${operation}' limit 101`;
+    const query=async(timeout=this.creationTimeoutMs)=>{
+      const rows=await this.creationRead(this.api('/api/query/sql',{stmt}),'读取创建记录超时，请稍后核对',timeout);
+      if (!Array.isArray(rows) || rows.length > 100 || rows.some(r => !isValidDocumentRootId(r?.block_id) || !isValidDocumentRootId(r?.root_id))) throw new Error('创建标记读取格式错误或结果过多');
+      return rows;
+    };
+    let value=await query();
+    // createDocWithMd can return the ID several seconds before the index
+    // sees the operation marker. Only re-read, never submit a second create.
+    if(receipt && !value.length){
+      const deadline=Date.now()+Math.min(5200,this.creationTimeoutMs);
+      try{
+        await this.creationRead(this.api('/api/sqlite/flushTransaction',{}),'等待思源索引超时',Math.min(1200,this.creationTimeoutMs));
+      }catch{/* Older hosts can still publish the index without a flush. */}
+      for(const delay of [0,150,350,700,1100,1100,1200]){
+        if(Date.now()+delay>=deadline)break;
+        if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
+        const left=deadline-Date.now();
+        if(left<=0)break;
+        value=await query(left);
+        if(value.length)break;
+      }
+    }
     const roots = [...new Set<string>(value.map(r => r.root_id))];
     if (roots.length !== 1) return roots;
     for (const r of value) {

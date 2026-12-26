@@ -17,6 +17,7 @@ const digest=token=>createHash('sha256').update(token).digest('hex');
 // Only this fixed entry point accepts the desktop worker protocol. A helper
 // imported inside a service worker has no access to its parent's pairing IPC.
 const desktopPort=workerData?.role==='siyuan-desktop-supervisor-v1'?parentPort:null;
+const control=desktopPort&&workerData.control;
 const send=message=>{
  if(desktopPort)desktopPort.postMessage(message);
  else if(process.connected)process.send(message,()=>{});
@@ -158,10 +159,23 @@ async function start(input){
  // absolute before handoff. A custom project keeps its own process and cwd.
  let threaded=config.projectRoot===defaultProjectRoot&&(!!desktopPort||config.projectRoot===process.cwd());
  let started=false,stopped=false,needsStandalone=false;
- const supervisor=runSupervisor({config,logger:{},spawnChild:()=>{
+ const ownerOrigin=typeof input.ownerOrigin==='string'&&/^https?:\/\/(?:127\.0\.0\.1|localhost):[1-9]\d{3,4}$/.test(input.ownerOrigin)
+  ? input.ownerOrigin : undefined;
+ // A main-owned monitor receives only the verified launch environment,
+ // never the renderer request or its pairing token. Closing this port before
+ // commit stops the service and releases its lock even when setup crashes.
+ const monitored=()=>new Promise(resolve=>{
+  control.on('message',message=>{
+   if(message==='started')started=true;
+   else {needsStandalone=message==='standalone';resolve();}
+  });
+  control.once('close',resolve);
+  const {options,health}=supervisorLaunch(config,childEnv);
+  control.postMessage({lockPath:config.lockPath,env:options.env,health,young:resourceLimits.maxYoungGenerationSizeMb,ownerOrigin});
+ });
+ const local=()=>runSupervisor({config,logger:{},spawnChild:()=>{
   const launch=supervisorLaunch(config,childEnv);started=true;
-  if(typeof input.ownerOrigin==='string'&&/^https?:\/\/(?:127\.0\.0\.1|localhost):[1-9]\d{3,4}$/.test(input.ownerOrigin))
-   launch.args.push('--desktop-owner',input.ownerOrigin);
+  if(ownerOrigin)launch.args.push('--desktop-owner',ownerOrigin);
   if(threaded){
    try{
     const worker=new Worker(launch.args[0],{
@@ -197,17 +211,19 @@ async function start(input){
   const child=spawn(process.execPath,launch.args,{...launch.options,stdio:'ignore'});
   child.on('error',()=>process.emit('SIGTERM'));
   return child;
- }}).catch(()=>{}).finally(()=>{stopped=true;});
- const stop=()=>{if(started&&!stopped)process.emit('SIGTERM');};
+ }});
+ const supervisor=(control?monitored():local()).catch(()=>{}).finally(()=>{stopped=true;});
+ const stop=()=>{if(control)control.postMessage('stop');else if(started&&!stopped)process.emit('SIGTERM');};
  const deadline=Date.now()+12000;
  try{
-  while(!await health(url,privateRoute?token:undefined)){
+  while((control&&!started&&!stopped)||!await health(url,privateRoute?token:undefined)){
    if(stopped&&needsStandalone)return {type:'standalone'};
    if(stopped||Date.now()>deadline)throw fail('start_failed');
    await new Promise(resolve=>setTimeout(resolve,200));
   }
   if(started){
    await rememberOwner(marker,token);
+   control?.postMessage('commit');
    const parentWatch=desktopPort?undefined:setInterval(()=>{
     try{process.kill(input.parentPid,0);}catch(error){if(error?.code==='ESRCH')stop();}
    },2000);
@@ -222,12 +238,13 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  // Unref the parent channel after setup. No renderer, connection dialog or
  // parent polling timer is required for a running desktop supervisor.
  if(desktopPort){
-  const timer=setTimeout(()=>desktopPort.close(),5000);
+  const close=()=>{control?.close();desktopPort.close();};
+  const timer=setTimeout(close,5000);
   desktopPort.once('message',async input=>{
    clearTimeout(timer);
    try{send(await start(input));}
    catch(error){send({type:'error',code:error?.setupCode||'setup_failed'});}
-   finally{desktopPort.close();}
+   finally{close();}
   });
  }
  // Direct command execution cannot print a credential or start a service.

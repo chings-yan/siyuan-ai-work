@@ -2,11 +2,11 @@ import { isValidDocumentRootId as validId } from '../core.ts';
 import { changeLocal, readLocal } from '../work/local-journal.ts';
 import type { StoragePort } from '../work/store.ts';
 import { inboxId } from './inbox-id.ts';
-import { todayKey } from './date.ts';
+import { projectTodos, scopesOf, within, type TodoFilter, type TodoPage, type TodoView } from './projection.ts';
 import type { NativeTodo, TodoKernel, TodoRef, TodoScope } from './types.ts';
 
 export const TODO_KEY = 'native-todos-v1';
-export type TodoView = 'inbox' | 'today' | 'later' | 'all' | 'done';
+export type { TodoView, TodoPage, TodoFilter } from './projection.ts';
 export interface TodoFields { workId?:string; due?:string; important?:boolean }
 export interface TodoMeta extends TodoFields {
   source?:string;
@@ -22,8 +22,6 @@ export interface TodoState {
   scopes:TodoScope[];
   items:Record<string,TodoMeta>;
 }
-export interface TodoPage { rows:NativeTodo[]; next?:string }
-const PAGE = 48;
 const MAX_SCOPES = 63;
 const MAX_MANUAL = 1024;
 const invalid = () => new Error('待办设置无法核实，已保留原数据。');
@@ -51,12 +49,6 @@ function decode(raw:unknown):TodoState {
       || (m.manual && ++manual>MAX_MANUAL)) throw invalid();
   }
   return state;
-}
-function scopesOf(state:TodoState):TodoScope[] {
-  return state.inbox ? [{...state.inbox,kind:'document'},...state.scopes] : state.scopes;
-}
-function within(scopes:TodoScope[], item:{rootId:string;box:string}){
-  return scopes.some(s=>s.kind==='document' ? s.id===item.rootId && (!s.box || s.box===item.box) : s.id===item.box);
 }
 function assertCollected(state:TodoState, task:NativeTodo) {
   if(!state.items[task.id]?.manual && !within(scopesOf(state),task))
@@ -87,53 +79,10 @@ export class TodoService {
       return {...s,scopes};
     });
   }
-  async page(state:TodoState,view:TodoView,workId?:string,cursor?:string,search?:string):Promise<TodoPage> {
-    const scopes=scopesOf(state);
-    const items=state.items;
-    // Dated and Work views need only the explicitly enriched IDs. Stopping
-    // collection of a notebook must also stop reads of its enriched blocks.
-    if(workId || view==='today' || view==='later'){
-      const today=todayKey();
-      const ids=Object.keys(items).filter(id=>{
-        const m=items[id];
-        return (!workId || m.workId===workId) && (m.manual || within(scopes,m))
-          && (view==='today' ? m.due && m.due.slice(0,10)<=today
-            : view==='later' ? m.due && m.due.slice(0,10)>today : true);
-      });
-      ids.sort((a,b)=>Number(!items[a].due)-Number(!items[b].due) || (items[a].due || '~').localeCompare(items[b].due || '~')
-        || Number(!!items[b].important)-Number(!!items[a].important) || b.localeCompare(a));
-      const start=cursor ? ids.indexOf(cursor)+1 : 0;
-      const rows:NativeTodo[]=[];
-      let end=start;
-      // Bound one click even with thousands of already checked or deleted tasks.
-      for(let i=0;i<3 && end<ids.length && rows.length<PAGE;i++){
-        const batch=ids.slice(end,end+PAGE-rows.length);
-        const found=await this.kernel.list({ids:batch,limit:batch.length,done:view==='done',search});
-        const byId=new Map(found.map(t=>[t.id,t]));
-        for(const id of batch){
-          const t=byId.get(id);
-          if(t && (items[id].manual || within(scopes,t))) rows.push(t);
-        }
-        end+=batch.length;
-      }
-      return {rows,next:end<ids.length?ids[end-1]:undefined};
-    }
-    const ids=Object.keys(items).filter(id=>items[id].manual);
-    if(!scopes.length && !ids.length) return {rows:[]};
-    const rows:NativeTodo[]=[];
-    let next=cursor;
-    for(let i=0;i<3 && rows.length<PAGE;i++){
-      const limit=PAGE-rows.length;
-      const batch=await this.kernel.list({ids,scopes,cursor:next,limit,done:view==='done',search});
-      for(const t of batch){
-        if(view!=='inbox' || !items[t.id]?.workId) rows.push(t);
-      }
-      next=batch.length===limit ? batch.at(-1)?.id : undefined;
-      if(!next) break;
-    }
-    return {rows,next};
+  page(state:TodoState,view:TodoView,workId?:string,cursor?:string,search?:string,filter?:TodoFilter):Promise<TodoPage> {
+    return projectTodos(this.kernel,state,{...filter,view,workId,cursor,search});
   }
-  private async inbox(notebook?:string) {
+  async inbox(notebook?:string) {
     const ensure=async()=>{
       const state=await this.read();
       if(state.inbox) return state.inbox;
@@ -160,7 +109,34 @@ export class TodoService {
   }
   async toggle(task:NativeTodo) {
     assertCollected(await this.read(),task);
-    return this.kernel.toggle(task,!task.done);
+    return this.kernel.toggle(task,!task.done,true);
+  }
+  // Keep the edit baseline in the dialog, never in the persisted document.
+  async saveDraft(task:NativeTodo,base:TodoMeta|undefined,input:TodoFields,source?:string) {
+    const current=await this.kernel.get(task.id);
+    if(!current || current.id!==task.id || current.title!==task.title || current.done!==task.done ||
+       current.rootId!==task.rootId || current.box!==task.box || current.parentId!==task.parentId)
+      throw Error('原待办已变化，请刷新后再编辑。');
+    if(source && source!==base?.source && (!validId(source) || !(await this.kernel.document(source))))
+      throw Error('无法找到关联笔记，请核对文档链接或块 ID。');
+    const edited={...fields(input),source};
+    return this.change(state=>{
+      assertCollected(state,current);
+      const latest=state.items[task.id];
+      const merged:TodoMeta={...latest,box:current.box,rootId:current.rootId};
+      const apply=<K extends keyof typeof edited>(key:K)=>{
+        const prev=base?.[key],want=edited[key],now=latest?.[key];
+        if(prev===want)return;
+        if(now!==prev && now!==want)throw Error('该字段已在其他位置修改。请保留你的修改内容，取消后刷新再编辑。');
+        if(want===undefined)delete merged[key];
+        else Object.assign(merged,{[key]:want});
+      };
+      apply('due');apply('important');apply('workId');apply('source');
+      const items={...state.items};
+      if(!merged.source && !merged.manual && !merged.due && !merged.important && !merged.workId)delete items[task.id];
+      else items[task.id]=merged;
+      return {...state,items};
+    });
   }
   async add(input:{title:string;notebook?:string;source?:string;parent?:NativeTodo;fields:TodoFields}) {
     const title=input.title.replace(/\u200b/g,'').trim();

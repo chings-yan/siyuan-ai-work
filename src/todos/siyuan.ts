@@ -27,7 +27,7 @@ function nativeTodo(row: Row): NativeTodo {
   // Match SiYuan's checkbox click semantics, including the in-progress marker.
   return {
     id:id(row.id), rootId:id(row.root_id), box:id(row.box), updated:text(row.updated),
-    title:text(row.title).trim() || '无标题待办', done:marker[1] !== ' ' && marker[1] !== '/',
+    title:text(row.title).trim() || '无标题待办', marker:marker[1], done:marker[1] !== ' ' && marker[1] !== '/',
     ...(row.todo_parent === '' ? {} : {parentId:id(row.todo_parent)}),
   };
 }
@@ -166,7 +166,7 @@ export class SiyuanTodoKernel implements TodoKernel {
     } catch { throw new UnconfirmedAppend(); }
   }
 
-  async toggle(task: NativeTodo, done: boolean): Promise<NativeTodo> {
+  async toggle(task: NativeTodo, done: boolean, strict=false): Promise<NativeTodo> {
     if (typeof done !== 'boolean') throw Error('无效的待办状态');
     const read = async () => {
       const [current] = await this.list({ids:[task.id], limit:1});
@@ -176,6 +176,8 @@ export class SiyuanTodoKernel implements TodoKernel {
       return current;
     };
     const current = await read();
+    if(strict && (task.updated!==current.updated || task.done!==current.done || task.marker!==current.marker ||
+        task.parentId!==current.parentId))throw Error('原待办已变化，请刷新后再操作。');
     if (current.done === done) return current;
     await this.post('/api/block/updateTaskListItemMarker', {id:task.id, marker:done ? 'X' : ' '});
     await this.post('/api/sqlite/flushTransaction');

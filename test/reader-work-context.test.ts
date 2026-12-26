@@ -117,3 +117,21 @@ test('the native selected path checks one pair of roots, including revoked refer
  rows.get(C)!.box=F;await assert.rejects(ctx.assertReviewSource(W,C));
  rows.delete(W);await assert.rejects(ctx.assertReviewSource(W,C));
 });
+
+test('selected reading uses the titles from the verified index pass and refreshes them on the next pass',async()=>{
+ const h=fixture();
+ let title='最新原文',count=0;
+ const ctx=new ReaderWorkContext({...h,readablePaths:async()=>{
+  count++;
+  return new Map([[W,{path:'/'+W+'.sy',box:N,title:'当前工作区'}],[C,{path:'/'+W+'/'+C+'.sy',box:N,title}]]);
+ }});
+ h.host.getDocumentTitle=async()=>assert.fail('redundant title lookup');
+ const scope=await ctx.loadSelection(W,C);
+ assert.equal(scope.work.title,'当前工作区');
+ assert.equal(scope.materials[0].title,title);
+ title='改名后的原文';
+ assert.equal((await ctx.assertReviewSource(W,C)).title,title);
+ title='';
+ await assert.rejects(ctx.loadSelection(W,C),/变化/);
+ assert.equal(count,3);
+});

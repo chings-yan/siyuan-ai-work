@@ -51,7 +51,16 @@ export class ReaderWorkHome {
   if(this.disposed)return;
   const generation=++this.generation,{element,context,reading}=this.options,doc=element.ownerDocument;
   const current=()=>!this.disposed&&generation===this.generation;
-  element.innerHTML=`<div class="reader-picker reader-home"><header class="reader-home-hero"><h1>选择阅读工作区</h1><p>首次阅读时选择资料。继续阅读会恢复上次打开的原文、笔记和位置。</p></header><section class="reader-home-resume"><div class="reader-home-section-head"><h2>我的工作区</h2><button type="button" class="reader-button" data-reader-manage-works>全部工作区</button><button type="button" class="reader-button reader-quiet" data-reader-refresh-works>刷新</button></div><div class="reader-workspace-grid" data-reader-work-list>正在读取工作区…</div></section><p data-reader-work-home-status role="status"></p><details class="reader-advanced" data-reader-legacy><summary>旧版单篇阅读记录</summary><p>从独立保存的单篇记录恢复笔记、阅读位置和导图。</p><div class="reader-workspace-grid" data-reader-legacy-list>正在核对各工作区的阅读记录…</div></details><p class="reader-home-capabilities">在工作区的「资料」中可以添加 PDF。阅读时，原页与这份资料的共享笔记并排显示。</p></div>`;
+  element.innerHTML=`<div class="reader-picker reader-home"><header class="reader-home-hero">
+   <div class="reader-home-section-head">
+    <h1>选择阅读工作区</h1>
+    <div role="group" aria-label="工作区操作">
+     <button type="button" class="reader-button" data-reader-manage-works>管理工作区</button>
+     <button type="button" class="reader-button reader-quiet" data-reader-refresh-works>刷新</button>
+    </div>
+   </div>
+   <p>首次阅读时选择资料。继续阅读会恢复上次打开的原文、笔记和位置。</p>
+  </header><section class="reader-home-resume" aria-label="阅读工作区列表"><div class="reader-workspace-grid" data-reader-work-list>正在读取工作区…</div></section><p data-reader-work-home-status role="status"></p><details class="reader-advanced" data-reader-legacy><summary>旧版单篇阅读记录</summary><p>从独立保存的单篇记录恢复笔记、阅读位置和导图。</p><div class="reader-workspace-grid" data-reader-legacy-list>正在核对各工作区的阅读记录…</div></details><p class="reader-home-capabilities">在工作区的「资料」中可以添加 PDF。阅读时，原页与这份资料的共享笔记并排显示。</p></div>`;
   const status=element.querySelector<HTMLElement>('[data-reader-work-home-status]')!;
   const list=element.querySelector<HTMLElement>('[data-reader-work-list]')!,legacy=element.querySelector<HTMLElement>('[data-reader-legacy-list]')!;
   const error=(e:unknown)=>{if(current()){status.textContent=reason(e);status.setAttribute('role','alert');}};
@@ -75,7 +84,7 @@ export class ReaderWorkHome {
     },
    }));
    list.replaceChildren(...cards);
-   if(!rows.length){list.textContent='还没有工作区。前往“全部工作区”创建后，即可选择阅读资料。';updateLegacy();}
+   if(!rows.length){list.textContent='还没有工作区。请在「管理工作区」中新建，然后回来刷新。';updateLegacy();}
   }catch(e){
    if(!current())return;
    list.textContent='工作区列表暂不可读取，请刷新重试。';legacy.textContent='工作区列表恢复后，将核对旧记录归属。';error(e);

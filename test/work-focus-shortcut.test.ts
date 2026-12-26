@@ -81,3 +81,11 @@ test('unavailable registered Works can be retried without leaving the document o
   const select=h.find<HTMLSelectElement>('[data-focus-choose-work]');assert.equal(select.disabled,false);
   assert.equal(select.value,'');assert.equal(h.writes,0);
 });
+
+test('a new focused dialog dismisses the clock without taking focus back or restarting the timer',async t=>{
+  const h=setup(t);
+  await h.open();h.select(a);await tick();
+  const other=h.doc.createElement('button');h.doc.body.append(other);other.focus();
+  assert.equal(h.doc.activeElement,other);assert.equal(h.doc.querySelector('[data-focus-popover]'),null);
+  assert.equal(h.button.getAttribute('aria-expanded'),'false');assert.equal(h.writes,0);
+});

@@ -7,11 +7,12 @@ import {pluginIdentity} from '../src/plugin-identity.ts';
 import {fixture,h1,h2,operationA,source} from './helpers/reader-native-fixture.ts';
 
 const tick=()=>new Promise<void>(resolve=>setImmediate(resolve));
-async function open(t:TestContext,mode?:'opening-hidden'|'late-note'|'native-drag'){
+async function open(t:TestContext,mode?:'opening-hidden'|'late-note'|'native-drag'|'map-first'){
   t.mock.timers.enable({apis:['setTimeout']});
   const dom=new JSDOM('<body><main></main></body>',{pretendToBeVisual:true});
   const doc=dom.window.document,element=doc.querySelector('main')!;
   const lab=fixture(),library=lab.library(),store=new ReaderUiStore(lab.options.storage);
+  if(mode==='map-first')await store.setMode('source-map');
   const workspace=await library.createWorkspace(source,'阅读空间',operationA);
   const custom:ReaderEditorOwner={element,editors:[]},roots:string[]=[],destroyed:string[]=[];
   let finishNote=()=>{};
@@ -49,7 +50,7 @@ async function open(t:TestContext,mode?:'opening-hidden'|'late-note'|'native-dra
     doc.dispatchEvent(new dom.window.Event('visibilitychange'));
   };
   const changed=()=>doc.dispatchEvent(new dom.window.CustomEvent(pluginIdentity().key+'-reader-note-change',{detail:source}));
-  return {view,custom,doc,dom,dragged,add,roots,destroyed,library,workspace,hide,expire,appHidden,changed,finishNote};
+  return {view,custom,store,doc,dom,dragged,add,roots,destroyed,library,workspace,hide,expire,appHidden,changed,finishNote};
 }
 
 test('an open request finishing behind another tab still releases both clean editors after grace',async t=>{
@@ -179,4 +180,78 @@ test('parking releases only the two retired native drag handlers, without dispat
   h.view.dispose();await tick();
   h.doc.dispatchEvent(new h.dom.window.Event('dragend'));
   assert.equal(h.dragged.length,3);
+});
+
+test('opening directly in map mode defers notes and checks their current binding before the first reveal',async t=>{
+  const h=await open(t,'map-first');
+  assert.deepEqual(h.roots,[source]);
+  const linked='20261115000000-link001';
+  h.library.loadWorkspace=async()=>({...h.workspace,linkedNotesDocumentId:linked});
+  h.library.noteSelection=async()=>({documentId:linked,linked:true,title:'外部笔记',defaultTitle:'默认'});
+  h.library.notesOutline=async()=>[];
+  await h.store.setMode('source-notes');await tick();
+  assert.deepEqual(h.roots,[source,linked]);
+  assert.deepEqual(h.destroyed,[]);
+});
+
+test('map view keeps notes across quick toggles then parks only the clean hidden editor',async t=>{
+  const h=await open(t);
+  const original=h.custom.editors[0];
+  await h.store.setMode('source-map');t.mock.timers.tick(11000);
+  await h.store.setMode('source-notes');await h.expire();
+  assert.deepEqual(h.destroyed,[]);
+  await h.store.setMode('source-map');await h.expire();
+  assert.deepEqual(h.destroyed,[h.workspace.notesDocumentId]);
+  assert.deepEqual(h.custom.editors,[original]);
+  h.changed();await tick();
+  assert.equal(h.roots.length,2);
+  await h.store.setMode('three-column');await tick();
+  assert.deepEqual(h.roots,[source,h.workspace.notesDocumentId,h.workspace.notesDocumentId]);
+  assert.equal(h.custom.editors[0],original);
+});
+
+test('map view never parks notes with undo history, ongoing uploads or an unsuccessful flush',async t=>{
+  const h=await open(t);
+  const editor=h.custom.editors[1];
+  for(const reason of ['undo','upload','failed']){
+    editor.isUploading=()=>reason==='upload';
+    Object.assign(editor.protyle,{undo:{undoStack:reason==='undo'?[{}]:[],redoStack:[]}});
+    editor.flushPendingTransactions=async()=>{if(reason==='failed')throw Error('failed');};
+    await h.store.setMode('source-map');await h.expire();
+    assert.ok(h.custom.editors.includes(editor));
+    await h.store.setMode('three-column');await tick();
+  }
+  assert.deepEqual(h.destroyed,[]);
+});
+
+test('revealing notes while parking awaits a transaction keeps the original editor',async t=>{
+  const h=await open(t), editor=h.custom.editors[1];
+  let resume!:()=>void;
+  editor.flushPendingTransactions=()=>new Promise<void>(resolve=>{resume=resolve;});
+  await h.store.setMode('source-map');await h.expire();
+  assert.ok(resume);
+  await h.store.setMode('three-column');resume();await tick();
+  assert.deepEqual(h.destroyed,[]);
+  assert.equal(h.custom.editors[1],editor);
+});
+
+test('one native resize per visible editor per frame, cancelled when hidden or disposed',async t=>{
+  const h=await open(t),win=h.dom.window;
+  await new Promise<void>(resolve=>win.requestAnimationFrame(()=>resolve()));
+  const frames=new Map<number,FrameRequestCallback>();
+  let id=0;
+  win.requestAnimationFrame=cb=>{frames.set(++id,cb);return id;};
+  win.cancelAnimationFrame=n=>{frames.delete(n);};
+  const paint=()=>{for(const [n,cb] of frames){frames.delete(n);cb(0);}};
+  Object.defineProperties(h.custom.element,{clientWidth:{value:1024},clientHeight:{value:768}});
+  const counts=[0,0];
+  h.custom.editors.forEach((editor,i)=>editor.resize=()=>{counts[i]++;});
+  h.view.resize();h.view.resize();h.view.resize();
+  assert.deepEqual(counts,[0,0]);
+  paint();assert.deepEqual(counts,[1,1]);
+  h.view.resize();h.hide(true);paint();
+  assert.deepEqual(counts,[1,1]);
+  h.hide(false);paint();assert.deepEqual(counts,[2,2]);
+  h.view.resize();h.view.dispose();
+  assert.equal(frames.size,0);
 });

@@ -1,0 +1,93 @@
+import {test, type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import {JSDOM} from 'jsdom';
+import {WorkPage} from '../src/work/page.ts';
+import type {CatalogWork} from '../src/work/catalog.ts';
+import {todayKey} from '../src/todos/date.ts';
+import type {TodoState} from '../src/todos/service.ts';
+import type {NativeTodo, TodoKernel, TodoSeed, TodoQuery} from '../src/todos/types.ts';
+
+const id=(n:number)=>'20261220000000-'+String(n).padStart(7,'0');
+const tick=()=>new Promise(r=>setTimeout(r,0));
+const noop=async()=>{};
+function fixture(t:TestContext){
+  const dom=new JSDOM('<main></main>',{pretendToBeVisual:true});
+  const root=dom.window.document.querySelector('main')!;
+  const works:CatalogWork[]=[1,2].map(n=>({id:id(n),record:{value:{id:id(n),title:'工作区 '+n,goal:'',status:'active'}},
+    documents:{value:[]},tasks:{value:[]},rooms:{value:[]},chats:{value:[]},resume:{value:null}}));
+  const opened:TodoSeed[]=[],blocks:string[]=[],requests:TodoQuery[]=[];
+  const counters={catalog:0,journal:0,writes:0};
+  const tasks:NativeTodo[]=[8,7,6,5,4].map(n=>({id:id(n),title:'<b>任务</b> '+n,rootId:id(9),box:id(10),done:false,updated:'1'}));
+  const state:TodoState={schema:1,inbox:{id:id(9),title:'收集箱',box:id(10)},scopes:[],items:{
+    [id(8)]:{workId:id(1),rootId:id(9),box:id(10),due:todayKey()+'T15:00'},
+  }};
+  const kernel={list:async(q:TodoQuery)=>{
+    requests.push(q);return tasks.filter(task=>!task.done && (!q.cursor||task.id<q.cursor) && (!q.ids?.length||q.ids.includes(task.id))).slice(0,q.limit);
+  }} as TodoKernel;
+  const service={kernel,read:async()=>{counters.journal++;return state;},toggle:async(task:NativeTodo)=>{
+    counters.writes++;const i=tasks.findIndex(r=>r.id===task.id);return tasks[i]={...task,done:!task.done};
+  }};
+  const page=new WorkPage(root,{taskIntegration:false,context:null,
+    homeTodos:{service,open:seed=>opened.push(seed),openBlock:async id=>{blocks.push(id);}},
+    actions:{enter:noop,resume:noop,openDocument:noop,create:noop,linkDocument:noop},
+    catalog:{load:async()=>{counters.catalog++;return {works,continueWorks:[],recentTasks:{kind:'found',value:[]}};}}});
+  const click=(selector:string)=>{const b=root.querySelector<HTMLButtonElement>(selector);assert.ok(b,selector);b.click();};
+  const act=(name:string)=>click('[data-page-action="'+name+'"]');
+  const rows=()=>[...root.querySelectorAll<HTMLElement>('[data-home-todo]')].map(el=>el.dataset.homeTodo);
+  t.after(()=>{page.dispose();dom.window.close();});
+  return {dom,root,opened,blocks,requests,counters,state,page,works,service,click,act,rows};
+}
+test('home previews scoped native todos once, keeps workspace filters separate and opens the matching destination',async t=>{
+  const f=fixture(t);await f.page.refresh();await tick();
+  assert.deepEqual(f.rows(),[id(8),id(7),id(6)]);assert.equal(f.requests.length,1);
+  assert.equal(f.requests[0].limit,4);assert.deepEqual(f.requests[0].scopes?.map(s=>s.id),[id(9)]);
+  assert.equal(f.root.querySelector('[data-home-todo] b'),null);
+  f.act('todo-source');assert.deepEqual(f.blocks,[id(8)]);
+  f.act('work-todos');assert.equal(f.opened[0].workId,id(1));
+  f.click('[data-home-status=completed]');assert.equal(f.root.querySelectorAll('[data-work-card]').length,0);
+  assert.equal(f.rows().length,3);assert.equal(f.counters.journal,1);
+  f.click('[data-todo-view=today]');await tick();assert.deepEqual(f.rows(),[id(8)]);
+  f.act('todos');f.act('todo-add');
+  assert.equal(f.opened[1].view,'today');assert.equal(f.opened[1].compose,false);
+  assert.equal(f.opened[2].compose,true);assert.equal(f.opened[2].workId,undefined);
+  assert.equal(f.opened[2].workNames?.get(id(2)),'工作区 2');
+  f.click('[data-todo-view=inbox]');await tick();assert.ok(!f.rows().includes(id(8)));
+  f.page.refreshHomeTodos(true);await tick();assert.equal(f.rows()[0],id(8));assert.equal(f.counters.catalog,1);
+  assert.ok(f.root.querySelector('[data-home-status=completed][aria-pressed=true]'));
+  f.page.createdWork(id(2));await f.page.refresh();assert.equal(f.root.querySelector<HTMLElement>('[data-work-card]')?.dataset.workCard,id(2));
+});
+test('marking a native todo done and undoing changes only the task, repeated clicks never issue duplicate writes',async t=>{
+  const f=fixture(t);await f.page.refresh();await tick();
+  f.act('todo-toggle');f.act('todo-toggle');await tick();
+  assert.equal(f.counters.writes,1);assert.ok(!f.rows().includes(id(8)));
+  f.act('todo-undo');await tick();assert.equal(f.rows()[0],id(8));
+  assert.equal(f.works[0].record.value?.status,'active');assert.equal(f.counters.catalog,1);
+});
+test('no background reads, empty scope never queries SiYuan, latest request wins and a detached page stays silent',async t=>{
+  const f=fixture(t);f.root.hidden=true;await f.page.refresh();assert.equal(f.counters.journal,0);
+  f.root.hidden=false;f.state.inbox=undefined;f.page.refreshReadingProgress();await tick();
+  assert.equal(f.requests.length,0);assert.equal(f.rows().length,0);
+  f.state.inbox={id:id(9),title:'收集箱',box:id(10)};
+  const read=f.service.read;
+  let finish!:(s:TodoState)=>void;
+  f.service.read=()=>new Promise(r=>finish=r);
+  f.page.refreshHomeTodos();f.click('[data-todo-view=today]');f.click('[data-todo-view=inbox]');
+  f.service.read=read;finish(f.state);await tick();assert.ok(!f.rows().includes(id(8)));assert.equal(f.rows().length,3);
+  f.service.read=()=>new Promise(r=>finish=r);
+  f.page.refreshHomeTodos();const count=f.requests.length;
+  f.page.dispose();finish(f.state);await tick();assert.equal(f.requests.length,count);
+});
+test('unreadable todos do not hide workspace navigation or invite duplicate creation',async t=>{
+  const f=fixture(t);const read=f.service.read;f.service.read=async()=>{throw Error('private text');};
+  await f.page.refresh();await tick();assert.equal(f.root.querySelectorAll('[data-work-card]').length,2);
+  assert.doesNotMatch(f.root.textContent!,/private text/);
+  f.service.read=read;f.act('todo-retry');await tick();assert.equal(f.rows().length,3);
+});
+test('native changes made in work detail refresh the home preview on back without a new catalog scan',async t=>{
+  const f=fixture(t);await f.page.refresh();await tick();
+  f.act('detail');f.state.items[id(8)].workId=id(2);
+  f.page.refreshHomeTodos();assert.equal(f.counters.journal,1);
+  f.act('back');await tick();
+  assert.equal(f.root.querySelector<HTMLButtonElement>('[data-home-todo] [data-page-action="work-todos"]')?.dataset.workId,id(2));
+  assert.equal(f.counters.catalog,1);
+});

@@ -1,3 +1,5 @@
+import {TaskBookmarks} from './task-bookmarks.ts';
+import type {StoragePort} from '../work/store.ts';
 import type {ReaderAiRun} from './ai-store.ts';
 import type {AnalysisActivity, AnalysisDocument, GuideSnapshot, ReaderDocumentAnalysis} from './document-analysis-service.ts';
 import type {PdfJob, ReaderPdfJobs} from './pdf-jobs.ts';
@@ -17,6 +19,7 @@ export type ReaderAiTask = Readonly<{
   done?:number;
   total?:number;
   updatedAt:number;
+  restored?:true;
   canOpen?:boolean;
   canPause:boolean;
   canResume:boolean;
@@ -34,7 +37,9 @@ export interface ReaderTaskTarget {
   operationId?:string;
   attempt?:number;
   jobId?:string;
+  restored?:true;
 }
+export type TaskLabels=(ids:string[])=>Promise<ReadonlyMap<string,{title?:string}>>;
 type Row={task:ReaderAiTask;target:ReaderTaskTarget};
 const stale=()=>Error('任务已变化，请重新查看任务列表。');
 const materialOf=(doc:AnalysisDocument)=>'analysisVersion' in doc?'document':'pdf';
@@ -54,11 +59,51 @@ export class ReaderAiTasks {
   private disposed=false;
   private notifying=false;
 
-  constructor(private readonly pdf?:ReaderPdfJobs){}
+  private readonly previous=new Map<string,Row>();
+  private readonly bookmarks?:TaskBookmarks;
+  private restoring?:Promise<void>;
+  constructor(private readonly pdf?:ReaderPdfJobs,storage?:StoragePort){
+    if(storage)this.bookmarks=new TaskBookmarks(storage);
+  }
+  restore(labels:TaskLabels){
+    if(this.disposed||!this.bookmarks)return Promise.resolve();
+    return this.restoring??=this.loadPrevious(this.bookmarks,labels).finally(()=>{this.restoring=undefined;});
+  }
+  private async loadPrevious(bookmarks:TaskBookmarks,labels:TaskLabels){
+    const marks=await bookmarks.read();
+    if(this.disposed)return;
+    const ids=new Set<string>();
+    for(const [slot,{route}] of marks){
+      if(this.rows.has(slot))continue;
+      ids.add(route.workId);ids.add(route.sourceId);
+    }
+    const visible=ids.size?await labels([...ids]):new Map<string,{title?:string}>();
+    if(this.disposed)return;
+    this.previous.clear();
+    for(const [slot,{route,at}] of marks){
+      const {workId,sourceId}=route;
+      if(this.rows.has(slot)||!visible.has(workId)||!visible.has(sourceId))continue;
+      const target:ReaderTaskTarget={...route,restored:true};
+      const task=this.snapshot(target,'previous:'+crypto.randomUUID(),visible.get(sourceId)?.title??'',{
+        state:'pending',detail:'上次任务，打开原资料核对',updatedAt:at,canPause:false,canResume:false});
+      this.previous.set(slot,{target,task:Object.freeze({...task,restored:true as const,workTitle:title(visible.get(workId)?.title??'')})});
+    }
+    this.changed();
+  }
+  dismiss(id:string){
+    for(const [slot,{task,target}] of this.previous){
+      if(task.id!==id)continue;
+      this.previous.delete(slot);
+      this.bookmarks?.update(target,Date.now(),true);
+      this.changed();
+      return;
+    }
+    throw stale();
+  }
   dispose(){
     this.disposed=true;
     this.unsubscribePdf?.();this.unsubscribePdf=undefined;
-    this.rows.clear();this.workNames.clear();this.listeners.clear();
+    this.rows.clear();this.previous.clear();this.workNames.clear();this.listeners.clear();
   }
   work(workId:string,name:string){
     if(this.disposed||this.workNames.get(workId)===name)return;
@@ -91,6 +136,7 @@ export class ReaderAiTasks {
   list():readonly ReaderAiTask[]{
     if(this.disposed)return [];
     const rows=Array.from(this.rows.values(),r=>r.task);
+    for(const row of this.previous.values())rows.push(row.task);
     for(const job of this.pdf?.list(12)??[])rows.push(this.pdfRow(job).task);
     return Object.freeze(rows.sort((a,b)=>rank[a.state]-rank[b.state]||b.updatedAt-a.updatedAt));
   }
@@ -102,7 +148,8 @@ export class ReaderAiTasks {
       const job=this.pdf?.get(workId,sourceId);
       if(job&&pdfId(job)===id)row=this.pdfRow(job);
     }else{
-      for(const candidate of this.rows.values())if(candidate.task.id===id){row=candidate;break;}
+      const from=id.startsWith('previous:')?this.previous:this.rows;
+      for(const candidate of from.values())if(candidate.task.id===id){row=candidate;break;}
     }
     if(!row||action==='open'&&row.task.canOpen===false||action==='pause'&&!row.task.canPause||action==='resume'&&!row.task.canResume)throw stale();
     return {...row.target};
@@ -134,7 +181,12 @@ export class ReaderAiTasks {
     if(same&&old.target.jobId===target.jobId&&old.task.state===state&&old.task.detail===detail&&old.task.done===progress?.done&&old.task.total===progress?.total)return;
     const task=this.snapshot(target,same?old.task.id:'reader:'+crypto.randomUUID(),source,{
       state,detail,updatedAt:Date.now(),canPause:false,canResume:false,...progress});
+    this.previous.delete(key);
     this.rows.delete(key);this.rows.set(key,{task,target});
+    if(!same||old.target.jobId!==target.jobId||old.task.state!==state||old.target.mapDocumentId!==target.mapDocumentId){
+      const keep=state==='running'||state==='pending'||state==='paused'||target.kind==='map'&&state==='done'&&!target.mapDocumentId;
+      this.bookmarks?.update(target,task.updatedAt,!keep);
+    }
     if(this.rows.size>trimHistory){
       let removable:string|undefined;
       for(const [id,row] of this.rows){
@@ -167,7 +219,7 @@ export class ReaderAiTasks {
     const last=this.rows.get(key);
     if(last?.target.attempt!==undefined)return;
     const pending=job.state==='working'||!!study?.revisions?.pending;
-    if(!pending&&!last)return;
+    if(!pending&&!last&&!this.previous.has(key))return;
     const target:ReaderTaskTarget={kind:study?'guide':'analysis',material:materialOf(doc),
       workId:doc.workId,sourceId:doc.sourceDocumentId,jobId:job.jobId};
     if(!pending){this.put(key,target,doc.fileName,'done','已完成');return;}
@@ -189,7 +241,11 @@ export class ReaderAiTasks {
   }
   discardMap(workId:string,operationId:string){
     const key='map:'+workId;
-    if(this.rows.get(key)?.target.operationId===operationId){this.rows.delete(key);this.changed();}
+    const row=this.rows.get(key)??this.previous.get(key);
+    if(row?.target.operationId===operationId){
+      this.bookmarks?.update(row.target,Date.now(),true);
+      this.rows.delete(key);this.previous.delete(key);this.changed();
+    }
   }
   question(workId:string,chatId:string,run:ReaderAiRun,phase:'running'|'waiting'|'pending'|'done'|'error'){
     const key='question:'+workId+':'+chatId,old=this.rows.get(key);
@@ -204,7 +260,11 @@ export class ReaderAiTasks {
     this.put(key,target,documentId?run.scope.title:'仅提问',state,detail);
   }
   forgetQuestion(workId:string,chatId:string){
-    if(this.rows.delete('question:'+workId+':'+chatId))this.changed();
+    const key='question:'+workId+':'+chatId,row=this.rows.get(key)??this.previous.get(key);
+    if(row){
+      this.bookmarks?.update(row.target,Date.now(),true);
+      this.rows.delete(key);this.previous.delete(key);this.changed();
+    }
   }
   review(run:ReviewRun,pdf:boolean,phase?:'request'|'validate'|'received'){
     const {workId,sourceId,sourceTitle,workspaceId,notesDocumentId,operationId}=run;

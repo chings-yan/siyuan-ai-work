@@ -216,3 +216,103 @@ test('Work creation with suspended tasks offers document and goal fields without
     assert.doesNotMatch(dom.window.document.body.textContent!,/任务|待办/);
   }finally{view.dispose();dom.window.close();}
 });
+
+test('new Work preview follows the draft without replacing the typing field or writing before submit',async t=>{
+  const dom=new JSDOM('<body></body>'),page=dom.window.document;
+  Object.assign(globalThis,{document:page,window:dom.window});
+  const second='20260929120002-abcdef0',created:string[]=[],entered:string[]=[];
+  const submissions:import('../src/work/create.ts').CreateInput[]=[];
+  const creator={taskIntegration:false,pending:async()=>[],
+    prepare:async(context:unknown)=>({context,notebooks:[{id:box,name:'工作本'},{id:second,name:'资料库'}],notebookId:box,contextNotebookId:box,locationError:''}),
+    submit:async(input:import('../src/work/create.ts').CreateInput)=>{
+      submissions.push(input);
+      return {kind:'complete',work:{id:doc,title:input.title},message:'工作区已建立'};
+    }} as unknown as WorkCreator;
+  const view=new form.WorkCreateForm(creator,async id=>{entered.push(id);},undefined,undefined,undefined,id=>created.push(id));
+  t.after(()=>{view.dispose();dom.window.close();});
+  await view.open({documentId:doc,title:'现有文档'});
+  const field=(name:string)=>page.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+  const set=(name:string,value:string)=>{
+    const el=field(name);el.value=value;
+    el.dispatchEvent(new dom.window.Event(el.tagName==='SELECT'?'change':'input',{bubbles:true}));
+  };
+  const text=(name:string)=>page.querySelector(`[data-create-${name}]`)?.textContent;
+  const title=field('title'),name='<img src=x> 我的阅读';
+  set('title',name);title.setSelectionRange(2,4);
+  set('notebook',second);set('template','project');
+  assert.equal(field('title'),title);assert.equal(page.activeElement,title);
+  assert.equal(title.selectionStart,2);assert.equal(title.selectionEnd,4);
+  assert.equal(text('title'),name);assert.equal(page.querySelector('img'),null);
+  assert.equal(text('location'),'资料库 › 根目录');
+  assert.match(text('template-preview')!,/项目背景.*里程碑.*风险与依赖/s);
+  set('template','reading');
+  assert.match(text('template-preview')!,/阅读目标.*原文出处.*我的理解/s);
+  assert.doesNotMatch(text('template-preview')!,/里程碑/);
+  const body=text('template-preview');
+  page.querySelector<HTMLDetailsElement>('[data-create-optional="goal"]')!.open=true;
+  set('goal','  找到\n 关键论点 ');
+  assert.equal(text('goal-summary'),'目标 · 找到 关键论点');
+  set('mode','current');
+  assert.equal(text('location'),'工作本 · 原文档位置');
+  assert.equal(text('title'),'现有文档');
+  assert.equal(text('template-preview'),undefined);
+  assert.equal(page.querySelector('[name="notebook"],[name="template"]'),null);
+  assert.match(text('preview')!,/保留原文档/);
+  set('mode','blank');
+  assert.equal(field('title').value,name);assert.equal(field('notebook').value,second);
+  assert.equal(field('template').value,'reading');assert.equal(text('template-preview'),body);
+  assert.equal(field('goal').value,'  找到\n 关键论点 ');
+  assert.ok(page.querySelector<HTMLDetailsElement>('[data-create-optional="goal"]')!.open);
+  assert.equal(submissions.length,0);assert.deepEqual(created,[]);
+  page.querySelector<HTMLButtonElement>('[data-create-action="submit"]')!.click();await tick();
+  assert.equal(submissions[0].title,name);assert.equal(submissions[0].notebookId,second);
+  assert.equal(submissions[0].template?.markdown,body);assert.equal(submissions[0].documentId,null);
+  assert.deepEqual(created,[doc]);assert.deepEqual(entered,[]);
+  assert.match(page.body.textContent!,/打开「工作区待办」即可添加任务/);
+  assert.equal(page.querySelector('[data-create-action="enter"]')?.textContent,'进入工作区');
+  assert.equal(page.querySelectorAll('[data-create-action="submit"]').length,0);
+  assert.equal(page.querySelector('img'),null);
+});
+
+test('existing document selection survives mode changes and uses its own notebook, including a missing original location',async t=>{
+  const dom=new JSDOM('<body></body>'),page=dom.window.document;
+  Object.assign(globalThis,{document:page,window:dom.window});
+  const second='20260929120002-abcdef0';
+  const creator={taskIntegration:false,pending:async()=>[],
+    prepare:async(context:unknown)=>({context,notebooks:[{id:box,name:'默认本'}],notebookId:box,contextNotebookId:'',locationError:''}),
+    searchDocuments:async()=>[{id:second,title:'选中的文档',notebookId:box}]} as unknown as WorkCreator;
+  const view=new form.WorkCreateForm(creator,async()=>{});
+  t.after(()=>{view.dispose();dom.window.close();});
+  await view.open({documentId:doc,title:'打开前的文档'},'current');
+  const preview=()=>page.querySelector('[data-create-preview]')!.textContent!;
+  assert.doesNotMatch(preview(),/默认本/);assert.match(preview(),/原笔记本暂不可核对/);
+  const search=page.querySelector<HTMLInputElement>('[name="documentSearch"]')!;
+  search.value='选中';search.dispatchEvent(new dom.window.Event('input',{bubbles:true}));await tick();
+  page.querySelector<HTMLButtonElement>('[data-create-action="choose-document"]')!.click();
+  for(const value of ['blank','current']){
+    const mode=page.querySelector<HTMLSelectElement>('[name="mode"]')!;
+    mode.value=value;mode.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+  }
+  assert.match(preview(),/默认本.*选中的文档/s);assert.ok(preview().includes(second));
+  page.querySelector<HTMLButtonElement>('[data-create-action="captured"]')!.click();
+  assert.match(preview(),/打开前的文档/);assert.doesNotMatch(preview(),/选中的文档/);
+});
+
+test('creation callback ignores unverified results and runs once per confirmed document through recovery',async t=>{
+  const dom=new JSDOM('<body></body>'),page=dom.window.document;
+  Object.assign(globalThis,{document:page,window:dom.window});
+  const created:string[]=[];let attempt=0;
+  const creator={taskIntegration:false,prepare:async()=>({context:null,notebooks:[],notebookId:'',locationError:''}),
+    pending:async()=>attempt<3?[{id:'op',details:'{}'}]:[],
+    resume:async()=>{
+      attempt++;
+      return {kind:['pending','partial','complete'][attempt-1],operationId:'op',work:attempt===1?null:{id:doc,title:'资料整理'},message:'已核对'};
+    }} as unknown as WorkCreator;
+  const view=new form.WorkCreateForm(creator,async()=>{},undefined,undefined,undefined,id=>created.push(id));
+  t.after(()=>{view.dispose();dom.window.close();});
+  await view.open(null);
+  for(const expected of [[],[doc],[doc]]){
+    page.querySelector<HTMLButtonElement>('[data-create-action="resume"]')!.click();await tick();
+    assert.deepEqual(created,expected);
+  }
+});

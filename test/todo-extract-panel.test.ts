@@ -1,0 +1,119 @@
+import test, {type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import {JSDOM} from 'jsdom';
+import type {AiChoice,TodoAssistant} from '../src/todos/assistant.ts';
+import type {TodoService} from '../src/todos/service.ts';
+import {UnconfirmedAppend} from '../src/todos/inbox-id.ts';
+import {ExtractPanel} from '../src/todos/extract-panel.ts';
+
+const box='20261014090000-box0001',workId='20261014090000-wrk0001',source='20261014090000-doc0001';
+const tick=()=>new Promise<void>(r=>setImmediate(r));
+function setup(t:TestContext,inbox=true){
+ const dom=new JSDOM('<main></main>'),root=dom.window.document.querySelector('main')!,ctl=new AbortController();
+ t.after(()=>{ctl.abort();dom.window.close();});
+ const sends:string[]=[],writes:Parameters<TodoService['add']>[0][]=[],busy:boolean[]=[],saved:number[]=[];
+ let notebooks=0;
+ const assistant={catalog:async(kind:AiChoice['kind']):Promise<AiChoice[]>=>[{kind,key:kind,label:kind+' model'}],
+  extract:async(choice:AiChoice,text:string,_today:string,signal:AbortSignal)=>{
+   sends.push(choice.key+' '+text);signal.throwIfAborted();
+   return [{title:'<img src=x>',due:'2026-08-01T16:45',important:true},{title:'第二条'},{title:'第三条'}];
+  }};
+ const api={read:async()=>inbox?{inbox:{id:source}}:{},kernel:{notebooks:async()=>{notebooks++;return [{id:box,title:'私有笔记本'}];}},
+  add:async(input:Parameters<TodoService['add']>[0]):Promise<{warning?:string}>=>{writes.push(input);return {};}};
+ new ExtractPanel(root,api as unknown as TodoService,assistant as unknown as TodoAssistant,{
+  signal:ctl.signal,draft:'选中原话',workId,source,onBusy:v=>busy.push(v),onSaved:n=>saved.push(n)});
+ const get=(q:string)=>root.querySelector<HTMLInputElement>(q)!;
+ const set=(q:string,value:string)=>{get(q).value=value;get(q).dispatchEvent(new dom.window.Event('change',{bubbles:true}));};
+ const click=(q:string)=>get(q).click();
+ const load=async()=>{set('[data-kind]','codex');await tick();click('[data-generate]');await tick();};
+ return {assistant,api,root,ctl,sends,writes,busy,saved,click,set,get,load,get notebooks(){return notebooks;}};
+}
+test('nothing sent on mount or selection, sends only edited preview, saves selected fields once to independent inbox',async t=>{
+ const h=setup(t);
+ assert.equal(h.get('textarea').value,'选中原话');h.set('[data-kind]','api');await tick();
+ assert.deepEqual(h.sends,[]);assert.match(h.root.textContent!,/api model/);
+ h.set('textarea','只发送这句');h.click('[data-generate]');h.click('[data-generate]');await tick();
+ assert.deepEqual(h.sends,['api 只发送这句']);assert.equal(h.notebooks,0);assert.equal(h.root.querySelector('img'),null);
+ assert.equal(h.get('[data-title-edit]').value,'<img src=x>');assert.equal(h.get('[data-save]').disabled,true);
+ h.click('[data-choose]');h.set('[data-title-edit]','改标题');h.set('[data-day]','2026-08-02');
+ h.click('[data-save]');h.click('[data-save]');await tick();
+ assert.equal(h.writes.length,1);assert.equal(h.writes[0].title,'改标题');
+ assert.equal(h.writes[0].fields.due,'2026-08-02T16:45');assert.equal(h.writes[0].fields.important,true);
+ assert.equal(h.writes[0].source,undefined);assert.equal(h.writes[0].fields.workId,undefined);
+ assert.deepEqual(h.busy,[true,false]);assert.deepEqual(h.saved,[1]);
+});
+test('first inbox requires a notebook, assigns work and source only after explicit opt-in',async t=>{
+ const h=setup(t,false);await h.load();assert.equal(h.notebooks,1);
+ h.click('[data-all]');h.click('[data-save]');await tick();assert.equal(h.writes.length,0);
+ h.set('[data-notebook]',box);h.click('[data-work]');h.click('[data-source]');h.click('[data-save]');await tick();
+ assert.equal(h.writes.length,3);assert.equal(h.writes[0].notebook,box);
+ assert.equal(h.writes[1].fields.workId,workId);assert.equal(h.writes[2].source,source);
+});
+test('partial uncertainty locks confirmed and unknown rows, never retries them on a second commit',async t=>{
+ const h=setup(t);await h.load();
+ const add=h.api.add;h.api.add=async input=>{await add(input);if(h.writes.length===2)throw new UnconfirmedAppend();return {};};
+ h.click('[data-all]');h.click('[data-save]');await tick();
+ assert.deepEqual(h.saved,[1]);assert.equal(h.writes.length,2);assert.match(h.root.textContent!,/未确认/);
+ h.click('[data-save]');await tick();
+ assert.deepEqual(h.writes.map(r=>r.title),['<img src=x>','第二条','第三条']);assert.deepEqual(h.saved,[1,1]);
+ assert.equal(h.get('[data-save]').disabled,true);
+});
+test('stale catalogs and late responses are ignored, switching panels never submits a write',async t=>{
+ const h=setup(t);const load=h.assistant.catalog;
+ let done!:()=>void;const gate=new Promise<void>(r=>done=r);
+ h.assistant.catalog=async k=>{if(k==='api')await gate;return load(k);};
+ h.set('[data-kind]','api');h.set('[data-kind]','codex');await tick();done();await tick();
+ assert.match(h.root.textContent!,/codex model/);assert.doesNotMatch(h.root.textContent!,/api model/);
+ h.click('[data-generate]');h.ctl.abort();await tick();assert.deepEqual(h.writes,[]);assert.equal(h.root.textContent,'');
+});
+test('retrying a notebook read never sends the text twice, validates the full batch before any append',async t=>{
+ const h=setup(t,false);const notebooks=h.api.kernel.notebooks;
+ let fail=true;
+ h.api.kernel.notebooks=async()=>{if(fail)throw Error('读取失败');return notebooks();};
+ await h.load();fail=false;h.click('output button');await tick();assert.equal(h.sends.length,1);
+ h.set('[data-notebook]',box);h.click('[data-all]');
+ const rows=h.root.querySelectorAll<HTMLInputElement>('[data-title-edit]');
+ rows[2].value='   ';h.click('[data-save]');await tick();assert.equal(h.writes.length,0);
+ rows[2].value=rows[1].value;h.click('[data-save]');await tick();
+ assert.equal(h.writes.length,0);assert.match(h.root.textContent!,/重复/);
+ rows[2].value='新任务';h.click('[data-save]');await tick();assert.equal(h.writes.length,3);
+});
+test('known pre-write failure retries only remaining items, secondary write warnings stay visible',async t=>{
+ const h=setup(t);await h.load();
+ const add=h.api.add;let fail=true;
+ h.api.add=async input=>{
+  if(input.title==='第二条'&&fail)throw Error('写入前检查失败');
+  await add(input);return input.title==='第三条'?{warning:'附加信息未保存'}:{};
+ };
+ h.click('[data-all]');h.click('[data-save]');await tick();
+ assert.equal(h.writes.length,1);assert.deepEqual(h.saved,[1]);
+ fail=false;h.click('[data-save]');await tick();
+ assert.equal(h.writes.length,3);assert.deepEqual(h.saved,[1,2]);
+ assert.match(h.root.textContent!,/附加信息未保存/);
+ assert.equal(h.get('[data-save]').disabled,true);
+});
+test('invalid root instruction retains preview and oversized input never reaches the model',async t=>{
+ const h=setup(t,false);
+ h.assistant.extract=async()=>{throw Error('请先选择收集箱或可用的文档。');};
+ await h.load();assert.match(h.root.textContent!,/打开一篇思源文档/);
+ assert.equal(h.get('textarea').value,'选中原话');assert.equal(h.writes.length,0);
+ h.set('textarea','啊'.repeat(8001));h.get('textarea').dispatchEvent(new h.root.ownerDocument.defaultView!.Event('input'));
+ assert.equal(h.get('[data-generate]').disabled,true);
+});
+test('interrupting a batch never starts the next item or marks the result complete',async t=>{
+ const h=setup(t);await h.load();
+ let release!:()=>void;const gate=new Promise<void>(r=>release=r);
+ const add=h.api.add;h.api.add=async input=>{await add(input);await gate;return {};};
+ h.click('[data-all]');h.click('[data-save]');h.click('[data-save]');await tick();
+ h.ctl.abort();release();await tick();
+ assert.equal(h.writes.length,1);assert.deepEqual(h.saved,[]);assert.equal(h.root.textContent,'');
+});
+
+test('keyboard focus survives hiding input and disabling completed proposals',async t=>{
+ const f=setup(t);
+ f.set('[data-kind]','api');await tick();
+ f.get('[data-generate]').focus();f.click('[data-generate]');await tick();
+ assert.equal(f.root.ownerDocument.activeElement,f.get('[data-choose]'));
+ f.click('[data-all]');f.get('[data-save]').focus();f.click('[data-save]');await tick();
+ assert.equal(f.root.ownerDocument.activeElement,f.get('output'));
+});

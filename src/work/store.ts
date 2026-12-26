@@ -17,6 +17,12 @@ const FORMAL_V1 = 'work-formal-v1';
 const FORMAL = 'work-formal-v2';
 const RESUME = 'work-resume-v1';
 const PENDING = 'work-pending-v1';
+
+// Only these two files can be written both through the checked port and
+// through SiYuan's SDK. Keep its fallback snapshot current for either path.
+export function sharesWorkStorage(key: string): boolean {
+  return key === FORMAL || key === PENDING;
+}
 const emptyFormal = (): Formal => ({ schema: 2, works: [], chats: [], tasks: [], pins: {} });
 const emptyResume = (): Resume => ({ schema: 1, items: {} });
 const emptyPending = (): Pending => ({ schema: 1, items: [] });

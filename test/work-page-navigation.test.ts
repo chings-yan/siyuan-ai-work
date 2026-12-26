@@ -46,30 +46,29 @@ function fixture(works: CatalogWork[], actions: Partial<WorkPageActions> = {}, h
   return { dom, root, page, snapshot, context, button, enter, openMaterials, reader, close() { page.dispose(); dom.window.close(); } };
 }
 
-for (const surface of ['home', 'list'] as const) test(`workspace entry · ${surface} gives each workspace one named button leading directly to its tasks`, async () => {
+for (const route of [{kind:'home'}, {kind:'list'}, {kind:'list',mode:'enter'}] as const) test(`workspace entry · ${JSON.stringify(route)} opens the same home with one named task entry per workspace`, async () => {
   const a = work(A, '田野访谈'), b = work(B, '学期研究');
   a.tasks.value!.push(nativeLink(A, '采访', A));
   b.tasks.value!.push(nativeLink(B, '整理', B));
   const f = fixture([a, b], { startDocument: async () => {} });
   try {
     await f.page.refresh();
-    if (surface === 'list') f.button('[data-page-action="list"]').click();
+    f.page.show(route);
+    assert.equal(f.root.querySelector('[data-work-page="home"] h2')?.textContent, '工作区');
+    assert.equal(f.root.querySelectorAll('[data-work-search]').length, 1);
+    assert.equal(f.root.querySelector('[data-work-status], [data-page-action="list"], [data-page-action="filtered-list"]'), null);
     const cards = [...f.root.querySelectorAll<HTMLElement>('[data-work-card]')];
     assert.equal(cards.length, 2);
-    if (surface === 'home') {
-      const documentEntry = f.button('[data-page-action="start-document"]');
-      assert.ok(cards[1].compareDocumentPosition(documentEntry) & f.dom.window.Node.DOCUMENT_POSITION_FOLLOWING,
-        'the workspace list precedes the ordinary-document shortcut');
-    }
+    const documentEntry = f.button('[data-page-action="start-document"]');
+    assert.ok(cards[1].compareDocumentPosition(documentEntry) & f.dom.window.Node.DOCUMENT_POSITION_FOLLOWING,
+      'the workspace list precedes the ordinary-document shortcut');
     for (const [index, title] of ['田野访谈', '学期研究'].entries()) {
       assert.deepEqual([...cards[index].querySelectorAll<HTMLButtonElement>('button')].map(b => b.dataset.pageAction), ['detail']);
       const entry = cards[index].querySelector('button')!;
       assert.ok(entry.textContent?.includes(title));
       assert.equal(entry.getAttribute('aria-label'),'进入工作区 '+title);
-      if(surface==='home'){
-        assert.doesNotMatch(entry.textContent!,/进入工作区/);
-        assert.equal(entry.querySelector('.sac-card-enter')?.getAttribute('aria-hidden'),'true');
-      }
+      assert.doesNotMatch(entry.textContent!,/进入工作区/);
+      assert.equal(entry.querySelector('.sac-card-enter')?.getAttribute('aria-hidden'),'true');
     }
     cards[1].querySelector('button')!.click();
     assert.ok(f.root.querySelector('[data-workspace-screen]'));
@@ -111,7 +110,7 @@ test('workspace entry · legacy overview links open the task-first workspace and
 test('returning from workspace settings keeps the previous section, card focus and filtered list history', async () => {
   const f = fixture([work(A, '甲'), work(B, '乙')]);
   try {
-    await f.page.refresh(); f.button('[data-page-action="list"]').click();
+    await f.page.refresh();
     const search = f.root.querySelector<HTMLInputElement>('[data-work-search]')!;
     search.value = '乙'; search.dispatchEvent(new f.dom.window.Event('input', { bubbles: true }));
     const entry = f.enter(B); entry.focus(); entry.click();
@@ -204,7 +203,7 @@ test('pending task navigation keeps its own guard live and disables both workspa
   } finally { release(); f.close(); }
 });
 
-test('从首页与全部工作区进入资料后，可选读或续读各自的资料；首页保留普通文档与新建入口', async () => {
+test('从统一工作区进入资料后，可选读或续读各自的资料，保留普通文档与新建入口', async () => {
   const opened: string[] = [];
   const f = fixture([work(A, '甲'), work(B, '乙')], {
     openReader: async (id, current) => { assert.equal(current(), true); opened.push('read:' + id); },
@@ -218,8 +217,7 @@ test('从首页与全部工作区进入资料后，可选读或续读各自的�
     assert.match(f.reader().textContent!, /继续上次阅读/);
     f.reader().click(); await tick();
     f.button('[data-page-action="home"]').click();
-    f.button('[data-page-action="list"]').click();
-    assert.equal(f.root.querySelector('h2')?.textContent, '全部工作区');
+    assert.equal(f.root.querySelector('h2')?.textContent, '工作区');
     f.openMaterials(A); await tick();
     assert.match(f.reader().textContent!, /选择一篇资料/);
     f.reader().click(); await tick();
@@ -261,7 +259,7 @@ test('工作区列表不读进度；切换资料时只读选中工作区，迟�
   });
   try {
     await f.page.refresh(); await tick(); assert.deepEqual(reads, []);
-    f.button('[data-page-action="list"]').click(); await tick(); assert.deepEqual(reads, []);
+    f.page.show({kind:'list'}); await tick(); assert.deepEqual(reads, []);
     f.openMaterials(A);
     assert.equal(f.reader().disabled, false);
     assert.deepEqual(reads, [A]);
@@ -376,7 +374,7 @@ test('单独打开工作区待办只请求该工作区，列表总览重新载�
     assert.deepEqual(reads, [B, A, undefined]);
     pending.splice(0).forEach(resolve => resolve()); await tick();
     assert.equal(root.querySelectorAll('[data-work-card]').length, 2);
-    assert.equal(root.querySelector('h2')?.textContent, '全部工作区');
+    assert.equal(root.querySelector('[data-work-page=home] h2')?.textContent, '工作区');
   } finally { pending.splice(0).forEach(resolve => resolve()); page.dispose(); dom.window.close(); }
 });
 

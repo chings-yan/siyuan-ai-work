@@ -1,3 +1,4 @@
+import {hasVerifiedReadback} from '../work/plugin-storage.ts';
 import type {ReaderAiTasks} from './ai-tasks.ts';
 import {enqueueReaderWrite} from './write-queue.ts';
 import type {ReaderPdfWhole} from './pdf-whole.ts';
@@ -151,6 +152,12 @@ export class WorkMapService implements WorkMapPort {
   preferredAgent(workId:string){return this.models.preferredAgent(workId);}
   setPreferredAgent(workId:string,agent:WorkMapChoice,isCurrent?:()=>boolean){return this.models.setPreferredAgent(workId,agent,isCurrent);}
   private async entry(workId:string){return decode(await this.options.storage.loadData(key(workId)),workId);}
+  /** Read the original draft without starting a receipt watcher. */
+  async matchesTask(workId:string,sourceId:string,workspaceId:string,operationId:string,pdf:boolean){
+    const e=await this.entry(workId);
+    return !!e&&e.sourceDocumentId===sourceId&&e.workspaceId===workspaceId&&e.operationId===operationId&&
+      (e.scope?.kind==='pdf-pages'||e.scope?.kind==='pdf-document')===pdf;
+  }
   private async visibleDraft(e:Entry):Promise<WorkMapDraft>{
     const draft=publicDraft(e);
     if(!draft.preview)return draft;
@@ -166,8 +173,10 @@ export class WorkMapService implements WorkMapPort {
   private async write(workId:string,entry:Entry|null){
     const value={schemaVersion:1,workId,draft:entry};await decode(value,workId);
     await this.options.storage.saveData(key(workId),value);
-    const readback=await this.options.storage.loadData(key(workId));
-    if(!record(readback)||JSON.stringify(await decode(readback,workId))!==JSON.stringify(entry))throw Error('导图草稿写后核验失败，请重新打开并检查此 Work');
+    if(!hasVerifiedReadback(this.options.storage)){
+      const readback=await this.options.storage.loadData(key(workId));
+      if(!record(readback)||JSON.stringify(await decode(readback,workId))!==JSON.stringify(entry))throw Error('导图草稿写后核验失败，请重新打开并检查此 Work');
+    }
     for(const fn of this.observers.get(workId)??[]){try{fn();}catch{/* A view does not own the request. */}}
   }
   private async lock<T>(workId:string,run:()=>Promise<T>):Promise<T>{

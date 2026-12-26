@@ -59,3 +59,23 @@ test('a cancelled verification stops both the pending Blob read and response str
   await assert.rejects(verifyAssetStream(response,file,controller.signal,{size:'size',content:'data',short:'short'}),/cancelled/);
   assert.equal(stopped,2);
 });
+
+test('only unsent index flushes are shared, never a flush already in transit or a mutation',async()=>{
+ const calls:string[]=[],replies:Array<(value:Response)=>void>=[];
+ const api=new ReaderKernel(async path=>{calls.push(String(path));return new Promise<Response>(resolve=>replies.push(resolve));});
+ const flush='/api/sqlite/flushTransaction';
+ const a=api.call(flush),b=api.call(flush);
+ await Promise.resolve();
+ assert.deepEqual(calls,[flush]);
+ const c=api.call(flush);
+ await Promise.resolve();
+ assert.deepEqual(calls,[flush,flush]);
+ const fresh=()=>Response.json({code:0,data:null});
+ replies[1](fresh());await c;
+ replies[0](Response.json({code:-1,data:null,msg:'stale'}));
+ await Promise.all([assert.rejects(a,/stale/),assert.rejects(b,/stale/)]);
+ const updates=[api.call('/api/attr/setBlockAttrs',{id:'abc'}),api.call('/api/attr/setBlockAttrs',{id:'abc'})];
+ assert.equal(calls.length,4);
+ replies[2](fresh());replies[3](fresh());await Promise.all(updates);
+ const d=api.call(flush);await Promise.resolve();replies[4](fresh());await d;
+});

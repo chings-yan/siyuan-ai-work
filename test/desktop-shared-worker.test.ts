@@ -26,6 +26,11 @@ test('packaged monitor survives a service restart, is reusable across renderers 
  for(const [key,bytes] of distribution.companion){
   const target=path.join(root,key);await mkdir(path.dirname(target),{recursive:true});await writeFile(target,bytes);
  }
+ // Keep a single deployable service. The compact build must still contain
+ // its lazy route factories, which the requests below exercise.
+ assert.deepEqual([...distribution.companion.keys()].filter(key=>key.endsWith('.mjs')).sort(),[
+  'scripts/bridge-supervisor.mjs','scripts/bridge.mjs','scripts/desktop-bridge.mjs','scripts/hermes-serve-launcher.mjs','scripts/pair.mjs',
+ ]);
  // Fault injection occurs only in this temporary copy, after the listener
  // has accepted a request. The monitor must acquire no second pairing.
  const trigger=path.join(data,'restart-once');
@@ -58,6 +63,12 @@ test('packaged monitor survives a service restart, is reusable across renderers 
  assert.equal((await readFile(stored,'utf8')).trim(),active.token);
  const status=async(token:string)=>(await fetch(url+'/connections',{headers:{'X-Siyuan-Collab-Token':token},signal:AbortSignal.timeout(2000)})).status;
  assert.equal(await status('invalid'),401);assert.equal(await status(active.token),200);
+ const catalog=async(token:string)=>fetch(url+'/model-chat/catalog',{headers:{'X-Siyuan-Collab-Token':token},signal:AbortSignal.timeout(5000)});
+ assert.equal((await catalog('bad')).status,401);
+ for(const response of await Promise.all([catalog(active.token),catalog(active.token)])){
+  assert.equal(response.status,200);
+  assert.deepEqual((await response.json()).data.choices,[]);
+ }
  await writeFile(trigger,'test');
  for(let i=0;i<100;i++){
   if(await readFile(trigger).catch(()=>null)===null)break;
@@ -83,9 +94,9 @@ test('packaged monitor survives a service restart, is reusable across renderers 
  assert.equal(process.cwd(),cwd);assert.equal(process.env.SIYUAN_BRIDGE_PORT,original);
 });
 
-for(const kind of ['native','unsupported','external','occupied','released','lost'] as const){
+for(const kind of ['main','native','unsupported','external','occupied','released','lost'] as const){
  test('desktop startup '+kind+' chooses one owner, releases renderer callbacks, and respects pairing errors',async()=>{
-  let workers=0,children=0;
+  let workers=0,children=0,mainCalls=0;
   const handles:EventEmitter[]=[];
   const log=()=>{};
   const ready={type:'ready',url:endpoint,token:'f'.repeat(64),started:true};
@@ -116,6 +127,11 @@ for(const kind of ['native','unsupported','external','occupied','released','lost
    unref(){}
   }
   const remote={process:{pid:88},createFunctionWithReturnValue:()=>log,require:(name:string)=>{
+   if(name.endsWith('bridge-supervisor.mjs')&&kind==='main')return {desktopBootstrap:(env:any)=>{
+    mainCalls++;
+    assert.equal(env.ELECTRON_RUN_AS_NODE,'1');
+    return new Thread(path.join(path.dirname(name),'desktop-bridge.mjs'),{workerData:{role},env,execArgv:[]});
+   }};
    if(name==='worker_threads')return {Worker:Thread};
    if(name==='child_process')return {spawn:()=>{children++;const child=new Child();handles.push(child);return child;}};
    throw Error('unexpected module');
@@ -130,6 +146,7 @@ for(const kind of ['native','unsupported','external','occupied','released','lost
   if(kind==='occupied')await assert.rejects(pending,{code:'port_occupied'});
   else if(kind==='lost')await assert.rejects(pending,{code:'start_failed'});
   else assert.equal((await pending)?.token,ready.token);
+  assert.equal(mainCalls,kind==='main'?1:0);
   assert.equal(workers,1);assert.equal(children,kind==='unsupported'||kind==='external'||kind==='released'?1:0);
   for(const handle of handles){
    assert.equal(handle.listenerCount('message'),0);assert.equal(handle.listenerCount('exit'),0);
@@ -137,3 +154,38 @@ for(const kind of ['native','unsupported','external','occupied','released','lost
   }
  });
 }
+
+test('main-owned service releases failed pairing, survives restarts and does not pin the app process', {timeout:60000}, async t=>{
+ const {execFile}=await import('node:child_process');
+ const {promisify}=await import('node:util');
+ const root=await mkdtemp(path.join(tmpdir(),'monitor 工作区 '));
+ t.after(()=>rm(root,{recursive:true,force:true}));
+ const distribution=await prepareDistribution(fileURLToPath(new URL('..',import.meta.url)));
+ const state=path.join(root,'state');
+ for(const [key,bytes] of distribution.companion){
+  if(!key.startsWith('scripts/'))continue;
+  const target=path.join(root,key);
+  await mkdir(path.dirname(target),{recursive:true});
+  // Stop the first bootstrap after its monitored worker starts. Then exercise
+  // a real crash and verify neither output stream reaches the main process.
+  const injection=key==='scripts/bridge.mjs'?`
+   import * as testFs from 'node:fs';
+   import {resourceLimits as testLimits} from 'node:worker_threads';
+   const entered=${JSON.stringify(path.join(state,'entered'))};
+   if(!testFs.existsSync(entered)){
+    testFs.writeFileSync(entered,'started');
+    await new Promise(resolve=>setTimeout(resolve,10000));
+   }
+   console.log('discard stdout');
+   console.error('discard stderr');
+   testFs.appendFileSync(${JSON.stringify(path.join(state,'limits'))},JSON.stringify(testLimits)+'\\n');
+   const trigger=${JSON.stringify(path.join(state,'restart'))};
+   setInterval(()=>{if(testFs.existsSync(trigger)){testFs.unlinkSync(trigger);process.exit(7);}},40).unref();
+  `:'';
+  await writeFile(target,injection?Buffer.concat([Buffer.from(injection),bytes]):bytes);
+ }
+ const fixture=fileURLToPath(new URL('./fixtures/desktop-monitor.mjs',import.meta.url));
+ const result=await promisify(execFile)(process.execPath,[fixture,root],{timeout:45000,windowsHide:true});
+ assert.equal(result.stdout,'');
+ assert.equal(result.stderr,'');
+});

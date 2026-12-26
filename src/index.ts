@@ -1,4 +1,4 @@
-import {drainLocal} from './work/local-journal.ts';
+import {drainLocal,journalId} from './work/local-journal.ts';
 import {forgetRoom} from './work/room-memory.ts';
 import {roomScopeKey} from './work/room-store.ts';
 import pluginManifest from '../plugin.json';
@@ -29,8 +29,11 @@ import { SettingsDialog } from './work/settings-dialog.ts';
 import { WorkQuickPicker } from './work/quick-picker.ts';
 import {WorkbenchActionCenter,type Shortcut,type CenterTask,type CenterView} from './work/action-center.ts';
 import { bindTodoCapture, selectedTodoSeed } from './todos/capture.ts';
+import { TodoDaily } from './todos/daily.ts';
+import { TodoAssistant } from './todos/assistant.ts';
+import { TodoHermes } from './todos/hermes.ts';
 import { TodoPanel } from './todos/panel.ts';
-import { TodoService, TODO_KEY } from './todos/service.ts';
+import { TodoService } from './todos/service.ts';
 import { SiyuanTodoKernel } from './todos/siyuan.ts';
 import type { TodoSeed } from './todos/types.ts';
 import { DocumentTaskLinks } from './task/document-links.ts';
@@ -55,6 +58,7 @@ import { ReadingSidebars } from './reader/sidebar.ts';
 import { ReaderFeature } from './reader/feature.ts';
 import { supportsReaderVersion } from './reader/host.ts';
 import {ReaderWorkContext} from './reader/work-context.ts';
+import {ReaderKernel} from './reader/kernel.ts';
 import {ReaderWorkDocuments} from './reader/work-documents.ts';
 import { ReaderLibrary } from './reader/library.ts';
 import { buildSnapshot, parseKramdownResponse, isValidDocumentRootId, type Snapshot } from './core.ts';
@@ -84,7 +88,7 @@ import type {HermesBotRoomPort} from './work/hermes-bot-room-panel.ts';
 import { connectionFailureMessage, connectionStatus } from './status.ts';
 import { ReconnectController } from './reconnect.ts';
 import {interruptedRead} from './transport.ts';
-import { WorkStore, type ChatLink, type ContextRef } from './work/store.ts';
+import { WorkStore, sharesWorkStorage, type ChatLink, type ContextRef } from './work/store.ts';
 import { WorkService } from './work/service.ts';
 import { SiYuanWorkHost } from './work/siyuan-host.ts';
 import { WorkController, WORK_CSS, type ContextChoice } from './work/controller.ts';
@@ -119,7 +123,13 @@ export default class HermesWorkbench extends Plugin {
  private readonly adoptionSources=new Map<HTMLElement,{key:string;current:()=>boolean}>();
  private readonly knowledgePanels=new Map<HTMLElement,KnowledgePanel>();
  private readonly replySyncPanels=new Map<HTMLElement,ReplySyncPanel>();
- private readonly workflowStorage=new CheckedPluginStorage({pluginName:this.name,appId:()=>{const id=(this.app as any)?.appId;if(typeof id!=='string'||!id)throw Error('宿主存储身份尚未就绪，请重新打开插件');return id;},onSaved:(key,value)=>{if(key===TODO_KEY)return;this.data??={};this.data[key]=structuredClone(value);}});
+ private readonly workflowStorage=new CheckedPluginStorage({pluginName:this.name,appId:()=>{const id=(this.app as any)?.appId;if(typeof id!=='string'||!id)throw Error('宿主存储身份尚未就绪，请重新打开插件');return id;},onSaved:(key,value)=>{
+  // Journals, OCR pages and transcripts are already read back from disk.
+  // Mirroring every successful save pins all previously opened books here.
+  if(!sharesWorkStorage(key))return;
+  this.data??={};
+  this.data[key]=structuredClone(value);
+ }});
  private localChats?:ModelChatService;
  private readonly modelChatDocks=new Map<HTMLElement,DockModelChat>();
  private readonly modelChatPanels=new Set<ModelChatPanel>();
@@ -209,6 +219,7 @@ export default class HermesWorkbench extends Plugin {
    open:t.canOpen===false?undefined:()=>reader!.openAiTask(t.id),
    pause:t.canPause?()=>reader!.pauseAiTask(t.id):undefined,
    resume:t.canResume?()=>reader!.resumeAiTask(t.id):undefined,
+   dismiss:t.restored?()=>reader!.dismissAiTask(t.id):undefined,
   }));
   for(const row of this.roomTasks.list())jobs.push({...row,kind:'Hermes 群聊'});
   const origins={work:'工作区',document:'文档',reader:'阅读'};
@@ -275,6 +286,8 @@ export default class HermesWorkbench extends Plugin {
    shortcut('精简笔记','structure','标题');
   }
   add('待办收集箱','全局',()=>this.openTodos(),'任务');
+  add('今日待办','含逾期',()=>this.openTodos({view:'today'}),'今天 任务');
+  add('待办计划','按日安排',()=>this.openTodos({view:'later'}),'日程 任务');
   if(work){
    add('工作区待办','当前工作区',()=>this.openTodos({workId:work}),'任务');
    add('继续工作对话','Hermes',()=>this.openReaderWorkChat(work,current),'会话 私聊');
@@ -285,16 +298,17 @@ export default class HermesWorkbench extends Plugin {
    add('关联已有会话','Hermes',()=>this.associateFromDock(this.showChatDock('work')),'查找 私聊 群聊');
   }
   add('打开协作侧栏','Hermes',()=>{this.showChatDock();},'对话');
-  add('工作区首页','全部工作区',()=>this.openWorkPage({kind:'home'}));
+  add('工作区首页','管理工作区',()=>this.openWorkPage({kind:'home'}),'全部工作区 我的工作区');
   if(reader)add('阅读首页','选择工作区',()=>reader.open(),'读书 Reader');
   if(this.focusShortcut)add('专注计时','番茄钟',()=>this.focusShortcut?.toggle());
   add('连接设置','Hermes',()=>this.openSettings(document.activeElement as HTMLElement||document.body,'hermes'),'配对');
   this.actionCenter=new WorkbenchActionCenter({
    doc:document,name:this.name,shortcuts,
+   captureTodo:draft=>{if(current())this.openTodos({draft});},
    works:async signal=>(await this.selectableWorks(undefined,signal)).filter(w=>!w.unavailable).map(w=>({
     label:w.title,hint:w.id===work?'当前工作区':'打开工作区',run:()=>this.openWorkPage({kind:'detail',workId:w.id})
    })),
-   tasks:()=>this.centerTasks(),
+   tasks:()=>this.centerTasks(),restoreTasks:()=>reader?.restoreAiTasks(),
    observe:notify=>{
     const stop=reader?.observeAiTasks(notify),stopChat=this.localChats?.subscribe(notify),stopRooms=this.roomTasks.observe(notify);
     return ()=>{stop?.();stopChat?.();stopRooms();};
@@ -304,25 +318,54 @@ export default class HermesWorkbench extends Plugin {
   },view);
  }
  private todoPanel?:TodoPanel;
+ private todoDaily?:TodoDaily;
+ private readonly todoService=new TodoService(this.workflowStorage,new SiyuanTodoKernel());
+ private todoConnection(){
+  return {bridgeUrl:this.bridgeUrl,capabilityToken:this.disposed||this.settingsSaving||this.lastSettingsSaveOutcome==='unknown'?undefined:this.bridgeToken};
+ }
+ private readonly todoHermes=new TodoHermes(()=>({...this.todoConnection(),chatLinks:()=>this.workStore.listAllChatsReadOnly(this.workflowStorage)}));
+ private todoAssistant(documentRootId?:string){return new TodoAssistant(()=>({...this.todoConnection(),documentRootId}));}
+ private dailyReminders(){
+  if(this.todoDaily)return this.todoDaily;
+  let storage:Storage|undefined,scope='';
+  try{
+   const config=(window as any).siyuan?.config;
+   const dir=config?.system?.workspaceDir;
+   if(typeof dir==='string'&&dir){
+    scope=journalId([this.name,dir,config?.user?.userId??'']);
+    storage=window.localStorage;
+   }
+  }catch{/* Private or unavailable browser storage must never enable delivery. */}
+  const daily=new TodoDaily({
+    key:'hermes-todo-day-'+scope,storage,api:this.todoService,
+    local:text=>{if(!this.disposed&&typeof showMessage==='function')showMessage(escapeHtml(text).replace(/\n/g,'<br>'),18000);},
+    brief:(root,model,rows,today,signal)=>this.todoAssistant(root).brief(model,rows,today,signal),
+    send:(target,message,signal)=>this.todoHermes.send(target,message,signal),
+  });
+  if(storage)daily.start(window);
+  return this.todoDaily=daily;
+ }
  private unbindTodos?:()=>void;
  private openTodos(seed:TodoSeed={}):void {
   if(this.disposed)return;
   if(this.todoPanel){this.todoPanel.focus();return;}
   const active=!seed.documentId && !seed.workId && !seed.text && foregroundNativeEditorPanel(document);
   if(active)seed={...seed,documentId:this.currentDocumentId()};
-  this.todoPanel=new TodoPanel(new TodoService(this.workflowStorage,new SiyuanTodoKernel()),{
+  this.todoPanel=new TodoPanel(this.todoService,{
+   tools:{daily:this.dailyReminders(),hermes:this.todoHermes,assistant:root=>this.todoAssistant(root)},
    name:this.name,doc:document,works:id=>this.selectableWorks(id),
    openBlock:async id=>{await openTab({app:this.app,doc:{id,action:['cb-get-focus']}});},
    listen:fn=>{this.eventBus.on('ws-main',fn);return ()=>this.eventBus.off('ws-main',fn);}
-  },seed,()=>{this.todoPanel=undefined;});
+  },seed,(added?:boolean)=>{this.todoPanel=undefined;this.workTab?.refreshHomeTodos(added);});
  }
  private readonly taskReader = new NativeTaskReader();
  private readonly documentTaskLinks=new DocumentTaskLinks({loadData:key=>this.loadData(key),saveData:(key,value)=>this.saveData(key,value)});
- private readonly readerDocuments=new ReaderWorkDocuments();
+ private readonly readerKernel=new ReaderKernel();
+ private readonly readerDocuments=new ReaderWorkDocuments(this.readerKernel);
  private readonly originalDescendants=(id:string)=>this.supportsReaderKernel()?this.readerDocuments.list(id):this.workHost.listDescendantDocuments(id);
  private readonly catalogOriginals=(ids:string[])=>this.readerDocuments.readableDocuments(ids,this.supportsReaderKernel()?undefined:(path,body)=>this.api(path,body??{}));
  private readonly readerWorkContext=new ReaderWorkContext({taskIntegration,store:this.workStore,service:this.workService,host:this.workHost,taskReader:this.taskReader,taskLinks:this.documentTaskLinks,descendants:this.originalDescendants,readablePaths:ids=>this.readerDocuments.readablePaths(ids)});
- private readonly readerLibrary=new ReaderLibrary({storage:this.workflowStorage});
+ private readonly readerLibrary=new ReaderLibrary({storage:this.workflowStorage,kernel:this.readerKernel});
  private readonly workMaterials=new WorkMaterials({storage:this.workflowStorage,inventory:{readableDocuments:this.catalogOriginals,sourcesWithReaderRecords:ids=>this.readerDocuments.sourcesWithReaderRecords(ids),sourcesWithPdfAttachments:ids=>this.readerDocuments.sourcesWithPdfAttachments(ids)},
   library:this.readerLibrary,context:this.readerWorkContext,canInspectReader:()=>this.supportsReaderKernel(),
   hasWork:async id=>(await this.workStore.listWorksReadOnly(this.workflowStorage)).includes(id)});
@@ -353,7 +396,7 @@ export default class HermesWorkbench extends Plugin {
   }
  };
  private readonly workCreator = new WorkCreator(this.workHost,this.workStore,this.workService,this.taskReader,{taskIntegration});
- private readonly workCreateForm = new WorkCreateForm(this.workCreator,id=>this.openWorkPage({kind:'detail',workId:id}),()=>this.readWorkNotebookSetting(),async id=>{if(!(await this.workHost.getDocumentPath(id)))throw new Error('问题文档不存在或暂不可读取');await openTab({app:this.app,doc:{id}});},this.name);
+ private readonly workCreateForm = new WorkCreateForm(this.workCreator,id=>this.openWorkPage({kind:'detail',workId:id}),()=>this.readWorkNotebookSetting(),async id=>{if(!(await this.workHost.getDocumentPath(id)))throw new Error('问题文档不存在或暂不可读取');await openTab({app:this.app,doc:{id}});},this.name,id=>this.workTab?.createdWork(id));
   private readonly workGoalForm = new WorkGoalForm(this.workCreator,async()=>{this.workTab?.refresh();},this.name);
  private workTab?: WorkNativeTab;
  private readerFeature?: ReaderFeature;
@@ -409,8 +452,8 @@ export default class HermesWorkbench extends Plugin {
      if(!id||id!==this.selectedConnectionId)return;
      return this.connectionViews.find(view=>view.id===id)??choices.find(view=>view.id===id);
     },botRooms:(id,current,signal,local)=>this.hermesRoomPort({workId:id},current,signal,local),work:this.workStore.checkedChatPort(this.workflowStorage),pending:this.workStore.pendingPort(this.workflowStorage),config:()=>this.catalogConnection()},
-    workContext:this.readerWorkContext,pdfSources:ids=>this.readerDocuments.sourcesWithPdfAttachments(ids),
-    manageWorks:()=>this.openWorkPage({kind:'list'}),
+    workContext:this.readerWorkContext,taskLabels:ids=>this.readerDocuments.readablePaths(ids),pdfSources:ids=>this.readerDocuments.sourcesWithPdfAttachments(ids),
+    manageWorks:()=>this.openWorkPage({kind:'home'}),
     openModelChat:(host,context)=>this.openOrdinaryChat(host,context),
     onModelProvidersChanged:()=>this.refreshModelChatPanels(),
     readModelAnswer:(scope,chatId,messageId,sourceId)=>this.ordinaryChatService().answer(scope,chatId,messageId,sourceId),
@@ -425,6 +468,7 @@ export default class HermesWorkbench extends Plugin {
   }catch(error){console.error('Reader initialization failed',error);}
   this.addCommand?.({langKey:this.identity.key+'-quick-actions',langText:'快捷操作 · Hermes',hotkey:'⌥⇧K',callback:(ctx?:Parameters<typeof selectedTodoSeed>[1])=>this.showActions('actions',ctx)});
   this.addCommand?.({langKey:this.identity.key+'-ai-tasks',langText:'AI 任务 · Hermes',callback:()=>this.showActions('tasks')});
+  this.dailyReminders();
   this.unbindTodos=bindTodoCapture(this,seed=>this.openTodos(seed));
   this.workTab=new WorkNativeTab(this,this.openWorkbenchTab,(element,context)=>this.mountWorkPage(element,context),getAllTabs,{taskIntegration});
   this.addIcons(`<symbol id="${this.identity.iconId}" viewBox="0 0 32 32"><path d="M6 5h4v9h12V5h4v22h-4v-9H10v9H6V5Z"/><path d="m27 1 1 2 2 1-2 1-1 2-1-2-2-1 2-1 1-2Z"/></symbol><symbol id="${this.identity.focusIconId}" viewBox="0 0 32 32"><g fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><circle cx="16" cy="18" r="10.5"/><path d="M13 3h6m-3 1v3m8 3 2-2m-10 5v5l3 2"/></g></symbol>`);
@@ -494,6 +538,7 @@ export default class HermesWorkbench extends Plugin {
  onunload():Promise<void>{
   const modelDrafts=Promise.allSettled([...this.modelChatPanels].map(panel=>panel.flushDraft()));
   this.actionCenter?.dispose();this.roomTasks.dispose();
+  this.todoDaily?.dispose();this.todoDaily=undefined;
   this.unbindTodos?.();this.unbindTodos=undefined;
   const todoUnload=this.todoPanel?.dispose();
   const readerUnload=this.readerFeature?.unload();this.readerFeature=undefined;
@@ -1789,6 +1834,8 @@ export default class HermesWorkbench extends Plugin {
    }},undefined,mode);
   };
   const page:WorkPage=new WorkPage(element,{taskIntegration,catalog:this.workCatalog,context,focusTimer:this.focusTimer,
+   homeTodos:{service:this.todoService,open:seed=>this.openTodos(seed),
+    openBlock:async id=>{if(!this.disposed)await openTab({app:this.app,doc:{id,action:['cb-get-focus']}});}},
    pluginName:this.name,botRooms:(workId,pageCurrent,signal)=>this.hermesRoomPort({workId},pageCurrent,signal),
    recentReading:this.canReadInWorkbench()?(id,titleOf)=>this.readerFeature!.recentReading(id,titleOf):undefined,
    documentResumes:()=>this.workStore.listResume(),
@@ -2174,7 +2221,7 @@ export default class HermesWorkbench extends Plugin {
     await this.workService.linkExternalDocument(id,doc.id,true,beforeWrite);
    },
    create:async()=>{const id=this.currentDocumentId();await this.workCreateForm.open(id?{documentId:id,title:await this.workHost.getDocumentTitle(id)}:null);},
-   browse:()=>{void this.openWorkPage({kind:'list'}).catch(error=>this.setScopePreparationStatus(root,error instanceof Error?error.message:'全部工作区暂不可打开'));},
+   browse:()=>{void this.openWorkPage({kind:'home'}).catch(error=>this.setScopePreparationStatus(root,error instanceof Error?error.message:'工作区首页暂不可打开'));},
    status:message=>this.setScopePreparationStatus(root,message),
    confirm:message=>window.confirm(message),
   });

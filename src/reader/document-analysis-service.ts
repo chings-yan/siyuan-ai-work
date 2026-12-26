@@ -1,3 +1,4 @@
+import {hasVerifiedReadback} from '../work/plugin-storage.ts';
 import type {ReaderAiTasks} from './ai-tasks.ts';
 import {beginRevision,guideBatch,guidePasses,guideHistoryKey,guideSources,guideUnits,guideVersions,readGuideHistory,switchRevision,type GuideChange,type GuideHistory,type GuideVersions} from './guide-revisions.ts';
 import {analysisWorkers,batchSourceChecks,mergeGroups,planSize} from './analysis-schedule.ts';
@@ -177,7 +178,7 @@ export class ReaderDocumentAnalysisService {
     this.settled.delete(key);this.tasks.set(key,task);
     let published:GuideSnapshot|undefined,jobId:string|undefined;
     const publishActivity=()=>this.options.aiTasks?.analysis(doc,prepareGuides,task.attempt,activity,jobId);
-    task.promise=Promise.resolve().then(()=>this.analyze(doc,{signal:controller.signal,retryRejected,prepareGuides,continueJobId,guideChange,onReserved:id=>{jobId=id;},onPublish:study=>{published=study;},focus:()=>task.focus,onProgress:(progress,section)=>{
+    task.promise=Promise.resolve().then(()=>this.analyze(doc,{signal:controller.signal,retryRejected,prepareGuides,continueJobId,guideChange,onReserved:id=>{jobId=id;publishActivity();},onPublish:study=>{published=study;},focus:()=>task.focus,onProgress:(progress,section)=>{
       if(section&&!guideChange){preview.jobId=section.jobId;preview.completed.add(section.key);}
       activity.progress=progress;publishActivity();this.notify(doc);
     }}))
@@ -233,6 +234,7 @@ export class ReaderDocumentAnalysisService {
   private jobId(doc:AnalysisDocument,agent:WorkMapChoice,pairing:string,plan?:AnalysisPlan){return hashText(JSON.stringify([version(doc),doc.workId,doc.sourceDocumentId,doc.sha256,doc.digest,agent,pairing,...(plan?[plan]:[])]));}
   private async write(name:string,value:unknown){
     await this.options.storage.saveData(name,value);
+    if(hasVerifiedReadback(this.options.storage))return;
     if(JSON.stringify(await this.options.storage.loadData(name))!==JSON.stringify(value))throw Error('全文分析记录写后核对失败，未继续提交。');
   }
   private async publish(doc:AnalysisDocument,id:string,active=false){
@@ -252,6 +254,13 @@ export class ReaderDocumentAnalysisService {
   async mayHaveGuide(workId:string,sourceId:string,pdf:boolean):Promise<boolean>{
     const stem=analysisPrefix(pdf),suffix=workId+'-'+sourceId;
     return (await this.options.storage.loadData(stem+'active-v1-'+suffix)??await this.options.storage.loadData(stem+'current-v1-'+suffix))!==undefined;
+  }
+  /** Reject bookmarks for a replaced job without loading the entire book.
+   * The panel still verifies the document hashes before it reveals results. */
+  async matchesTask(workId:string,sourceId:string,jobId:string){
+    const stem=analysisPrefix(!this.options.article),suffix=workId+'-'+sourceId;
+    const v=await this.options.storage.loadData(stem+'active-v1-'+suffix)??await this.options.storage.loadData(stem+'current-v1-'+suffix);
+    return record(v)&&v.schema===1&&hash(v.jobId)&&v.jobId===jobId&&hash(v.fileDigest)&&hash(v.documentDigest);
   }
   private async activeJob(doc:AnalysisDocument){
     const value=await this.options.storage.loadData(activePointer(doc))??await this.options.storage.loadData(pointer(doc));
@@ -464,6 +473,8 @@ export class ReaderDocumentAnalysisService {
         // see the selected version until all replacement batches are valid.
         await verify();
         if(!resuming)await this.write(guideHistoryKey(revision.original.jobId),{...revision.history,pending:attempt});
+        // Revisit the guide owning the revision, never launch the attempt from a bookmark.
+        options.onReserved?.(revision.original.jobId);
       }else{
         if(!job){job={schema:1,...(plan?{plan}:{}),jobId:id,workId:doc.workId,sourceId:doc.sourceDocumentId,fileDigest:doc.sha256,documentDigest:doc.digest,agent,pairing,state:'working'};await this.write(jobKey(id,doc),job);}
         await this.publish(doc,id,true);options.onReserved?.(id);

@@ -753,8 +753,8 @@ export class WorkController {
       }
       if(action==='manage-tasks'&&this.workId){this.closeRecentTaskMenu(root);this.options.onOpenPage?.({kind:'detail',workId:this.workId,section:'tasks'});return;}
 
-      if(action==='manage' && this.options.onOpenPage){this.options.onOpenPage(this.workId?{kind:'detail',workId:this.workId}:{kind:'list'});return;}
-      if ((action === 'home' || action === 'list' || action === 'select') && this.options.onOpenPage) { this.options.onOpenPage({kind:action === 'home' ? 'home' : 'list'}); return; }
+      if(action==='manage' && this.options.onOpenPage){this.options.onOpenPage(this.workId?{kind:'detail',workId:this.workId}:{kind:'home'});return;}
+      if ((action === 'home' || action === 'list' || action === 'select') && this.options.onOpenPage) { this.options.onOpenPage({kind:'home'}); return; }
       if (action === 'home') {
         this.homeOpen = !this.homeOpen;
         if (this.homeOpen && this.taskIntegration) {
@@ -839,7 +839,7 @@ export class WorkController {
       const workTitle=root.querySelector<HTMLElement>('[data-work-title]');
       if(workTitle){
         workTitle.textContent=work?.title||'选择工作区';
-        workTitle.title=work?.title||'查看全部工作区';
+        workTitle.title=work?.title||'选择工作区';
         const picker=workTitle.closest('button');
         picker?.toggleAttribute('data-has-work',!!work);
         picker?.setAttribute('aria-label',work?`当前工作区 ${work.title}，切换工作区`:'选择工作区');
@@ -857,7 +857,7 @@ export class WorkController {
           <details><summary>Chat 固定待选资料 (${pins.length}) · 不会自动发送</summary>${pins.map(x=>`<div>${esc(titles.find(t=>t[0]===x.documentId)?.[1]||x.documentId)} <button type="button" data-work-action="unpin" data-document-id="${esc(x.documentId)}">移除</button></div>`).join('')}<small>移除不会清除已发送的历史内容。</small></details></details>`;
         continue;
       }
-      panel.innerHTML = `<div class="sac-work-bar"><button type="button" data-work-action="home">Home</button>${this.options.onOpenPage ? '<button type="button" data-work-action="list">选择 Work</button>' : ''}<strong>当前工作</strong>${work ? `<button type="button" data-work-action="resume">继续上次工作</button>` : ''}</div>
+      panel.innerHTML = `<div class="sac-work-bar"><button type="button" data-work-action="home">工作区首页</button><strong>当前工作</strong>${work ? `<button type="button" data-work-action="resume">继续上次工作</button>` : ''}</div>
         <div class="sac-work-current" aria-label="当前 ${this.taskIntegration?'Work、任务与对话':'Work 与对话'}">
            <div class="sac-work-current-row" data-work-current><span class="sac-work-kind">Work</span><div><strong>${esc(work?.title || '未选择 Work')}</strong><small>以思源文档保存资料与可选目标</small></div></div>
           ${this.taskIntegration ? `<div class="sac-work-current-row" data-task-current><span class="sac-work-kind">任务 · 可选</span><div><strong title="${esc(this.currentTaskId || '')}">${esc(this.currentTaskId ? this.currentTaskTitle || '已关联任务（名称待核对）' : '未关联任务')}</strong><small>${esc(this.currentTaskId ? this.currentTaskIssue ? `任务状态暂不可核对：${this.currentTaskIssue}` : '任务是待办；不决定 Work 是否可用' : '可从最近未完成任务选择，也可以一直跳过')}</small></div></div>` : ''}

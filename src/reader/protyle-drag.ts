@@ -1,3 +1,4 @@
+import {observeFirstBody} from './protyle-focus.ts';
 import type {ReaderEditor} from './workspace.ts';
 
 // SiYuan 3.8.4/3.8.10/3.9.0 registers an anonymous, one-shot document
@@ -25,6 +26,9 @@ export function createEmbeddedEditor(host:HTMLElement,create:()=>ReaderEditor):R
   function register(this:Document,...args:Parameters<EventTarget['addEventListener']>){
     Reflect.apply(add,this,args);
     const [type,listener,options]=args;
+    if(this===doc&&typeof listener==='function'&&observing.get(doc)===observation){
+      try{focus?.documentListener(type,listener,options);}catch{observation.ambiguous=true;}
+    }
     if(this!==doc||type!=='dragend'||typeof listener!=='function'||!options||typeof options!=='object'||
        observing.get(doc)!==observation)return;
     try{
@@ -41,19 +45,21 @@ export function createEmbeddedEditor(host:HTMLElement,create:()=>ReaderEditor):R
   catch{/* A hardened host may not allow a per-document override. */}
   if(!installed)return create();
   observing.set(doc,observation);
-  let editor:ReaderEditor;
+  const focus=observeFirstBody(doc);
+  let editor:ReaderEditor|undefined;
   try{
     editor=create();
   }finally{
     observing.delete(doc);
     if(Object.getOwnPropertyDescriptor(doc,'addEventListener')?.value===register)Reflect.deleteProperty(doc,'addEventListener');
     else observation.ambiguous=true;
-  }
-  if(observation.candidate&&!observation.ambiguous){
+    let native:ReaderEditor|undefined;
     try{
-      if(editor.protyle?.element===host&&host.classList.contains('protyle')&&editor.protyle.getInstance?.()===editor)
-        owned.set(editor,{doc,callback:observation.candidate});
+      if(!observation.ambiguous&&editor?.protyle?.element===host&&host.classList.contains('protyle')&&editor.protyle.getInstance?.()===editor)
+        native=editor;
     }catch{/* Unrecognized SDK instances retain their native lifecycle. */}
+    focus?.finish(native);
+    if(native&&observation.candidate)owned.set(native,{doc,callback:observation.candidate});
   }
   return editor;
 }

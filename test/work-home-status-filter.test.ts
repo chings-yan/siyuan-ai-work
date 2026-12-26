@@ -68,7 +68,7 @@ function choose(f: ReturnType<typeof home>, field: HTMLSelectElement, status: Wo
   field.dispatchEvent(new f.dom.window.Event('change', {bubbles:true}));
 }
 
-test('快捷状态 · 首页及普通列表中的状态选择独立于整行入口，确认后按原筛选重算结果', async t => {
+test('快捷状态 · 工作区状态选择独立于整行入口，确认后按原筛选重算结果', async t => {
   const a = workspace(1,'active'), b = workspace(2,'paused'), records = [a,b];
   const writes: string[][] = [];
   const f = home(t, records, {setStatus: async (id,next,expected,current) => {
@@ -88,12 +88,10 @@ test('快捷状态 · 首页及普通列表中的状态选择独立于整行入�
   assert.deepEqual(writes,[[a.id,'planned','active']]);assert.deepEqual(f.cards(),[]);
   assert.match(f.filter('planned').textContent!,/1/);assert.match(f.filter('active').textContent!,/0/);
   assert.equal(f.dom.window.document.activeElement,f.filter('active'));
-  f.action('list').click();
-  const select=f.root.querySelector<HTMLSelectElement>('[data-work-status]')!;
-  choose(f,select,'paused');
+  f.filter('paused').click();
   assert.deepEqual(f.cards(),[b.id]);choose(f,quick(f,b.id),'completed');await settle();
   assert.deepEqual(writes,[[a.id,'planned','active'],[b.id,'completed','paused']]);
-  assert.deepEqual(f.cards(),[]);assert.equal(f.root.querySelector<HTMLSelectElement>('[data-work-status]')!.value,'paused');
+  assert.deepEqual(f.cards(),[]);assert.equal(f.filter('paused').getAttribute('aria-pressed'),'true');
   assert.equal(a.record.value!.status,'planned');
 });
 
@@ -128,7 +126,7 @@ test('快捷状态 · 任务、资料和对话标题可直接更改当前工作�
   assert.equal(a.record.value!.status,'active');
 });
 
-for(const change of ['filter','workspace','refresh'] as const)
+for(const change of ['filter','search','workspace','refresh'] as const)
 test('快捷状态 · 等待写前核对时隔离过期的选择与错误（'+change+'）', async t => {
   const a=workspace(1,'active'),b=workspace(2,'paused');
   let release!:()=>void,requests=0,applied=false,valid=true;
@@ -141,6 +139,13 @@ test('快捷状态 · 等待写前核对时隔离过期的选择与错误（'+ch
   const old=quick(f,a.id);choose(f,old,'completed');choose(f,old,'closed');
   assert.equal(requests,1);
   if(change==='filter')f.filter('paused').click();
+  else if(change==='search'){
+    const input=f.root.querySelector<HTMLInputElement>('[data-work-search]')!;
+    for(const value of ['工作区 2','']){
+      input.value=value;input.dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));
+    }
+    assert.notEqual(quick(f,a.id),old,'恢复同一条结果不能重新授权原来的操作');
+  }
   else if(change==='workspace')f.button('[data-work-card="'+b.id+'"] [data-page-action="detail"]').click();
   else await f.page.refresh();
   release();await settle();
@@ -164,15 +169,15 @@ test('快捷状态 · 关联目标、没有写入能力或身份损坏的记录�
   assert.match(readonly.root.querySelector('.sac-workspace-title')?.textContent||'',/进行中/);
 });
 
-test('首页按完整工作区目录过滤后再取前六个，保留排序、全局待办与文档入口', async t => {
-  const active = Array.from({length: 7}, (_, index) => workspace(index + 1, 'active'));
-  const p1 = workspace(8, 'planned'), p2 = workspace(9, 'planned'), paused = workspace(10, 'paused');
-  const f = home(t, [...active, p1, p2, paused, workspace(11, 'completed')]);
+test('首页按完整工作区目录过滤后再取前 20 个，保留排序、全局待办与文档入口', async t => {
+  const active = Array.from({length: 21}, (_, index) => workspace(index + 1, 'active'));
+  const p1 = workspace(22, 'planned'), p2 = workspace(23, 'planned'), paused = workspace(24, 'paused');
+  const f = home(t, [...active, p1, p2, paused, workspace(25, 'completed')]);
   f.snapshot.continueWorks = [active[6], active[2]];
   await f.page.refresh();
-  assert.deepEqual(f.cards(), [6, 2, 0, 1, 3, 4].map(index => active[index].id));
+  assert.deepEqual(f.cards(), [6, 2, 0, 1, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19].map(index => active[index].id));
   const filters = [...f.root.querySelectorAll<HTMLButtonElement>('button[data-home-status]')];
-  assert.deepEqual(filters.map(el => el.textContent!.replace(/\s/g, '')), ['全部11', '进行中7', '待进行2', '已暂停1', '已完成1', '已关闭0']);
+  assert.deepEqual(filters.map(el => el.textContent!.replace(/\s/g, '')), ['全部25', '进行中21', '待进行2', '已暂停1', '已完成1', '已关闭0']);
   assert.ok(filters.every(el => el.tabIndex === 0));
   const search = f.root.querySelector<HTMLInputElement>('[data-page-task-search]')!;
   const document = f.action('start-document'), link = f.action('link-list');
@@ -180,6 +185,7 @@ test('首页按完整工作区目录过滤后再取前六个，保留排序、�
   const planned = f.filter('planned');
   planned.focus(); planned.click();
   assert.deepEqual(f.cards(), [p1.id, p2.id]);
+  assert.equal(f.root.querySelector('[data-page-action="show-more"]'),null);
   assert.equal(planned.getAttribute('aria-pressed'), 'true');
   assert.equal(f.filter('all').getAttribute('aria-pressed'), 'false');
   assert.equal(f.dom.window.document.activeElement, planned);
@@ -194,7 +200,7 @@ test('首页按完整工作区目录过滤后再取前六个，保留排序、�
   assert.match(f.root.querySelector('[data-page-task-results]')!.textContent!, /全局待办/);
 });
 
-test('从详情返回和刷新保留首页选择，全列表单独筛选', async t => {
+test('从详情返回和刷新保留首页选择，文档关联单独筛选并在返回后还原焦点', async t => {
   const planned = workspace(1, 'planned'), paused = workspace(2, 'paused');
   const f = home(t, [planned, paused]);
   await f.page.refresh();
@@ -207,14 +213,95 @@ test('从详情返回和刷新保留首页选择，全列表单独筛选', async
   f.filter('planned').focus();
   await refresh;
   assert.equal(f.dom.window.document.activeElement, f.filter('planned'), '目录刷新完成时保留筛选按钮上的键盘焦点');
-  f.action('list').click();
+  f.action('link-list').click();
+  assert.equal(f.root.querySelector('[data-work-page="list"] h2')?.textContent,'选择要关联的工作区');
+  assert.equal(f.root.querySelector('[data-home-status], [data-page-action="detail"]'),null);
   const listStatus = f.root.querySelector<HTMLSelectElement>('[data-work-status]')!;
   assert.equal(listStatus.value, 'all'); assert.deepEqual(f.cards(), [planned.id, paused.id]);
   listStatus.value = 'paused'; listStatus.dispatchEvent(new f.dom.window.Event('change', {bubbles: true}));
   assert.deepEqual(f.cards(), [paused.id]);
   f.action('back').click();
+  assert.equal(f.dom.window.document.activeElement,f.action('link-list'));
   assert.equal(f.filter('planned').getAttribute('aria-pressed'), 'true');
   assert.deepEqual(f.cards(), [planned.id]);
+});
+
+test('工作区分批原地展开，返回详情来源保留范围，搜索覆盖未展开的结果', async t => {
+  const rows = Array.from({length:42}, (_,i) => workspace(i+1, i ? 'active' : 'paused'));
+  const f = home(t,rows);
+  await f.page.refresh();
+  const ids = rows.slice(1).map(row => row.id);
+  f.filter('active').click();
+  const input = () => f.root.querySelector<HTMLInputElement>('[data-work-search]')!;
+  const search = (text:string) => {
+    input().value=text;
+    input().dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));
+  };
+  const page = f.root.querySelector('[data-work-page="home"]');
+  const screen = () => f.root.querySelector<HTMLElement>('.sac-work-page')!;
+  const field = input();
+  search('工作区');
+  assert.deepEqual(f.cards(),ids.slice(0,20));
+  const item = (index:number) => f.button('[data-work-card="'+ids[index]+'"] [data-page-action="detail"]');
+  const first = item(0);
+  f.action('show-more').focus();
+  f.action('show-more').click();
+  assert.equal(f.root.querySelector('[data-work-page="home"]'),page);
+  assert.equal(input(),field);
+  assert.deepEqual(f.cards(),ids.slice(0,40));
+  assert.equal(item(0),first,'追加一批时不销毁已有条目');
+  assert.equal(f.dom.window.document.activeElement,item(20));
+  screen().scrollTop=710;
+  screen().dispatchEvent(new f.dom.window.Event('scroll'));
+  item(39).focus();item(39).click();
+  f.action('back').click();
+  assert.deepEqual(f.cards(),ids.slice(0,40));
+  assert.equal(input().value,'工作区');
+  assert.equal(f.filter('active').getAttribute('aria-pressed'),'true');
+  assert.equal(f.dom.window.document.activeElement,item(39));
+  assert.equal(screen().scrollTop,710);
+  f.action('show-more').click();
+  assert.deepEqual(f.cards(),ids);
+  assert.equal(f.dom.window.document.activeElement,item(40));
+  assert.equal(f.root.querySelector('[data-page-action="show-more"]'),null);
+  search('');
+  assert.deepEqual(f.cards(),ids.slice(0,20));
+  search('区 42');
+  assert.deepEqual(f.cards(),[ids[40]]);
+  assert.equal(f.root.querySelector('[data-page-action="show-more"]'),null);
+  search('');
+  f.action('show-more').click();
+  f.filter('all').click();
+  assert.deepEqual(f.cards(),rows.slice(0,20).map(row=>row.id));
+});
+
+test('工作区零命中时仍能关联当前文档，刷新保留搜索，清除筛选一起恢复关键字和状态', async t => {
+  const a = workspace(1,'active'), b = workspace(2,'paused');
+  const f = home(t,[a,b]);
+  await f.page.refresh();
+  f.filter('paused').click();
+  const input = () => f.root.querySelector<HTMLInputElement>('[data-work-search]')!;
+  input().focus();
+  input().value='未知条目';
+  input().setSelectionRange(1,3);
+  input().dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));
+  await f.page.refresh();
+  assert.deepEqual(f.cards(),[]);
+  assert.equal(f.root.querySelector('[data-first-use]'), null);
+  assert.equal(f.dom.window.document.activeElement,input());
+  assert.deepEqual([input().selectionStart,input().selectionEnd],[1,3]);
+  f.action('link-list').click();
+  assert.deepEqual(f.cards(),[a.id,b.id]);
+  assert.equal(input().value,'');
+  f.action('back').click();
+  assert.equal(f.dom.window.document.activeElement,f.action('link-list'));
+  assert.equal(input().value,'未知条目');
+  assert.equal(f.filter('paused').getAttribute('aria-pressed'),'true');
+  f.action('clear-filters').click();
+  assert.equal(input().value,'');
+  assert.equal(f.dom.window.document.activeElement,input());
+  assert.equal(f.filter('all').getAttribute('aria-pressed'),'true');
+  assert.deepEqual(f.cards(),[a.id,b.id]);
 });
 
 test('首页分别处理目录读取失败、状态未核实和真正的首次使用', async t => {

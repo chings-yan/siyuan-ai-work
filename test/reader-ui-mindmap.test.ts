@@ -14,10 +14,17 @@ for(const name of ['siyuan-ai-collab','siyuan-hermes-workbench'])test('scoped ma
  const dom=new JSDOM('<html data-theme-mode="light"><head></head><body><main class="hermes-reader"></main><aside class="hermes-reader"></aside></body></html>');
  const doc=dom.window.document,root=doc.querySelector<HTMLElement>('main')!,other=doc.querySelector<HTMLElement>('aside')!;
  markPluginRoot(root,name);markPluginRoot(other,'another-plugin');const style=doc.createElement('style');style.textContent=scopePluginStyles(READER_MAP_APPEARANCE_CSS,name);doc.head.append(style);
- try{const color=()=>dom.window.getComputedStyle(root).getPropertyValue('--reader-map-claim'),light=color();assert.ok(light);
-  doc.documentElement.dataset.themeMode='dark';const dark=color();assert.ok(dark);assert.notEqual(dark,light);
-  doc.documentElement.dataset.themeMode='1';assert.equal(color(),dark);
-  doc.documentElement.dataset.themeMode='light';assert.equal(color(),light);
+ try{
+  // jsdom returns unresolved CSS declarations. The host can replace colors
+  // without changing its mode flag, so resolve the role through host tokens.
+  for(const mode of ['light','dark','1']){
+   doc.documentElement.dataset.themeMode=mode;
+   const colors=dom.window.getComputedStyle(root);
+   assert.match(colors.getPropertyValue('--reader-map-claim'),/var\(--b3-card-success-color/);
+   assert.match(colors.getPropertyValue('--reader-map-caveat'),/var\(--b3-card-warning-color/);
+   assert.match(colors.getPropertyValue('--reader-map-topic'),/var\(--b3-theme-primary\)/);
+   assert.equal(colors.getPropertyValue('--b3-theme-primary'),'');
+  }
   assert.equal(dom.window.getComputedStyle(other).getPropertyValue('--reader-map-claim'),'');
  }finally{dom.window.close();}
 });

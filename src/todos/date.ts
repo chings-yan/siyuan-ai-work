@@ -57,3 +57,9 @@ export function parseTodoInput(input:string, now = new Date()):{title:string; du
   if (!title || /^(?:到|至|或|和|[-~～、])\s*(?:下?周|今天|明天|后天|\d)/.test(title)) return plain;
   return { ...plain, title, due };
 }
+
+export function dayOffset(days:number,from=todayKey()){
+  const date=new Date(from+'T12:00');
+  date.setDate(date.getDate()+days);
+  return todayKey(date);
+}

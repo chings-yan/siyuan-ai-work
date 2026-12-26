@@ -77,13 +77,20 @@ export class DesktopBridge {
    let processHandle:import('node:child_process').ChildProcess|undefined;
    if(embedded){
     try{
-     // Use the app's Node runtime, never the lifetime of a renderer. The
-     // supervisor and service each have their own heap and private env.
-     const {Worker}=remote.require('worker_threads') as typeof import('node:worker_threads');
+     // The main process owns the monitor, so no renderer callbacks are
+     // needed for recovery. Pairing and service execution stay isolated.
      // @electron/remote serializes this as a constant native function.
      // A regular callback would keep a renderer handle for the life of the app.
      const guard=remote.createFunctionWithReturnValue(undefined);
-     worker=new Worker(script,{workerData:{role:'siyuan-desktop-supervisor-v1'},env,execArgv:[]});
+     try{
+      const monitor=path.join(path.dirname(script),'bridge-supervisor.mjs');
+      if(!fs.lstatSync(monitor).isFile())throw Error();
+      worker=remote.require(monitor).desktopBootstrap(env) as import('node:worker_threads').Worker;
+     }catch{
+      // Keep the previous two-worker path on hosts without require(ESM).
+      const {Worker}=remote.require('worker_threads') as typeof import('node:worker_threads');
+      worker=new Worker(script,{workerData:{role:'siyuan-desktop-supervisor-v1'},env,execArgv:[]});
+     }
      // A main-owned listener also handles errors after renderer teardown.
      worker.on('error',guard);
     }catch{

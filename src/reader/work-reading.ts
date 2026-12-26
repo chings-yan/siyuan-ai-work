@@ -1,6 +1,7 @@
 import {enqueueReaderWrite} from './write-queue.ts';
 import {assertNoteWorkspace} from './note-selection.ts';
 import type {StoragePort} from '../work/store.ts';
+import {hasVerifiedReadback} from '../work/plugin-storage.ts';
 import type {ReaderLibraryPort,ReaderWorkspace} from './contracts.ts';
 import type {ReaderWorkContextPort} from './work-context.ts';
 import type {ReaderRightTab} from './ui-state.ts';
@@ -42,6 +43,7 @@ export class ReaderWorkReading {
  private async save(value:ReaderWorkReadingState):Promise<void>{
   const safe=parseWorkReadingState(value,value.workId),key='reader-work-v1-'+value.workId;
   await this.options.storage.saveData(key,safe);
+  if(hasVerifiedReadback(this.options.storage))return;
   if(JSON.stringify(await this.read(value.workId))!==JSON.stringify(safe))throw Error('Work 阅读索引写后读回失败；原创建请求已保留');
  }
  private mutate<T>(workId:string,run:()=>Promise<T>):Promise<T>{

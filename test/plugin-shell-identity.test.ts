@@ -521,3 +521,36 @@ test('the first dock pointer keeps the correct Reader split after the native win
   assert.ok(first.wnd.contains(first.pane));
   first.slot.dispose();second.slot.dispose();
 });
+
+test('only dual-access Work records are mirrored in SiYuan after a checked write', async t => {
+  const {load}=host(t);
+  const plugin=load(localTest);
+  const files=new Map<string,string>();
+  plugin.workflowStorage.request=async (url:string,init:RequestInit)=>{
+    if(url==='/api/file/putFile'){
+      const body=init.body as FormData;
+      files.set(String(body.get('path')),await (body.get('file') as Blob).text());
+      return Response.json({code:0});
+    }
+    assert.equal(url,'/api/file/getFile');
+    const key=JSON.parse(String(init.body)).path;
+    return files.has(key)?new Response(files.get(key)):Response.json({code:404},{status:202});
+  };
+  plugin.data={settings:{theme:'same'}};
+  const keys=['reader-work-v1-example','reader-pdf-ocr-v1-page','reader-guide-v1-fixture','model-chat-v1-work-example','native-todos-v1','answer-adoption-v1-test'];
+  for(const key of keys){
+    const entry={body:key.repeat(600)};
+    await plugin.workflowStorage.saveData(key,entry);
+    assert.deepEqual(await plugin.workflowStorage.loadData(key),entry);
+  }
+  assert.deepEqual(Object.keys(plugin.data),['settings']);
+  for(const key of ['work-formal-v2','work-pending-v1']){
+    const record={schema:1,items:['original']};
+    await plugin.workflowStorage.saveData(key,record);
+    record.items.length=0;
+    assert.deepEqual(plugin.data[key].items,['original']);
+    plugin.data[key].items.push('changed');
+    assert.deepEqual((await plugin.workflowStorage.loadData(key)).items,['original']);
+  }
+  assert.equal(plugin.data.settings.theme,'same');
+});

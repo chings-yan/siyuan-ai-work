@@ -1,3 +1,4 @@
+import {hasVerifiedReadback} from '../work/plugin-storage.ts';
 import type {ReaderAiTasks} from './ai-tasks.ts';
 import {enqueueReaderWrite} from './write-queue.ts';
 import {checkedWholeContext} from '../../scripts/reader-document-analysis.mjs';
@@ -204,6 +205,7 @@ class ScopedReviews implements ReviewPort {
     const key=this.key(workId,sourceId),value={schemaVersion:1,workId,sourceId,run};
     const checked=decodeReview(value,workId,sourceId,this.notes);
     await this.options.storage.saveData(key,value);
+    if(hasVerifiedReadback(this.options.storage))return;
     const stored=await this.options.storage.loadData(key);
     if(!record(stored)||JSON.stringify(decodeReview(stored,workId,sourceId,this.notes))!==JSON.stringify(checked))throw Error('本篇复习记录写后核验失败，请重新打开核对');
   }

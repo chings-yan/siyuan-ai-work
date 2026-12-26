@@ -21,9 +21,23 @@ export interface ReaderNativeDocument {
   attrs: Record<string, string>;
 }
 
+export interface ReaderPayloadProof {
+  rootId:string;
+  blockId:string;
+  attrs:Record<string,string>;
+  onlyCode:boolean;
+}
+
 export interface ReaderReadHost {
   version(): Promise<string>;
   readDocument(id: string): Promise<ReaderNativeDocument | null>;
+  /** Return the existing document, or its verified parent when the planned ID is absent. */
+  readCreationTarget?(id: string, parentId: string): Promise<ReaderNativeDocument>;
+  readCreationProof?(id: string, proofId: string): Promise<{document: ReaderNativeDocument; proof: Record<string, string>}>;
+  /** Metadata only. All payload text must still be read back from the native blocks. */
+  readCreationPayloadProofs?(documents: ReaderNativeDocument[]): Promise<ReadonlyMap<string,ReaderPayloadProof>>;
+  isOnlyCodeChild?(rootId: string, blockId: string): Promise<boolean>;
+  readDocumentAttrs?(ids: string[], proofIds?: string[]): Promise<Record<string, Record<string, string>>>;
   findRoleDocuments(sourceId: string): Promise<ReaderNativeDocument[]>;
   listDirectDocuments(parentId: string): Promise<ReaderNativeDocument[]>;
 }

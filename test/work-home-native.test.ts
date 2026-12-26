@@ -115,7 +115,8 @@ test('plugin registers native Home during onload; topbar and Work picker share t
     await plugin.openWorkPage({kind:'list'});
     assert.equal(opened[1].custom.id,opened[0].custom.id);assert.equal(mounts,2);
     assert.equal(dom.window.document.querySelector<HTMLTextAreaElement>('#draft')!.value,'保留草稿');
-    assert.equal(dom.window.document.querySelector('#page h2')!.textContent,'全部工作区');
+    assert.deepEqual([...dom.window.document.querySelectorAll('#page [data-work-page=home] h2')].map(el=>el.textContent),['待办','工作区']);
+    assert.equal(dom.window.document.querySelector('#page [data-page-action=list],#page [data-page-action=filtered-list]'),null);
     assert.equal(plugin.currentDocumentId(),'20260929120000-aaaaaaa');
     const realController=plugin.workController;
     let entered=0,associated=0;

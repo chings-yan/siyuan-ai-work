@@ -161,7 +161,7 @@ export async function prepareDistribution(root, tracked) {
   const pluginJson = await regularFile(join(root, 'plugin.json'));
   const manifest = JSON.parse(pluginJson);
   if (manifest.name !== 'siyuan-ai-collab' || manifest.name !== pkg.name || manifest.version !== pkg.version) throw new Error('Plugin identity and version must match package.json');
-  const official = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37'].includes(manifest.version);
+  const official = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43'].includes(manifest.version);
   const license = await readProjectLicense(root, pkg);
   const lock = official ? JSON.parse(await regularFile(join(root, 'package-lock.json'))) : null;
   if (official && (!license || manifest.icon !== 'icon.png' || manifest.author !== 'chings-yan' ||
@@ -189,7 +189,7 @@ export async function prepareDistribution(root, tracked) {
     companion.set(name, await readFile(join(root, 'scripts', name)));
   }
 
-  const desktopRuntime = ['0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37'].includes(manifest.version);
+  const desktopRuntime = ['0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43'].includes(manifest.version);
   let frontendProof;
   if (pkg.dependencies?.['simple-mind-map'] || tracked) {
     const desktop = desktopRuntime ? await import(pathToFileURL(join(root, 'scripts/desktop-runtime.mjs')).href) : null;
@@ -235,18 +235,26 @@ export async function prepareDistribution(root, tracked) {
     entries.push(serveLauncher);
     companion.set('scripts/hermes-serve.env.example', await regularFile(join(root, 'scripts/hermes-serve.env.example')));
   } else if (official) throw new Error('The official shared Bridge requires the Serve launcher');
-  const bundled = await build({
-    absWorkingDir: root, entryPoints: entries.map(file => 'scripts/' + file), outdir: 'dist/bridge-companion/scripts',
-    outExtension: {'.js': '.mjs'}, write: false, bundle: true, preserveSymlinks: true, platform: 'node', format: 'esm', target: 'node24',
-    legalComments: 'eof', metafile: true, logLevel: 'silent', define: {__SAC_BRIDGE_VERSION__: JSON.stringify(pkg.version)},
-    banner: {js: "import { createRequire as __packageCreateRequire } from 'node:module'; const require = __packageCreateRequire(import.meta.url);"},
-  });
-  for (const file of bundled.outputFiles) {
-    const name = slash(relative(join(root, 'dist/bridge-companion/scripts'), file.path));
-    if (!entries.includes(name)) throw new Error('Unexpected companion output: ' + name);
-    companion.set('scripts/' + name, Buffer.from(file.contents));
+  // Compact only the desktop service. Keep the bootstrap, supervisor and
+  // standalone command-line entry points unchanged, including script names.
+  const groups = desktopBootstrap ? [entries.filter(name => name !== 'bridge.mjs'), ['bridge.mjs']] : [entries];
+  const inputs = Object.create(null);
+  for (const group of groups) {
+    const bundled = await build({
+      absWorkingDir: root, entryPoints: group.map(file => 'scripts/' + file), outdir: 'dist/bridge-companion/scripts',
+      outExtension: {'.js': '.mjs'}, write: false, bundle: true, preserveSymlinks: true, platform: 'node', format: 'esm', target: 'node24',
+      ...(group.length === 1 && group[0] === 'bridge.mjs' ? {minify: true, keepNames: true} : {}),
+      legalComments: 'eof', metafile: true, logLevel: 'silent', define: {__SAC_BRIDGE_VERSION__: JSON.stringify(pkg.version)},
+      banner: {js: "import { createRequire as __packageCreateRequire } from 'node:module'; const require = __packageCreateRequire(import.meta.url);"},
+    });
+    for (const file of bundled.outputFiles) {
+      const name = slash(relative(join(root, 'dist/bridge-companion/scripts'), file.path));
+      if (!group.includes(name)) throw new Error('Unexpected companion output: ' + name);
+      companion.set('scripts/' + name, Buffer.from(file.contents));
+    }
+    Object.assign(inputs, bundled.metafile.inputs);
   }
-  const dependencies = inspectInputs(bundled.metafile.inputs, tracked);
+  const dependencies = inspectInputs(inputs, tracked);
   await addNotices(root, companion, dependencies, bridgeLicenses, license, lock, official);
   companion.set('scripts/bridge.env.example', await regularFile(join(root, 'scripts/bridge.env.example')));
   const track = launcher ? 'shared-service' : 'studio-compatible';

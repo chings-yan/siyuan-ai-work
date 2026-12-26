@@ -132,3 +132,37 @@ test('a stale pointer release cannot resize a reordered layout, and swaps wait f
     await h.swap(0);assert.deepEqual(h.tracks(),[1,3,5,2,4]);
   }finally{h.close();}
 });
+
+test('the native More disclosure has one icon, an accessible label and Escape returns focus',async()=>{
+  const h=await open(950);
+  try{
+    const summary=h.menu.querySelector('summary')!;
+    assert.equal(summary.getAttribute('aria-label'),'更多操作');
+    assert.equal(summary.querySelectorAll('svg[aria-hidden=true]').length,1);
+    assert.equal(summary.textContent?.trim(),'');
+    summary.click();
+    const swap=h.q('[data-reader-swap="0"]');
+    swap.focus();
+    swap.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+    assert.equal(h.menu.open,false);
+    assert.equal(h.doc.activeElement,summary);
+  }finally{h.close();}
+});
+
+test('a padded reading tab uses the available grid width for compact mode and restores its saved layout',async()=>{
+  const h=await open(1100);
+  try{
+    const columns=h.q('[data-reader-columns]'),right=h.q('[data-reader-right]');
+    const initial=h.widths(),editors=[...h.editors];
+    let available=950;
+    Object.defineProperty(columns,'clientWidth',{get:()=>available});
+    await h.swap(0);
+    assert.equal(h.widths().reduce((a,b)=>a+b),950);
+    assert.equal(right.dataset.readerToolState,'rail');
+    available=1100;
+    await h.swap(0);
+    assert.deepEqual(h.widths(),initial);
+    assert.equal(right.dataset.readerToolState,'open');
+    assert.deepEqual(h.editors,editors);
+  }finally{h.close();}
+});

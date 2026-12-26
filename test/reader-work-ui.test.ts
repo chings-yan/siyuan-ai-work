@@ -17,7 +17,7 @@ import {projectFocus,WorkFocusTimer} from '../src/work/focus-timer.ts';
 import type {CatalogWork} from '../src/work/catalog.ts';
 const W='20261119000000-work001',V='20261119000000-work002',A='20261119000000-source1',B='20261119000000-source2',X='20261119000000-extern1';
 const tick=async()=>{for(let i=0;i<24;i++)await new Promise<void>(resolve=>setImmediate(resolve));};
-function fixture(ai?:ReaderFeatureOptions['ai'],workActions:ReaderWorkActions & Pick<ReaderFeatureOptions,'sidebars'|'openWorkTodos'|'pdfSources'|'focusTimer'|'openModelChat'|'readModelAnswer'>={},generationSettings=false,taskIntegration=true){
+function fixture(ai?:ReaderFeatureOptions['ai'],workActions:ReaderWorkActions & Pick<ReaderFeatureOptions,'taskLabels'|'sidebars'|'openWorkTodos'|'pdfSources'|'focusTimer'|'openModelChat'|'readModelAnswer'>={},generationSettings=false,taskIntegration=true){
  const dom=new JSDOM('<html><head></head><body></body></html>',{pretendToBeVisual:true}),data=new Map<string,unknown>(),native=new Map<string,ReaderWorkspace>(),operations=new Map<string,ReaderWorkspace>();
  const measure=dom.window.HTMLElement.prototype.getBoundingClientRect;
  dom.window.HTMLElement.prototype.getBoundingClientRect=function(){
@@ -29,7 +29,7 @@ function fixture(ai?:ReaderFeatureOptions['ai'],workActions:ReaderWorkActions & 
  const context:ReaderWorkContextPort={taskIntegration,list:async()=>[...scopes.values()].map(s=>({id:s.work.id,title:s.work.title,goal:s.work.goal,internalCount:3,referenceCount:s.materials.filter(m=>m.kind==='reference').length,taskCount:1})),load:async id=>structuredClone(scopes.get(id)!),assertSource:async(w,id)=>{const row=scopes.get(w)?.materials.find(m=>m.documentId===id);if(!row)throw Error('资料不属于当前工作区');return structuredClone(row);},reference:async(w,id,current)=>{assert.ok(current());referenceWrites++;scopes.get(w)!.materials.push({documentId:id,title:'明确引用的外部文档',kind:'reference',taskIds:[]});}};
  const library:ReaderLibraryPort={inspectOutlineMap:async()=>{throw Error('outline inspection not provided by this fixture');},refreshOutlineMap:async()=>{throw Error('outline update not provided by this fixture');},version:async()=> '3.8.10',searchSources:async()=>{globalSearches++;return {items:[{documentId:X,title:'外部候选',path:'/合成/外部候选'}],hasMore:false};},source:async id=>({sourceDocumentId:id,title:'资料 '+id,workspaces:[...native.values()].filter(w=>w.sourceDocumentId===id)}),recent:async()=>[...native.values()],createWorkspace:async(id,title,op)=>{let w=operations.get(op);if(w)return structuredClone(w);w={schemaVersion:1,workspaceId:'20261119000000-read'+String(native.size+1).padStart(3,'0'),sourceDocumentId:id,sourceTitle:id===A?'内部 A':id===B?'内部 B':id===X?'引用资料':'主文档',notesDocumentId:'20261119000000-note'+(id===A?'001':id===B?'002':id===X?'003':id===W?'004':'005'),containerId:'20261119000000-fold001',outlineMapDocumentId:'20261119000000-map0001',title,defaultAgent:null,state:'ready'};native.set(w.workspaceId,w);operations.set(op,w);return structuredClone(w);},loadWorkspace:async id=>structuredClone(native.get(id)!),sourceOutline:async()=>[],notesOutline:async()=>[{id:'20261119000000-head001',text:'全文',sourceHeadingId:null}],insertTemplate:async()=>{},loadOutlineMap:async w=>({schemaVersion:1,mapDocumentId:w.outlineMapDocumentId,kind:'outline',sourceDocumentId:w.sourceDocumentId,workspaceId:null,title:'原文大纲',scope:{kind:'full-document'},sourceSnapshotDigest:'digest',tree:{id:w.sourceDocumentId,text:'全文',sourceRefs:[],children:[]},generatedBy:null}),listAiMaps:async()=>{legacyAiReads++;return [];},loadAiMap:async()=>{throw Error('legacy AI must not be adopted');},verifySourceBlock:async()=>{},verifySaved:async()=>({source:'合成原文',notes:'合成笔记'})};
  const storage={loadData:async(k:string)=>structuredClone(data.get(k)),saveData:async(k:string,v:unknown)=>{data.set(k,structuredClone(v));}};
- const previousLocks=Object.getOwnPropertyDescriptor(globalThis.navigator,'locks');Object.defineProperty(globalThis.navigator,'locks',{configurable:true,value:{request:async(_name:unknown,_opts:unknown,run:(lock:object)=>unknown)=>run({})}});
+ const previousLocks=Object.getOwnPropertyDescriptor(globalThis.navigator,'locks');Object.defineProperty(globalThis.navigator,'locks',{configurable:true,value:{request:async(_name:unknown,opts:unknown,run?:(lock:object)=>unknown)=>typeof opts==='function'?opts({}):run!({})}});
  const customs:ReaderCustom[]=[],opens:any[]=[],editors:{root:string;editor:ReaderEditor;destroyed:number}[]=[];let registration:any;
  const plugin:any={name:'siyuan-ai-collab',models:{},app:{},addCommand:()=>{},addTopBar:()=>{},addTab:(r:any)=>{registration=r;return plugin.models[plugin.name+r.type]=({tab,data}:any)=>{const c={element:tab.panelElement,tab,data,type:plugin.name+r.type,editors:[]};r.init.call(c);return c;};}};
  const restore=(saved:ReaderCustom['data']):ReaderCustom=>{const element=dom.window.document.createElement('div');dom.window.document.body.append(element);const c=plugin.models[':hermes-reader:v1:siyuan-ai-collab']({tab:{panelElement:element,updateTitle:()=>{}},data:structuredClone(saved)});customs.push(c);return c;};
@@ -646,7 +646,9 @@ test('Reader home offers first reading and resuming for the appropriate Works wi
   await h.openReading(V,A);await h.feature.open();await tick();
   const root=h.customs.find(c=>!c.data.workId)!.element;
   assert.equal(root.querySelector('h1')?.textContent,'选择阅读工作区');
-  assert.equal(root.querySelector('[data-reader-manage-works]')?.textContent,'全部工作区');
+  assert.equal(root.querySelector('[data-reader-manage-works]')?.textContent,'管理工作区');
+  assert.doesNotMatch(root.querySelector('.reader-home-hero')!.textContent!,/我的工作区|全部工作区/);
+  assert.equal(root.querySelector('.reader-home-resume h2'),null);
   assert.match(h.opens.at(-1).custom.title,/选择阅读工作区/);
   assert.match(root.querySelector(`[data-reader-open-work="${W}"]`)!.textContent!,/合成工作甲.*阅读资料/);
   assert.match(root.querySelector(`[data-reader-open-work="${V}"]`)!.textContent!,/合成工作乙.*继续阅读/);
@@ -657,6 +659,18 @@ test('Reader home offers first reading and resuming for the appropriate Works wi
   h.click(h.active(W).element,`[data-reader-work-material="${W}"]`);await tick();
   assert.equal(h.active(W).editors.length,2);
  }finally{h.dispose();}
+});
+test('没有工作区时，阅读入口指向同一个管理操作，创建后可原地刷新',async t=>{
+ const h=fixture();t.after(h.dispose);
+ const saved=h.scopes.get(W)!;h.scopes.clear();
+ await h.feature.open();await tick();
+ const root=h.customs.find(c=>!c.data.workId)!.element;
+ assert.match(root.querySelector('[data-reader-work-list]')!.textContent!,/管理工作区.*新建/);
+ assert.doesNotMatch(root.textContent!,/我的工作区|全部工作区/);
+ h.click(root,'[data-reader-manage-works]');await tick();assert.equal(h.manage,1);
+ h.scopes.set(W,saved);h.click(root,'[data-reader-refresh-works]');await tick();
+ assert.equal(root.querySelectorAll('[data-reader-open-work]').length,1);
+ assert.equal(h.searches,0);
 });
 test('a slow reading index leaves other Works usable while legacy ownership is being checked',async()=>{
  const h=fixture();
@@ -2188,4 +2202,36 @@ test('a Hermes answer task reopens the original Work, source and conversation wi
  assert.equal(reader.element.querySelector<HTMLSelectElement>('[data-reader-ai-chat]')?.value,first.id);
  assert.match(reader.element.querySelector('[data-reader-ai-history]')?.textContent??'',/合成回答/);
  assert.equal(ai.calls.length,1);
+});
+
+
+test('restored question checks the original reader binding and request without creating records or sending again',async t=>{
+ const ai=await aiFixture();await ai.work.registerWork(W);
+ const taskLabels=async(ids:string[])=>new Map(ids.map(id=>[id,{title:'可见资料'}]));
+ const first=fixture(ai.serviceOptions,{taskLabels});
+ await first.openReading(W,A);
+ const service=(first.feature as unknown as {ai:import('../src/reader/ai-service.ts').ReaderAiService}).ai;
+ const chat=await service.create(W,'serve-local');
+ ai.mode='unknown';
+ await service.draft(W,chat.id,'测试未确认的请求');
+ await service.send(W,chat.id,A,'document');await tick();
+ assert.equal(ai.calls.length,1);
+ const saved=structuredClone(first.data),docs=structuredClone(first.native);
+ first.dispose();
+ const h=fixture(ai.serviceOptions,{taskLabels});t.after(()=>{h.dispose();ai.ai.dispose();});
+ for(const [k,v] of saved)h.data.set(k,v);
+ for(const [k,v] of docs)h.native.set(k,v);
+ await h.feature.restoreAiTasks();
+ const [task]=h.feature.aiTasks();assert.ok(task.restored);
+ assert.equal(h.opens.length,0);assert.equal(h.searches,0);
+ const record=h.data.get('reader-work-v1-'+W);
+ h.data.delete('reader-work-v1-'+W);
+ await assert.rejects(h.feature.openAiTask(task.id));
+ assert.equal(h.opens.length,0);assert.equal(h.native.size,docs.size);
+ h.data.set('reader-work-v1-'+W,record);
+ h.scopes.get(W)!.materials=h.scopes.get(W)!.materials.filter(row=>row.documentId!==A);
+ await assert.rejects(h.feature.openAiTask(task.id));assert.equal(h.opens.length,0);
+ h.scopes.get(W)!.materials.push({documentId:A,title:'原资料',taskIds:[],kind:'child'});
+ await h.feature.openAiTask(task.id);await tick();
+ assert.equal(h.opens.length,1);assert.equal(h.native.size,docs.size);assert.equal(ai.calls.length,1);
 });

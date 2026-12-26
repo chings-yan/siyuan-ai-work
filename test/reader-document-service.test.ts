@@ -327,6 +327,10 @@ test('task overview pauses a real worker, checks the same receipt on resume and 
       first=false;
       const row=tasks.list()[0];
       assert.equal(row.state,'running');assert.equal(row.canPause,true);
+      const reserved=tasks.target(row.id).jobId;
+      assert.ok(reserved);
+      assert.equal(await h.service.matchesTask(workId,sourceId,reserved),true);
+      assert.equal(await h.service.matchesTask(workId,sourceId,'1'.repeat(64)),false);
       h.service.pauseTracked(workId,sourceId,tasks.target(row.id,'pause').attempt!);
     }
     return response;

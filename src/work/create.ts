@@ -17,7 +17,7 @@ export type CreationHost = {
   getDocumentIdsByPath(notebook: string, title: string): Promise<string[]>;
   createDocument(notebook: string, title: string, operation: string, template?: WorkTemplateSnapshot): Promise<string>;
   verifyCreatedTemplate?(documentId: string, notebook: string, operation: string, template: WorkTemplateSnapshot): Promise<void>;
-  findCreatedDocuments(notebook: string, operation: string): Promise<string[]>;
+  findCreatedDocuments(notebook: string, operation: string, receipt?:string): Promise<string[]>;
 };
 type Intent = { version: 1; input: CreateInput; documentId: string | null; workReady: boolean; repairAttempted?: boolean; templateVerified?: boolean };
 export type CreateResult = { kind: 'complete' | 'pending' | 'partial'; operationId: string; work: WorkRecord | null; message: string };
@@ -324,7 +324,7 @@ export class WorkCreator {
     try {
       if (!(await this.host.listNotebooks()).some(n => n.id === intent.input.notebookId)) throw new Error('创建使用的笔记本未打开，请先打开再核对');
       if (intent.input.mode === 'blank') {
-        const matches = await this.host.findCreatedDocuments(intent.input.notebookId,id);
+        const matches = await this.host.findCreatedDocuments(intent.input.notebookId,id,intent.documentId??undefined);
         if (matches.length !== 1 || (intent.documentId && intent.documentId !== matches[0])) throw new Error(matches.length > 1 ? '操作标记对应多个文档，请人工核对' : '尚不能唯一确认新文档，请稍后核对；不会重新创建');
         intent.documentId = matches[0];
         await this.save(id,intent);

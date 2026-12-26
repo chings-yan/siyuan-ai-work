@@ -585,3 +585,33 @@ test('paused task integration creates a document Work without tasks, and preserv
   assert.equal(created.kind,'complete');assert.doesNotMatch(created.message,/任务|待办/);
   assert.equal(f.creates,1);assert.deepEqual(await f.store.listPending(),[previous]);assert.equal(reads,0);
 });
+
+test('after a native creation receipt, reconcile a delayed marker without creating a second document',async()=>{
+  const operation='work-create:abc123',child='20260929120003-abcdef0';
+  let queries=0,flushes=0,creates=0;
+  const host=new SiYuanWorkHost(async(path,body)=>{
+    if(path==='/api/filetree/createDocWithMd'){creates++;return doc;}
+    if(path==='/api/sqlite/flushTransaction'){flushes++;throw Error('unsupported');}
+    if(path==='/api/attr/getBlockAttrs')return {'custom-ai-work-create-op':operation};
+    const sql=String(body.stmt);
+    if(sql.includes('from attributes'))return ++queries>=3?[{block_id:child,root_id:doc}]:[];
+    if(sql.includes('select box'))return [{box}];
+    if(sql.includes('select root_id'))return [{root_id:doc}];
+    throw Error(path);
+  });
+  const receipt=await host.createDocument(box,'延迟索引',operation);
+  assert.deepEqual(await host.findCreatedDocuments(box,operation,receipt),[doc]);
+  assert.deepEqual([creates,queries,flushes],[1,3,1]);
+});
+
+test('without a receipt or when a conflicting marker already exists the host does not retry or choose a match',async()=>{
+  const operation='work-create:abc123',child='20260929120003-abcdef0';
+  let calls=0;
+  const host=new SiYuanWorkHost(async(path)=>{
+    assert.equal(path,'/api/query/sql');
+    return ++calls===1?[]:[{block_id:child,root_id:doc},{block_id:box,root_id:child}];
+  });
+  assert.deepEqual(await host.findCreatedDocuments(box,operation),[]);
+  assert.deepEqual(await host.findCreatedDocuments(box,operation,doc),[doc,child]);
+  assert.equal(calls,2);
+});

@@ -20,9 +20,19 @@ export class ReaderKernel implements ReaderKernelPort {
   constructor(private readonly request: typeof fetch = (input, init) => globalThis.fetch(input, init), private readonly options: {timeoutMs?: number;maxResponseBytes?:number} = {}) {
     this.timeoutMs = options.timeoutMs ?? 10000;
     if (!Number.isFinite(this.timeoutMs) || this.timeoutMs <= 0 || this.timeoutMs > 60000) throw Error('无效的 Reader 请求时限');
-    this.read = new SiYuanReaderHost(request, options);
+    this.read = new SiYuanReaderHost(request, options,()=>this.flushIndex());
+  }
+  // Coalesce only callers that arrived before dispatch. In particular, a
+  // post-write proof must not join an older request still in flight.
+  private queuedFlush?:Promise<unknown>;
+  private flushIndex():Promise<unknown>{
+    return this.queuedFlush??=Promise.resolve().then(()=>{
+      this.queuedFlush=undefined;
+      return this.post('/api/sqlite/flushTransaction',{headers:{'Content-Type':'application/json'},body:'{}'});
+    });
   }
   async call(path: string, body: Record<string, unknown> = {}): Promise<unknown> {
+    if(path==='/api/sqlite/flushTransaction'&&!Object.keys(body).length)return this.flushIndex();
     if (!/^\/api\/[a-zA-Z]+\/[a-zA-Z]+$/.test(path)) throw Error('无效的思源原生接口');
     return this.post(path,{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   }

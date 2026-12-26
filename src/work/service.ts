@@ -67,11 +67,11 @@ export class WorkService {
     }
     return matches;
   }
-  async readWork(workId: string): Promise<WorkRecord | null> {
-    return (await this.readCatalogWork(workId)).work;
+  async readWork(workId: string, indexedTitle?:()=>Promise<string|undefined>): Promise<WorkRecord | null> {
+    return (await this.readCatalogWork(workId,indexedTitle)).work;
   }
   /** The catalog uses a single role scan for both the work and its references. */
-  async readCatalogWork(workId:string):Promise<{work:WorkRecord|null;external:string[]}> {
+  async readCatalogWork(workId:string,indexedTitle?:()=>Promise<string|undefined>):Promise<{work:WorkRecord|null;external:string[]}> {
     if (!isValidDocumentRootId(workId)) return {work:null,external:[]};
     const attrs = await this.host.getAttrs(workId);
     if (attrs['custom-ai-work-v0'] !== '1') return {work:null,external:[]};
@@ -86,7 +86,9 @@ export class WorkService {
     const status = stored === 'paused' && attrs[plannedAttribute] === '1' ? 'planned' : stored;
     const external=rows.filter(row=>row.attrs['custom-ai-work-role']==='external-ref')
       .map(row=>row.attrs['custom-ai-work-document-id']).filter(isValidDocumentRootId);
-    return {work:{id:workId,title:await this.host.getDocumentTitle(workId),goal,status},external};
+    // A selected Reader root already has a title in its verified path row.
+    const title=await indexedTitle?.()??await this.host.getDocumentTitle(workId);
+    return {work:{id:workId,title,goal,status},external};
   }
   async createFromDocument(input: { documentId: string; goal: string; approved: boolean }): Promise<WorkRecord> {
     if (!input.approved) throw new Error('请先确认将当前文档设为 Work');

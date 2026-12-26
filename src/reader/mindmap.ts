@@ -1,10 +1,11 @@
+import {createReadonlyOutline} from './outline-svg.ts';
 import {MapLevels,type LevelPreference} from './map-levels.ts';
 import type { ReaderTreeNode } from './contracts.ts';
 import {mapNodeAppearance} from './map-appearance.ts';
 import type {CanvasLayout,CanvasPoint} from './map-canvas-state.ts';
 export {readerMapRoleLabels} from './map-appearance.ts';
-interface OutlineRenderNode {
-  data:{uid:string;expand?:boolean};
+export interface OutlineRenderNode {
+  data:{uid:string;expand?:boolean;[key:string]:unknown};
   children?:OutlineRenderNode[];
 }
 interface OutlineResume {
@@ -104,7 +105,7 @@ export class ReaderMindMap {
     event.preventDefault();event.stopPropagation();if(event.type!=='click')return;
     const node=this.nodes.get(button.dataset.readerMapAddBranch??'');if(node&&!this.disposed)this.editing.add(node);
   };
-  constructor(private readonly element:HTMLElement,private readonly map:{tree:ReaderTreeNode},private readonly locate:(ref:ReaderTreeNode['sourceRefs'][number],node:ReaderTreeNode)=>void|Promise<void>,private readonly error:(error:unknown)=>void,private readonly loader:()=>Promise<ReaderMapFactory>=defaultFactory,private readonly unreferenced?:(node:ReaderTreeNode)=>void,private readonly editing?:ReaderMapEditing,private readonly preference?:LevelPreference){
+  constructor(private readonly element:HTMLElement,private readonly map:{tree:ReaderTreeNode},private readonly locate:(ref:ReaderTreeNode['sourceRefs'][number],node:ReaderTreeNode)=>void|Promise<void>,private readonly error:(error:unknown)=>void,private readonly loader?:()=>Promise<ReaderMapFactory>,private readonly unreferenced?:(node:ReaderTreeNode)=>void,private readonly editing?:ReaderMapEditing,private readonly preference?:LevelPreference){
     const win=element.ownerDocument.defaultView;if(win?.MutationObserver){this.themeObserver=new win.MutationObserver(()=>this.applyTheme());this.themeObserver.observe(element.ownerDocument.documentElement,{attributes:true,attributeFilter:['data-theme-mode','data-light-theme','data-dark-theme','style','class']});}
     if(win?.ResizeObserver){this.resizeObserver=new win.ResizeObserver(()=>this.resize());this.resizeObserver.observe(element);}
     // SiYuan changes the mode before its linked theme CSS finishes loading.
@@ -112,7 +113,7 @@ export class ReaderMindMap {
     if(editing){element.addEventListener('dblclick',this.editLabel);element.addEventListener('keydown',this.editLabel);element.addEventListener('click',this.addBranch,true);element.addEventListener('mousedown',this.addBranch,true);}
     this.resize();
   }
-  private theme():Record<string,unknown>{const win=this.element.ownerDocument.defaultView,style=win?.getComputedStyle(this.element);const background=style?.getPropertyValue('--b3-theme-background').trim()||'#fff',color=style?.getPropertyValue('--b3-theme-on-background').trim()||'#222',border=style?.getPropertyValue('--b3-border-color').trim()||'#c9cdd4',fontFamily=style?.getPropertyValue('--b3-font-family').trim()||'sans-serif';return {backgroundColor:background,lineColor:border,root:{fillColor:background,color,borderColor:border,fontFamily},second:{fillColor:background,color,borderColor:border,fontFamily},node:{fillColor:background,color,borderColor:border,fontFamily}};}
+  private theme():Record<string,unknown>{const win=this.element.ownerDocument.defaultView,style=win?.getComputedStyle(this.element);const background=style?.getPropertyValue('--b3-theme-background').trim()||'Canvas',color=style?.getPropertyValue('--b3-theme-on-background').trim()||'CanvasText',border=style?.getPropertyValue('--b3-border-color').trim()||'currentColor',fontFamily=style?.getPropertyValue('--b3-font-family').trim()||'sans-serif';return {backgroundColor:background,lineColor:border,root:{fillColor:background,color,borderColor:border,fontFamily},second:{fillColor:background,color,borderColor:border,fontFamily},node:{fillColor:background,color,borderColor:border,fontFamily}};}
   private applyTheme(){if(this.disposed||!this.instance)return;const theme=this.theme(),key=JSON.stringify(theme);if(key===this.themeKey)return;this.instance.setThemeConfig(theme);this.themeKey=key;}
   /** Official custom-node hook avoids synchronous SVG getBBox for every character. */
   private label(node:{getData:(key:string)=>unknown}):HTMLElement{
@@ -127,7 +128,7 @@ export class ReaderMindMap {
       return label;
     }
     const content=this.element.ownerDocument.createElement('div');content.textContent=String(node.getData('text')??'');
-    content.style.cssText='display:inline-block;box-sizing:border-box;min-width:28px;min-height:33px;max-width:320px;padding:6px 10px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.5;font-family:var(--b3-font-family, sans-serif);color:var(--b3-theme-on-background, #222);';
+    content.style.cssText='display:inline-block;box-sizing:border-box;min-width:28px;min-height:33px;max-width:320px;padding:6px 10px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.5;font-family:var(--b3-font-family, sans-serif);color:var(--b3-theme-on-background);';
     mapNodeAppearance(content,role,depth);
     if(plain)this.plainLabels.set(key,content.cloneNode(false) as HTMLElement);
     if(this.editing){
@@ -135,7 +136,7 @@ export class ReaderMindMap {
       content.title=this.editing.label??'双击或按 Enter 编辑笔记';
       const uid=String(node.getData('uid')??'');
       if(this.editing.personalIds?.has(uid)){
-        content.dataset.readerMapPersonal='true';content.style.setProperty('--reader-node-accent','var(--reader-map-note, #a65d18)');
+        content.dataset.readerMapPersonal='true';content.style.setProperty('--reader-node-accent','var(--reader-map-note, var(--b3-theme-primary))');
         const badge=content.ownerDocument.createElement('small');badge.textContent='我的笔记';badge.style.cssText='display:block;font-size:11px;font-weight:600;color:var(--reader-node-accent);';content.prepend(badge);
       }
       if(this.editing.add){const button=content.ownerDocument.createElement('button');button.type='button';button.textContent='＋';button.dataset.readerMapAddBranch=uid;button.setAttribute('aria-label','从此节点添加想法分支');button.title='添加我的想法';button.style.cssText='display:inline-block;margin-left:8px;border:1px solid var(--b3-border-color);border-radius:50%;width:23px;height:23px;padding:0;background:var(--b3-theme-background);color:var(--b3-theme-on-background);cursor:pointer;font-size:16px;line-height:20px;';content.append(button);}
@@ -166,7 +167,8 @@ export class ReaderMindMap {
     if(this.hidden()){this.suspend();return;}
     this.paused=false;
     if(this.instance){this.instance.resize();return;}if(this.pending)return;this.pending=true;
-    void this.loader().then(factory=>{if(this.disposed||this.paused||this.hidden())return;
+    const factoryPromise=this.loader?.()??(this.editing?defaultFactory():Promise.resolve(createReadonlyOutline));
+    void factoryPromise.then(factory=>{if(this.disposed||this.paused||this.hidden())return;
       const theme=this.theme();this.themeKey=JSON.stringify(theme);
       const saved=this.resume;
       // Project the remembered depth before construction. Passing a full tree

@@ -162,9 +162,11 @@ function navigationPicker(overrides:Partial<ConstructorParameters<typeof WorkQui
   return {dom,doc,root,menu,selector,input,messages,calls,notices,picker,button,setWork:(id:string|null)=>{work=id;},close(){picker.dispose();dom.window.close();}};
 }
 
-test('全部工作区按行提供阅读或续读，显式关联、新建和完整列表各有独立动作',async()=>{
+test('工作区选择器按行提供阅读或续读，显式关联、新建与管理各有独立动作',async()=>{
   const f=navigationPicker();try{
-    f.selector.click();await tick();assert.equal(f.menu.querySelector('h2')?.textContent,'全部工作区');
+    f.selector.click();await tick();assert.equal(f.menu.querySelector('h2')?.textContent,'选择工作区');
+    assert.equal(f.menu.getAttribute('aria-label'),'选择工作区');
+    assert.equal(f.button('browse')?.textContent,'管理工作区');
     assert.equal(f.button('read',workA)?.textContent,'继续阅读');assert.equal(f.button('read',workB)?.textContent,'阅读资料');
     assert.equal(f.button('read',missingWork),null);assert.equal(f.button('enter',missingWork),null);
     assert.ok(f.button('settings',workA));assert.equal(f.button('settings',workB),null);
@@ -195,7 +197,7 @@ test('取消仍在加载的阅读选择将焦点交回阅读入口，旧列表�
     assert.equal(f.menu.hidden,true);assert.equal(f.doc.activeElement,f.root.querySelector('[data-action="work-read"]'));
     await f.picker.openFor('tasks');oldLoad([]);await old;assert.ok(f.button('tasks',workA));
     f.button('close')!.click();assert.equal(f.doc.activeElement,f.root.querySelector('[data-action="work-tasks"]'));
-    f.selector.click();await tick();assert.equal(f.menu.querySelector('h2')?.textContent,'全部工作区');assert.ok(f.button('enter',workA));
+    f.selector.click();await tick();assert.equal(f.menu.querySelector('h2')?.textContent,'选择工作区');assert.ok(f.button('enter',workA));
     assert.deepEqual(f.calls,[]);assert.equal(f.input.value,'尚未发送的文档草稿');
   }finally{f.close();}
 });
@@ -266,7 +268,7 @@ test('disabled task integration turns an old quick-picker destination into a Wor
  try{
   f.root.querySelector('[data-action="work-tasks"]')?.remove();
   await f.picker.openFor('tasks');
-  assert.equal(f.menu.querySelector('h2')?.textContent,'全部工作区');
+  assert.equal(f.menu.querySelector('h2')?.textContent,'选择工作区');
   assert.doesNotMatch(f.menu.textContent||'',/任务|待办/);
   assert.equal(f.button('tasks',workA),null);assert.ok(f.button('enter',workA));assert.ok(f.button('link',workB));
   const stale=f.doc.createElement('button');stale.dataset.quickAction='tasks';stale.dataset.workId=workA;f.menu.append(stale);

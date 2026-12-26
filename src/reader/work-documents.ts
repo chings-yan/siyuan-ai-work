@@ -51,17 +51,17 @@ export class ReaderWorkDocuments {
   return sources;
  }
  async readableDocuments(ids: string[],readIndex:ReaderKernelPort['call']=this.kernel.call.bind(this.kernel)): Promise<Set<string>> {
-  return new Set((await this.readablePaths(ids,readIndex)).keys());
+  return new Set((await this.readablePaths(ids,readIndex,false)).keys());
  }
- async readablePaths(ids:string[],readIndex:ReaderKernelPort['call']=this.kernel.call.bind(this.kernel)){
+ async readablePaths(ids:string[],readIndex:ReaderKernelPort['call']=this.kernel.call.bind(this.kernel),includeTitles=true){
   const candidates = [...new Set(ids.filter(isValidDocumentRootId))];
-  const readable = new Map<string,{path:string;box:string}>();
+  const readable = new Map<string,{path:string;box:string;title?:string}>();
   if (!candidates.length) return readable;
   await readIndex('/api/sqlite/flushTransaction');
   for (let start = 0; start < candidates.length; start += batchSize) {
    const batch = candidates.slice(start, start + batchSize), requested = new Set(batch);
    // Read the document and its ancestor IDs from /parent/child.sy, using indexed ID lookups.
-   const rows = await readIndex('/api/query/sql', {stmt: `select b.id, b.box, b.path from blocks b
+   const rows = await readIndex('/api/query/sql', {stmt: `select b.id, b.box, b.path${includeTitles?', b.content':''} from blocks b
     where b.id in (${batch.map(id => `'${id}'`).join(',')}) and b.type = 'd' and b.root_id = b.id
     and ${ordinaryRoot} limit ${batch.length + 1}`});
    if (!Array.isArray(rows) || rows.length > batch.length) throw Error('资料的 Reader 身份无法核验');
@@ -69,7 +69,8 @@ export class ReaderWorkDocuments {
     if (!row || !requested.has(row.id) || readable.has(row.id) || !isValidDocumentRootId(row.box) ||
         typeof row.path !== 'string' || !row.path.startsWith('/') || !row.path.endsWith(`/${row.id}.sy`) ||
         !row.path.slice(1, -3).split('/').every(isValidDocumentRootId)) throw Error('资料的 Reader 身份无法核验');
-    readable.set(row.id,{path:row.path,box:row.box});
+    if (includeTitles && typeof row.content !== 'string') throw Error('资料名称暂不可读取，请刷新核对');
+    readable.set(row.id,{path:row.path,box:row.box,...(includeTitles?{title:row.content}:{})});
    }
   }
   return readable;

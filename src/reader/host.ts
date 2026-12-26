@@ -3,9 +3,14 @@ import { READER_ATTRS, type ReaderNativeDocument, type ReaderReadHost } from './
 
 const MAX_DOCUMENTS = 200;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+class ResponseTooLarge extends Error {}
 const invalid = () => new Error('思源原生读取未能核实，请稍后重试');
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 function requireId(id: string): void { if (!isValidDocumentRootId(id)) throw new Error('需要有效的思源根文档 ID'); }
+function blockAttrs(attrs: unknown, id: string): Record<string, string> {
+  if (!record(attrs) || attrs.id !== id || Object.values(attrs).some(value => typeof value !== 'string')) throw invalid();
+  return attrs as Record<string, string>;
+}
 
 /** 这里只检查版本底线；调用者仍须验证编辑器、PDF 和其他宿主能力。 */
 export function supportsReaderVersion(version: string): boolean {
@@ -28,7 +33,7 @@ export function indexedDocument(value: unknown): IndexedDocument {
 
 export class SiYuanReaderHost implements ReaderReadHost {
   private readonly timeoutMs: number;
-  constructor(private readonly request: typeof fetch = (input, init) => globalThis.fetch(input, init), options: { timeoutMs?: number } = {}) {
+  constructor(private readonly request: typeof fetch = (input, init) => globalThis.fetch(input, init), options: { timeoutMs?: number } = {}, private readonly flushIndex?:()=>Promise<unknown>) {
     this.timeoutMs = options.timeoutMs ?? 10000;
     if (!Number.isFinite(this.timeoutMs) || this.timeoutMs <= 0 || this.timeoutMs > 60000) throw invalid();
   }
@@ -41,7 +46,8 @@ export class SiYuanReaderHost implements ReaderReadHost {
     });
     const work = async () => {
       const response = await this.request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin', mode: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal });
-      if (controller.signal.aborted || response.status !== 200 || response.redirected || !response.body || Number(response.headers.get('content-length')) > MAX_RESPONSE_BYTES) throw invalid();
+      if (controller.signal.aborted || response.status !== 200 || response.redirected || !response.body) throw invalid();
+      if (Number(response.headers.get('content-length')) > MAX_RESPONSE_BYTES) throw new ResponseTooLarge('思源原生读取超出响应上限');
       const reader = response.body.getReader(), decoder = new TextDecoder('utf-8', { fatal: true });
       let bytes = 0, text = '', complete = false;
       try {
@@ -51,7 +57,7 @@ export class SiYuanReaderHost implements ReaderReadHost {
           if (controller.signal.aborted) throw invalid();
           if (chunk.done) break;
           bytes += chunk.value.byteLength;
-          if (bytes > MAX_RESPONSE_BYTES) throw invalid();
+          if (bytes > MAX_RESPONSE_BYTES) throw new ResponseTooLarge('思源原生读取超出响应上限');
           text += decoder.decode(chunk.value, { stream: true });
         }
         text += decoder.decode();
@@ -82,7 +88,7 @@ export class SiYuanReaderHost implements ReaderReadHost {
 
   private async rows(stmt: string, limit: number): Promise<IndexedDocument[]> {
     // 刷新当前内核的待写索引；它不构成跨客户端事务或创建许可。
-    await this.read('/api/sqlite/flushTransaction');
+    await (this.flushIndex?.()??this.read('/api/sqlite/flushTransaction'));
     const value = await this.read('/api/query/sql', { stmt });
     if (!Array.isArray(value) || value.length >= limit) throw invalid();
     const rows = value.map(indexedDocument);
@@ -90,20 +96,119 @@ export class SiYuanReaderHost implements ReaderReadHost {
     return rows;
   }
 
-  private async verify(row: IndexedDocument): Promise<ReaderNativeDocument> {
-    const info = await this.read('/api/block/getBlockInfo', { id: row.id });
+  private async verifyLocation(row: IndexedDocument, id = row.id): Promise<void> {
+    const info = await this.read('/api/block/getBlockInfo', { id });
     if (!record(info) || info.rootID !== row.id || info.box !== row.box || info.path !== row.path) throw invalid();
-    const attrs = await this.read('/api/attr/getBlockAttrs', { id: row.id });
-    if (!record(attrs) || attrs.id !== row.id || attrs.type !== 'doc' || Object.values(attrs).some(value => typeof value !== 'string')) throw invalid();
-    return { id: row.id, notebookId: row.box, path: row.path, attrs: { ...attrs } as Record<string, string> };
   }
 
-  async readDocument(id: string): Promise<ReaderNativeDocument | null> {
+  private async readBlockAttrs(ids: string[]): Promise<Record<string, Record<string, string>>> {
+    if (!ids.length || ids.length > 50 || new Set(ids).size !== ids.length) throw invalid();
+    ids.forEach(requireId);
+    if (ids.length === 1) {
+      const [id] = ids;
+      return { [id]: blockAttrs(await this.read('/api/attr/getBlockAttrs', { id }), id) };
+    }
+    let batch: unknown;
+    try {
+      batch = await this.read('/api/attr/batchGetBlockAttrs', { ids });
+    } catch (error) {
+      // Preserve the individual document budget. Never retry missing keys,
+      // malformed identities, permission failures, or transport errors.
+      if (!(error instanceof ResponseTooLarge)) throw error;
+      const middle = Math.floor(ids.length / 2);
+      const first = await this.readBlockAttrs(ids.slice(0, middle));
+      return Object.assign(first, await this.readBlockAttrs(ids.slice(middle)));
+    }
+    if (!record(batch) || Object.keys(batch).length !== ids.length) throw invalid();
+    for (const id of ids) blockAttrs(batch[id], id);
+    return batch as Record<string, Record<string, string>>;
+  }
+
+  async readDocumentAttrs(ids: string[], proofIds: string[] = []) {
+    const attrs = await this.readBlockAttrs(proofIds.length ? [...ids,...proofIds] : ids);
+    if (ids.some(id => attrs[id].type !== 'doc')) throw invalid();
+    return attrs;
+  }
+
+  private async verify(row: IndexedDocument): Promise<ReaderNativeDocument> {
+    await this.verifyLocation(row);
+    const attrs = blockAttrs(await this.read('/api/attr/getBlockAttrs', { id: row.id }), row.id);
+    if (attrs.type !== 'doc') throw invalid();
+    return { id: row.id, notebookId: row.box, path: row.path, attrs };
+  }
+
+  private async documentRow(id: string) {
     requireId(id);
     const rows = await this.rows(`select id, root_id, box, path, type from blocks where id = '${id}' limit 2`, 2);
     if (!rows.length) return null;
     if (rows[0].id !== id) throw invalid();
-    return this.verify(rows[0]);
+    return rows[0];
+  }
+
+  async readDocument(id: string): Promise<ReaderNativeDocument | null> {
+    const row = await this.documentRow(id);
+    return row && this.verify(row);
+  }
+
+  async readCreationProof(id: string, proofId: string) {
+    requireId(proofId);
+    if (id === proofId) throw invalid();
+    const row = await this.documentRow(id);
+    if (!row) throw invalid();
+    // Both native paths must still match the current index. Read attributes
+    // together only after these checks, never across a root-attribute write.
+    await Promise.all([this.verifyLocation(row),this.verifyLocation(row, proofId)]);
+    const attrs = await this.readBlockAttrs([id, proofId]);
+    if (attrs[id].type !== 'doc') throw invalid();
+    return {document:{id,notebookId:row.box,path:row.path,attrs:attrs[id]},proof:attrs[proofId]};
+  }
+
+  private onlyCodeChild(rootId: string, blockId: string, row: unknown) {
+    if (!record(row) || row.id !== blockId || row.type !== 'NodeCodeBlock') throw invalid();
+    if (row.parentType === 'NodeDocument' && row.parentID !== rootId) throw invalid();
+    return row.parentType === 'NodeDocument' && row.parentID === rootId &&
+      row.previousID === '' && row.nextID === '';
+  }
+
+  async isOnlyCodeChild(rootId: string, blockId: string) {
+    requireId(rootId);
+    requireId(blockId);
+    // SiYuan builds this from the live tree without serializing child
+    // content and Markdown. Kramdown itself is read independently.
+    const result = await this.read('/api/block/getBlockTreeInfos', { ids: [blockId] });
+    if (!record(result) || Object.keys(result).length !== 1) throw invalid();
+    return this.onlyCodeChild(rootId, blockId, result[blockId]);
+  }
+
+  async readCreationPayloadProofs(documents: ReaderNativeDocument[]) {
+    if (documents.length !== 3) throw invalid();
+    const roots = documents.map(doc => ({id:doc.id, box:doc.notebookId, path:doc.path}));
+    const ids = documents.map(doc => doc.attrs[READER_ATTRS.payloadBlock]);
+    const keys = [...roots.map(row => row.id), ...ids];
+    keys.forEach(requireId);
+    if (new Set(keys).size !== keys.length) throw invalid();
+    // Each block must match its own root, notebook and indexed path before
+    // requesting any attributes. No result is reused across a native write.
+    await Promise.all(roots.map((row, i) => this.verifyLocation(row, ids[i])));
+    const [attrs, trees] = await Promise.all([
+      this.readBlockAttrs(ids),
+      this.read('/api/block/getBlockTreeInfos', {ids}),
+    ]);
+    if (!record(trees) || Object.keys(trees).length !== ids.length) throw invalid();
+    return new Map(roots.map(({id:rootId}, i) => {
+      const blockId = ids[i];
+      return [rootId, {rootId, blockId, attrs:attrs[blockId], onlyCode:this.onlyCodeChild(rootId, blockId, trees[blockId])}];
+    }));
+  }
+
+  async readCreationTarget(id: string, parentId: string): Promise<ReaderNativeDocument> {
+    requireId(id);
+    requireId(parentId);
+    if (id === parentId) throw invalid();
+    // Include non-document blocks so a colliding block ID also stops creation.
+    const rows = await this.rows(`select id, root_id, box, path, type from blocks where id in ('${id}', '${parentId}') limit 3`, 3);
+    if (!rows.length || rows.some(row => row.id !== id && row.id !== parentId)) throw invalid();
+    return this.verify(rows.find(row => row.id === id) ?? rows[0]);
   }
 
   async findRoleDocuments(sourceId: string): Promise<ReaderNativeDocument[]> {
@@ -126,8 +231,13 @@ export class SiYuanReaderHost implements ReaderReadHost {
     // A changing multi-page inventory cannot authorize creation of another shared Reader role.
     if (rows.length >= pageSize && JSON.stringify(rows) !== JSON.stringify(await readIndex())) throw invalid();
     const documents: ReaderNativeDocument[] = [];
-    for (let i = 0; i < rows.length; i += 4) {
-      documents.push(...await Promise.all(rows.slice(i, i + 4).map(row => this.verify(row))));
+    for (let i = 0; i < rows.length; i += pageSize) {
+      const page = rows.slice(i, i + pageSize);
+      for (let j = 0; j < page.length; j += 4) {
+        await Promise.all(page.slice(j, j + 4).map(row => this.verifyLocation(row)));
+      }
+      const attrs = await this.readDocumentAttrs(page.map(row => row.id));
+      for (const row of page) documents.push({ id: row.id, notebookId: row.box, path: row.path, attrs: attrs[row.id] });
     }
     return documents;
   }

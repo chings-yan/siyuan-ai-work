@@ -4,6 +4,8 @@ import { WorkCreator, type CreateContext, type CreateInput, type CreateResult, t
 import type { TaskView } from '../task/reader.ts';
 import type { PendingOperation } from './store.ts';
 import { listWorkTemplates, workTemplateSnapshot } from './templates.ts';
+import { surfaceTokens } from './surface.ts';
+import { pageIcon } from './page-icons.ts';
 const esc = (v: string) => v.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]!);
 const errorText = (e: unknown) => e instanceof Error ? e.message : String(e);
 const existingRecovery = (p:PendingOperation):{title:string;goal:string;workReady:boolean;repairAttempted:boolean}|null => {
@@ -19,8 +21,11 @@ export class WorkCreateForm {
   private optionalGoal=false;
   private optionalTask=false;
   private draft?: Draft;
+  private blankTitle='';
+  private blankTemplate?: CreateInput['template'];
+  private readonly notified=new Set<string>();
   private taskSearchTimer?:ReturnType<typeof setTimeout>;
-  constructor(private readonly creator: WorkCreator, private readonly enter: (id: string) => Promise<void>, private readonly defaultNotebookId: () => string | Promise<string> = () => '', private readonly openDocument?:(id:string)=>Promise<void>,private readonly pluginName?:string) {}
+  constructor(private readonly creator: WorkCreator, private readonly enter: (id: string) => Promise<void>, private readonly defaultNotebookId: () => string | Promise<string> = () => '', private readonly openDocument?:(id:string)=>Promise<void>,private readonly pluginName?:string, private readonly onCreated?:(id:string)=>void) {}
   private get taskIntegration(): boolean { return this.creator.taskIntegration !== false; }
   async open(context: CreateContext | null, initialMode: CreateInput['mode'] = 'blank'): Promise<void> {
     if (this.element) { this.element.querySelector<HTMLElement>('button')?.focus(); return; }
@@ -43,23 +48,55 @@ export class WorkCreateForm {
     }else draft.error += ` 保存位置读取失败：${errorText(prepared.reason)}`;
     draft.loadFailed=Boolean(draft.error);draft.loading=false;this.render();
   }
-  dispose(): void { if(this.taskSearchTimer)clearTimeout(this.taskSearchTimer);this.element?.remove();this.element=undefined;this.draft=undefined;this.returnFocus?.isConnected&&this.returnFocus.focus();this.returnFocus=undefined; }
+  dispose(): void {
+    if(this.taskSearchTimer)clearTimeout(this.taskSearchTimer);
+    this.element?.remove();this.element=undefined;this.draft=undefined;
+    this.blankTitle='';this.blankTemplate=undefined;this.notified.clear();
+    this.returnFocus?.isConnected&&this.returnFocus.focus();this.returnFocus=undefined;
+  }
   private input(event: Event): void {
     const draft=this.draft,target=event.target as HTMLInputElement;if(!draft||draft.busy||draft.result)return;
     if(target.name==='mode') {
-      draft.input.mode=target.value==='current'?'current':'blank';
-      delete draft.input.template;
-      if(draft.input.mode==='current')this.chooseCaptured(draft);
-      else {draft.input.documentId=null;draft.input.title='';draft.input.notebookId=draft.blankNotebookId;}
+      const mode=target.value==='current'?'current':'blank';
+      if(draft.input.mode===mode)return;
+      draft.input.mode=mode;
+      if(mode==='current'){
+        this.blankTitle=draft.input.title;
+        this.blankTemplate=draft.input.template;
+        delete draft.input.template;
+        if(draft.selectedDocument)this.selectDocument(draft,draft.selectedDocument);
+        else this.chooseCaptured(draft);
+      }else {
+        draft.input.documentId=null;
+        draft.input.title=this.blankTitle;
+        draft.input.notebookId=draft.blankNotebookId;
+        draft.input.template=this.blankTemplate;
+      }
       this.render();
+      this.element?.querySelector<HTMLSelectElement>('[name="mode"]')?.focus();
     }
     else if(target.name==='template'&&draft.input.mode==='blank'){
-      draft.input.template=workTemplateSnapshot(target.value);this.render();
-      this.element?.querySelector<HTMLSelectElement>('[name="template"]')?.focus();
+      draft.input.template=workTemplateSnapshot(target.value);
+      const body=this.element?.querySelector('[data-create-body]');
+      if(body)body.innerHTML=this.templateBody(draft);
     }
-    else if(target.name==='title'&&draft.input.mode==='blank')draft.input.title=target.value;
-    else if(target.name==='goal'){draft.input.goal=target.value;const summary=this.element?.querySelector('[data-create-goal-summary]');if(summary)summary.textContent=target.value.slice(0,50)||'稍后再加';}
-    else if(target.name==='notebook'){draft.input.notebookId=target.value;draft.blankNotebookId=target.value;}
+    else if(target.name==='title'&&draft.input.mode==='blank'){
+      draft.input.title=target.value;
+      const title=this.element?.querySelector('[data-create-title]');
+      if(title)title.textContent=target.value.trim()||'未命名工作区';
+    }
+    else if(target.name==='goal'){
+      draft.input.goal=target.value;
+      const goal=this.element?.querySelector('[data-create-goal-summary]');
+      if(goal)goal.textContent=this.goalPreview(draft);
+    }
+    else if(target.name==='notebook'&&draft.input.mode==='blank'){
+      draft.input.notebookId=target.value;draft.blankNotebookId=target.value;
+      const location=this.element?.querySelector('[data-create-location]');
+      if(location)location.textContent=this.location(draft);
+      const warning=this.element?.querySelector<HTMLElement>('[data-create-location-warning]');
+      if(warning)warning.hidden=Boolean(target.value);
+    }
     else if(this.taskIntegration&&target.name==='task'){const selected=this.taskOptions(draft).find(t=>t.id===target.value);draft.selectedTask=selected?{...selected}:null;draft.input.taskId=draft.selectedTask?.id||null;this.updateTaskSummary();}
     else if(this.taskIntegration&&target.name==='taskSearch'&&event.type==='input'){
       draft.taskQuery=target.value;draft.taskResults=[];draft.taskSearchError='';draft.taskSearching=Boolean(target.value.trim());
@@ -72,7 +109,10 @@ export class WorkCreateForm {
   }
   private chooseCaptured(draft:Draft):void {
     const context=draft.context;
-    draft.selectedDocument=context?{id:context.documentId,title:context.title,notebookId:draft.contextNotebookId}:null;
+    this.selectDocument(draft,context?{id:context.documentId,title:context.title,notebookId:draft.contextNotebookId}:null);
+  }
+  private selectDocument(draft:Draft,document:ExistingDocument|null):void {
+    draft.selectedDocument=document;
     draft.input.documentId=draft.selectedDocument?.id||null;
     draft.input.notebookId=draft.selectedDocument?.notebookId||'';
     draft.input.title=draft.selectedDocument?.title||'';
@@ -92,7 +132,7 @@ export class WorkCreateForm {
   private resultsMarkup(d:Draft):string {
     if(d.searching)return '<p>正在搜索文档…</p>';
     if(d.searchError)return `<p role="alert">搜索失败：${esc(d.searchError)}</p>`;
-    if(!d.query.trim())return '<p>输入文档标题关键字查找其他文档。</p>';
+    if(!d.query.trim())return '';
     if(!d.results.length)return '<p>没有找到匹配的文档。</p>';
     return d.results.map(row=>`<button type="button" data-create-action="choose-document" data-document-id="${esc(row.id)}">${esc(row.title)} · ${esc(d.notebooks.find(n=>n.id===row.notebookId)?.name||row.notebookId)}<br><small>${esc(row.id)}</small></button>`).join('');
   }
@@ -127,7 +167,7 @@ export class WorkCreateForm {
     if(action==='choose-document'){
       const selected=draft.results.find(row=>row.id===button.dataset.documentId);
       if(!selected)return;
-      draft.selectedDocument=selected;draft.input.documentId=selected.id;draft.input.notebookId=selected.notebookId;draft.input.title=selected.title;this.render();return;
+      this.selectDocument(draft,selected);this.render();return;
     }
     if(action==='set-aside'&&!window.confirm('保留这条待核对记录，并另建其他 Work？原文档、已有关联和创建记录均保留，原文档仍需核对。'))return;
     if(action==='repair'){
@@ -151,17 +191,70 @@ export class WorkCreateForm {
       const result=action==='submit'?await this.creator.submit({...draft.input,taskSelection:draft.selectedTask?{id:draft.selectedTask.id,title:draft.selectedTask.title,documentId:draft.selectedTask.documentId??null,projectId:draft.selectedTask.projectId??null}:undefined}):action==='repair'?await this.creator.repairExistingCreation(button.dataset.operation||'',true):action==='without-goal'?await this.creator.continueWithoutGoal(button.dataset.operation||'',true):await this.creator.resume(button.dataset.operation||'',action==='skip');
       if(this.draft!==draft)return;
       draft.result=result;
+      if(result.work && this.onCreated && !this.notified.has(result.work.id)){
+        this.notified.add(result.work.id);
+        try{this.onCreated(result.work.id);}
+        catch{draft.error='工作区已建立，请手动刷新工作区列表。';}
+      }
       // Do not hide a success/partial result if re-reading local recovery metadata fails.
       try{draft.pending=await this.creator.pending();}catch(error){draft.error=`未决记录读取失败：${errorText(error)}`;}
     }catch(error){if(this.draft===draft)draft.error=errorText(error);}
     finally{if(this.draft===draft){draft.busy=false;this.render();}}
   }
+  private location(d:Draft):string {
+    const notebook=d.notebooks.find(row=>row.id===d.input.notebookId);
+    if(!notebook)return d.input.mode==='blank'?'选择笔记本后，在根目录创建主文档':'原笔记本暂不可核对';
+    return notebook.name+(d.input.mode==='blank'?' › 根目录':' · 原文档位置');
+  }
+  private goalPreview(d:Draft):string {
+    const goal=d.input.goal.trim().replace(/\s+/g,' ');
+    if(!goal)return '';
+    return (d.input.mode==='blank'?'目标 · ':'拟添加的目标 · ')+goal;
+  }
+  private templateBody(d:Draft):string {
+    const template=d.input.template;
+    if(!template)return '<small>空白文档，无预设章节。</small>';
+    // The selected version is the same snapshot that submit will verify.
+    const blocks=template.markdown.split('\n\n').map(block=>block.startsWith('## ')
+      ? `<strong><span aria-hidden="true">## </span>${esc(block.slice(3))}</strong>`
+      : `<span>${esc(block)}</span>`);
+    return `<div class="sac-create-template" data-create-template-preview>${blocks.join('\n\n')}</div>`;
+  }
+  private preview(d:Draft):string {
+    const current=d.input.mode==='current';
+    if(current&&!d.selectedDocument)return '<p class="sac-create-selected">请选择一篇文档作为工作区主文档。</p>';
+    return `<section class="sac-create-selected" data-create-preview aria-label="主文档预览">
+      <div class="sac-create-path">${pageIcon('document')}<span data-create-location>${esc(this.location(d))}</span></div>
+      <h3 data-create-title>${esc(d.input.title.trim()||'未命名工作区')}</h3>
+      <p data-create-goal-summary>${esc(this.goalPreview(d))}</p>
+      ${current?`<small>保留原文档的位置和正文。首次设置工作区时，填写的目标会加在文首，已有目标会保留。</small>
+        <details><summary>查看文档 ID</summary>${esc(d.input.documentId||'')}</details>`
+        :`<div data-create-body>${this.templateBody(d)}</div>`}
+    </section>`;
+  }
+  private documentFields(d:Draft):string {
+    const current=d.input.mode==='current';
+    const mode=`<label>主文档<select name="mode">
+      <option value="blank" ${current?'':'selected'}>新建工作文档</option>
+      <option value="current" ${current?'selected':''}>使用现有文档</option>
+    </select></label>`;
+    if(current)return `<div class="sac-create-grid">${mode}
+      <label>搜索现有文档<input name="documentSearch" value="${esc(d.query)}" placeholder="输入文档标题关键字" maxlength="100"></label>
+      </div>
+      ${d.context&&d.context.documentId!==d.input.documentId?`<button type="button" data-create-action="captured">使用当前文档 · ${esc(d.context.title)}</button>`:''}
+      <div class="sac-create-results" data-create-results>${this.resultsMarkup(d)}</div>`;
+    const options=d.notebooks.map(n=>`<option value="${esc(n.id)}" ${n.id===d.input.notebookId?'selected':''}>${esc(n.name)}</option>`).join('');
+    const templates=listWorkTemplates().map(t=>`<option value="${t.id}" ${(d.input.template?.id||'blank')===t.id?'selected':''}>${esc(t.title)}</option>`).join('');
+    return `<div class="sac-create-grid">${mode}
+      <label>工作区名称<input name="title" value="${esc(d.input.title)}" placeholder="输入名称"></label>
+      <label>保存位置<select name="notebook"><option value="">请选择笔记本</option>${options}</select></label>
+      <label>文档模板<select name="template">${templates}</select></label>
+      </div>${d.locationError?`<p data-create-location-warning ${d.input.notebookId?'hidden':''}>${esc(d.locationError)}</p>`:''}`;
+  }
   private render(): void {
     const d=this.draft,e=this.element;if(!d||!e)return;
     this.optionalGoal=e.querySelector<HTMLDetailsElement>('[data-create-optional="goal"]')?.open??this.optionalGoal;this.optionalTask=e.querySelector<HTMLDetailsElement>('[data-create-optional="task"]')?.open??this.optionalTask;
     const disabled=d.busy||d.loading?'disabled':'';
-    const templateFields=d.input.mode==='blank'?`<label>文档模板<select name="template">${listWorkTemplates().map(t=>`<option value="${t.id}" ${(d.input.template?.id||'blank')===t.id?'selected':''}>${esc(t.title)}</option>`).join('')}</select></label>${d.input.template?`<details class="sac-create-template" open><summary>模板完整预览</summary><p>以下正文将写入新文档。工作目标可留空。</p><pre data-create-template-preview>${esc(d.input.template.markdown)}</pre></details>`:'<p>空白文档可在创建后填写工作目标。</p>'}`:'';
-    const options=d.notebooks.map(n=>`<option value="${esc(n.id)}" ${n.id===d.input.notebookId?'selected':''}>${esc(n.name)} · ${d.input.mode==='blank'?'根目录':'原文档位置'}</option>`).join('');
     const pending=d.pending.map(p=>{
       const existing=existingRecovery(p),canRepair=Boolean(existing?.goal.trim()),showRepair=canRepair&&!existing?.workReady,needsGoalChoice=showRepair&&!existing?.repairAttempted;
       const repairText=existing?.workReady
@@ -171,13 +264,81 @@ export class WorkCreateForm {
         : '修复时会在原文档最上方补入目标，再读回核对；原有内容和关联保留。';
       return `<article><p>${existing?'上次选用的现有文档':'上次未完成的文档创建'}：${esc(existing?.title||p.workId||'结果尚未确认')}。这是上次操作的目标。${d.deferred.has(p.id)?'记录仍保留待核对，本轮已明确选择另建其他 Work。':''}</p><details><summary>核对信息</summary>${esc(p.id)}${p.workId?` · 文档 ${esc(p.workId)}`:''}</details>${canRepair?`<p class="sac-create-repair-goal">上次填写的目标：${esc(existing!.goal)}</p><p>${repairText}</p>`:''}${p.workId&&this.openDocument?`<button data-create-action="open-pending" data-operation="${esc(p.id)}" ${disabled}>打开问题文档</button> `:''}${showRepair?`<button data-create-action="repair" data-operation="${esc(p.id)}" ${disabled}>${existing!.repairAttempted?'核对修复结果':'修复这篇 Work（补写旧目标）'}</button> `:''}${needsGoalChoice?`<button data-create-action="without-goal" data-operation="${esc(p.id)}" ${disabled}>无需目标，继续 Work</button> `:''}${!showRepair?`<button data-create-action="resume" data-operation="${esc(p.id)}" ${disabled}>${existing?.workReady?'继续核对剩余关联':'核对并继续'}</button> `:''}${this.taskIntegration&&!showRepair&&pendingHasTask(p)?`<button data-create-action="skip" data-operation="${esc(p.id)}" ${disabled}>核对并跳过任务</button>`:''}${existing?` <button data-create-action="set-aside" data-operation="${esc(p.id)}" ${disabled}>保留记录，另建 Work</button><p>另建时仍会保留原文档、已有关联和创建记录；重启后须继续核对。</p>`:''}</article>`;
     }).join('');
-    const existing=d.input.mode==='current'?`${d.context?`<button type="button" data-create-action="captured">选择打开主页前的文档：${esc(d.context.title)}</button>`:''}<label>搜索其他现有文档<input name="documentSearch" value="${esc(d.query)}" placeholder="输入文档标题关键字" maxlength="100"></label><div class="sac-create-results" data-create-results>${this.resultsMarkup(d)}</div><div class="sac-create-selected">${d.selectedDocument?`已选主文档：${esc(d.selectedDocument.title)}`:'请选择一篇现有文档作为 Work 主文档。'}<br>填写目标时才在正文最上方加入目标；留空则只绑定 Work，原有内容保留。${d.selectedDocument?`<details><summary>查看文档 ID</summary>${esc(d.selectedDocument.id)}</details>`:''}</div>`:'';
-    const taskFields=`<label>最近未完成任务 · 可选<select name="task">${this.taskOptionsMarkup(d)}</select></label><label>搜索其他未完成任务<input name="taskSearch" value="${esc(d.taskQuery)}" placeholder="搜索任务标题或备注" maxlength="100"></label><div class="sac-create-results" data-create-task-results>${this.taskResultsMarkup(d)}</div><p data-create-task-availability>${d.taskError?`最近任务暂不可用：${esc(d.taskError)}。仍可搜索或不关联任务。`:''}</p>`;
-    const fields=!d.result&&d.pending.every(p=>d.deferred.has(p.id))?`<fieldset ${disabled}><label>Work 主文档<select name="mode"><option value="blank" ${d.input.mode==='blank'?'selected':''}>新建工作文档</option><option value="current" ${d.input.mode==='current'?'selected':''}>使用现有文档</option></select></label>${existing}${templateFields}<label>名称<input name="title" value="${esc(d.input.title)}" ${d.input.mode==='current'?'readonly':''}></label><label>${d.input.mode==='blank'?'保存位置':'现有文档所在笔记本'}<select name="notebook" ${d.input.mode==='current'?'disabled':''}><option value="">请选择已打开的笔记本</option>${options}</select></label>${d.deferred.size?'<p>请新建工作文档或明确选择其他文档；原问题文档仍需核对。</p>':''}${d.input.mode==='blank'?'<p>将在所选笔记本根目录创建工作文档；默认位置可在设置中修改，本次也可改选。</p>':''}${d.input.mode==='blank'&&d.locationError?`<p>${esc(d.locationError)}</p>`:''}<details class="sac-create-optional" data-create-optional="goal" ${this.optionalGoal?'open':''}><summary>工作目标（可选）<span data-create-goal-summary>${d.input.goal?esc(d.input.goal.slice(0,50)):'稍后再加'}</span></summary><label>希望达成什么<textarea name="goal" rows="3" placeholder="简短描述想达成的结果">${esc(d.input.goal)}</textarea></label></details>${this.taskIntegration ? `<details class="sac-create-optional" data-create-optional="task" ${this.optionalTask?'open':''}><summary>关联任务 · 可选<span data-create-task-summary>${d.selectedTask?esc(d.selectedTask.title):'暂不关联'}</span></summary>${taskFields}</details>` : ''}<button data-create-action="submit" ${d.loading||d.loadFailed||(d.input.mode==='current'&&!d.input.documentId)?'disabled':''}>确认建立 Work</button></fieldset>`:'';
-    const hadFocus=e.contains(e.ownerDocument.activeElement);
-    e.innerHTML=`<section class="sac-create-form" role="dialog" aria-modal="true" aria-label="创建 Work"><header><h2>创建 Work</h2><button data-create-action="close" ${d.busy||d.loading?'disabled':''}>关闭</button></header>${d.loading?'<p>正在读取保存位置与未决操作…</p>':''}${d.notice?`<p role="status">${esc(d.notice)}</p>`:''}${d.error?`<p role="alert">${esc(d.error)}</p>`:''}${d.result?`<p role="status">${esc(d.result.message)}</p>${d.result.work?`<button data-create-action="enter" ${disabled}>进入工作区</button>`:''}`:''}${pending?`<section class="sac-create-recovery"><h3>上次操作 · 待核对</h3><p>先确认已建立的文档和剩余步骤，避免重复创建。</p>${pending}</section>`:''}${fields}${d.error&&!d.busy?'<button data-create-action="reload">重新读取表单</button>':''}</section>`;
-    if(hadFocus||!e.contains(e.ownerDocument.activeElement))e.querySelector<HTMLElement>('button:not([disabled]),select:not([disabled])')?.focus();
+    const taskFields=this.taskIntegration?`<label>最近未完成任务 · 可选<select name="task">${this.taskOptionsMarkup(d)}</select></label><label>搜索其他未完成任务<input name="taskSearch" value="${esc(d.taskQuery)}" placeholder="搜索任务标题或备注" maxlength="100"></label><div class="sac-create-results" data-create-task-results>${this.taskResultsMarkup(d)}</div><p data-create-task-availability>${d.taskError?`最近任务暂不可用：${esc(d.taskError)}。仍可搜索或不关联任务。`:''}</p>`:'';
+    const fields=!d.result&&d.pending.every(p=>d.deferred.has(p.id))?`<fieldset ${disabled}>
+      ${this.documentFields(d)}
+      ${d.deferred.size?'<p>请新建工作文档或明确选择其他文档，原问题文档仍需核对。</p>':''}
+      <details class="sac-create-optional" data-create-optional="goal" ${this.optionalGoal?'open':''}>
+        <summary>工作目标（可选）</summary>
+        <label>希望达成什么<textarea name="goal" rows="2" placeholder="简短描述想达成的结果">${esc(d.input.goal)}</textarea></label>
+      </details>
+      ${this.taskIntegration?`<details class="sac-create-optional" data-create-optional="task" ${this.optionalTask?'open':''}>
+        <summary>关联任务（可选）<span data-create-task-summary>${d.selectedTask?esc(d.selectedTask.title):'暂不关联'}</span></summary>${taskFields}</details>`:''}
+      ${d.loading?'':this.preview(d)}
+      <button data-create-action="submit" ${d.loading||d.loadFailed||(d.input.mode==='current'&&!d.input.documentId)?'disabled':''}>${d.busy?'正在保存并核对…':d.input.mode==='blank'?'创建工作区':'用此文档建立工作区'}</button>
+    </fieldset>`:'';
+    const result=d.result?`<p role="status">${esc(d.result.message)}</p>
+      ${d.result.work?`${!this.taskIntegration&&d.result.kind==='complete'?'<p>打开「工作区待办」即可添加任务。</p>':''}
+        <button data-create-action="enter" ${disabled}>进入工作区</button>`:''}`:'';
+    e.innerHTML=`<section class="sac-create-form" role="dialog" aria-modal="true" aria-label="创建 Work">
+      <header><h2>${d.result?.work?esc(d.result.work.title||'工作区'):'新建工作区'}</h2><button data-create-action="close" ${disabled}>关闭</button></header>
+      ${d.loading?'<p>正在读取保存位置与未决操作…</p>':''}
+      ${d.notice?`<p role="status">${esc(d.notice)}</p>`:''}
+      ${d.error?`<p role="alert">${esc(d.error)}</p>`:''}${result}
+      ${pending?`<section class="sac-create-recovery"><h3>上次操作 · 待核对</h3><p>先确认已建立的文档和剩余步骤，避免重复创建。</p>${pending}</section>`:''}
+      ${fields}${d.error&&!d.busy?'<button data-create-action="reload">重新读取表单</button>':''}
+    </section>`;
+    const target=e.querySelector<HTMLElement>('[name="title"]:enabled,[name="documentSearch"]:enabled,[data-create-action="enter"]:enabled')
+      ?? e.querySelector<HTMLElement>('button:enabled');
+    target?.focus({preventScroll:true});
   }
 }
 
-export const WORK_CREATE_CSS=`.sac-create-overlay{position:fixed;inset:0;z-index:100;background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;padding:16px}.sac-create-form{box-sizing:border-box;width:640px;max-width:100%;max-height:90vh;overflow:auto;padding:24px;border-radius:12px;background:var(--b3-theme-background);color:var(--b3-theme-on-background);box-shadow:var(--b3-dialog-shadow);font-size:14px}.sac-create-form header{display:flex;justify-content:space-between;align-items:center}.sac-create-form h2{margin:0 0 12px}.sac-create-form fieldset{border:0;padding:0;margin:0}.sac-create-form label{display:flex;flex-direction:column;gap:6px;margin:14px 0}.sac-create-form input,.sac-create-form textarea,.sac-create-form select,.sac-create-form button{font:inherit;padding:8px;border:1px solid var(--b3-border-color);border-radius:6px;background:var(--b3-theme-surface);color:inherit;min-width:0}.sac-create-form p{line-height:1.6;overflow-wrap:anywhere}.sac-create-form [role=alert]{color:var(--b3-theme-error)}.sac-create-form button{cursor:pointer}.sac-create-form [data-create-action=submit]{background:var(--b3-theme-primary);color:var(--b3-theme-on-primary)}.sac-create-form button:disabled{opacity:.5;cursor:default}.sac-create-optional{margin:14px 0;border:1px solid var(--b3-border-color);border-radius:9px;padding:12px}.sac-create-optional summary{cursor:pointer;font-weight:600;line-height:1.6}.sac-create-optional summary span{display:block;font-size:12px;font-weight:400;color:var(--b3-theme-on-surface);overflow-wrap:anywhere;margin-top:4px}.sac-create-recovery{padding:16px;background:var(--b3-theme-surface);border:1px solid var(--b3-border-color);border-radius:12px;margin:16px 0}.sac-create-recovery article{padding:12px 0;border-top:1px solid var(--b3-border-color)}.sac-create-recovery h3{margin:0}.sac-create-form [data-create-action=submit]{width:100%;margin-top:10px}.sac-create-form button:focus-visible,.sac-create-form summary:focus-visible{outline:2px solid var(--b3-theme-primary);outline-offset:2px}.sac-create-template{margin:14px 0;padding:12px;border:1px solid var(--b3-border-color);border-radius:9px}.sac-create-template summary{cursor:pointer;font-weight:600}.sac-create-template pre{font:inherit;line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere;max-height:280px;overflow:auto;margin:8px 0}.sac-create-form [hidden]{display:none}@media(max-width:480px){.sac-create-form{padding:18px}.sac-create-overlay{padding:10px}}`;
+export const WORK_CREATE_CSS=`
+
+.sac-create-overlay{position:fixed;inset:0;z-index:100;background:var(--b3-mask-background,color-mix(in srgb,var(--b3-theme-on-background,CanvasText) 35%,transparent));display:flex;align-items:center;justify-content:center;padding:16px}
+.sac-create-form{${surfaceTokens}box-sizing:border-box;width:610px;max-width:100%;max-height:90vh;overflow:auto;padding:22px;border-radius:16px;box-shadow:var(--b3-dialog-shadow);overflow-wrap:anywhere}
+.sac-create-form header{display:flex;gap:12px;justify-content:space-between;align-items:center;margin-bottom:18px}
+.sac-create-form h2{font-size:19px;line-height:1.35;margin:0}
+.sac-create-form fieldset{border:0;padding:0;margin:0;min-width:0}
+.sac-create-form label{display:flex;flex-direction:column;gap:5px;margin:10px 0;min-width:0;color:var(--hwb-label);font-size:13px}
+.sac-create-form input,.sac-create-form textarea,.sac-create-form select,.sac-create-form button{box-sizing:border-box;font:14px/1.5 var(--hwb-font);padding:7px 10px;border:1px solid var(--hwb-line);border-radius:8px;background:var(--hwb-paper);color:var(--hwb-ink);min-width:0;max-width:100%}
+.sac-create-form textarea{resize:vertical}
+.sac-create-form p{margin:8px 0;line-height:1.6}
+.sac-create-form [role=alert]{color:var(--b3-theme-error)}
+.sac-create-form button{cursor:pointer;background:var(--hwb-wash);border-color:transparent}
+.sac-create-form button:enabled:hover{background:var(--hwb-soft);color:var(--hwb-link)}
+.sac-create-form button:disabled{opacity:.5;cursor:default}
+.sac-create-form :is([data-create-action=submit],[data-create-action=enter],[data-goal-action=submit]){width:100%;margin-top:14px;font-weight:600;background:var(--hwb-accent);color:var(--b3-theme-on-primary)}
+.sac-create-form :is([data-create-action=submit],[data-create-action=enter],[data-goal-action=submit]):enabled:hover{background:var(--hwb-link);color:var(--b3-theme-on-primary)}
+.sac-create-form header button{flex-shrink:0;background:transparent;padding:4px 8px;color:var(--hwb-link)}
+.sac-create-form :focus-visible{outline:2px solid var(--hwb-accent);outline-offset:2px}
+.sac-create-form summary{cursor:pointer}
+.sac-create-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:12px}
+.sac-create-grid label{margin:0}
+.sac-create-results{max-height:160px;overflow:auto;display:grid;gap:4px}
+.sac-create-results button{text-align:left}
+.sac-create-optional{margin:6px 0}
+.sac-create-optional summary{font-size:13px;line-height:2;color:var(--hwb-link)}
+.sac-create-optional summary span{margin-left:8px;color:var(--hwb-label)}
+.sac-create-selected,.sac-create-recovery{padding:14px 16px;background:var(--hwb-wash);border-radius:11px;margin-top:12px}
+.sac-create-path{display:flex;align-items:center;gap:6px;color:var(--hwb-label);font-size:12px}
+.sac-create-path svg{flex-shrink:0;color:var(--hwb-link)}
+.sac-create-selected h3{margin:6px 0 2px;font-size:17px;line-height:1.5}
+.sac-create-selected small,.sac-create-selected details{font-size:13px;color:var(--hwb-label)}
+.sac-create-selected details{margin-top:6px}
+.sac-create-selected [data-create-goal-summary]{font-size:13px;margin:4px 0}
+.sac-create-template{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:7px 18px;font-size:13px;padding-top:10px;margin-top:10px;border-top:1px solid var(--hwb-line)}
+.sac-create-template strong span{display:none}
+.sac-create-template>span{color:var(--hwb-label)}
+.sac-create-recovery article{padding:12px 0;border-top:1px solid var(--hwb-line)}
+.sac-create-recovery h3{margin:0}
+.sac-create-form [hidden],.sac-create-form p:empty{display:none}
+@media(max-width:480px){
+  .sac-create-form{padding:16px}
+  .sac-create-overlay{padding:10px}
+  .sac-create-grid{grid-template-columns:minmax(0,1fr)}
+  .sac-create-template{gap:8px}
+}
+
+`;

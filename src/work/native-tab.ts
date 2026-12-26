@@ -74,6 +74,13 @@ export class WorkNativeTab {
   workIdForPanel(panel:HTMLElement):string|null {
     return this.element && panel.contains(this.element) && this.visible() ? this.page?.displayedFocusWork()??null : null;
   }
+  createdWork(id:string):void {
+    this.page?.createdWork(id);
+    this.refresh();
+  }
+  refreshHomeTodos(added=false):void {
+    if(!this.disposed)this.page?.refreshHomeTodos(added);
+  }
   refresh(): void {
     if(this.disposed||!this.page)return;
     if(this.visibilityObserver&&this.element?.isConnected&&

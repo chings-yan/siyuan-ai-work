@@ -260,3 +260,61 @@ test('搜索跨页但限定当前标签、工作区和收集范围，不创建�
   assert.equal(queries.length,count);
   assert.equal(disk.saves,0);
 });
+
+test('来源、日期、重要和工作区条件先取交集，不查询其他来源或已撤回的 ID',async()=>{
+  const outside=id(903),far='2099-12-25';
+  const rows=[task(1),task(2),task(3,{rootId:outside}),task(4),task(5),task(6)];
+  const state:TodoState={schema:1,scopes:[scope,notebook],items:{}};
+  for(const row of rows) state.items[row.id]={rootId:row.rootId,box,due:far+'T12:00',important:true,workId};
+  state.items[id(2)].due='2099-12-26';
+  state.items[id(3)].manual=true;
+  state.items[id(4)].important=false;
+  delete state.items[id(5)].workId;
+  state.items[id(6)].rootId=outside;
+  const {service,queries}=fixture(rows,state);
+  const filter={source:'document:'+rootId,day:far,important:true};
+  assert.deepEqual((await service.page(state,'later',workId,undefined,undefined,filter)).rows,[rows[0]]);
+  assert.deepEqual(queries[0].ids,[id(1)]);
+  assert.deepEqual((await service.page(state,'all',undefined,undefined,undefined,{source:'manual'})).rows,[rows[2]]);
+  assert.deepEqual(queries[1].ids,[id(3)]);
+  state.scopes=[notebook];
+  assert.deepEqual((await service.page(state,'later',workId,undefined,undefined,filter)).rows,[]);
+  assert.deepEqual((await service.page(state,'all',undefined,undefined,undefined,{source:filter.source})).rows,[]);
+  assert.equal(queries.length,2);
+});
+
+test('按来源浏览不混入单独收集，按重要筛选跨页无重复、无漏项',async()=>{
+  const rows=Array.from({length:550},(_,i)=>task(i));
+  const state:TodoState={schema:1,scopes:[scope],items:{}};
+  for(let i=0;i<rows.length;i++) state.items[rows[i].id]={rootId,box,manual:i===2,important:i%2===0,due:'2098-04-'+String(i%27+1).padStart(2,'0')};
+  const {service,queries}=fixture(rows,state);
+  await service.page(state,'all',undefined,undefined,undefined,{source:'document:'+rootId});
+  assert.deepEqual(queries[0].ids,[]);
+  assert.deepEqual(queries[0].scopes,[scope]);
+  const seen:string[]=[];
+  let cursor:string|undefined;
+  do {
+    const page=await service.page(state,'all',undefined,cursor,undefined,{important:true});
+    assert.ok(page.rows.length<=48);
+    seen.push(...page.rows.map(t=>t.id));
+    cursor=page.next;
+  }while(cursor && seen.length<=550);
+  const sorted=rows.filter(t=>state.items[t.id].important).map(t=>t.id).sort((a,b)=>state.items[a].due!.localeCompare(state.items[b].due!)||b.localeCompare(a));
+  assert.deepEqual(seen,sorted);
+});
+
+test('笔记关联和多窗口修改按字段合并，同一字段冲突不会覆盖新安排',async()=>{
+  const row=task(99);
+  const {service}=fixture([row],{schema:1,scopes:[scope],items:{}});
+  service.kernel.document=async()=>({id:rootId,title:'关联笔记',box});
+  const base=(await service.read()).items[row.id];
+  await service.update(row,{important:true});
+  await service.saveDraft(row,base,{due:'2099-06-20'},id(10));
+  const m=(await service.read()).items[row.id];
+  assert.equal(m.source,id(10));assert.equal(m.important,true);
+  await assert.rejects(service.saveDraft(row,base,{due:'2099-06-21'},undefined),/其他位置/);
+  assert.equal((await service.read()).items[row.id].due,'2099-06-20');
+  await service.saveDraft(row,m,m,undefined);
+  assert.equal((await service.read()).items[row.id].source,undefined);
+  await assert.rejects(service.saveDraft({...row,title:'旧标题'},m,m,undefined),/变化/);
+});

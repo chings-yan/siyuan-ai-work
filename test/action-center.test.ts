@@ -12,7 +12,7 @@ function setup(view:'actions'|'tasks'='actions'){
  const actions:string[]=[];
  let watch=()=>{},reads=0,unsubs=0,request:AbortSignal|undefined;
  let jobs:CenterTask[]=[];
- const center=new WorkbenchActionCenter({doc,name:'test',shortcuts:[
+ const center=new WorkbenchActionCenter({doc,name:'test',captureTodo:draft=>{actions.push('draft='+draft);},shortcuts:[
   {label:'待办收集箱',hint:'全局',run(){actions.push('inbox');}},
   {label:'打开群聊',hint:'Hermes',run(){actions.push('rooms');}},
  ],tasks:()=>jobs,works:async signal=>{reads++;request=signal;return [{label:'<b>工作</b>',hint:'打开',run(){actions.push('work');}}];},
@@ -31,6 +31,38 @@ test('shortcuts respect IME and restore focus, local search never probes Hermes 
  assert.deepEqual(t.actions,['closed','rooms']);assert.equal(t.reads,0);assert.equal(t.unsubs,1);
  assert.equal(t.doc.activeElement,t.opener);assert.equal(t.doc.querySelector('dialog'),null);
  t.dom.window.close();
+});
+test('search describes its current shortcuts, keeps keyboard selection, and switches the hints with the view',()=>{
+ const t=setup(),doc=t.doc;
+ const prefixes=doc.getElementById(t.input.getAttribute('aria-describedby')!)!;
+ const list=doc.getElementById(t.input.getAttribute('aria-controls')!)!;
+ assert.deepEqual(Array.from(prefixes.querySelectorAll('kbd'),key=>key.textContent),['+','#','@']);
+ assert.equal(list.querySelector('[data-current] [data-main]')?.id,t.input.getAttribute('aria-activedescendant'));
+ assert.equal(list.querySelector('article svg')?.getAttribute('aria-hidden'),'true');
+ t.key('ArrowDown');
+ assert.equal(list.querySelector('[data-current] [data-main]')?.id,t.input.getAttribute('aria-activedescendant'));
+ assert.match(list.querySelector('[data-current]')!.textContent!,/打开群聊/);
+ doc.querySelector<HTMLButtonElement>('[data-tab=tasks]')!.click();
+ assert.equal(prefixes.hidden,true);
+ assert.equal(t.input.hasAttribute('aria-describedby'),false);
+ assert.equal(t.input.hasAttribute('aria-activedescendant'),false);
+ assert.equal(doc.activeElement,t.input);
+ doc.querySelector<HTMLButtonElement>('[data-tab=actions]')!.click();
+ assert.equal(prefixes.hidden,false);
+ assert.equal(t.input.getAttribute('aria-describedby'),prefixes.id);
+ assert.equal(t.reads,0);
+ doc.querySelector<HTMLButtonElement>('[data-close]')!.click();
+ assert.equal(doc.activeElement,t.opener);
+ t.dom.window.close();
+});
+test('actions and task colors follow the host theme without a separate palette',()=>{
+ const t=setup();
+ const css=t.doc.querySelector('dialog style')!.textContent!;
+ for(const token of ['--b3-theme-primary','--b3-theme-on-primary','--b3-theme-background','--b3-theme-on-background','--b3-card-success-color','--b3-card-error-color','--b3-mask-background']){
+   assert.ok(css.includes(token),token);
+ }
+ assert.doesNotMatch(css,/#(?:[a-f0-9]{3,8})\b|\b(?:rgba?|hsla?)\(/i);
+ t.center.dispose();t.dom.window.close();
 });
 test('work titles are text, loaded only once per view, released on close',async()=>{
  const t=setup();t.query('#');t.query('#工');await tick();assert.equal(t.reads,1);
@@ -90,4 +122,74 @@ test('incompatible kernels use bounded fallback and cancelling does not fan out'
   throw Error('No title query after close');
  });
  await host.selectableWorks(ids,ctrl.signal);assert.equal(calls,5);
+});
+
+test('task state filter combines with search, stays live and never runs a hidden operation',async()=>{
+ const t=setup('tasks');
+ const rows:CenterTask[]=['running','paused','pending','done'].map((state,i)=>({
+   id:String(i),kind:'导读',title:'原文 '+i,detail:'阅读',state:state as CenterTask['state'],open:()=>{t.actions.push(state);}
+ }));
+ t.update(rows);await tick();
+ const picker=t.doc.querySelector<HTMLSelectElement>('[data-job-filter]')!;
+ assert.ok(picker);
+ assert.equal(picker.hidden,false);
+ picker.value='pending';picker.dispatchEvent(new t.dom.window.Event('change'));
+ assert.deepEqual(Array.from(t.doc.querySelectorAll('article'),a=>a.dataset.job),['2']);
+ t.query('原文 0');assert.equal(t.doc.querySelectorAll('article').length,0);
+ t.key('Enter');assert.deepEqual(t.actions,[]);
+ t.query('原文');
+ t.update(rows.map(row=>row.state==='pending'?{...row,state:'done'}:row));await tick();
+ assert.equal(t.doc.querySelectorAll('article').length,0);
+ assert.equal(picker.value,'pending');
+ assert.equal(t.reads,0);
+ t.center.show('actions');assert.equal(picker.hidden,true);
+ t.center.dispose();t.dom.window.close();
+});
+
+test('加号仅预填待办，保留大小写和标点，不提前读工作区',()=>{
+ const t=setup();
+ t.query('+ 明天10点跟进 ABC <b>Q4</b>');
+ assert.equal(t.doc.querySelectorAll('article').length,1);
+ assert.equal(t.doc.querySelector('article b'),null);
+ t.key('Enter',true);assert.deepEqual(t.actions,[]);
+ t.key('Enter');
+ assert.deepEqual(t.actions,['closed','draft=明天10点跟进 ABC <b>Q4</b>']);
+ assert.equal(t.reads,0);
+ t.dom.window.close();
+});
+
+test('点击前缀只切换搜索范围，保留输入和焦点，确认后才预填待办',async()=>{
+ const t=setup();
+ const prefix=(symbol:string)=>t.doc.querySelector<HTMLButtonElement>(`[data-prefix="${symbol}"]`)!;
+ t.query('读书 ABC');
+ prefix('@').click();
+ assert.equal(t.input.value,'@读书 ABC');
+ assert.equal(prefix('@').getAttribute('aria-pressed'),'true');
+ assert.equal(t.doc.activeElement,t.input);
+ assert.equal(t.reads,0);
+ prefix('#').click();await tick();
+ assert.equal(t.input.value,'#读书 ABC');
+ assert.equal(t.reads,1);
+ prefix('#').click();
+ assert.equal(t.input.value,'读书 ABC');
+ assert.equal(prefix('#').getAttribute('aria-pressed'),'false');
+ prefix('+').click();
+ assert.match(t.doc.querySelector('article')!.textContent!,/读书 ABC/);
+ assert.deepEqual(t.actions,[]);
+ t.key('Enter');assert.deepEqual(t.actions,['closed','draft=读书 ABC']);
+ t.dom.window.close();
+});
+
+test('键盘焦点随任务排序移动，聚焦控制按钮不执行任务',async()=>{
+ const t=setup('tasks');
+ const a:CenterTask={id:'a',title:'摘要',kind:'导读',detail:'已暂停',state:'paused',resume:()=>{t.actions.push('resume');}};
+ const b:CenterTask={id:'b',title:'导图',kind:'导图',detail:'处理中',state:'running',open:()=>{t.actions.push('open');}};
+ t.update([a,b]);await tick();
+ t.doc.querySelector<HTMLButtonElement>('[data-control]')!.focus();
+ assert.equal(t.doc.querySelector('[data-current]')?.getAttribute('data-job'),'a');
+ t.update([a,{...b,state:'done'}]);await tick();
+ assert.equal(t.doc.activeElement?.getAttribute('data-control'),'继续');
+ assert.equal(t.doc.querySelector('[data-current]')?.getAttribute('data-job'),'a');
+ assert.deepEqual(t.actions,[]);
+ t.key('Escape');assert.equal(t.doc.activeElement,t.opener);t.dom.window.close();
 });

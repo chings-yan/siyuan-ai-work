@@ -26,6 +26,7 @@ import {guideNote} from './guide-note.ts';
 import {ReaderArticleAnalysisPanel} from './article-analysis-panel.ts';
 import type {ReaderArticleWhole} from './article-whole.ts';
 import type {ReaderPdfWhole} from './pdf-whole.ts';
+import {finishEmbeddedBody,releaseEmbeddedBody} from './protyle-focus.ts';
 import {createEmbeddedEditor,releaseEmbeddedDrag} from './protyle-drag.ts';
 import type { Protyle } from 'siyuan';
 import { pluginIdentity } from '../plugin-identity.ts';
@@ -91,6 +92,12 @@ interface EditorSlot {
 const READER_INACTIVE_MS=12_000;
 const maxToolWidth=({contentWidth,dividerWidth}:ReturnType<typeof readerGeometry>)=>
   Math.min(4000,Math.max(300,contentWidth-2*dividerWidth-800));
+const moreSummary=`<summary title="调整栏位与更多操作" aria-label="更多操作">
+  <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="currentColor">
+    <circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.6"/>
+    <circle cx="7.5" cy="12" r="1.25"/><circle cx="12" cy="12" r="1.25"/><circle cx="16.5" cy="12" r="1.25"/>
+  </svg>
+</summary>`;
 const arrangementMarkup=`<section data-reader-arrange aria-label="调整阅读布局">
   <header><strong>调整栏位</strong><button type="button" data-reader-layout-reset title="恢复当前布局的默认顺序和宽度">恢复预设</button></header>
   <div class="reader-pane-order" aria-live="polite">
@@ -182,7 +189,7 @@ async function retireClosedEditor(editor:ReaderEditor,host:HTMLElement,content:H
   try{
     editor.destroy();
     if(host.parentNode||content.parentElement!==host)return;
-    if(body?.parentElement===content)body.replaceChildren();
+    if(body?.parentElement===content){releaseEmbeddedBody(editor,body);body.replaceChildren();}
     content.replaceChildren();
     content.remove();
     for(const node of chrome){
@@ -226,6 +233,7 @@ export class ReaderWorkspaceView {
   private wasVisible=false;
   private inactiveTimer?:ReturnType<typeof setTimeout>;
   private inactiveElapsed=false;
+  private hiddenNoteTimer?:ReturnType<typeof setTimeout>;
   private visibilityEpoch=0;
   private layoutPending=false;
   private readonly destroyed=new WeakSet<ReaderEditor>();private scrollTimer?:ReturnType<typeof setTimeout>;
@@ -303,13 +311,17 @@ export class ReaderWorkspaceView {
     this.guideView=guideView??(hasGuide&&ui.rightTab==='ai'?'guide':'tools');
     this.workspace=workspace;this.note=note;this.ui=ui;this.options.onTitle?.(workspace.title);
     this.element.dataset.readerWorkspace=workspace.workspaceId;
-    this.element.innerHTML=`<header class="reader-toolbar"><button class="reader-home-link" data-reader-picker title="返回首页：选择资料或继续阅读">Reader <span>阅读首页</span></button><span class="reader-spacer"></span><button class="reader-workspace-switch" data-reader-switch-workspace aria-haspopup="dialog"><span class="reader-eyebrow">工作区</span><strong class="reader-workspace-title" data-reader-title></strong><span aria-hidden="true">⌄</span></button>${readerViewMarkup}<details class="reader-toolbar-more"><summary title="调整栏位与更多操作">更多</summary><div class="reader-toolbar-menu"><button data-reader-verify>检查保存状态</button></div></details></header><div class="reader-status" data-reader-status data-quiet="true" role="status">更改由思源自动保存 · 原文与笔记独立滚动</div><div class="reader-status" data-reader-storage-status role="alert" hidden></div><div class="reader-body-scroll"><main class="reader-columns" data-reader-columns><section class="reader-column reader-source" aria-label="当前阅读资料"><header class="reader-column-header"><div class="reader-heading-group"><span class="reader-eyebrow" data-reader-source-kind>思源文档</span><strong class="reader-source-title" data-reader-source-title></strong></div><span class="reader-spacer"></span>${readerMaterialSwitch}<button class="reader-button reader-source-select" data-reader-select-source aria-haspopup="dialog">选择资料 <span aria-hidden="true">⌄</span></button></header><div class="reader-source-tools"><div data-reader-document-navigation><div class="reader-chapter-field"><span>本篇章节</span><select class="reader-source-outline" data-reader-source-outline aria-label="原文章节"></select><button data-reader-source-navigation-refresh aria-label="刷新原文章节目录" title="刷新原文章节目录">↻</button></div><p class="reader-navigation-status" data-reader-source-navigation-status role="status" hidden></p></div></div><div class="reader-editor" data-reader-source-editor></div>${readerPdfViewport}</section><div class="reader-divider" data-reader-divider="reading" role="separator" aria-label="调整原文与笔记比例" aria-orientation="vertical" tabindex="0"></div><section class="reader-column reader-notes" aria-label="共享阅读笔记"><header class="reader-column-header reader-note-header"><div class="reader-heading-group"><span class="reader-eyebrow" data-reader-note-kind></span><strong class="reader-section-title reader-note-title" data-reader-note-title></strong></div><button type="button" data-reader-note-compact aria-expanded="false" title="精简目录，收起空标题，不改动正文">精简</button><button type="button" data-reader-notebook-new aria-haspopup="dialog" title="从目录、空白、导图或模板创建笔记">＋ 新笔记</button><button type="button" data-reader-note-picker aria-haspopup="dialog">选择笔记 <span aria-hidden="true">⌄</span></button></header><div class="reader-notes-toc"><div class="reader-notes-tools"><button data-reader-notes-outline-toggle aria-haspopup="true" aria-expanded="false"></button><button type="button" data-reader-structure hidden title="预览分部、章节与编号的调整">整理标题</button><button type="button" data-reader-section-note hidden>记本节</button><button type="button" data-reader-template aria-haspopup="dialog" title="预览并插入笔记模板">写作提示</button></div><p class="reader-navigation-status" data-reader-notes-navigation-status role="status" hidden></p><div class="reader-toc-list" data-reader-notes-outline-list hidden><button data-reader-notes-navigation-refresh>刷新目录</button><div data-reader-notes-heading-list></div></div></div><div class="reader-editor" data-reader-notes-editor></div></section><div class="reader-divider" data-reader-divider="right" role="separator" aria-label="调整工具栏宽度" aria-orientation="vertical" tabindex="0"></div><aside class="reader-column reader-right" data-reader-right><div class="reader-tabs" role="tablist" aria-label="Reader 工具"><button role="tab" data-reader-tab="guide">导读</button><button role="tab" data-reader-tab="ai">AI</button><button role="tab" data-reader-tab="maps">导图</button><button role="tab" data-reader-tab="materials">资料</button><button data-reader-collapse title="收起工具栏" aria-label="收起工具栏">›</button></div><section class="reader-right-panel" data-reader-panel="guide" role="tabpanel" hidden></section><section class="reader-right-panel" data-reader-panel="ai" role="tabpanel"><div class="reader-unavailable"><h3>AI 尚未接通</h3><p>本轮可使用原文、共享笔记及目录图。真实 Agent、聊天、范围选择和结果采纳暂不可用。</p><p>默认 Agent：未配置。本工作区不会发送笔记或资料到 AI。</p></div></section><section class="reader-right-panel reader-map-panel" data-reader-panel="maps" role="tabpanel" hidden>${readerMapsMarkup()}</section><section class="reader-right-panel" data-reader-panel="materials" role="tabpanel" hidden><h3 class="reader-section-title">本篇资料</h3><p class="reader-unavailable">本篇原文与附件由同篇原文的工作区共享。</p><button class="reader-material-card" data-reader-material-current aria-pressed="true"><strong data-reader-material-title></strong><span data-reader-document-card-state>思源原文 · 正在阅读</span></button>${readerPdfCard}</section>${readerPdfTools}</aside></main></div>`;
+    this.element.innerHTML=`<header class="reader-toolbar"><button class="reader-home-link" data-reader-picker title="返回首页：选择资料或继续阅读">Reader <span>阅读首页</span></button><span class="reader-spacer"></span><button class="reader-workspace-switch" data-reader-switch-workspace aria-haspopup="dialog"><span class="reader-eyebrow">工作区</span><strong class="reader-workspace-title" data-reader-title></strong><span aria-hidden="true">⌄</span></button>${readerViewMarkup}<details class="reader-toolbar-more">${moreSummary}<div class="reader-toolbar-menu"><button data-reader-verify>检查保存状态</button></div></details></header><div class="reader-status" data-reader-status data-quiet="true" role="status">更改由思源自动保存 · 原文与笔记独立滚动</div><div class="reader-status" data-reader-storage-status role="alert" hidden></div><div class="reader-body-scroll"><main class="reader-columns" data-reader-columns><section class="reader-column reader-source" aria-label="当前阅读资料"><header class="reader-column-header"><div class="reader-heading-group"><span class="reader-eyebrow" data-reader-source-kind>思源文档</span><strong class="reader-source-title" data-reader-source-title></strong></div><span class="reader-spacer"></span>${readerMaterialSwitch}<button class="reader-button reader-source-select" data-reader-select-source aria-haspopup="dialog">选择资料 <span aria-hidden="true">⌄</span></button></header><div class="reader-source-tools"><div data-reader-document-navigation><div class="reader-chapter-field"><span>本篇章节</span><select class="reader-source-outline" data-reader-source-outline aria-label="原文章节"></select><button data-reader-source-navigation-refresh aria-label="刷新原文章节目录" title="刷新原文章节目录">↻</button></div><p class="reader-navigation-status" data-reader-source-navigation-status role="status" hidden></p></div></div><div class="reader-editor" data-reader-source-editor></div>${readerPdfViewport}</section><div class="reader-divider" data-reader-divider="reading" role="separator" aria-label="调整原文与笔记比例" aria-orientation="vertical" tabindex="0"></div><section class="reader-column reader-notes" aria-label="共享阅读笔记"><header class="reader-column-header reader-note-header"><div class="reader-heading-group"><span class="reader-eyebrow" data-reader-note-kind></span><strong class="reader-section-title reader-note-title" data-reader-note-title></strong></div><button type="button" data-reader-note-compact aria-expanded="false" title="精简目录，收起空标题，不改动正文">精简</button><button type="button" data-reader-notebook-new aria-haspopup="dialog" title="从目录、空白、导图或模板创建笔记">＋ 新笔记</button><button type="button" data-reader-note-picker aria-haspopup="dialog">选择笔记 <span aria-hidden="true">⌄</span></button></header><div class="reader-notes-toc"><div class="reader-notes-tools"><button data-reader-notes-outline-toggle aria-haspopup="true" aria-expanded="false"></button><button type="button" data-reader-structure hidden title="预览分部、章节与编号的调整">整理标题</button><button type="button" data-reader-section-note hidden>记本节</button><button type="button" data-reader-template aria-haspopup="dialog" title="预览并插入笔记模板">写作提示</button></div><p class="reader-navigation-status" data-reader-notes-navigation-status role="status" hidden></p><div class="reader-toc-list" data-reader-notes-outline-list hidden><button data-reader-notes-navigation-refresh>刷新目录</button><div data-reader-notes-heading-list></div></div></div><div class="reader-editor" data-reader-notes-editor></div></section><div class="reader-divider" data-reader-divider="right" role="separator" aria-label="调整工具栏宽度" aria-orientation="vertical" tabindex="0"></div><aside class="reader-column reader-right" data-reader-right><div class="reader-tabs" role="tablist" aria-label="Reader 工具"><button role="tab" data-reader-tab="guide">导读</button><button role="tab" data-reader-tab="ai">AI</button><button role="tab" data-reader-tab="maps">导图</button><button role="tab" data-reader-tab="materials">资料</button><button data-reader-collapse title="收起工具栏" aria-label="收起工具栏">›</button></div><section class="reader-right-panel" data-reader-panel="guide" role="tabpanel" hidden></section><section class="reader-right-panel" data-reader-panel="ai" role="tabpanel"><div class="reader-unavailable"><h3>AI 尚未接通</h3><p>本轮可使用原文、共享笔记及目录图。真实 Agent、聊天、范围选择和结果采纳暂不可用。</p><p>默认 Agent：未配置。本工作区不会发送笔记或资料到 AI。</p></div></section><section class="reader-right-panel reader-map-panel" data-reader-panel="maps" role="tabpanel" hidden>${readerMapsMarkup()}</section><section class="reader-right-panel" data-reader-panel="materials" role="tabpanel" hidden><h3 class="reader-section-title">本篇资料</h3><p class="reader-unavailable">本篇原文与附件由同篇原文的工作区共享。</p><button class="reader-material-card" data-reader-material-current aria-pressed="true"><strong data-reader-material-title></strong><span data-reader-document-card-state>思源原文 · 正在阅读</span></button>${readerPdfCard}</section>${readerPdfTools}</aside></main></div>`;
     this.placement=new ReaderToolsPlacement(this.element);
     this.query('.reader-toolbar-menu').insertAdjacentHTML('afterbegin',arrangementMarkup);
     this.element.querySelectorAll('button').forEach(button=>button.classList.add('reader-button'));
-    // Start both independent native loads before laying out any controls.
+    // A saved source + map layout has no visible notebook. Keep the verified
+    // note identity and position, then open the current binding on reveal.
     this.mountEditor('source',sourceAnchor,undefined,true);
-    if(!note.unavailable)this.mountEditor('notes',noteAnchor,undefined,true);
+    if(!note.unavailable){
+      if(this.sourceMapView)this.slots.notes.parked=true;
+      else this.mountEditor('notes',noteAnchor,undefined,true);
+    }
     this.query('[data-reader-title]').textContent=workspace.title;this.query('[data-reader-source-title]').textContent=workspace.sourceTitle;this.query('[data-reader-material-title]').textContent=workspace.sourceTitle;
     this.menus=new ReaderChapterMenus(this.element,(side,id)=>void this.selectChapter(side,id));
     this.notePin=readingPin(this.query('[data-reader-template]'),'notes',value=>{
@@ -616,6 +628,11 @@ export class ReaderWorkspaceView {
     else panel.append(host);
     this.notesGuide?.setSideColumn(!above);
   }
+  private get hiddenNotebook(){return this.sourceMapView&&this.documentActive;}
+  private get cleanHiddenNote(){
+    const notes=this.slots.notes;
+    return this.hiddenNotebook&&notes.parked===true&&!notes.restoring&&!notes.editor&&!this.noteChanging&&!this.note?.unavailable;
+  }
   private get documentActive(){return !this.pdf||this.pdf.mode==='document';}
   private get pdfAiActive(){return this.pdf?.mode==='pdf'&&!!this.options.pdfText&&!!this.options.workContext;}
   private materialChanged(mode:ReaderMaterialMode, previous:ReaderMaterialMode){
@@ -638,6 +655,7 @@ export class ReaderWorkspaceView {
     if(previous==='pdf'&&mode!=='pdf'){
       this.pdfRange?.dispose();this.pdfRange=undefined;this.pdfRangeElement?.remove();this.pdfRangeElement=undefined;
     }
+    if(mode==='pdf'&&this.slots.notes.parked)void this.refreshNoteSelection();
     if(this.pdfAiActive)this.preparePdfTools();
     this.map?.setDocumentActive(document);
     if(previous==='pdf'&&mode!=='pdf'){
@@ -847,8 +865,10 @@ export class ReaderWorkspaceView {
             await this.openPdfEvidence(material,hits[0].page,live);locatedEvidence=true;return;
           }
           const slot=this.slots[side];
-          if (!slot.ready || !slot.editor) throw Error('编辑器尚未就绪，请稍后再定位。');
-          await slot.editor.flushPendingTransactions?.();
+          if (!(side==='notes'&&this.cleanHiddenNote)) {
+            if (!slot.ready || !slot.editor) throw Error('编辑器尚未就绪，请稍后再定位。');
+            await slot.editor.flushPendingTransactions?.();
+          }
           if (!live()) throw Error('阅读资料已切换。');
           const block=await this.options.library.locateReviewQuote!(workspace,side,citation.quote,doc);
           if (!live()) throw Error('阅读资料或题卡已切换。');
@@ -1551,7 +1571,7 @@ export class ReaderWorkspaceView {
     const save=library.saveReviewResponse;
     if (!save || this.note?.unavailable) return undefined;
     const current=()=>active() && this.workspace===workspace && readerNoteId(workspace)===this.note?.documentId &&
-      !this.note.unavailable && !this.composingNote && this.slots.notes.ready;
+      !this.note.unavailable && !this.composingNote && (this.slots.notes.ready||this.cleanHiddenNote);
     const check=()=>{if (!current()) throw Error('当前阅读笔记已变化，请回到原文并重新打开复习。');};
     return {
       selected:()=>this.ui?.notesChapterId??null,
@@ -1585,7 +1605,9 @@ export class ReaderWorkspaceView {
   }
   private async flushReviewEditors(includesNotes:boolean){
     const sourceSave=()=>this.pdfAiActive?(this.options.workContext?.verifyPdfScope?.()??Promise.resolve()):this.flushSource();
-    if(!includesNotes)return sourceSave();
+    // A parked editor has already flushed, and a never-mounted one has no
+    // edits. The review service still verifies the live note and its scope.
+    if(!includesNotes||this.cleanHiddenNote)return sourceSave();
     const notes=this.slots.notes;
     if(!notes.ready||!notes.editor)throw Error('笔记编辑器尚未就绪，请稍后重试。');
     await waitForReaderSaves([sourceSave(),notes.editor.flushPendingTransactions?.()]);
@@ -2009,7 +2031,7 @@ export class ReaderWorkspaceView {
     const range=resume&&blockId?takeReadingWindow(this.options.store.readingWindowOwner,rootId,blockId):undefined;
     const ready=editorReadyHandler(loaded=>{
       const native=loaded as ReaderEditor;if(this.disposed||slot.generation!==generation){this.destroyEditor(native);return;}
-      queueMicrotask(()=>{if(this.disposed||slot.generation!==generation){this.destroyEditor(native);return;}slot.ready=true;slot.scroller=native.protyle.contentElement??host.querySelector<HTMLElement>('.protyle-content')??undefined;
+      queueMicrotask(()=>{finishEmbeddedBody(native);if(this.disposed||slot.generation!==generation){this.destroyEditor(native);return;}slot.ready=true;slot.scroller=native.protyle.contentElement??host.querySelector<HTMLElement>('.protyle-content')??undefined;
         if(range&&blockId&&!slot.scroller?.querySelector('.protyle-wysiwyg > [data-node-id="'+blockId+'"]')){
           // Edits can invalidate the window. It has already been consumed.
           this.mountEditor(side,blockId,afterReady,true);return;
@@ -2034,7 +2056,7 @@ export class ReaderWorkspaceView {
           };
           slot.scroller.addEventListener('scroll',onScroll,{passive:true});
           slot.removeScroll=()=>{this.pendingScroll.delete(side);slot.scroller?.removeEventListener('scroll',onScroll);};}
-        if(this.slots.source.ready&&(this.slots.notes.ready||this.note?.unavailable))this.finishEditors();
+        if(this.slots.source.ready&&(this.slots.notes.ready||this.slots.notes.parked||this.note?.unavailable))this.finishEditors();
         if(side==='notes')this.pdf?.refreshCitation();
         this.resize();afterReady?.();
         if(this.inactiveElapsed&&slot.generation===generation)void this.parkEditor(side,this.visibilityEpoch);
@@ -2048,6 +2070,7 @@ export class ReaderWorkspaceView {
   private destroyEditor(editor:ReaderEditor,flushed=false){
     if(this.destroyed.has(editor))return;
     this.destroyed.add(editor);
+    finishEmbeddedBody(editor);
     releaseEmbeddedDrag(editor);
     this.detachEditor.get(editor)?.();
     this.detachEditor.delete(editor);
@@ -2186,7 +2209,9 @@ export class ReaderWorkspaceView {
       this.layoutPending=true;this.resize();return;
     }
     this.layoutPending=false;
-    this.measuredWidth=this.element.clientWidth||this.measuredWidth;
+    // A theme can inset the tab. Its usable reading width excludes that
+    // padding. Keep the previous measurement while a hidden tab is zero-sized.
+    this.measuredWidth=this.query('[data-reader-columns]').clientWidth||this.element.clientWidth||this.measuredWidth;
     const layout=this.options.store.layout;
     const dual=this.sourceMapView,pair=this.notesView,tab=this.activeTool;
     const previous=this.element.dataset.readerView;
@@ -2267,6 +2292,7 @@ export class ReaderWorkspaceView {
     rightDivider.style.cursor=disabled?'default':'col-resize';
     if(previous!==this.options.store.mode){
       if(previous)this.closeGuide();
+      if(previous==='source-map'&&!dual&&this.wasVisible&&this.slots.notes.parked)void this.refreshNoteSelection();
       if(!pair&&this.pdf){
         if(!dual||this.placement?.external)this.ensureAi();
         if(this.map&&tab==='maps'&&toolsOpen)this.map.refresh();
@@ -2275,13 +2301,29 @@ export class ReaderWorkspaceView {
     this.resize();
   }
   private visible(){return isReaderViewVisible(this.element);}
+  private cancelHiddenNote(){
+    clearTimeout(this.hiddenNoteTimer);
+    this.hiddenNoteTimer=undefined;
+  }
+  private scheduleHiddenNote(){
+    if(!this.hiddenNotebook||!this.slots.notes.ready){
+      this.cancelHiddenNote();return;
+    }
+    if(this.hiddenNoteTimer!==undefined)return;
+    const epoch=this.visibilityEpoch;
+    this.hiddenNoteTimer=setTimeout(()=>{
+      this.hiddenNoteTimer=undefined;
+      if(this.hiddenNotebook&&this.visible())void this.parkEditor('notes',epoch);
+    },READER_INACTIVE_MS);
+  }
   private cancelInactive(){
     clearTimeout(this.inactiveTimer);this.inactiveTimer=undefined;this.inactiveElapsed=false;
     ++this.visibilityEpoch;
   }
   private canPark(side:NavigationSide,slot:EditorSlot){
     const doc=this.element.ownerDocument,body=slot.scroller;
-    if(this.disposed||!this.element.isConnected||this.visible()||this.element.style.visibility==='hidden'||
+    const hiddenPane=side==='notes'&&this.hiddenNotebook&&!this.reviewPanel&&!this.guidePanel;
+    if(this.disposed||!this.element.isConnected||this.visible()&&!hiddenPane||this.element.style.visibility==='hidden'||
       !slot.ready||!slot.editor||!body||slot.unmeasured||slot.edited||this.dialog||this.noteChanging||
       this.composingNote||this.templateOpening||this.sectionOpening||this.options.workContext?.isCurrentSource?.()===false)return false;
     if(side==='source'&&!this.documentActive)return false;
@@ -2313,7 +2355,7 @@ export class ReaderWorkspaceView {
   }
   private async resumeEditor(side:NavigationSide){
     const slot=this.slots[side],workspace=this.workspace;
-    if(!workspace||!slot.parked||slot.restoring||this.disposed||!this.visible())return;
+    if(!workspace||!slot.parked||slot.restoring||this.disposed||!this.visible()||side==='notes'&&this.hiddenNotebook)return;
     const root=side==='source'?workspace.sourceDocumentId:readerNoteId(workspace);
     const anchor=this.ui?.[side==='source'?'sourcePosition':'notesPosition'].blockId;
     const generation=slot.generation,library=this.options.library;
@@ -2324,7 +2366,7 @@ export class ReaderWorkspaceView {
         try{await (library.verifyEditorAnchor??library.verifySourceBlock).call(library,root,anchor);block=anchor;}
         catch{ /* Deleted or moved. Reopen only the known document root. */ }
       }
-      if(this.disposed||this.slots[side]!==slot||slot.generation!==generation||!this.visible())return;
+      if(this.disposed||this.slots[side]!==slot||slot.generation!==generation||!this.visible()||side==='notes'&&this.hiddenNotebook)return;
       this.mountEditor(side,block,undefined,true);
     }catch(error){
       if(this.disposed||this.slots[side]!==slot||slot.editor)return;
@@ -2373,6 +2415,28 @@ export class ReaderWorkspaceView {
       this.resizeObserver.observe(this.element);this.resizeObserver.observe(pages);
     }
   }
+  private editorResizeFrame?:number;
+  private cancelEditorResize(){
+    if(this.editorResizeFrame===undefined)return;
+    this.element.ownerDocument.defaultView?.cancelAnimationFrame?.(this.editorResizeFrame);
+    this.editorResizeFrame=undefined;
+  }
+  private scheduleEditorResize(){
+    if(this.editorResizeFrame!==undefined||!(this.documentActive&&this.slots.source.ready||!this.sourceMapView&&this.slots.notes.ready))return;
+    // A native resize queues a trailing scan of charts, databases and code
+    // blocks. The two ready callbacks, host events and ResizeObserver often
+    // describe the same layout. Resolve the current slots once before paint.
+    const resize=()=>{
+      this.editorResizeFrame=undefined;
+      if(this.disposed||!this.visible()||this.element.ownerDocument.hidden||
+         this.element.clientWidth<=0||this.element.clientHeight<=0)return;
+      if(this.documentActive&&this.slots.source.ready)this.slots.source.editor?.resize();
+      if(!this.sourceMapView&&this.slots.notes.ready)this.slots.notes.editor?.resize();
+    };
+    const win=this.element.ownerDocument.defaultView;
+    if(win?.requestAnimationFrame)this.editorResizeFrame=win.requestAnimationFrame(resize);
+    else resize();
+  }
   resize(){
     if(this.disposed||!this.ui)return;
     this.aiPanel?.visibilityChanged();
@@ -2381,6 +2445,8 @@ export class ReaderWorkspaceView {
     const hidden=!visible||this.element.ownerDocument.visibilityState==='hidden';
     this.guidePanel?.setSuspended(hidden);
     if(hidden){
+      this.cancelEditorResize();
+      this.cancelHiddenNote();
       // A tab can finish opening in the background, or be hidden after the
       // window was minimized. Its grace period belongs to the tab itself.
       const background=!visible&&this.element.isConnected&&this.element.style.visibility!=='hidden';
@@ -2418,12 +2484,10 @@ export class ReaderWorkspaceView {
         this.pendingScroll.add(side);this.scheduleScroll();
       }
     }
+    this.scheduleHiddenNote();
     this.guideGraph?.resize();
     this.pdf?.layoutChanged();if(!this.notesView||this.placement?.external)this.pdfRange?.activate();
-    if(this.element.clientWidth>0&&this.element.clientHeight>0){
-      if(this.documentActive&&this.slots.source.ready)this.slots.source.editor?.resize();
-      if(!this.sourceMapView&&this.slots.notes.ready)this.slots.notes.editor?.resize();
-    }
+    this.scheduleEditorResize();
     if((!this.notesView||this.placement?.externalColumn)&&this.activeTool==='maps'&&!this.query('[data-reader-panel="maps"]').hidden){
       void this.ensureMap();
       this.map?.resize();
@@ -2691,6 +2755,8 @@ export class ReaderWorkspaceView {
     this.placement=undefined;
     this.queuedGuide=undefined;
     this.cancelInactive();
+    this.cancelEditorResize();
+    this.cancelHiddenNote();
     this.cancelEditors(Error('阅读视图已关闭'));
     if(this.scrollTimer)clearTimeout(this.scrollTimer);
     this.readScroll('source');this.readScroll('notes');

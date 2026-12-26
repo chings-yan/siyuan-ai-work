@@ -1,3 +1,6 @@
+import {HomeTodos, type HomeTodoPort} from './home-todos.ts';
+import { pageIcon, type PageIcon } from './page-icons.ts';
+export { WORK_PAGE_CSS } from './page-styles.ts';
 import { mountHermesBotRooms, type HermesBotRoomPort } from './hermes-bot-room-panel.ts';
 import { sessionChoices, sessionLabel, sessionKey, type SessionChoice } from './sessions.ts';
 import { workStatusLabels as statuses, workStatusDescriptions } from './status-ui.ts';
@@ -27,7 +30,7 @@ type Relation = { task: TaskView; material: CatalogDocument; role: 'primary' | '
 type MaterialRelations = { byTask: Map<string, Relation[]>; byMaterial: Map<string, Relation[]>; incomplete: boolean };
 type RelationAction = 'task-material' | 'material-task';
 type RelationOrigin = { action: RelationAction; workId: string; taskId: string; documentId: string; role: Relation['role'] };
-type PageFocus = { action: 'detail' | 'work-settings' | 'reading-materials'; workId: string } | RelationOrigin;
+type PageFocus = { action:'link-list' } | { action: 'detail' | 'work-settings' | 'reading-materials'; workId: string } | RelationOrigin;
 export type WorkPageActions = {
   shortcuts?():void;
   todos?(workId?:string):void;
@@ -58,11 +61,13 @@ export type WorkPageActions = {
 };
 const esc = (value: string) => value.replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c]!);
 const button = (action: string, label: string, attributes = '') => `<button type="button" data-page-action="${action}" ${attributes}>${label}</button>`;
+const toolButton = (action:string, icon:PageIcon, label:string, attributes='') =>
+  button(action, pageIcon(icon)+'<span>'+label+'</span>', `class="sac-tool-action" title="${label}" ${attributes}`);
 const errorMarkup = (error: string) => `<p class="sac-page-error" role="alert">${esc(error)} ${button('refresh','重试读取')}</p>`;
 const readingSections = { documents: '资料', sessions: '对话' } as const;
 const workspaceSections = { tasks: '任务', ...readingSections } as const;
 const homeStatusLabels = { all: '全部', ...statuses };
-const homeCardLimit = 6;
+const workBatchSize = 20;
 const statusOptions = (current: WorkStatus) => Object.entries(statuses).map(([value, label]) =>
   `<option value="${value}"${value === current ? ' selected' : ''}>${label}</option>`).join('');
 const statusTag = (work?: WorkRecord) => work && Object.hasOwn(statuses, work.status)
@@ -83,10 +88,11 @@ export function isWorkPageVisible(root:HTMLElement):boolean {
 }
 export class WorkPage {
   private route: WorkPageRoute = {kind:'home'};
-  private history: {route: WorkPageRoute; query: string; status: WorkStatus | 'all'; origin?: PageFocus}[] = [];
+  private history: {route: WorkPageRoute; query: string; status: WorkStatus | 'all'; limit: number; scroll: number; origin?: PageFocus}[] = [];
   private query = '';
   private status: WorkStatus | 'all' = 'all';
-  private homeStatus: keyof typeof homeStatusLabels = 'all';
+  private limit = workBatchSize;
+  private returnScroll?: number;
   private workFilterGeneration = 0;
   private snapshot: CatalogSnapshot | null = null;
   private snapshotWorkId?: string;
@@ -115,6 +121,7 @@ export class WorkPage {
   private recentReadings = new Map<string, RecentWorkReading|null>();
   private homeResumes?:Map<string,ResumeState>;
   private readingButtons = new Map<string, HTMLButtonElement>();
+  private readingObserver?: IntersectionObserver;
   private readingQueue: string[] = [];
   private readingWorkers = 0;
   private parkedRows?: {container:HTMLElement;scrollTop:number};
@@ -129,10 +136,13 @@ export class WorkPage {
   private readonly pdfImports=new Set<string>();
   private epubPicker?:{route:WorkPageRoute;input:HTMLInputElement};
   private epubRetry?:{route:WorkPageRoute;file:File;navigationCopy:boolean};
+  private readonly homeTodos?:HomeTodos;
+  private newWorkId?:string;
   private readonly focusPanel?: WorkFocusPanel;
   constructor(private readonly root: HTMLElement, private readonly options: {
     pluginName?:string;
     taskIntegration?:boolean;
+    homeTodos?:HomeTodoPort;
     botRooms?:(workId:string,current:()=>boolean,signal:AbortSignal)=>HermesBotRoomPort;
     catalog: Pick<WorkCatalog,'load'> & Partial<Pick<WorkCatalog,'hasMaterialCatalog'>>; context: WorkPageContext | null; actions: WorkPageActions;
     taskReader?: Pick<NativeTaskReader,'search'> & Partial<Pick<NativeTaskReader,'getTask'|'listRecent'>>;
@@ -144,6 +154,18 @@ export class WorkPage {
     focusTimer?: FocusPort;
   }) {
     this.context = options.context;
+    if(options.homeTodos && options.taskIntegration===false){
+      this.homeTodos=new HomeTodos(root,options.homeTodos,
+        ()=>!this.disposed && this.route.kind==='home' && isWorkPageVisible(this.root),
+        id=>this.snapshot?.works.find(row=>row.id===id && row.record.value?.id===id)?.record.value?.title,
+        ()=>{
+          const names=new Map<string,string>();
+          for(const {id,record} of this.snapshot?.works||[]){
+            if(record.value?.id===id && isValidDocumentRootId(id))names.set(id,record.value.title);
+          }
+          return names;
+        });
+    }
     if (options.focusTimer) this.focusPanel = new WorkFocusPanel(root, options.focusTimer, () => isWorkPageVisible(root),
       id => this.snapshot?.works.find(row => row.id === id)?.record.value?.title);
     root.addEventListener('click', this.click);
@@ -164,6 +186,9 @@ export class WorkPage {
   /** Returns true when the new route starts its own catalog refresh. */
   show(route: WorkPageRoute, origin?: PageFocus): boolean {
     if (this.disposed) return false;
+    // Old tabs and commands can still request the former full list. Only
+    // document association needs a separate selection screen.
+    if (route.kind === 'list' && route.mode !== 'link') route = {kind:'home'};
     if (route.kind === 'detail') {
       if (!this.tasksEnabled && (!route.section || route.section === 'overview' || route.section === 'tasks')) {
         route = {kind:'detail', workId:route.workId, section:'documents'};
@@ -172,10 +197,17 @@ export class WorkPage {
       }
     }
     this.returnFocus = undefined;
+    this.returnScroll = undefined;
     if (JSON.stringify(route) !== JSON.stringify(this.route)) {
       this.taskGeneration++;if(this.taskTimer)clearTimeout(this.taskTimer);this.taskLoading=false;this.taskQuery='';this.taskResult=null;
-      this.history.push({route:{...this.route},query:this.query,status:this.status,origin});
-      if(route.kind!=='detail'){this.query='';this.status='all';}
+      if (route.kind === 'home') this.history = [];
+      else this.history.push({route:{...this.route},query:this.query,status:this.status,origin,
+        limit:this.limit,scroll:this.parkedRows?.scrollTop ?? this.root.firstElementChild?.scrollTop ?? 0});
+      if (route.kind !== 'detail') {
+        this.query = '';
+        this.status = 'all';
+        this.limit = workBatchSize;
+      }
     }
     this.route = {...route}; this.notice = '';
     this.requestedRowFocus = this.hasRequestedRow(route);
@@ -191,8 +223,15 @@ export class WorkPage {
       void this.refresh();
       return true;
     }
+    const returning=this.route.kind==='home' && this.snapshot && !this.root.querySelector('[data-home-todos]');
     this.render();
+    if(returning)this.refreshHomeTodos();
     return false;
+  }
+  refreshHomeTodos(added=false):void {this.homeTodos?.refresh(added);}
+  createdWork(id:string):void {
+    if(this.route.kind!=='home'||!isValidDocumentRootId(id))return;
+    this.newWorkId=id;this.query='';this.status='all';this.limit=workBatchSize;this.returnScroll=0;
   }
   async refresh(): Promise<void> {
     if (this.disposed) return;
@@ -205,6 +244,7 @@ export class WorkPage {
     this.recentReadings = new Map();
     this.homeResumes=undefined;
     this.loading = true; this.render();
+    this.refreshHomeTodos();
     try {
       const snapshot = await this.options.catalog.load(workId,this.route.kind==='detail'&&this.route.section==='documents');
       if (this.disposed || generation !== this.generation) return;
@@ -235,9 +275,9 @@ export class WorkPage {
   // around the list. Only park plain, reproducible rows on a hidden tab.
   releaseHiddenRows():void {
     if(this.disposed||this.loading||this.pending||this.parkedRows||this.botPanel||this.closeMaterialMap||
-        this.pdfPicker||this.epubPicker||this.pdfImports.size||!this.snapshot||this.route.kind==='home'||
+        this.pdfPicker||this.epubPicker||this.pdfImports.size||!this.snapshot||
         !this.root.closest('.fn__none,[hidden],[aria-hidden="true"]'))return;
-    const container=this.root.querySelector<HTMLElement>('[data-work-results],[data-work-materials]');
+    const container=this.root.querySelector<HTMLElement>('[data-home-work-results],[data-work-results],[data-work-materials]');
     if(!container||container.contains(this.root.ownerDocument.activeElement)||
        container.querySelectorAll('article').length<64||container.querySelector('details[open]'))return;
     // Retain even collapsed, uncommitted classification selections.
@@ -245,16 +285,15 @@ export class WorkPage {
       if(!field.selectedOptions[0]?.defaultSelected)return;
     }
     this.parkedRows={container,scrollTop:this.scrollTop};
-    this.readingButtons.clear();
-    this.readingQueue=[];
+    this.clearReadingQueue();
     container.replaceChildren();
   }
   private restoreRows():void {
     const parked=this.parkedRows;
     this.parkedRows=undefined;
     if(!parked||!this.root.contains(parked.container))return;
-    if(this.route.kind==='list'){
-      parked.container.innerHTML=this.cards();
+    if(this.route.kind!=='detail'){
+      parked.container.innerHTML=this.route.kind==='home' ? this.homeWorkResults(this.homeWorks()) : this.cards();
       this.focusPanel?.paint();
     }else if(this.route.kind==='detail'){
       const id=this.route.workId,row=this.snapshot?.works.find(item=>item.id===id);
@@ -266,6 +305,7 @@ export class WorkPage {
   refreshReadingProgress(): void {
     if (this.disposed || !isWorkPageVisible(this.root)) return;
     this.restoreRows();
+    this.refreshHomeTodos();
     void this.focusPanel?.refresh(true);
     this.readingProgress = new Map();
     this.recentReadings = new Map();
@@ -286,19 +326,45 @@ export class WorkPage {
       button.textContent=doc?'继续文档协作《'+doc.title.value+'》':'';
     }
   }
-  private scheduleReadingLabels(): void {
+  private clearReadingQueue(): void {
+    this.readingObserver?.disconnect();
+    this.readingObserver = undefined;
     this.readingButtons.clear();
     this.readingQueue = [];
+  }
+  private scheduleReadingLabels(): void {
+    this.clearReadingQueue();
     if (this.loading || !isWorkPageVisible(this.root)) return;
-    for (const button of this.root.querySelectorAll<HTMLButtonElement>('[data-page-action="open-reader"], [data-page-action="resume-reading"]')) {
+    const buttons = this.root.querySelectorAll<HTMLButtonElement>('[data-page-action="open-reader"], [data-page-action="resume-reading"]');
+    const Observer = this.root.ownerDocument.defaultView?.IntersectionObserver;
+    // A resume label can need several storage reads, including PDF metadata.
+    // Observe the row, since the label itself stays hidden until verified.
+    if (Observer && buttons.length > 6 && this.route.kind === 'home') {
+      this.readingObserver = new Observer((entries,observer) => {
+        if (observer !== this.readingObserver || this.disposed) return;
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          observer.unobserve(entry.target);
+          const id = (entry.target as HTMLElement).dataset.workCard;
+          if (id && !this.recentReadings.has(id)) this.readingQueue.unshift(id);
+        }
+        this.startReadingChecks();
+      }, {root:this.root.firstElementChild,rootMargin:'160px 0px'});
+    }
+    for (const button of buttons) {
       const id = button.dataset.workId!;
       this.readingButtons.set(id, button);
       if(button.dataset.pageAction==='resume-reading'){
+        const row = button.closest('[data-work-card]');
         if(this.recentReadings.has(id))this.setReadingEntry(button,this.recentReadings.get(id)??null);
+        else if(this.readingObserver && row)this.readingObserver.observe(row);
         else this.readingQueue.push(id);
       }else if (this.options.hasReadingProgress&&!this.readingProgress.has(id)) this.readingQueue.push(id);
     }
     this.readingQueue.reverse();
+    this.startReadingChecks();
+  }
+  private startReadingChecks(): void {
     const workers = Math.min(maxReadingChecks - this.readingWorkers, this.readingQueue.length);
     for (let i = 0; i < workers; i++) void this.readLabels();
   }
@@ -444,13 +510,14 @@ export class WorkPage {
     }catch(error){close();this.updateNotice(error instanceof Error?error.message:'无法打开 Hermes 群聊');}
   }
   dispose(): void {
+    this.homeTodos?.dispose();
     this.focusPanel?.dispose();
     this.closeMaterialMap?.();
     this.disposed = true; this.closeBotRooms(); this.generation++;
     this.pdfPicker?.input.remove();this.pdfPicker=undefined;this.pdfRetry=undefined;
     this.epubPicker?.input.remove();this.epubPicker=undefined;this.epubRetry=undefined;
     delete this.root.dataset.workTasksId;delete this.root.dataset.modelChatWork;
-    this.readingQueue = []; this.readingButtons.clear(); this.readingProgress.clear();this.recentReadings.clear();this.homeResumes=undefined;
+    this.clearReadingQueue(); this.readingProgress.clear();this.recentReadings.clear();this.homeResumes=undefined;
     this.taskGeneration++;if(this.taskTimer)clearTimeout(this.taskTimer);
     this.root.removeEventListener('click',this.click);this.root.removeEventListener('input',this.filter);this.root.removeEventListener('change',this.filter);
     this.root.removeEventListener('scroll',this.onPageScroll,true);
@@ -489,6 +556,10 @@ export class WorkPage {
     } else return;
     this.workFilterGeneration++;
     // Keep the focused filter and caret intact while updating only its results.
+    if (this.route.kind === 'home') {
+      this.updateHomeResults();
+      return;
+    }
     const cards = this.root.querySelector('[data-work-results]');
     if (cards) { cards.innerHTML = this.cards(); this.focusPanel?.paint(); this.scheduleReadingLabels(); }
   };
@@ -814,6 +885,7 @@ export class WorkPage {
     if (!target || this.disposed || target.matches(':disabled')) return;
     const action = target.dataset.pageAction, id = target.dataset.workId || '';
     if (!this.tasksEnabled && action?.split('-').includes('task')) return;
+    if(this.route.kind==='home' && (action==='work-todos'||target.closest('[data-home-todos]')) && this.homeTodos?.handle(target))return;
     if(action==='shortcuts'){this.options.actions.shortcuts?.();return;}
     if(action==='todos'){
       this.options.actions.todos?.(this.route.kind==='detail'?this.route.workId:undefined);
@@ -831,6 +903,8 @@ export class WorkPage {
       }
       const leaving=this.route;
       const previous=this.history.pop();this.route=previous?.route||{kind:'home'};this.query=previous?.query||'';this.status=previous?.status||'all';
+      this.limit = previous?.limit ?? workBatchSize;
+      this.returnScroll = this.route.kind === 'detail' ? undefined : previous?.scroll;
       this.returnFocus = undefined;
       if (previous?.origin) this.returnFocus = {route:this.route,...previous.origin};
       else if (leaving.kind === 'detail') {
@@ -843,19 +917,29 @@ export class WorkPage {
     if (action === 'bot-rooms') { this.showBotRooms(id,target);return; }
     if (action === 'home') { this.show({kind:'home'});return; }
     if (action === 'home-filter' && this.route.kind === 'home') {
-      const status = target.dataset.homeStatus as typeof this.homeStatus | undefined;
-      if (!status || !Object.hasOwn(homeStatusLabels, status) || status === this.homeStatus) return;
-      this.homeStatus = status;
-      for (const choice of this.root.querySelectorAll<HTMLElement>('[data-home-status]')) {
-        choice.setAttribute('aria-pressed', String(choice.dataset.homeStatus === status));
-      }
-      const results = this.root.querySelector('[data-home-work-results]');
-      if (results) results.innerHTML = this.homeWorkResults(this.homeWorks());
-      this.focusPanel?.paint();
-      this.scheduleReadingLabels();
+      const status = target.dataset.homeStatus as typeof this.status | undefined;
+      if (!status || !Object.hasOwn(homeStatusLabels, status) || status === this.status) return;
+      this.status = status;
+      this.updateHomeResults();
       return;
     }
-    if (action === 'list' || action === 'link-list') { this.show({kind:'list',mode:action === 'link-list' ? 'link' : 'enter'});return; }
+    if (action === 'show-more' && this.route.kind === 'home') {
+      this.showMoreWorks(target);
+      return;
+    }
+    if (action === 'clear-filters' && this.route.kind === 'home') {
+      this.status = 'all';
+      this.query = '';
+      const input = this.root.querySelector<HTMLInputElement>('[data-work-search]');
+      if (input) input.value = '';
+      this.updateHomeResults();
+      input?.focus();
+      return;
+    }
+    if (action === 'link-list' && this.context && this.route.kind === 'home') {
+      this.show({kind:'list', mode:'link'}, {action});
+      return;
+    }
     if (action === 'detail') { this.show({kind:'detail',workId:id});return; }
     if (action === 'work-settings') { this.show({kind:'detail',workId:id,section:'settings'});return; }
     if(action==='material-group'){
@@ -1101,7 +1185,7 @@ export class WorkPage {
   }
   private readerButton(row: CatalogWork): string {
     if (!this.options.actions.openReader || row.record.value?.id !== row.id) return '';
-    return button('open-reader', intentLabel('读资料', readingHint(this.readingProgress.get(row.id) === true)), `data-work-id="${esc(row.id)}"`);
+    return button('open-reader', pageIcon('book')+intentLabel('读资料', readingHint(this.readingProgress.get(row.id) === true)), `data-work-id="${esc(row.id)}"`);
   }
   private moreWorkActions(row: CatalogWork): string {
     const attrs = `data-work-id="${esc(row.id)}"`;
@@ -1139,29 +1223,37 @@ export class WorkPage {
   }
   private card(row: CatalogWork): string {
     const work = row.record.value, title = esc(work?.title || row.id), id = esc(row.id);
-    const goal = work?.goal ? `<span class="sac-card-goal">${esc(work.goal)}</span>` : '';
+    const goal = work?.goal ? `<span class="sac-card-goal" title="${esc(work.goal)}">${esc(work.goal)}</span>` : '';
     const control = this.quickStatus(row);
     const status = control ? '' : statusTag(work);
     const tasks = this.tasksEnabled ? `<span data-task-progress="${id}">${this.progressLabel(row)}</span>` : '';
     const linking = this.route.kind === 'list' && this.route.mode === 'link';
     const focusId = this.focusPanel && !linking && work?.id === row.id && isValidDocumentRootId(row.id)
       ? this.focusPanel.cardDescriptionPrefix + '-' + row.id : '';
-    const focus = focusId ? `<span id="${focusId}">累计专注 <span data-focus-work-total="${id}">读取中…</span></span>` : '';
+    const focus = focusId ? `<span id="${focusId}"><span class="sac-focus-label">累计专注 </span><span data-focus-work-total="${id}">读取中…</span></span>` : '';
     const meta = status || tasks || focus ? `<span class="sac-card-meta">${status}${tasks}${focus}</span>` : '';
-    const text = `<span class="sac-card-title">${title}</span>${goal}${meta}`;
-    const enterLabel=this.route.kind==='home'?'<span class="sac-card-enter" aria-hidden="true">›</span>':'<span class="sac-card-enter">进入工作区 <span aria-hidden="true">→</span></span>';
+    const text = `<span class="sac-card-name"><span class="sac-card-title">${title}</span>${goal}</span>${meta}`;
+    const enterLabel=`<span class="sac-card-enter" aria-hidden="true">${pageIcon('next')}</span>`;
     const action = linking
       ? `<div class="sac-card-summary">${text}</div>${this.context?.documentId === row.id ? '<small>当前文档不能作为自己的引用。</small>' : work && this.context ? button('link','关联当前文档作为资料',`data-work-id="${id}"`) : ''}`
       : button('detail', text+enterLabel, `class="sac-card-entry" data-work-id="${id}" aria-label="进入工作区 ${title}"${focusId ? ` aria-describedby="${focusId}"` : ''}`);
-    return `<article data-work-card="${id}" aria-label="${title}"${control ? ' class="sac-editable-work"' : ''}>${action}${control}${this.homeEntries(row)}${row.record.error ? errorMarkup(row.record.error) : ''}</article>`;
+    const todoButton=this.homeTodos && this.route.kind==='home' && work?.id===row.id && isValidDocumentRootId(row.id)
+      ?toolButton('work-todos','checklist','待办',`data-work-id="${id}" aria-haspopup="dialog" aria-label="查看工作区待办 · ${title}"`):'';
+    const controls=todoButton?`<div class="sac-work-row-tools">${todoButton}${control}</div>`:control;
+    return `<article data-work-card="${id}" aria-label="${title}"${controls ? ' class="sac-editable-work"' : ''}>${action}${controls}${this.homeEntries(row)}${row.record.error ? errorMarkup(row.record.error) : ''}</article>`;
+  }
+  private searchWorks(rows: CatalogWork[]): CatalogWork[] {
+    const query = this.query.trim().toLocaleLowerCase();
+    if (!query) return rows;
+    return rows.filter(row=>{
+      const work=row.record.value;
+      return !work || `${work.title} ${work.goal} ${work.status} ${statuses[work.status]}`.toLocaleLowerCase().includes(query);
+    });
   }
   private cards(): string {
-    const rows=(this.snapshot?.works||[]).filter(row=>{
-      const work=row.record.value;
-      // Unreadable records remain visible under filters so a failure cannot masquerade as an empty result.
-      if(!work)return true;
-      return (this.status==='all'||work.status===this.status)&&`${work.title} ${work.goal} ${work.status} ${statuses[work.status]}`.toLocaleLowerCase().includes(this.query.trim().toLocaleLowerCase());
-    });
+    // A failed read must remain visible when choosing a document's destination.
+    const rows=this.searchWorks(this.snapshot?.works ?? []).filter(row=>
+      !row.record.value || this.status==='all' || row.record.value.status===this.status);
     return rows.map(row=>this.card(row)).join('')||`<p class="sac-page-empty">${this.snapshot?.error?'列表暂不可读取，请重试':this.query||this.status!=='all'?'没有符合条件的工作区':'还没有工作区，可新建工作区或使用已有文档'}</p>`;
   }
   private filters(): string {
@@ -1321,7 +1413,7 @@ export class WorkPage {
     const tabs = Object.entries(this.sections).map(([key,label]) =>
       button('section',label,`data-section="${key}" ${section === key ? 'aria-current="page"' : ''}`)).join('');
     const header = `<div class="sac-workspace-title"><div><h2>${esc(work.title)}</h2>${work.goal ? `<p>${esc(work.goal)}</p>` : ''}</div>
-      <div class="sac-page-actions">${this.quickStatus(row) || statusTag(work)}${model}${button('work-settings','工作区设置',workId)}</div></div>
+      <div class="sac-page-actions">${this.quickStatus(row) || statusTag(work)}${model}${toolButton('work-settings','settings','工作区设置',workId)}</div></div>
       ${this.focusPanel && isValidDocumentRootId(id) ? focusDetail(id) : ''}
       <nav class="sac-page-actions sac-page-tabs" aria-label="工作内容分类">${tabs}</nav>`;
     let content: string;
@@ -1330,7 +1422,7 @@ export class WorkPage {
       const pdf=this.options.actions.addPdfMaterial?button('add-pdf','添加 PDF',workId)+button('retry-pdf','重试添加 PDF',workId+' hidden'):'';
       const epub=this.options.actions.addEpubMaterial?button('add-epub','添加 EPUB',workId+' title="保留电子书原件，按章节导入思源正文，无需 OCR"')+button('retry-epub','继续导入 EPUB',workId+' hidden')+
         '<details><summary>旧 EPUB 目录有误？</summary><p>选择原 EPUB，按正式目录重新导入一个副本。旧正文、笔记和导图保留在旧资料下；副本默认新建笔记，不自动迁移或覆盖。</p>'+button('reimport-epub','创建目录修订副本',workId)+'</details>':'';
-      content = `<div class="sac-page-actions sac-material-tools">${pdf}${epub}${this.readerButton(row)}${link}</div>${this.materials(row)}`;
+      content = `<div class="sac-page-actions sac-material-tools">${this.readerButton(row)}${pdf}${epub}${link}</div>${this.materials(row)}`;
     } else if (section === 'sessions') {
       const choices = sessionChoices(id,row.chats.value || [],row.rooms.value || []);
       const reading = this.options.actions.openReader
@@ -1349,40 +1441,116 @@ export class WorkPage {
   private homeWorks(): CatalogWork[] {
     const data = this.snapshot;
     if (!data) return [];
-    return [...new Map([...data.continueWorks, ...data.works].map(row => [row.id, row])).values()];
+    const ordered = new Map<string, CatalogWork>();
+    const created=this.newWorkId && data.works.find(row=>row.id===this.newWorkId);
+    if(created)ordered.set(created.id,created);
+    for (const row of data.continueWorks) ordered.set(row.id, row);
+    for (const row of data.works) ordered.set(row.id, row);
+    return this.searchWorks([...ordered.values()]);
+  }
+  private workCounts(works: CatalogWork[]) {
+    const counts = new Map<WorkStatus | 'all', number>([['all', works.length]]);
+    for (const row of works) {
+      const status = row.record.value?.status;
+      if (status) counts.set(status,(counts.get(status) ?? 0) + 1);
+    }
+    return counts;
   }
   private homeFilters(works: CatalogWork[]): string {
-    const countsAvailable = this.snapshot && !this.snapshot.error;
+    const counts = this.workCounts(works);
     const choices = Object.entries(homeStatusLabels).map(([value, label]) => {
-      const count = value === 'all' ? works.length : works.filter(row => row.record.value?.status === value).length;
-      const caption = countsAvailable ? `${label} <span>${count}</span>` : label;
-      return button('home-filter', caption, `data-home-status="${value}" aria-pressed="${this.homeStatus === value}"`);
+      const status = value as keyof typeof homeStatusLabels;
+      const caption = this.snapshot && !this.snapshot.error ? `${label} <span>${counts.get(status) ?? 0}</span>` : label;
+      return button('home-filter', pageIcon(status)+caption, `data-home-status="${status}" aria-pressed="${this.status === status}"`);
     });
     return `<div class="sac-home-statuses" role="group" aria-label="按工作区状态筛选">${choices.join('')}</div>`;
   }
+  private updateHomeResults(): void {
+    this.limit = workBatchSize;
+    this.returnScroll = undefined;
+    const works = this.homeWorks(), counts = this.workCounts(works);
+    for (const choice of this.root.querySelectorAll<HTMLElement>('[data-home-status]')) {
+      const status = choice.dataset.homeStatus as typeof this.status;
+      choice.setAttribute('aria-pressed', String(status === this.status));
+      const count = choice.querySelector('span');
+      if (count) count.textContent = String(counts.get(status) ?? 0);
+    }
+    const results = this.root.querySelector('[data-home-work-results]');
+    if (results) results.innerHTML = this.homeWorkResults(works);
+    this.focusPanel?.paint();
+    this.scheduleReadingLabels();
+  }
+  private byStatus(works: CatalogWork[]): CatalogWork[] {
+    return this.status === 'all' ? works : works.filter(row => row.record.value?.status === this.status);
+  }
+  private moreWorks(total: number): string {
+    if (total <= this.limit) return '';
+    return `<div class="sac-more-results"><small>已显示 ${this.limit} / ${total} 个工作区</small>${button('show-more','显示更多'+pageIcon('down'))}</div>`;
+  }
+  private showMoreWorks(target: HTMLButtonElement): void {
+    const grid = this.root.querySelector<HTMLElement>('.sac-home-cards');
+    const footer = target.closest('.sac-more-results');
+    if (!grid || !footer || grid.nextElementSibling !== footer) return;
+    const matches = this.byStatus(this.homeWorks());
+    const offset = this.limit;
+    this.limit += workBatchSize;
+    grid.insertAdjacentHTML('beforeend', matches.slice(offset, this.limit).map(row => this.card(row)).join(''));
+    footer.outerHTML = this.moreWorks(matches.length);
+    this.focusPanel?.paint();
+    this.scheduleReadingLabels();
+    grid.children[offset]?.querySelector<HTMLButtonElement>('[data-page-action="detail"]')?.focus({preventScroll:true});
+  }
   private homeWorkResults(works: CatalogWork[]): string {
-    if (!works.length) {
+    if (!this.snapshot?.works.length && !works.length) {
       if (this.snapshot?.error) return '<p class="sac-page-empty">工作区列表暂不可读取。</p>';
       if (!this.snapshot || this.loading) return '<p class="sac-page-empty">正在读取工作区列表…</p>';
       return `<div class="sac-first-use" data-first-use><p>还没有工作区。可新建工作区，也可选一篇已有文档作为工作区主文档。</p>${button('create-existing','使用已有文档')}</div>`;
     }
-    const matches = this.homeStatus === 'all' ? works : works.filter(row => row.record.value?.status === this.homeStatus);
+    const matches = this.byStatus(works);
     const unreadable = works.filter(row => !row.record.value).length;
     const warning = unreadable ? `<p class="sac-page-error" role="status">${unreadable} 个工作区的状态暂不可读取。${button('refresh', '重试读取')}</p>` : '';
-    if (!matches.length) return warning || `<p class="sac-page-empty" role="status">暂无「${homeStatusLabels[this.homeStatus]}」工作区。</p>`;
-    const cards = matches.slice(0, homeCardLimit).map(row => this.card(row)).join('');
-    const limit = matches.length > homeCardLimit ? `<small>显示前 ${homeCardLimit} 个，共 ${matches.length} 个工作区。</small>` : '';
-    return `${warning}<div class="sac-page-grid sac-home-cards">${cards}</div>${limit}`;
+    if (!matches.length) {
+      const empty = this.query.trim() ? '没有符合条件的工作区。' : `暂无「${homeStatusLabels[this.status]}」工作区。`;
+      return warning || `<p class="sac-page-empty" role="status">${empty} ${button('clear-filters','清除筛选')}</p>`;
+    }
+    const cards = matches.slice(0, this.limit).map(row => this.card(row)).join('');
+    return `${warning}<div class="sac-page-grid sac-home-cards">${cards}</div>${this.moreWorks(matches.length)}`;
   }
-  private home(): string {
+  private tools(): string {
+    const {shortcuts,todos,settings} = this.options.actions;
+    const dialog = 'aria-haspopup="dialog"';
+    return [
+      todos && !(this.homeTodos&&this.route.kind==='home') ? toolButton('todos','todos',this.route.kind==='detail'?'工作区待办':'收集箱',dialog) : '',
+      shortcuts ? toolButton('shortcuts','shortcuts','快捷操作',dialog) : '',
+      settings ? toolButton('settings','settings','全局设置',dialog) : '',
+    ].join('');
+  }
+  private home(feedback:string): string {
     const works = this.homeWorks();
+    const search = works.length || this.query ? `<label class="sac-work-search">${pageIcon('search')}<input type="search" data-work-search aria-label="搜索工作区名称、目标或状态" placeholder="搜索名称、目标或状态" value="${esc(this.query)}"></label>` : '';
     const context = this.context && isValidDocumentRootId(this.context.documentId) ? this.context : null;
-    const document = context ? `<section class="sac-home-document" aria-label="当前文档"><div><span class="sac-home-eyebrow">当前文档</span><h3>${esc(context.title || '未命名文档')}</h3></div><div class="sac-page-actions">
-      ${this.options.actions.startDocument ? button('start-document','打开当前文档协作') : ''}${works.length ? button('link-list','关联到工作区') : ''}</div></section>` : '';
-    return `<div class="sac-home-layout"><main class="sac-home-main" aria-label="工作列表">
-      <div class="sac-section-heading"><h2>我的工作区</h2><div class="sac-page-actions">${button('create','新建工作区')}${button('list','全部工作区')}</div></div>
-      ${this.focusPanel ? focusSummary : ''}${this.homeFilters(works)}<div data-home-work-results>${this.homeWorkResults(works)}</div>${document}</main>
-      ${this.tasksEnabled ? this.homeTasks() : ''}</div>`;
+    const document = context ? `<section class="sac-home-document" aria-label="当前文档">
+      ${pageIcon('document')}<div><span class="sac-home-eyebrow">当前文档</span><h3>${esc(context.title || '未命名文档')}</h3></div>
+      <div class="sac-page-actions">${this.options.actions.startDocument ? button('start-document','打开当前文档协作') : ''}${this.snapshot?.works.length ? button('link-list','关联到工作区') : ''}</div></section>` : '';
+    const tools = this.tools();
+    return `<div class="sac-home-layout">
+      <nav class="sac-home-rail" aria-label="工作台导航">
+        <strong aria-current="page">${pageIcon('layers')}Hermes Workbench</strong>
+        <span class="sac-home-eyebrow">工作区状态</span>${this.homeFilters(works)}
+        ${tools ? `<div class="sac-rail-tools"><span class="sac-home-eyebrow">常用工具</span>${tools}</div>` : ''}
+      </nav>
+      <main class="sac-home-main" aria-label="工作列表">
+        ${this.homeTodos?.markup()??''}
+        <header class="sac-page-header">
+          <h2>工作区</h2>
+          ${search}
+          <div class="sac-page-actions">${toolButton('refresh','refresh','刷新')}${toolButton('create','create','新建工作区')}</div>
+          ${this.focusPanel ? focusSummary : ''}
+        </header>
+        ${feedback}<div data-home-work-results>${this.homeWorkResults(works)}</div>${document}
+      </main>
+      ${this.tasksEnabled ? this.homeTasks() : ''}
+    </div>`;
   }
   private homeTasks(): string {
     const search = this.options.taskReader ? `<label>搜索任务<input data-page-task-search placeholder="搜索任务标题或备注" maxlength="100" value="${esc(this.taskQuery)}"></label>` : '';
@@ -1432,6 +1600,10 @@ export class WorkPage {
   }
   private render(): void {
     if(this.disposed)return;
+    const sameList = this.route.kind !== 'detail' &&
+      this.root.querySelector<HTMLElement>('[data-work-page]')?.dataset.workPage === this.route.kind;
+    const scroll = this.returnScroll ?? (sameList ? this.parkedRows?.scrollTop ?? this.root.firstElementChild?.scrollTop : undefined);
+    const search = sameList ? this.root.querySelector<HTMLInputElement>('[data-work-search]:focus') : null;
     this.parkedRows=undefined;this.scrollTop=0;
     if(this.botPanel&&!this.botPanel.current())this.closeBotRooms();
     this.closeMaterialMap?.();this.closeMaterialMap=undefined;
@@ -1445,21 +1617,23 @@ export class WorkPage {
     if (taskWork && data?.works.some(row => row.id === taskWork && row.record.value?.id === taskWork)) {
       if (this.root.dataset.workTasksId !== taskWork) this.root.dataset.workTasksId = taskWork;
     } else if (this.root.dataset.workTasksId) delete this.root.dataset.workTasksId;
+    const feedback = `${this.loading ? '<p role="status">正在读取工作区…</p>' : ''}${data?.error ? errorMarkup(data.error) : ''}${this.notice ? `<p role="status" aria-live="polite" class="sac-page-notice" data-page-notice>${esc(this.notice)}</p>` : ''}`;
     let body: string;
     if (this.route.kind === 'detail') body = this.details(this.route.workId,this.route.section);
     else if (this.route.kind === 'list') {
-      const linking = this.route.mode === 'link' && this.context;
-      const title = linking ? '选择要关联的工作区' : '全部工作区';
-      body = `<div class="sac-section-heading"><h2>${title}</h2>${linking ? '' : button('create','新建工作区')}</div>
-        ${linking ? `<p>待关联文档 · ${esc(linking.title || linking.documentId)}</p>` : ''}${this.filters()}`;
-    } else body = this.home();
-    const back = this.route.kind === 'home' ? '' : button('back','返回');
-    const home = this.route.kind === 'home' ? '<span aria-current="page">首页</span>' : button('home','首页');
-    const section = this.route.kind === 'detail' ? '工作区' : this.route.kind === 'list' ? '工作区列表' : '';
-    const screen = `<div class="sac-work-page"><div class="sac-page-inner">
-      <header class="sac-page-row sac-page-header"><nav class="sac-breadcrumb" aria-label="工作台导航"><strong>Hermes Workbench</strong>${home}${section ? `<span>›</span><span>${section}</span>` : ''}</nav>
-      <div class="sac-page-actions">${back}${this.options.actions.shortcuts ? button('shortcuts','快捷操作','aria-haspopup="dialog"') : ''}${this.options.actions.todos ? button('todos',this.route.kind==='detail'?'工作区待办':'收集箱','aria-haspopup="dialog"') : ''}${button('refresh','刷新')}${this.options.actions.settings ? button('settings','全局设置') : ''}</div></header>
-      ${this.loading ? '<p role="status">正在读取工作区…</p>' : ''}${data?.error ? errorMarkup(data.error) : ''}${this.notice ? `<p role="status" aria-live="polite" class="sac-page-notice" data-page-notice>${esc(this.notice)}</p>` : ''}${body}</div></div>`;
+      body = `<div class="sac-section-heading"><h2>选择要关联的工作区</h2></div>
+        ${this.context ? `<p>待关联文档 · ${esc(this.context.title || this.context.documentId)}</p>${this.filters()}`
+          : '<p role="status">请返回工作区，重新选择要关联的文档。</p>'}`;
+    } else body = this.home(feedback);
+    const header = this.route.kind === 'home' ? '' : `
+      <header class="sac-page-header">
+        <nav class="sac-breadcrumb" aria-label="工作台导航">
+          ${toolButton('back','back','返回')}${button('home','首页')}${pageIcon('next')}
+          <span aria-current="page">${this.route.kind==='detail'?'工作区':'关联文档'}</span>
+        </nav>
+        <div class="sac-page-actions">${this.tools()}${toolButton('refresh','refresh','刷新')}</div>
+      </header>${feedback}`;
+    const screen = `<div class="sac-work-page"><div class="sac-page-inner" data-work-page="${this.route.kind}">${header}${body}</div></div>`;
     if (!this.renderAroundFocusedTimer(screen)) {
       const previous=this.root.firstElementChild;
       if((this.botPanel||this.pdfPicker||this.epubPicker)&&previous?.classList.contains('sac-work-page'))previous.outerHTML=screen;
@@ -1470,6 +1644,17 @@ export class WorkPage {
     this.syncEpubControls();
     this.scheduleReadingLabels();
     this.revealRequestedRow(rowFocused);
+    if (scroll !== undefined && this.root.firstElementChild) {
+      this.root.firstElementChild.scrollTop = scroll;
+      this.scrollTop = scroll;
+      if (!this.loading) this.returnScroll = undefined;
+    }
+    if (search && isWorkPageVisible(this.root)) {
+      const input = this.root.querySelector<HTMLInputElement>('[data-work-search]');
+      input?.focus({preventScroll:true});
+      input?.setSelectionRange(search.selectionStart,search.selectionEnd,search.selectionDirection ?? 'none');
+      this.returnFocus = undefined;
+    }
     if (this.route.kind === 'home' && focusedFilter && Object.hasOwn(homeStatusLabels, focusedFilter) && isWorkPageVisible(this.root)) {
       this.root.querySelector<HTMLButtonElement>(`[data-home-status="${focusedFilter}"]`)?.focus({preventScroll:true});
       this.returnFocus = undefined;
@@ -1477,11 +1662,11 @@ export class WorkPage {
     const focus = this.returnFocus;
     if (focus && this.route === focus.route && !this.loading && isWorkPageVisible(this.root)) {
       const buttons = this.root.querySelectorAll<HTMLButtonElement>(`[data-page-action="${focus.action}"]`);
-      const target = [...buttons].find(el => el.dataset.workId === focus.workId && (!('taskId' in focus) ||
+      const target = [...buttons].find(el => (!('workId' in focus) || el.dataset.workId === focus.workId) && (!('taskId' in focus) ||
         (el.dataset.taskId === focus.taskId && el.dataset.documentId === focus.documentId && el.dataset.relation === focus.role)));
       this.returnFocus = undefined;
       if (target) target.focus({preventScroll:focus.action==='detail'||focus.action==='work-settings'});
-      else if (focus.action === 'detail' && this.route.kind === 'home') {
+      else if ((focus.action === 'detail' || !('workId' in focus)) && this.route.kind === 'home') {
         this.root.querySelector<HTMLButtonElement>('[data-home-status][aria-pressed="true"]')?.focus({preventScroll:true});
       }
       else if ('taskId' in focus) {
@@ -1494,205 +1679,3 @@ export class WorkPage {
     }
   }
 }
-
-export const WORK_PAGE_CSS = `
-.sac-work-page{height:100%;overflow:auto;background:var(--b3-theme-background);color:var(--b3-theme-on-background);font-family:var(--b3-font-family,inherit);font-size:14px;line-height:1.5;container-type:inline-size}
-.sac-work-page *{box-sizing:border-box}
-.sac-page-inner{max-width:1240px;margin:auto;padding:16px 24px 32px;overflow-wrap:anywhere}
-.sac-page-row{display:flex;justify-content:space-between;align-items:center;gap:12px;min-width:0}
-.sac-page-header{padding-bottom:12px;border-bottom:1px solid var(--b3-border-color);flex-wrap:wrap}
-.sac-page-inner h2{font-size:22px;line-height:1.4;margin:16px 0 8px}
-.sac-page-inner h3{font-size:16px;line-height:1.5;margin:0 0 8px}
-.sac-page-inner p{line-height:1.6}
-.sac-page-inner small{display:block;color:var(--b3-theme-on-surface);margin:8px 0;font-size:12px}
-.sac-page-inner button,.sac-page-inner input,.sac-page-inner select{font:inherit;border:1px solid var(--b3-border-color);border-radius:6px;padding:6px 10px;background:var(--b3-theme-background);color:inherit;min-width:0;max-width:100%}
-.sac-page-inner input{width:100%;margin-top:8px}
-.sac-page-inner button{cursor:pointer;line-height:1.5;overflow-wrap:anywhere}
-.sac-page-inner button:hover{background:var(--b3-list-hover,var(--b3-theme-surface));border-color:var(--b3-theme-primary)}
-.sac-page-inner button:focus-visible,.sac-page-inner input:focus-visible,.sac-page-inner select:focus-visible,.sac-page-inner summary:focus-visible,.sac-session-group:focus{outline:2px solid var(--b3-theme-primary);outline-offset:2px}
-.sac-page-inner button[data-page-action=create]{background:var(--b3-theme-primary);border-color:var(--b3-theme-primary);color:var(--b3-theme-on-primary)}
-.sac-page-actions{display:flex;gap:8px;flex-wrap:wrap}
-.sac-page-header button,.sac-section-heading>button{border-color:transparent;background:transparent;color:var(--b3-theme-on-surface);font-size:12px}
-.sac-page-header button:hover,.sac-section-heading>button:hover{background:var(--b3-list-hover,var(--b3-theme-surface));color:var(--b3-theme-on-background)}
-.sac-page-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:12px}
-.sac-page-inner article{padding:12px;border:1px solid var(--b3-border-color);border-radius:8px;background:var(--b3-theme-surface);overflow-wrap:anywhere;margin-bottom:12px;min-width:0}
-.sac-page-grid article{margin:0}
-.sac-page-inner [data-work-card]{display:flex;flex-direction:column;gap:6px;padding:0}
-.sac-page-inner [data-work-card].sac-editable-work{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:4px;padding-inline-end:8px}
-.sac-page-inner select[data-quick-work-status]{min-height:32px;padding:4px 6px;font-size:13px;cursor:pointer}
-.sac-page-inner select[data-quick-work-status]:disabled{cursor:progress;opacity:.65}
-.sac-page-inner .sac-card-entry,.sac-card-summary{display:grid;grid-template-columns:minmax(0,1fr) auto;align-content:start;align-items:center;gap:8px 12px;width:100%;min-height:104px;text-align:left;padding:16px 18px}
-.sac-page-inner button.sac-card-entry{flex:1;color:inherit;background:transparent;border:0;border-radius:inherit}
-.sac-page-inner button.sac-card-entry:hover{background:var(--b3-list-hover,var(--b3-theme-surface))}
-.sac-card-title,.sac-card-goal{grid-column:1/-1}
-.sac-card-title{font-size:17px;font-weight:600;line-height:1.4;color:var(--b3-theme-on-background)}
-.sac-card-goal,.sac-card-meta{color:var(--b3-theme-on-surface)}
-.sac-card-goal{font-size:13px}
-.sac-card-meta{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:12px}
-.sac-card-enter{justify-self:end;font-size:13px;font-weight:550;color:var(--b3-theme-primary)}
-.sac-page-inner [data-work-card]>[data-page-action=link],.sac-page-inner [data-work-card]>.sac-page-error,.sac-page-inner [data-work-card]>small{align-self:start;margin:0 18px 14px}
-.sac-breadcrumb,.sac-workspace-title{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.sac-breadcrumb{color:var(--b3-theme-on-surface);font-size:13px}
-.sac-breadcrumb strong{color:var(--b3-theme-on-background);font-size:15px;margin-right:10px}
-.sac-workspace-title{justify-content:space-between;align-items:flex-start;margin:24px 0 10px}
-.sac-workspace-title h2,.sac-home-main>.sac-section-heading h2{margin:0}
-.sac-workspace-title p{margin:4px 0;color:var(--b3-theme-on-surface)}
-.sac-workspace-title button{font-size:12px}
-.sac-workspace-title .sac-page-actions{align-items:center}
-.sac-material-tools{align-items:center;margin:12px 0 20px}
-.sac-page-inner .sac-material-tools [data-page-action=add-pdf]{background:var(--b3-theme-primary);border-color:var(--b3-theme-primary);color:var(--b3-theme-on-primary)}
-.sac-material-tools [data-page-action=add-pdf]:disabled{opacity:.6;cursor:progress}
-.sac-material-tools button[data-page-action=open-reader]{display:inline-flex;align-items:center;gap:8px}
-.sac-page-inner .sac-material-tools small{margin:0}
-.sac-workspace-tasks>[data-linked-tasks]{margin-bottom:12px}
-.sac-workspace-tasks .sac-section-heading small{margin:2px 0 0}
-.sac-workspace-tasks article{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:14px 4px;margin:0;border:0;border-bottom:1px solid var(--b3-border-color);border-radius:0;background:transparent}
-.sac-task-heading,.sac-task-document{display:flex;align-items:center;flex-wrap:wrap;gap:7px 12px;min-width:0}
-.sac-task-heading strong{font-size:16px}
-.sac-page-inner .sac-task-heading small,.sac-page-inner .sac-task-document>small{margin:0}
-.sac-workspace-tasks [data-page-action=edit-task]{margin-inline-start:auto;padding:3px 4px;border:0;background:none;color:var(--b3-theme-on-surface);font-size:12px}
-.sac-task-document-actions{display:flex;flex-wrap:wrap;gap:6px;min-inline-size:0;max-width:100%;padding:0;margin:0;border:0}
-.sac-task-document-actions:disabled button{opacity:.55;cursor:progress}
-.sac-task-document-actions button{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:2px;max-width:100%;min-height:38px;padding:5px 10px;border-radius:6px;text-align:left}
-.sac-task-document-actions strong{color:inherit;font-size:13px;font-weight:500;line-height:1.4}
-.sac-page-inner .sac-task-document-actions small{margin:0;font-size:12px}
-.sac-work-more{font-size:12px;margin-top:20px}
-.sac-work-more summary{cursor:pointer;color:var(--b3-theme-on-surface)}
-.sac-work-more[open] summary{margin-bottom:6px}
-.sac-material-row{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
-.sac-material-category{margin:18px 0 24px}
-.sac-material-category:focus-visible{outline:2px solid var(--b3-theme-primary);outline-offset:3px}
-.sac-material-category h4{font-size:13px;margin:8px 0;color:var(--b3-theme-on-surface)}
-.sac-material-class{position:relative}
-.sac-material-class summary{cursor:pointer;color:var(--b3-theme-primary)}
-.sac-material-class label{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:6px 0}
-.sac-material-map{width:min(860px,94vw);max-height:90vh;overflow:auto;padding:18px;border:1px solid var(--b3-border-color);border-radius:10px;color:var(--b3-theme-on-background);background:var(--b3-theme-background)}
-.sac-material-map::backdrop{background:rgba(0,0,0,.32)}
-.sac-material-map header{display:flex;align-items:start;justify-content:space-between;gap:12px;margin-bottom:12px}
-.sac-material-map [data-material-map-canvas]{height:clamp(220px,55vh,580px);width:100%;margin:10px 0;border:1px solid var(--b3-border-color);overflow:hidden}
-.sac-material-map summary{cursor:pointer}
-.sac-material-row>div:first-child{min-width:0;flex:1 1 220px}
-.sac-page-inner .sac-material-row small{margin:2px 0 0}
-.sac-relation-links{display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 9px;min-width:0}
-.sac-page-inner .sac-relation-links small{margin:0;color:var(--b3-theme-on-surface)}
-.sac-page-inner button.sac-relation-link{padding:2px 3px;border:0;background:transparent;color:var(--b3-theme-primary);font:inherit;font-size:13px;text-align:left;overflow-wrap:anywhere;max-width:100%;text-decoration:underline;text-underline-offset:3px}
-.sac-page-inner button.sac-relation-link:hover{background:var(--b3-list-hover,var(--b3-theme-surface))}
-.sac-page-inner [data-linked-task-id][aria-current=true],.sac-page-inner [data-material-id][aria-current=true]{border-color:var(--b3-theme-primary);box-shadow:inset 3px 0 var(--b3-theme-primary)}
-.sac-page-inner [data-material-id]:focus-visible,.sac-page-inner [data-work-materials]:focus-visible,.sac-page-inner [data-linked-task-id]:focus-visible,.sac-page-inner [data-linked-tasks]:focus-visible{outline:2px solid var(--b3-theme-primary);outline-offset:1px}
-.sac-reading-conversation{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 16px;margin:16px 0;padding:14px 0;border-block:1px solid var(--b3-border-color)}
-.sac-reading-conversation h3,.sac-reading-conversation p{margin:0}
-.sac-reading-conversation p{margin-top:4px;color:var(--b3-theme-on-surface)}
-.sac-page-grid .sac-page-row{align-items:flex-start}
-.sac-page-inner .sac-work-kind{font-size:12px;color:var(--b3-theme-on-surface)}
-.sac-page-tag{font-size:12px;white-space:nowrap;padding:1px 6px;border-radius:4px;color:var(--b3-theme-primary);background:var(--b3-theme-background)}
-.sac-page-tag[data-status=paused],.sac-page-tag[data-status=completed],.sac-page-tag[data-status=closed]{color:var(--b3-theme-on-surface)}
-.sac-work-goal{margin:0;color:var(--b3-theme-on-surface)}
-.sac-page-filters{display:flex;gap:8px;margin:16px 0}
-.sac-page-filters input{margin:0;flex:1}
-.sac-page-error{color:var(--b3-theme-error);padding:4px 0;font-size:12px;overflow-wrap:anywhere;margin:0}
-.sac-page-error button{padding:3px 6px;font-size:12px}
-.sac-page-notice{padding:8px 12px;border-radius:8px;background:var(--b3-theme-surface)}
-.sac-page-empty{padding:16px;text-align:center;color:var(--b3-theme-on-surface)}
-.sac-home-eyebrow{font-size:12px;color:var(--b3-theme-on-surface)}
-.sac-home-layout{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(245px,.86fr);gap:30px;align-items:start;margin-top:22px}
-.sac-home-main,.sac-home-aside{min-width:0}
-.sac-home-main:only-child{grid-column:1/-1}
-.sac-focus-summary,.sac-work-focus,.sac-focus-face,.sac-focus-controls{display:flex;align-items:center;flex-wrap:wrap}
-.sac-work-page .sac-focus-summary{gap:4px 10px;margin:4px 0 14px;color:var(--b3-theme-on-surface);font-size:13px}
-.sac-focus-summary strong,.sac-focus-face strong{color:var(--b3-theme-on-background);font-variant-numeric:tabular-nums}
-.sac-work-page .sac-work-focus{gap:8px 16px;margin:12px 0;padding:10px 12px;border:1px solid var(--b3-border-color);border-radius:6px;background:var(--b3-theme-surface)}
-.sac-focus-face{gap:6px 10px}
-.sac-work-page .sac-focus-face h3{font-size:14px;margin:0}
-.sac-focus-face [data-focus-clock]{font-size:21px;line-height:1.2;letter-spacing:.02em}
-.sac-focus-controls{gap:6px}
-.sac-work-focus [data-focus-phase],.sac-focus-cumulative,.sac-work-page [data-focus-feedback]{font-size:12px;color:var(--b3-theme-on-surface)}
-.sac-focus-cumulative{margin-inline-start:auto;font-variant-numeric:tabular-nums}
-.sac-work-page [data-focus-action],.sac-work-page [data-focus-retry]{padding:3px 8px;font-size:13px}
-.sac-work-page [data-focus-action]:first-child{color:var(--b3-theme-primary);border-color:var(--b3-theme-primary)}
-.sac-work-page [data-focus-action][aria-disabled=true]{opacity:.65;cursor:progress}
-.sac-work-page [data-focus-feedback]:empty,.sac-work-page [data-focus-controls]:empty{display:none}
-.sac-home-main>.sac-section-heading h2{font-size:25px;letter-spacing:-.025em}
-.sac-home-layout .sac-section-heading button{min-height:32px}
-.sac-home-layout .sac-section-heading [data-page-action=create],.sac-home-layout .sac-section-heading [data-page-action=list]{border:0;background:transparent}
-.sac-home-layout .sac-section-heading [data-page-action=create]{color:var(--b3-theme-primary);font-weight:500}
-.sac-home-layout .sac-section-heading [data-page-action=list]{color:var(--b3-theme-on-surface)}
-.sac-home-statuses{display:flex;flex-wrap:wrap;gap:4px 6px;margin-bottom:10px}
-.sac-home-statuses button{display:inline-flex;align-items:center;gap:5px;min-height:32px;padding:4px 8px;border-color:transparent;color:var(--b3-theme-on-surface);background:transparent;font-size:13px}
-.sac-home-statuses button[aria-pressed=true]{background:var(--b3-theme-surface);border-color:var(--b3-theme-primary);color:var(--b3-theme-primary);font-weight:600}
-.sac-home-statuses button span{font-size:12px;font-variant-numeric:tabular-nums}
-.sac-home-cards.sac-page-grid{display:block}
-.sac-home-cards [data-work-card]{border:0;border-bottom:1px solid var(--b3-border-color);border-radius:0;background:transparent}
-.sac-home-cards .sac-card-entry{grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr) auto;grid-template-areas:"name meta arrow" "goal meta arrow";align-content:center;min-height:72px;gap:4px 12px;padding:14px 8px}
-.sac-home-cards .sac-card-title{grid-area:name}
-.sac-home-cards .sac-card-goal{grid-area:goal}
-.sac-home-cards .sac-card-meta{grid-area:meta}
-.sac-home-cards .sac-card-enter{grid-area:arrow;font-size:19px;color:var(--b3-theme-on-surface)}
-.sac-home-entries{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px 12px;padding:0 8px 10px}
-.sac-home-entries:not(:has(button:not([hidden]))){display:none}
-.sac-home-entries button{background:transparent;border-color:transparent;padding:3px 4px;font-size:13px;text-align:left;color:var(--b3-theme-primary)}
-.sac-section-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;flex-wrap:wrap}
-.sac-section-heading h3{margin:0}
-.sac-section-heading>button{padding:4px}
-.sac-home-document{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:24px;padding:14px 0;border-top:1px solid var(--b3-border-color)}
-.sac-home-document>div{min-width:0}
-.sac-home-document h3{margin:4px 0;font-size:16px}
-.sac-home-document p{margin:4px 0 0;color:var(--b3-theme-on-surface)}
-.sac-home-document>button{flex-shrink:0}
-.sac-task-panel{padding-inline-start:20px;border-inline-start:1px solid var(--b3-border-color)}
-.sac-task-panel>h3{margin:8px 0 4px}
-.sac-task-source{font-size:12px;color:var(--b3-theme-on-surface);line-height:1.6;margin:0 0 12px}
-.sac-task-panel label{display:block;font-size:12px;color:var(--b3-theme-on-surface)}
-.sac-task-panel [data-page-task-results]{margin-top:12px;max-height:min(50vh,430px);overflow:auto;padding:0 4px 4px}
-.sac-task-panel article{border:0;border-radius:0;border-bottom:1px solid var(--b3-border-color);background:transparent;padding:8px 0;margin:0;display:grid;gap:4px}
-.sac-task-title{display:flex;align-items:baseline;gap:8px;min-width:0}
-.sac-task-title>span{color:var(--b3-theme-on-surface);font-size:14px;flex-shrink:0}
-.sac-task-panel article strong{font-weight:500;line-height:1.5;min-width:0}
-.sac-task-panel article small{margin:0;padding-left:22px}
-.sac-task-panel article button{justify-self:start;font-size:12px;padding:4px 6px;margin-left:22px;background:transparent;border-color:transparent;color:var(--b3-theme-primary)}
-.sac-task-panel .sac-task-document{display:grid;grid-template-columns:minmax(0,1fr);gap:2px}
-.sac-task-panel .sac-task-document-actions{margin-inline-start:18px}
-.sac-task-panel .sac-task-document-actions button{min-height:28px;margin:0;padding:3px 4px;border:0;color:var(--b3-theme-primary)}
-.sac-task-panel .sac-task-document-actions button:hover{background:var(--b3-list-hover)}
-.sac-task-panel .sac-task-document-actions small{display:none}
-.sac-task-panel [data-page-task-results]>p,.sac-task-unavailable p{font-size:12px;color:var(--b3-theme-on-surface)}
-.sac-first-use{padding:16px;border:1px solid var(--b3-border-color);border-radius:8px;background:var(--b3-theme-surface)}
-.sac-first-use p{margin:0 0 10px;color:var(--b3-theme-on-surface)}
-.sac-work-lifecycle{padding:12px;margin-top:16px;border-radius:8px;background:var(--b3-theme-surface)}
-.sac-work-lifecycle>div{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.sac-work-lifecycle span{font-size:12px;color:var(--b3-theme-on-surface)}
-.sac-work-lifecycle details{margin-top:8px}
-.sac-work-lifecycle summary{font-size:12px;cursor:pointer}
-.sac-work-lifecycle p{font-size:12px}
-.sac-page-tabs{border-bottom:1px solid var(--b3-border-color);margin:20px 0 16px;padding-bottom:8px}
-.sac-page-tabs button{background:transparent;border-color:transparent}
-.sac-page-tabs [aria-current=page]{border-bottom-color:var(--b3-theme-primary);color:var(--b3-theme-primary);font-weight:600}
-.sac-session-group{margin:20px 0;padding:12px 0;border-top:1px solid var(--b3-border-color)}
-.sac-session-group .sac-section-heading{margin:0}
-.sac-session-group h3 span{font-size:12px;font-weight:400;margin-left:6px;color:var(--b3-theme-on-surface)}
-.sac-session-group>p{font-size:12px;color:var(--b3-theme-on-surface)}
-.sac-session-group .sac-session-row{display:flex;align-items:center;justify-content:space-between;gap:12px;border:0;border-radius:0;border-top:1px solid var(--b3-border-color);padding:12px 0 0;margin:12px 0 0;background:transparent}
-.sac-session-row>div{min-width:0}
-.sac-session-row>button{flex-shrink:0}
-.sac-session-metadata{font-size:12px;color:var(--b3-theme-on-surface);margin-top:8px}
-.sac-session-metadata summary{cursor:pointer}
-.sac-work-page [hidden]{display:none}
-@container(max-width:900px){
- .sac-home-layout{grid-template-columns:minmax(0,1fr) 240px;gap:16px}
- .sac-page-inner{padding:16px 20px 24px}
- .sac-home-document{align-items:flex-start;flex-direction:column}
-}
-@container(max-width:660px){
- .sac-page-inner{padding:12px 16px 24px}
- .sac-home-layout{grid-template-columns:minmax(0,1fr);gap:20px}
- .sac-home-cards{grid-template-columns:minmax(0,1fr)}
- .sac-task-panel{padding:12px 0 0;border-left:0;border-top:1px solid var(--b3-border-color)}
- .sac-page-filters{flex-wrap:wrap}
- .sac-page-filters input{min-width:100%}
-}
-@container(max-width:400px){
- .sac-page-inner{padding:12px 12px 24px}
- .sac-home-cards .sac-card-entry{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"name arrow" "goal arrow" "meta arrow";padding:12px 4px}
- .sac-session-group .sac-session-row{flex-wrap:wrap}
- .sac-page-header button{padding:4px 6px}
-}
-`;

@@ -33,7 +33,7 @@ export class CanvasPalette {
   private paint(dark:boolean){
     this.viewport.dataset.canvasPalette=dark?'ink':'paper';
     const b=this.viewport.querySelector<HTMLButtonElement>('[data-reader-canvas-tool=palette]');
-    if(b){b.title=dark?'切换到浅色画布':'切换到深色画布';b.setAttribute('aria-label',b.title);}
+    if(b){b.title=dark?'切换到素纸画布':'切换到主题色画布';b.setAttribute('aria-label',b.title);b.setAttribute('aria-pressed',String(dark));}
   }
 }
 function valid(v:unknown):v is {version:1;dark:boolean}{

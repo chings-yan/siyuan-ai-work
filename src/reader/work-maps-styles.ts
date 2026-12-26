@@ -9,13 +9,13 @@ export const READER_WORK_MAP_CSS = `
   position: absolute; z-index: 2; inset-inline: 8px; bottom: 10px; width: fit-content;
   max-width: calc(100% - 16px); box-sizing: border-box; padding: 5px; gap: 5px;
   border: 1px solid var(--b3-border-color); border-radius: 10px;
-  background: var(--b3-theme-background); box-shadow: 0 2px 12px #0001;
+  background: var(--b3-theme-background); box-shadow: 0 2px 12px color-mix(in srgb,var(--b3-theme-on-background) 7%,transparent);
 }
 .hermes-reader .reader-work-map-details {
   position: absolute; z-index: 3; inset-inline-end: 8px; top: 8px; bottom: 8px;
   width: min(420px, calc(100% - 16px)); box-sizing: border-box; overflow: auto;
   padding: 0 14px 14px; border: 1px solid var(--b3-border-color); border-radius: 12px;
-  background: var(--b3-theme-background); box-shadow: 0 8px 28px #0002;
+  background: var(--b3-theme-background); box-shadow: 0 8px 28px color-mix(in srgb,var(--b3-theme-on-background) 13%,transparent);
 }
 .hermes-reader .reader-map-inspector-header { display: flex; align-items: center; justify-content: space-between; position: sticky; top: 0; padding-block: 10px; background: var(--b3-theme-background); z-index: 1; }
 .hermes-reader .reader-map-reading-controls { flex-wrap: wrap; gap: 6px; }

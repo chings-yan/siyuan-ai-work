@@ -35,7 +35,7 @@ interface Options {
  taskReader:Pick<NativeTaskReader,'getTask'>;
  taskLinks:Pick<DocumentTaskLinks,'list'>;
  descendants?:(workId:string)=>Promise<string[]>;
- readablePaths?:(ids:string[])=>Promise<Map<string,{path:string;box:string}>>;
+ readablePaths?:(ids:string[])=>Promise<Map<string,{path:string;box:string;title?:string}>>;
 }
 const reason=(error:unknown)=>error instanceof Error?error.message:String(error);
 const checkId=(id:string)=>{if(!isValidDocumentRootId(id))throw Error('工作区或资料标识无效');};
@@ -52,8 +52,8 @@ export class ReaderWorkContext implements ReaderWorkContextPort {
    catch(error){return {id,title:'暂不可读取的工作区',goal:'',internalCount:null,referenceCount:null,taskCount:null,error:reason(error)};}
   }));
  }
- private async work(workId:string):Promise<WorkRecord>{
-  checkId(workId);const [record,list]=await Promise.all([this.options.service.readWork(workId),this.options.store.listWorks()]);
+ private async work(workId:string,indexedTitle?:()=>Promise<string|undefined>):Promise<WorkRecord>{
+  checkId(workId);const [record,list]=await Promise.all([this.options.service.readWork(workId,indexedTitle),this.options.store.listWorks()]);
   if(!record||record.id!==workId||!list.includes(workId))throw Error('工作区不存在或正式关联已变化，请从首页重新选择');
   return record;
  }
@@ -125,8 +125,10 @@ export class ReaderWorkContext implements ReaderWorkContextPort {
   checkId(workId);checkId(sourceId);
   // Recheck both paths and their ancestors in one flushed query. Only
   // unrelated roots need the external-reference list.
-  const [work,paths,title]=await Promise.all([this.work(workId),readablePaths([workId,sourceId]),host.getDocumentTitle(sourceId)]);
+  const index=readablePaths([workId,sourceId]);
+  const [work,paths]=await Promise.all([this.work(workId,async()=>(await index).get(workId)?.title),index]);
   const root=paths.get(workId),selected=paths.get(sourceId);
+  const title=selected&&(selected.title??(workId===sourceId?work.title:await host.getDocumentTitle(sourceId)));
   if(!root||!selected||!title)throw Error('工作区或资料已变化，请重新选择。');
   const child=selected.box===root.box&&selected.path.startsWith(root.path.slice(0,-3)+'/');
   if(sourceId!==work.id&&!child&&!(await service.listExternalDocuments(workId)).includes(sourceId))throw Error('资料已移动或解除引用，请重新选择。');

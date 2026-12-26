@@ -101,3 +101,16 @@ test('secondary dock tools expose document, search and global task actions and r
   dispose();tool.click();assert.equal(menu.hidden,true);
  }finally{dispose();dom.window.close();}
 });
+
+test('keyboard opening another dialog releases the workspace picker and prevents a late search from stealing focus',async()=>{
+ const dom=new JSDOM('<body>'+createChatShell()+'<section role="dialog"><button id="clock">番茄钟</button></section></body>');
+ const doc=dom.window.document,root=doc.querySelector<HTMLElement>('.hwb-chat')!;
+ let finish!:(items:[])=>void;
+ const view=new WorkQuickPicker(root,{load:()=>new Promise(r=>finish=r),currentDocument:()=>null,currentWork:()=>null,enter:async()=>{},link:async()=>{},create:async()=>{},browse:()=>{},status:()=>{},confirm:()=>false});
+ try{
+   const button=root.querySelector<HTMLButtonElement>('[data-action="work-picker"]')!,menu=root.querySelector<HTMLElement>('[data-work-quick-menu]')!;
+   button.click();const clock=doc.getElementById('clock')!;clock.focus();finish([]);await tick();
+   assert.equal(menu.hidden,true);assert.equal(menu.childElementCount,0);
+   assert.equal(doc.activeElement,clock);assert.equal(button.getAttribute('aria-expanded'),'false');
+ }finally{view.dispose();dom.window.close();}
+});

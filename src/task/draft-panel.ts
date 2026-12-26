@@ -280,7 +280,7 @@ export class TaskDraftPanel {
 }
 
 export const TASK_DRAFT_CSS = `
-[data-task-draft]{position:fixed;inset:0;z-index:100;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--b3-mask-background,rgba(0,0,0,.35))}
+[data-task-draft]{position:fixed;inset:0;z-index:100;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--b3-mask-background,color-mix(in srgb,var(--b3-theme-on-background,CanvasText) 35%,transparent))}
 [data-task-draft] section{box-sizing:border-box;min-width:0;width:min(620px,100%);max-height:calc(100dvh - 32px);overflow:auto;padding:20px;border:1px solid var(--b3-border-color);border-radius:12px;background:var(--b3-theme-background);color:var(--b3-theme-on-background);box-shadow:var(--b3-dialog-shadow);font-size:14px;line-height:1.6}
 [data-task-draft] header{display:flex;align-items:center;justify-content:space-between;gap:12px}[data-task-draft] h2{font-size:18px;margin:0}[data-task-draft] p{margin:10px 0;overflow-wrap:anywhere}
 [data-task-draft] label{display:flex;min-width:0;flex-direction:column;gap:5px;margin:12px 0}[data-task-draft] textarea,[data-task-draft] select{box-sizing:border-box;width:100%;min-width:0;padding:8px;border:1px solid var(--b3-border-color);border-radius:6px;color:inherit;background:var(--b3-theme-surface);font:inherit}[data-task-draft] textarea{resize:vertical;max-height:260px;overflow:auto}

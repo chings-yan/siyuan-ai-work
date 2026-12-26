@@ -482,3 +482,26 @@ test('a newly created session with a shadowed command cannot execute an earlier 
   assert.deepEqual(h.calls.filter(c=>c.method==='commands.catalog').map(c=>c.params.session_id),[undefined,'created']);
   assert.equal(h.calls.some(c=>c.method==='command.dispatch'||c.method==='prompt.submit'||c.method==='groups.send'),false);
 });
+
+test('reminder room audience is opt-in, checked again on send, and never loads a conversation', async t => {
+  const h=await fixture(t);
+  const plain=(await h.list()).body.rooms[0];
+  assert.equal('audienceDigest' in plain,false);
+  const get=async()=> (await h.call('/hermes-bots/rooms?audience=reminder')).body.rooms[0];
+  const room=await get();
+  assert.match(room.audienceDigest,/^[a-f0-9]{64}$/);
+  const message={ref:room.ref,expectedAudience:room.audienceDigest,text:'每日提醒',messageId:'10000000-0000-4000-8000-000000000001'};
+  const send=(options:object)=>h.call('/hermes-bots/rooms/send',{...message,...options});
+  h.rooms[0].members.reverse();
+  assert.equal((await get()).audienceDigest,room.audienceDigest);
+  assert.equal((await send({text:'@all'})).status,400);
+  assert.equal((await send({text:'/stop'})).status,400);
+  assert.equal((await send({expectedAudience:'bad'})).status,400);
+  h.rooms[0].members[0].profile='changed';
+  h.rooms[0].members[0].target.profile='changed';
+  assert.equal((await send({})).status,409);
+  assert.equal(h.calls.some(c=>c.method==='groups.send'),false);
+  assert.equal((await send({expectedAudience:(await get()).audienceDigest})).status,200);
+  assert.equal(h.calls.filter(c=>c.method==='groups.send').length,1);
+  assert.equal(h.calls.some(c=>c.method==='groups.log'),false);
+});

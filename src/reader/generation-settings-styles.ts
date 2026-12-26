@@ -1,7 +1,7 @@
 export const READER_GENERATION_SETTINGS_CSS = `
 .reader-generation-overlay{
   position:fixed;inset:0;z-index:10002;display:grid;place-items:center;padding:12px;
-  background:var(--b3-mask-background,rgba(0,0,0,.38))
+  background:var(--b3-mask-background,color-mix(in srgb,var(--b3-theme-on-background) 24%,transparent))
 }
 .reader-generation-overlay[hidden],.reader-generation-dialog [hidden]{display:none!important}
 .reader-generation-dialog,.reader-generation-dialog *{box-sizing:border-box}

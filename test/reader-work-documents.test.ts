@@ -108,3 +108,15 @@ test('an older Work kernel can still prove ordinary document IDs via its native 
     assert.deepEqual(await old.readableDocuments([W,other,hidden],nativeIndex),new Set([W,other]));
   }finally{h.db.close();}
 });
+
+test('selected titles share one ancestor-checked query, inventory still accepts id-only documents',async()=>{
+ const h=fixture();
+ try{
+  assert.equal((await h.inventory.readableDocuments([W])).size,1);
+  h.db.exec("alter table blocks add column content text;update blocks set content='工作区'");
+  h.calls.length=0;
+  const rows=await h.inventory.readablePaths([W,W]);
+  assert.deepEqual(rows.get(W),{path:'/'+W+'.sy',box:BOX,title:'工作区'});
+  assert.deepEqual(h.calls,['/api/sqlite/flushTransaction','/api/query/sql']);
+ }finally{h.db.close();}
+});

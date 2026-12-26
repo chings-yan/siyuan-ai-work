@@ -2,7 +2,7 @@
   "name": "siyuan-ai-collab",
   "author": "chings-yan",
   "url": "https://github.com/chings-yan/siyuan-ai-work",
-  "version": "0.4.37",
+  "version": "0.4.43",
   "minAppVersion": "3.8.4",
   "backends": [
     "windows"
@@ -15,8 +15,8 @@
     "zh-CN": "Hermes Workbench"
   },
   "description": {
-    "default": "One workspace to read documents, PDFs, and EPUBs, ask AI as you read, take notes, and review.",
-    "zh-CN": "把读（文档、PDF 和 EPUB），导（边读边问 AI)，记（做笔记和复习）融合在同一个工作区。"
+    "default": "Read and take notes side by side in SiYuan, discuss ideas with AI, and turn next steps into tasks.",
+    "zh-CN": "在思源里并排阅读和记笔记，与 AI 讨论，把下一步安排成待办。"
   },
   "readme": {
     "default": "README.md",

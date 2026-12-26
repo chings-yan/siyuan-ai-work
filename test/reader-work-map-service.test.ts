@@ -502,6 +502,11 @@ test('global task projection follows the map receipt through disconnect, inspect
   assert.deepEqual(states,['running','pending']);
   assert.equal(pending.kind,'map');assert.equal(pending.canResume,false);
   assert.equal(tasks.target(pending.id).workspaceId,R);assert.throws(()=>tasks.target(pending.id,'resume'));
+  const operation=tasks.target(pending.id).operationId!;
+  assert.equal(await service.matchesTask(W,S,R,operation,false),true);
+  assert.equal(await service.matchesTask(W,S,R,operation,true),false);
+  assert.equal(await service.matchesTask(W,S,R,crypto.randomUUID(),false),false);
+  assert.deepEqual(calls,['send']);
   assert.doesNotMatch(JSON.stringify(pending),/私有问题|月亮|synthetic-pair|actual-task|operationId/);
   f.mode='ready';const preview=await service.inspect(W);
   assert.deepEqual(calls,['send','inspect']);assert.equal(tasks.list()[0].state,'done');

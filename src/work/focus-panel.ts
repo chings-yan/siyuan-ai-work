@@ -157,6 +157,11 @@ export class WorkFocusPanel {
       const id = total.dataset.focusWorkTotal;
       const view = id === workId ? state : snapshot && projectFocus(snapshot, now, id);
       setText(total, view ? duration(view.workMs) : unavailable);
+      // Keep the accessible description and the detail timer, without repeating zero on every card.
+      const label=total.parentElement;
+      if(!detail && label && label.hasAttribute('data-zero-focus')!==(view?.workMs===0)){
+        label.toggleAttribute('data-zero-focus',view?.workMs===0);
+      }
     }
     if (detail) {
       const view = workId ? state : undefined;

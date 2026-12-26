@@ -1,3 +1,4 @@
+import {hasVerifiedReadback} from '../work/plugin-storage.ts';
 import {PdfJobWatch} from './pdf-job-watch.ts';
 import type {StoragePort} from '../work/store.ts';
 import {isValidDocumentRootId} from '../core.ts';
@@ -101,7 +102,7 @@ export class ReaderPdfJobs {
     const run=Promise.resolve(this.locks.request('hermes-pdf-jobs-store:'+this.options.namespace,async()=>{
       const state=await this.read();const before=JSON.stringify(state);fn(state);ledger(state);
       const changed=JSON.stringify(state)!==before;
-      if(changed){try{await this.options.storage.saveData(PDF_JOBS_KEY,state);if(JSON.stringify(await this.read())!==JSON.stringify(state))throw Error('资料处理记录保存后核验失败。');}catch(e){this.fail(e);throw e;}}
+      if(changed){try{await this.options.storage.saveData(PDF_JOBS_KEY,state);if(!hasVerifiedReadback(this.options.storage)&&JSON.stringify(await this.read())!==JSON.stringify(state))throw Error('资料处理记录保存后核验失败。');}catch(e){this.fail(e);throw e;}}
       this.state=state;
       if(changed)this.watch?.published(this.hasWork());
       this.emit();

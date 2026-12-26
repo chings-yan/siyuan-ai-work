@@ -95,7 +95,7 @@ test('Home empty matches are explicit and a late search cannot replace another p
   const page=new WorkPage(root,{catalog:{load:async()=>({works:[],continueWorks:[],recentTasks:{kind:'found',value:[]}})},context:null,taskReader:{search:async(q:string)=>q==='迟到'?new Promise(r=>release=r):{kind:'found',value:[]}},actions:{enter:async()=>{},resume:async()=>{},openDocument:async()=>{},task:async()=>{},create:async()=>{},linkDocument:async()=>{}}} as any);
   await page.refresh();const input=root.querySelector<HTMLInputElement>('[data-page-task-search]')!;
   input.value='无匹配';input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));await new Promise(r=>setTimeout(r,220));assert.match(root.querySelector('[data-page-task-results]')?.textContent||'',/暂无|没有/);
-  input.value='迟到';input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));await new Promise(r=>setTimeout(r,220));page.show({kind:'list'});release({kind:'found',value:[{id:'late',title:'不能覆盖新页'}]});await tick();
+  input.value='迟到';input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));await new Promise(r=>setTimeout(r,220));page.show({kind:'detail',workId:A});release({kind:'found',value:[{id:'late',title:'不能覆盖新页'}]});await tick();
   assert.equal(root.querySelector('[data-page-task-results]'),null);assert.doesNotMatch(root.textContent||'',/不能覆盖新页/);page.dispose();dom.window.close();
 });
 
@@ -177,7 +177,7 @@ test('reading from Work detail targets that Work and a late error cannot replace
     assert.equal(root.querySelector<HTMLElement>('[data-page-action="open-reader"]')?.dataset.workId,A);
   }finally{page.dispose();dom.window.close();}
 });
-test('page secondary filtering/back and details never mutate composer or use Resume for a document', async () => {
+test('home filtering/back and details never mutate composer or use Resume for a document', async () => {
   const { WorkCatalog, WorkPage } = await modules(); const f = fixture();
   for (const id of [A,B,C]) await f.store.registerWork(id);
   const dom = new JSDOM('<main></main><textarea>原始草稿</textarea>');
@@ -189,7 +189,7 @@ test('page secondary filtering/back and details never mutate composer or use Res
   }});
   await page.refresh();
   const click = (selector:string) => { const button=root.querySelector<HTMLButtonElement>(selector);assert.ok(button,selector);button.click(); };
-  click('[data-page-action="list"]');
+  assert.equal(root.querySelector('[data-page-action="list"]'),null);
   assert.equal(root.querySelector('dialog'),null);
   assert.equal(root.querySelectorAll('[data-work-card]').length,3);
   const search=root.querySelector<HTMLInputElement>('[data-work-search]')!; search.value='交付';search.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
@@ -240,21 +240,23 @@ test('list starts with all Works and Back restores the originating filters; canc
   await page.refresh();
   assert.equal(root.querySelector('[data-work-card] [data-page-action="link"]'),null);
   assert.ok(root.querySelector('[data-page-action="link-list"]'),'Home keeps an explicit path for the captured document');
-  assert.equal(root.querySelector('[data-work-search]'),null,'Home keeps full filtering in the secondary list');
-  root.querySelector<HTMLButtonElement>('[data-page-action="list"]')!.click();
+  assert.ok(root.querySelector('[data-work-page="home"] [data-work-search]'));
+  assert.equal(root.querySelector('[data-work-status]'),null);
   assert.equal(root.querySelectorAll('[data-work-card]').length,3);
   const input=root.querySelector<HTMLInputElement>('[data-work-search]')!;input.value='交付';input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
-  const status=root.querySelector<HTMLSelectElement>('[data-work-status]')!;status.value='active';status.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+  root.querySelector<HTMLButtonElement>('[data-home-status="active"]')!.click();
   const entry=root.querySelector<HTMLButtonElement>('[data-page-action="detail"]')!;entry.focus();entry.click();
   const settings=root.querySelector<HTMLButtonElement>('[data-page-action="work-settings"]')!;settings.focus();settings.click();
   root.querySelector<HTMLButtonElement>('[data-page-action="back"]')!.click();
   assert.equal(dom.window.document.activeElement,root.querySelector('[data-page-action="work-settings"]'));
   root.querySelector<HTMLButtonElement>('[data-page-action="back"]')!.click();
   assert.equal(root.querySelector<HTMLInputElement>('[data-work-search]')!.value,'交付');
-  assert.equal(root.querySelector<HTMLSelectElement>('[data-work-status]')!.value,'active');
+  assert.equal(root.querySelector('[data-home-status="active"]')?.getAttribute('aria-pressed'),'true');
   assert.equal(dom.window.document.activeElement,root.querySelector(`[data-work-card="${A}"] [data-page-action="detail"]`));
-  root.querySelector<HTMLButtonElement>('[data-page-action="home"]')!.click();
   root.querySelector<HTMLButtonElement>('[data-page-action="link-list"]')!.click();
+  assert.equal(root.querySelector<HTMLInputElement>('[data-work-search]')!.value,'');
+  assert.equal(root.querySelector<HTMLSelectElement>('[data-work-status]')!.value,'all');
+  assert.equal(root.querySelectorAll('[data-work-card]').length,3);
   root.querySelector<HTMLButtonElement>('[data-page-action="link"]')!.click();await tick();
   assert.doesNotMatch(root.querySelector('[role="status"]')?.textContent||'',/已关联/);
   page.dispose();dom.window.close();
@@ -539,12 +541,16 @@ test('an inactive workspace drops large static lists only and restores rows, con
     actions:{setStatus:async()=>{}} as any,context:null,taskIntegration:false});
   try{
     await page.refresh();page.show({kind:'list'});
+    for (let i=0;i<4;i++) root.querySelector<HTMLButtonElement>('[data-page-action="show-more"]')!.click();
+    assert.equal(root.querySelector('[data-page-action="show-more"]'),null);
     const outer=root.parentElement!,screen=root.querySelector<HTMLElement>('.sac-work-page')!;
-    const filter=root.querySelector('input[data-work-search]')!;
+    const filter=root.querySelector<HTMLInputElement>('input[data-work-search]')!;
     const count=()=>root.querySelectorAll('article').length;
     screen.scrollTop=270;screen.dispatchEvent(new dom.window.Event('scroll'));
     page.releaseHiddenRows();assert.equal(count(),100);
     outer.classList.add('fn__none');
+    page.releaseHiddenRows();assert.equal(count(),100,'the newly focused entry must stay mounted while it still has focus');
+    filter.focus();
     const field=root.querySelector<HTMLSelectElement>('[data-quick-work-status]')!;
     field.value='paused';page.releaseHiddenRows();assert.equal(count(),100);
     field.value='active';page.releaseHiddenRows();assert.equal(count(),0);

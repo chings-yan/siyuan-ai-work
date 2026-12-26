@@ -12,7 +12,7 @@ export const modelChatStyles=`
 .model-chat-panel .mc-toolbar>select {flex:1 1 7rem;width:0;}
 .model-chat-panel .mc-toolbar details {position:relative;}
 .model-chat-panel summary {padding:5px 3px;}
-.model-chat-panel .mc-menu {position:absolute;right:0;top:100%;z-index:4;display:grid;min-width:100px;padding:4px;border:1px solid var(--b3-border-color);border-radius:8px;background:var(--b3-theme-background);box-shadow:0 3px 14px #0002;}
+.model-chat-panel .mc-menu {position:absolute;right:0;top:100%;z-index:4;display:grid;min-width:100px;padding:4px;border:1px solid var(--b3-border-color);border-radius:8px;background:var(--b3-theme-background);box-shadow:var(--b3-dialog-shadow,0 3px 14px color-mix(in srgb,currentColor 13%,transparent));}
 .model-chat-panel .mc-menu button {border:0;text-align:start;}
 .model-chat-panel .mc-picker,.model-chat-panel .mc-confirm {display:grid;gap:9px;padding:10px;border:1px solid var(--b3-border-color);border-radius:8px;}
 .model-chat-panel .mc-routes button[aria-pressed="true"] {color:var(--b3-theme-primary);border-color:var(--b3-theme-primary);}
@@ -25,7 +25,7 @@ export const modelChatStyles=`
 .model-chat-panel .mc-primary,.model-chat-panel .mc-primary:hover:not(:disabled) {border-color:var(--b3-theme-primary);background:var(--b3-theme-primary);color:var(--b3-theme-on-primary);}
 .model-chat-panel .mc-log {flex:1 1 9rem;min-width:0;min-height:5rem;padding:2px;overflow:auto;overscroll-behavior:contain;}
 .model-chat-panel .mc-turn {margin:0 0 10px;border-radius:8px;padding:8px 10px;background:var(--b3-theme-surface);overflow-wrap:anywhere;line-height:1.6;}
-.model-chat-panel .mc-user {margin-inline-start:12px;background:var(--b3-theme-primary-lightest);}
+.model-chat-panel .mc-user {margin-inline-start:12px;background:var(--b3-theme-primary-lightest,color-mix(in srgb,var(--b3-theme-primary) 11%,var(--b3-theme-background)));}
 .model-chat-panel .mc-turn>strong {display:block;margin-bottom:3px;font-size:12px;color:var(--b3-theme-on-surface);}
 .model-chat-panel .mc-turn .sac-markdown-fallback,.model-chat-panel .mc-plain {white-space:pre-wrap;}
 .model-chat-panel .mc-turn pre {max-width:100%;overflow:auto;}

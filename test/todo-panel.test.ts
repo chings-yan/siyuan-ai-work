@@ -3,11 +3,15 @@ import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import {TodoPanel} from '../src/todos/panel.ts';
 import {TodoService} from '../src/todos/service.ts';
+import {TODO_CSS} from '../src/todos/styles.ts';
+import {DAILY_CSS} from '../src/todos/daily-panel.ts';
+import {EXTRACT_CSS} from '../src/todos/extract-panel.ts';
 import type {NativeTodo,TodoKernel,TodoSeed} from '../src/todos/types.ts';
 
 const id=(n:number)=>'20261219183000-'+String(n).padStart(7,'0');
 const box=id(3), rootId=id(4), work=id(5);
-function fixture(seed:TodoSeed={},gate?:Promise<void>){
+type PanelOptions=Pick<ConstructorParameters<typeof TodoPanel>[1],'tools'|'works'>;
+function fixture(seed:TodoSeed={},gate?:Promise<void>,overrides:Partial<PanelOptions>={}){
   const dom=new JSDOM('<!doctype html><body><button id="from">open</button></body>');
   const doc=dom.window.document;
   const trigger=doc.querySelector('button')!;
@@ -31,18 +35,20 @@ function fixture(seed:TodoSeed={},gate?:Promise<void>){
       rows.push(item);
       return item;
     },
-    async toggle(t,done){t.done=done;return t;},
+    async toggle(t,done){const row=rows.find(r=>r.id===t.id)!;row.done=done;return row;},
   };
   const service=new TodoService({
     async loadData(){await gate;return structuredClone(data);},
     saveData(_,value){data=structuredClone(value);},
   },kernel,()=>rootId);
+  const returns:(boolean|undefined)[][]=[];
   const panel=new TodoPanel(service,{
     name:'test-plugin',doc,
     async works(){works++;return [{id:work,title:'实例工作区'}];},
     listen(){listeners++;return ()=>listeners--;},
     async openBlock(target){opened.push(target);},
-  },seed,()=>closed++);
+    ...overrides,
+  },seed,(...args)=>{returns.push(args);closed++;});
   const el=doc.querySelector('dialog')!;
   const input=el.querySelector<HTMLInputElement>('[data-title]')!;
   const query=(s:string)=>el.querySelector<HTMLElement>(s)!;
@@ -57,7 +63,7 @@ function fixture(seed:TodoSeed={},gate?:Promise<void>){
     if(choose) (query('[data-destination]') as HTMLSelectElement).value=box;
     await click('.to-submit');
   };
-  return {dom,doc,trigger,panel,el,input,query,rows,service,idle,click,add,opened,
+  return {dom,doc,trigger,panel,el,input,query,rows,service,idle,click,add,opened,returns,
     counts:()=>({reads,writes,works,listeners,closed})};
 }
 
@@ -84,6 +90,33 @@ test('new inbox is opt-in, tasks are literal text, repeated submits cannot dupli
   assert.equal(f.doc.querySelector('dialog'),null);
   assert.equal(f.doc.activeElement,f.trigger);
   assert.equal(f.counts().closed,1);
+});
+
+test('待办、AI 写入及每日提醒共用思源主题颜色',()=>{
+  const styles=[TODO_CSS,DAILY_CSS,EXTRACT_CSS].join('\n');
+  assert.doesNotMatch(styles, /#[\da-f]{3,8}\b|(?:rgb|hsl)a?\(|\b(?:white|black|blue)\s*[;})]/i);
+  assert.match(TODO_CSS,/--to-accent:var\(--b3-theme-primary/);
+  for(const sheet of [TODO_CSS,DAILY_CSS,EXTRACT_CSS])assert.ok(sheet.includes('var(--to-accent)'));
+});
+
+test('视图标题随筛选切换，只有完整列表显示数量，翻页不会误报总数',async t=>{
+  const f=fixture();t.after(()=>f.dom.window.close());
+  await f.idle();
+  const count=()=>f.query('[data-view-count]').textContent;
+  assert.equal(f.query('[data-view-title]').textContent,'收集箱');
+  assert.equal(count(),'0');
+  await f.add('整理访谈',true);
+  assert.equal(count(),'1');
+  const rows=[...f.rows,{...f.rows[0],id:id(321),title:'草拟提纲'}];
+  f.service.page=async(_state,_view,_work,cursor)=>cursor?{rows:rows.slice(1)}:{rows:rows.slice(0,1),next:rows[0].id};
+  await f.click('[data-tab=all]');
+  assert.equal(f.query('[data-view-title]').textContent,'全部');
+  assert.equal(f.query('[data-tab=all]').getAttribute('aria-pressed'),'true');
+  assert.equal(count(),'');
+  await f.click('[data-to=next]');
+  assert.match(f.query('article').textContent!,/草拟提纲/);
+  assert.equal(count(),'');
+  await f.panel.dispose();
 });
 
 test('only explicit assignment removes a task from inbox; selecting text keeps its literal date and source',async t=>{
@@ -251,4 +284,246 @@ test('搜索请求未返回时按 Esc 仍回到新增草稿，输入法组合中
   assert.equal(f.input.value,'稍后再写');
   assert.equal(f.el.querySelectorAll('article').length,1);
   await f.panel.dispose();
+});
+
+test('日程单日创建、重要筛选、完成撤销和编辑改期共用一条原生任务',async t=>{
+  const f=fixture();t.after(()=>f.dom.window.close());
+  await f.idle();
+  assert.equal(f.el.querySelectorAll('[data-main] nav [data-tab]').length,5);
+  assert.ok(f.el.querySelector('[data-tools] nav [data-to=daily]'));
+  await f.click('[data-tab=later]');
+  assert.equal(f.el.querySelectorAll('[data-to=day]').length,7);
+  const first=f.query('[data-to=day]').dataset.date!;
+  await f.click('[data-to=day]');
+  await f.add('整理实验',true);
+  assert.equal((await f.service.read()).items[f.rows[0].id].due,first);
+  assert.equal(f.query('[data-tab=later]').getAttribute('aria-pressed'),'true');
+  assert.ok(f.el.querySelector("article"),f.el.textContent?.slice(-330));
+  await f.click('[data-to=toggle]');
+  assert.equal(f.rows[0].done,true);
+  await f.click('[data-to=undo]');
+  assert.equal(f.rows[0].done,false);
+  await f.click('[data-to=filter]');
+  await f.click('[data-flag]');
+  assert.equal(f.el.querySelector('article'),null);
+  await f.click('[data-to=reset-filter]');
+  await f.click('[data-to=edit]');
+  await f.click('[data-to=due-today]');
+  await f.click('[data-edit] [type=submit]');
+  await f.click('[data-tab=today]');
+  assert.match(f.query('article').textContent!,/整理实验/);
+  assert.equal(f.rows.length,1);
+  await f.panel.dispose();
+});
+
+test('列表刷新保留键盘焦点，退出编辑返回原待办',async t=>{
+  const f=fixture();t.after(()=>f.dom.window.close());
+  await f.idle();
+  const activate=async(selector:string)=>{
+    f.query(selector).focus();
+    await f.click(selector);
+    assert.equal(f.doc.activeElement,f.query(selector),selector);
+  };
+  const plan=f.query('[data-tab=later]');
+  await activate('[data-tab=later]');
+  await activate('[data-to=week-next]');
+  f.query('[data-to=week-prev]').focus();
+  await f.click('[data-to=week-prev]');
+  assert.equal(f.doc.activeElement,f.query('[data-to=day]'));
+  await activate('[data-to=day]');
+  await f.click('[data-to=filter]');
+  await activate('[data-flag]');
+  await activate('[data-flag]');
+  assert.equal(f.query('[data-tab=later]'),plan);
+  await f.add('约定时间',true);
+  await f.click('[data-to=edit]');
+  const day=f.query('[name=day]');
+  day.focus();
+  day.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  assert.equal(f.doc.activeElement,f.query('[data-to=edit]'));
+  assert.equal(f.el.querySelector('[data-edit]'),null);
+  await f.panel.dispose();
+});
+
+const assign=(f:ReturnType<typeof fixture>,value:string)=>{
+  const field=f.query('[data-add-work]') as HTMLSelectElement;
+  assert.equal(field.hidden,false);
+  field.value=value;
+  assert.equal(field.value,value);
+  field.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));
+};
+
+test('首页给出工作区名称时，新建栏可直接指定归属，未分配仍保留在收集箱',async t=>{
+  const f=fixture({view:'all',workNames:new Map([[work,'实例工作区']])});
+  t.after(()=>f.dom.window.close());await f.idle();
+  assert.equal(f.query('[data-view-title]').textContent,'全部');
+  assert.equal((f.query('[data-add-work]') as HTMLSelectElement).value,'');
+  assert.match(f.query('[data-add-work]').textContent!,/未分配.*实例工作区/);
+  await f.add('独立待办',true);
+  assert.equal(f.counts().works,0);
+  assert.match(f.query('[data-add]').textContent!,/写入.*待办收集箱/);
+  assign(f,work);
+  await f.click('[data-tab=inbox]');
+  await f.add('联系用户');
+  assert.equal((await f.service.read()).items[f.rows[1].id].workId,work);
+  assert.equal(f.rows[1].rootId,rootId);
+  assert.equal(f.query('[data-view-title]').textContent,'全部');
+  assert.match(f.query('[data-results]').textContent!,/联系用户.*实例工作区/s);
+  assert.equal(f.counts().works,1,'只复核提交的工作区');
+  await f.click('[data-tab=inbox]');
+  assert.equal(f.el.querySelectorAll('article').length,1);
+  assert.match(f.query('article').textContent!,/独立待办/);
+  assert.equal((f.query('[data-add-work]') as HTMLSelectElement).value,work,'切换筛选不改变已选归属');
+  await f.panel.dispose();
+});
+
+test('工作区入口默认选中该工作区，指定未分配后仍写入独立收集箱，筛选不会改变草稿归属',async t=>{
+  const f=fixture({workId:work});t.after(()=>f.dom.window.close());
+  await f.idle();
+  assert.match(f.query('[data-to=assign]').textContent!,/实例工作区/);
+  assert.equal(f.counts().works,1);
+  await f.add('跟进需求',true);
+  assert.equal((await f.service.read()).items[f.rows[0].id].workId,work);
+  await f.click('[data-to=assign]');
+  assign(f,'');
+  await f.click('[data-tab=done]');
+  await f.add('随手记');
+  assert.equal((await f.service.read()).items[f.rows[1].id]?.workId,undefined);
+  assert.match(f.query('[data-results]').textContent!,/随手记/);
+  assert.equal(f.query('[data-view-title]').textContent,'收集箱');
+  await f.click('[data-to=work]');
+  assert.equal((f.query('[data-add-work]') as HTMLSelectElement).value,'');
+  await f.panel.dispose();
+});
+
+test('从全局按需读取归属目录，新增子任务继承父待办归属与位置，完成后保留原草稿选项',async t=>{
+  const f=fixture();t.after(()=>f.dom.window.close());await f.idle();
+  assert.equal(f.counts().works,0);
+  await f.click('[data-to=assign]');
+  assert.equal(f.counts().works,1);
+  assign(f,work);
+  await f.add('核对文档',true);
+  assign(f,'');
+  await f.click('[data-to=edit]');
+  await f.click('[data-to=child]');
+  assert.match(f.query('[data-assignment]').textContent!,/父任务.*实例工作区/);
+  assert.ok(f.query('[data-assign-controls]').hidden);
+  await f.add('收集材料');
+  const state=await f.service.read();
+  assert.equal(state.items[f.rows[1].id].workId,work);
+  assert.equal(f.rows[1].parentId,f.rows[0].id);
+  assert.equal((f.query('[data-add-work]') as HTMLSelectElement).value,'');
+  await f.panel.dispose();
+});
+
+test('工作区已失效时，不静默改为未分配或写入，保留草稿可重新选择',async t=>{
+  const missing=id(88),f=fixture({workNames:new Map([[missing,'<img src=x>']])});
+  t.after(()=>f.dom.window.close());await f.idle();
+  assign(f,missing);
+  await f.add('保留草稿',true);
+  assert.equal(f.counts().writes,0);
+  assert.equal(f.input.value,'保留草稿');
+  assert.equal(f.el.querySelector('img'),null);
+  assert.match(f.query('[data-todo-notice]').textContent!,/工作区.*重新选择/);
+  await f.click('[data-to=assign]');
+  assign(f,'');
+  await f.click('.to-submit');
+  assert.equal(f.rows.length,1);
+  await f.panel.dispose();
+});
+
+test('新建待办清除不兼容的来源和重要筛选，分页外的新待办提供原文入口',async t=>{
+  const f=fixture();t.after(()=>f.dom.window.close());await f.idle();
+  await f.click('[data-to=filter]');await f.click('[data-flag]');
+  const src=f.query('[data-origin]') as HTMLSelectElement;
+  src.value='manual';src.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));
+  await f.idle();
+  await f.add('未标为重要',true);
+  assert.equal(src.value,'');
+  assert.equal((f.query('[data-flag]') as HTMLInputElement).checked,false);
+  assert.match(f.query('[data-results]').textContent!,/未标为重要/);
+  f.service.page=async()=>({rows:[f.rows[0]],next:f.rows[0].id});
+  await f.add('未在首页的新待办');
+  assert.match(f.query('[data-todo-notice]').textContent!,/未在首页的新待办/);
+  await f.click('[data-to=open-added]');
+  assert.deepEqual(f.opened,[f.rows[1].id]);
+});
+
+test('首页快速新建不读取任务列表或监听事件，确认写入后自动关闭，取消不通知新增',async t=>{
+  const f=fixture({compose:true,workNames:new Map([[work,'实例工作区']])});t.after(()=>f.dom.window.close());
+  await f.idle();
+  assert.equal(f.el.getAttribute('aria-label'),'新建待办');
+  assert.equal(f.query('.to-submit').textContent,'添加');
+  assert.equal(f.el.querySelector('[data-results],[data-search],[data-tools],[data-tab]'),null);
+  assert.equal(f.doc.activeElement,f.input);
+  assign(f,work);
+  await f.add('明天回访');
+  assert.match(f.query('[data-todo-notice]').textContent!,/选择/);
+  assert.equal(f.el.isConnected,true);
+  await f.add('明天回访',true);
+  assert.equal((await f.service.read()).items[f.rows[0].id].workId,work);
+  assert.equal(f.el.isConnected,false);
+  assert.equal(f.counts().reads,0);
+  assert.equal(f.counts().listeners,0);
+  assert.deepEqual(f.returns,[[true]]);
+  const cancel=fixture({compose:true});t.after(()=>cancel.dom.window.close());await cancel.idle();
+  await cancel.click('[data-to=close]');
+  assert.deepEqual(cancel.returns,[[]]);
+  assert.equal(cancel.counts().writes,0);
+});
+
+test('首页快速新建附加信息未保存时保留提示，避免再次提交同一任务',async t=>{
+  const f=fixture({compose:true});t.after(()=>f.dom.window.close());await f.idle();
+  f.service.update=async()=>{throw Error('模拟拒绝');};
+  await f.add('明天联系作者',true);
+  assert.equal(f.el.isConnected,true);
+  assert.match(f.query('[data-todo-notice]').textContent!,/附加信息未保存/);
+  await f.click('.to-submit');
+  assert.equal(f.rows.length,1);
+  await f.click('[data-to=close]');
+  assert.deepEqual(f.returns,[[true]]);
+});
+
+
+test('读取归属失败时保留草稿，只有明确改为未分配后才写入收集箱',async t=>{
+  const f=fixture({workId:work},undefined,{async works(){throw Error('读取出错');}});
+  t.after(()=>f.dom.window.close());await f.idle();
+  await f.add('稍后分配',true);
+  assert.equal(f.counts().writes,0);
+  await f.click('[data-to=assign]');
+  assert.match(f.query('[data-todo-notice]').textContent!,/暂时无法读取工作区/);
+  assert.equal(f.input.value,'稍后分配');
+  await f.click('[data-to=unassign]');
+  await f.click('.to-submit');
+  assert.equal((await f.service.read()).items[f.rows[0].id]?.workId,undefined);
+  assert.match(f.query('[data-results]').textContent!,/稍后分配/);
+  await f.panel.dispose();
+});
+
+test('AI 提取预览不会通知新增，确认保存后关闭才通知首页',async t=>{
+  const tools={assistant:()=>({
+    catalog:async()=>[{kind:'api',key:'test',label:'测试模型'}],
+    extract:async()=>[{title:'回访客户'}],
+  })} as unknown as PanelOptions['tools'];
+  const tick=()=>new Promise<void>(resolve=>setImmediate(resolve));
+  for(const save of [false,true]){
+    const f=fixture({documentId:rootId,draft:'明天回访客户'},undefined,{tools});
+    t.after(()=>f.dom.window.close());await f.idle();await f.click('[data-to=tools]');
+    const change=(field:string,value:string)=>{
+      const target=f.query(field) as HTMLSelectElement;
+      target.value=value;
+      target.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));
+    };
+    change('[data-kind]','api');await tick();
+    await f.click('[data-generate]');await tick();
+    assert.ok(f.query('[data-choose]'));
+    if(save){
+      change('[data-notebook]',box);await f.click('[data-choose]');
+      await f.click('[data-save]');await tick();
+      assert.equal(f.rows.length,1);
+    }
+    assert.equal(f.returns.length,0);
+    await f.click('[data-to=close]');
+    assert.deepEqual(f.returns,save?[[true]]:[[]]);
+  }
 });

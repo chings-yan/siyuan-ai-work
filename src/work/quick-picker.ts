@@ -66,6 +66,7 @@ export class WorkQuickPicker {
     this.dismiss();
     this.version++;
     this.menu.hidden = true;
+    this.menu.replaceChildren();
     this.button.setAttribute('aria-expanded', 'false');
     this.intent = null;
     this.rows = [];
@@ -102,8 +103,19 @@ export class WorkQuickPicker {
     this.opener = intent ? this.root.querySelector<HTMLButtonElement>(`[data-action="work-${intent}"]`)! : this.button;
     this.menu.hidden = false;
     this.button.setAttribute('aria-expanded', 'true');
-    this.dismiss = bindDismissibleMenu(this.anchor, this.menu, this.opener, () => this.close());
-    const heading = intent === 'read' ? '选择工作区阅读资料' : intent === 'tasks' ? '选择工作区查看待办' : '全部工作区';
+    const dismiss = bindDismissibleMenu(this.anchor, this.menu, this.opener, () => this.close());
+    const owner = this.root.ownerDocument;
+    const focusOutside = (event:FocusEvent) => {
+      const target = event.target as Element | null;
+      if (!this.busy && target?.closest?.('dialog,[role="dialog"],.b3-dialog') && !this.anchor.contains(target)) this.close();
+    };
+    owner.addEventListener('focusin',focusOutside,true);
+    this.dismiss = () => {
+      owner.removeEventListener('focusin',focusOutside,true);
+      dismiss();
+      this.dismiss = () => {};
+    };
+    const heading = intent === 'read' ? '选择工作区阅读资料' : intent === 'tasks' ? '选择工作区查看待办' : '选择工作区';
     this.menu.setAttribute('aria-label', heading);
     this.menu.innerHTML = `<div class="sac-quick-heading"><h2>${heading}</h2><button type="button" data-quick-action="close" aria-label="关闭工作区列表">×</button></div>
       <div data-quick-body><p role="status">正在读取工作区…</p></div>`;
@@ -146,7 +158,7 @@ export class WorkQuickPicker {
     body.innerHTML = `<label>查找工作区<input data-quick-search aria-label="查找工作区" placeholder="搜索名称或目标"></label>
       ${documentContext}<div class="sac-quick-results">${this.results('')}</div>
       <p data-quick-status role="alert" hidden></p>
-      ${this.intent ? '' : `<div class="sac-quick-footer">${settings}<button type="button" data-quick-action="create">新建工作区</button><button type="button" data-quick-action="browse">打开完整工作区列表</button></div>`}`;
+      ${this.intent ? '' : `<div class="sac-quick-footer">${settings}<button type="button" data-quick-action="create">新建工作区</button><button type="button" data-quick-action="browse">管理工作区</button></div>`}`;
   }
 
   private results(query: string): string {

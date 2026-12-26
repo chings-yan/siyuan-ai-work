@@ -53,3 +53,15 @@ test('supervisor restarts an exited child with backoff and stops gracefully', as
   assert.equal(launches, 3);
   assert.deepEqual(events, ['start-1', 'start-2', 'start-3', 'kill']);
 });
+
+test('simultaneous desktop launches have one store owner, including the empty-file window', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'bridge-supervisor-race-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const file = join(dir, 'bridge.lock');
+  const results = await Promise.allSettled(Array.from({length:12}, () => acquireInstanceLock(file)));
+  const claimed = results.filter(r => r.status === 'fulfilled');
+  assert.equal(claimed.length, 1);
+  for (const r of results) if (r.status === 'rejected') assert.match(r.reason.message, /already running/);
+  await claimed[0].value.release();
+  await (await acquireInstanceLock(file)).release();
+});

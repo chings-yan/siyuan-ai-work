@@ -1,4 +1,4 @@
-import {ReaderAiTasks,type ReaderAiTask,type ReaderTaskTarget} from './ai-tasks.ts';
+import {ReaderAiTasks,type ReaderAiTask,type ReaderTaskTarget,type TaskLabels} from './ai-tasks.ts';
 import {drainLocal} from '../work/local-journal.ts';
 import {ReaderArticleWhole} from './article-whole.ts';
 import {ReaderPdfWhole} from './pdf-whole.ts';
@@ -49,6 +49,7 @@ interface TabMount {
   cancel?:()=>void;
 }
 export interface ReaderFeatureOptions extends ReaderWorkActions,ReaderModelChatOptions {
+  taskLabels?:TaskLabels;
   sidebars?:import('./sidebar.ts').ReadingSidebars;
   focusTimer?:FocusPort;
   openActions?:(view:'actions'|'tasks')=>void;
@@ -90,6 +91,10 @@ export class ReaderFeature {
   private readonly reviews?:ReviewService;
   private readonly tasks:ReaderAiTasks;
   aiTasks():readonly ReaderAiTask[]{return this.tasks.list();}
+  restoreAiTasks(){
+    if(this.options.taskLabels&&!this.disposed&&!this.unloading)return this.tasks.restore(this.options.taskLabels);
+  }
+  dismissAiTask(id:string){this.tasks.dismiss(id);}
   observeAiTasks(listener:()=>void){return this.tasks.observe(listener);}
   private task(id:string,action:'open'|'pause'|'resume'){
     if(this.disposed||this.unloading)throw Error('阅读功能已关闭。');
@@ -97,11 +102,35 @@ export class ReaderFeature {
   }
   async openAiTask(id:string){
     const task=this.task(id,'open'),{workId,sourceId,material,workspaceId}=task;
+    let expectedWorkspace=workspaceId;
+    const stale=()=>Error('原任务或阅读记录已变化，请在工作区选择原资料。');
     const validateSource=async()=>{
-      if(workspaceId&&(await this.workReading?.read(workId))?.bindings[sourceId]?.workspaceId!==workspaceId)
-        throw Error('原任务的阅读记录已变化，请在工作区选择原资料。');
+      if(expectedWorkspace||task.restored){
+        const bound=(await this.workReading?.read(workId))?.bindings[sourceId]?.workspaceId;
+        if(!bound||expectedWorkspace&&bound!==expectedWorkspace)throw stale();
+        expectedWorkspace=bound;
+      }
       this.task(id,'open');
     };
+    if(task.restored){
+      // An index entry never authorizes a request or a new reading binding.
+      // Only inspect the original journal after an explicit user action.
+      await validateSource();
+      if(!this.options.workContext)throw stale();
+      await this.options.workContext.assertSource(workId,sourceId);
+      if(task.kind==='analysis'||task.kind==='guide'){
+        if(!task.jobId||!await this.analysisFor(task).matchesTask(workId,sourceId,task.jobId))throw stale();
+      }else if(task.kind==='map'){
+        if(!workspaceId||!task.operationId||!await this.workMaps?.matchesTask(workId,sourceId,workspaceId,task.operationId,material==='pdf'))throw stale();
+      }else if(task.kind==='question'){
+        const chat=(await this.ai?.state(workId))?.chats.find(c=>c.id===task.chatId);
+        const scope=chat?.run?.scope;
+        if(!scope||chat?.run?.attemptId!==task.operationId||scope.documentId!==sourceId||
+          (scope.kind==='pdf-pages'||scope.kind==='pdf-document')!==(material==='pdf'))throw stale();
+      }
+      // Review panels already check the exact operation and selected notes
+      // in existing-only mode, with automatic generation explicitly disabled.
+    }
     if(task.kind==='question'){
       if(!this.ai||!task.chatId||!task.operationId)throw Error('阅读问答暂不可用。');
       await this.ai.verifyQuestionTask(workId,task.chatId,task.operationId);
@@ -137,7 +166,7 @@ export class ReaderFeature {
         context.assertReviewSource?context.assertReviewSource(workId,sourceId):context.assertSource(workId,sourceId)});
       this.pdfJobs=new ReaderPdfJobs({pdf:this.pdfText,storage:options.storage,namespace:options.plugin.name});
     }
-    this.tasks=new ReaderAiTasks(this.pdfJobs);
+    this.tasks=new ReaderAiTasks(this.pdfJobs,options.taskLabels?options.storage:undefined);
     if(options.workContext&&(options.ai||options.openModelChat)){
       this.articleContext=options.ai?.context??new ReaderAiContext(options.workContext,undefined,options.document,this.pdfText,()=>this.pdfWhole,()=>this.articleWhole);
     }
