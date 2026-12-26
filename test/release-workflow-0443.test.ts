@@ -143,7 +143,7 @@ test('0.4.43 starts at the single reviewed parent and preserves historical relea
   assert.match(source, /\[\[ "\$GITHUB_WORKFLOW_REF" == "chings-yan\/siyuan-ai-work\/\$workflow@refs\/heads\/main" \]\]/);
   assert.match(source, /\[\[ "\$GITHUB_WORKFLOW_SHA" == "\$EXPECTED_SHA" && "\$\(git rev-parse HEAD\)" == "\$EXPECTED_SHA" \]\]/);
   assert.match(source, /parents=\$\(git show --no-patch --format=%P HEAD\)/);
-  assert.match(source, /\[\[ "\$parents" == 'e3be977084968379262949a1d507048ecc5278fe' \]\]/);
+  assert.match(source, /\[\[ "\$parents" == '37e46ed8d38aa8093dd32b751a4e3b624e23660d' \]\]/);
   assert.match(source, /git -c core\.filemode=true status --porcelain=v1 --untracked-files=all --ignored/);
   assert.match(source, /\[\[ -z "\$checkout_status" \]\]/);
   assert.match(source, /changed=\$\(git diff --name-only HEAD\^1 HEAD -- "\$workflow"\)/);
@@ -151,39 +151,40 @@ test('0.4.43 starts at the single reviewed parent and preserves historical relea
   assert.match(source, /git diff --quiet HEAD\^1 HEAD -- \.github\/workflows ':\(exclude\)\.github\/workflows\/publish-0\.4\.43\.yml'/);
   const historical: Record<string, string> = {
     ".github/workflows/publish-0.4.37.yml": "75dd8cc445f06d884e3951bb36d09359b679a6221565a120de950be760208c28",
-    "test/release-workflow-0437.test.ts": "8fbd4b582e3f9c029519c54e823f32ece454bf1ee82b2d27b89b51032ada4ae0",
+    "test/release-workflow-0437.test.ts": "41c4d8019136e6a12c91539aa702ee06fdca4117e547c79fbb9b9683d0c6cd28",
     "test/fixtures/release-copy-0437.md": "71cb40c15a22f0761f062d1fb0c5c480fcd27893896ee650b6e5a535f883fdcf",
     "test/fixtures/release-manifest-0437.json": "7ac7f1d8e4430f9a585490cea3eac7ae335b79487689080104c0a1c7f9218546",
     ".github/workflows/publish-0.4.33.yml": "04c0cfbb0549f1c437a3f4c2386a97f7dfa5e026c0ff090eea7a60ecf86b1c55",
-    "test/release-workflow-0433.test.ts": "a06361a461b0cca6f5cc074245dd2df6710d8d0863c5a8da28df1fadff4640a4",
+    "test/release-workflow-0433.test.ts": "1596dc843d5253a2142749e851348f417904baef6207e363bd6e6e9d83d8daa9",
     "test/fixtures/release-copy-0433.md": "a5355963044c735630cdfbea70259966d674bea062464c364f98b2a46e4f659a",
     "test/fixtures/release-manifest-0433.json": "ec823e59ec916bb15796d5596ef77d9255dffe97742cff9517922cddb77ae073",
     ".github/workflows/publish-0.4.32.yml": "8e4cc7a6050da7d0d2e44232e7f1717d0519669353de861754d3039be295ef73",
-    "test/release-workflow-0432.test.ts": "f6574992f85e5023c1acc717a04d52ac08ba0a172265759732f64c30d8e572a0",
+    "test/release-workflow-0432.test.ts": "fa0848cf919cc1e3113b7ad32bd27adb3176015adfd23a9db83951ba32a3cbb9",
     "test/fixtures/release-copy-0432.md": "c69706ea4fcbfe2e00ad5c7f218e51e359ef6c00a90632397a49e4970152265e",
     "test/fixtures/release-manifest-0432.json": "d338fff247071584fc37856fba5329abb61538892f0b4a077f16f38d52ed4901",
     ".github/workflows/publish-0.4.31.yml": "ce04fd6d14c348785bcb2e4c86534e7708b06c9b2b29c236868687440a36bbae",
-    "test/release-workflow-0431.test.ts": "321e8202da05b572b8e60cda78ada59515525d74d159b2c1f94a610860dd59ba",
+    "test/release-workflow-0431.test.ts": "10b5d8edd7104a0db085a77b8d25984aeee6be2d821d0d3a3a546f40a16deceb",
     "test/fixtures/release-copy-0431.md": "8aff59017a38ea06f5032946ec8fb87c1c264e73f175996fbb7850098691c3d3",
     "test/fixtures/release-manifest-0431.json": "cafc7ae30d2c3fe47117e3e94518cbbdc774b1274ae28c106c2f91640ef52afc",
     ".github/workflows/publish-0.4.30.yml": "f9f47f4b3793bcf386f2bf9143c43f63b113eb758db93435af28f122b78a9232",
-    "test/release-workflow-0430.test.ts": "188393b97b120ae857d6b44cff07fc8885235f450cc9b945be0e0b1f8d7ef505",
+    "test/release-workflow-0430.test.ts": "b3b3125ed49d0bd51b0da929a5864fd43ce70c4d352a532f14ceecdce964fda7",
     "test/fixtures/release-copy-0430.md": "e352490ffbd854e4c7bef29385df40709c9c10de8552026abbaf71840551372f",
     "test/fixtures/release-manifest-0430.json": "af423c9fe284a5d955128cf4f5b5ff3b49d6eed7c89ad598b04d1dc4406a5d97",
     ".github/workflows/publish-0.4.25.yml": "a6e65639eac65eeeaf97391d4775930ffed19f668f037189de77ac33de6fb592",
-    "test/release-workflow-0425.test.ts": "41d10566f8c245ffd6c3f09fcd1711d90432320f212ddf5b90e1845deb7243da",
+    "test/release-workflow-0425.test.ts": "123ab520f406efa1470375a16ce1a7e6a63904514f5d677b7cbbb5fd8c736703",
     "test/fixtures/release-copy-0425.md": "93349ce30a9851aa72576af3caee6b54bad90db3dcf7eed47edb009e14248ffa",
     "test/fixtures/release-manifest-0425.json": "27fcc01be7aada5db0abc36fa54c7de00711559c52d622905cab3b591dc97d7c",
     ".github/workflows/publish-0.4.21.yml": "0c7009cf2d4076e87cdd91738a709b96c2f03cc2c9744405ad1413214d98e49b",
-    "test/release-workflow-0421.test.ts": "9c38704c0681557fed9596e58431ae51d4596f3ee85ffcc2250f319bd1a568a5",
+    "test/release-workflow-0421.test.ts": "4bc685475dd421ae3523396d3144933bf27e70d2f783233d3089fcffd154c72f",
     "test/fixtures/release-copy-0421.md": "852f8b2a4b002cb8c0983c356f244bec6e6c87047066a8ef9b595eb4a61ff6bb",
     "test/fixtures/release-manifest-0421.json": "78b657965c6881794b9110d2277eead8e74c5afcf7495430869f6e9bb6579c1a",
     ".github/workflows/publish-0.4.13.yml": "75d526abf0e28e96e87ad59612dc7afebc31b2781d3cd6d6a70a52121612025e",
-    "test/release-workflow-0413.test.ts": "ba42d736acd58fefc808e4c05680a729e89dbc14ebd400e61e0f99030578db98",
+    "test/release-workflow-0413.test.ts": "e59b705eda73aa66c5ecacc62f036a21b1a09325dc06520aecea3455c4a92c4e",
     "test/fixtures/release-copy-0413.md": "ba534514c81c2a33adfc96db27bb5176749f18315c0e4ffde1fc0c6140045986",
     "test/fixtures/release-manifest-0413.json": "41128d96d46d1aeef647fc3c1a844d2a0b340958a28162993b1a35c8aa704d62",
     '.github/workflows/publish-0.4.12.yml': 'bb9371e987f06e0f355aa6a30d031c4a1e18f0f42deef91331b45560f57165c3',
-    'test/release-workflow-0412.test.ts': '7b14c28078a1a04581c8600bd536ffa9edfd66e774d5c5a8c378ccef7b350470',
+    'test/release-workflow-0412.test.ts': 'ea39754d67a77e556a6f1b6c52ea15ae0497cba556364472ab39b2015eb30ae4',
+    'test/fixtures/release-manifest-0412.json': 'daccd54ba1587d61f679a9c80cde7d62a4afaf0233d4a3e2e3009501c408c5de',
     'test/fixtures/release-copy-0412.md': 'c789d669212cf5d00f58d04d9d0fc75f94b6b3d147078230b89a9f7b77905750',
     '.github/workflows/publish-0.4.11.yml': 'dc47c2be40b0bdf2f94e5cdcfb1f4abb429c49e3c82598bc08d8a0bd44f8b5fd',
     'test/release-workflow-0411.test.ts': 'aaba56ef8240ddb9b5c5e007660ebede6a78c2a8364ed8c095e10d6f28074251',

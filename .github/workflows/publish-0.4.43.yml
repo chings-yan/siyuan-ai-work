@@ -46,7 +46,7 @@ jobs:
           [[ "$GITHUB_WORKFLOW_REF" == "chings-yan/siyuan-ai-work/$workflow@refs/heads/main" ]]
           [[ "$GITHUB_WORKFLOW_SHA" == "$EXPECTED_SHA" && "$(git rev-parse HEAD)" == "$EXPECTED_SHA" ]]
           parents=$(git show --no-patch --format=%P HEAD)
-          [[ "$parents" == 'e3be977084968379262949a1d507048ecc5278fe' ]] || { echo 'Expected one parent at the reviewed 0.4.43 candidate commit.' >&2; exit 1; }
+          [[ "$parents" == '37e46ed8d38aa8093dd32b751a4e3b624e23660d' ]] || { echo 'Expected one parent at the reviewed 0.4.43 candidate commit.' >&2; exit 1; }
           checkout_status=$(git -c core.filemode=true status --porcelain=v1 --untracked-files=all --ignored)
           [[ -z "$checkout_status" ]] || { echo 'Checkout files or executable modes differ from the commit.' >&2; exit 1; }
           changed=$(git diff --name-only HEAD^1 HEAD -- "$workflow")

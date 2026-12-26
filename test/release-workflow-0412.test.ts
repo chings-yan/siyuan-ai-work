@@ -331,7 +331,7 @@ test('0.4.12 transfer rejects non-files, empty assets, extra paths and non-UTF-8
 test('0.4.12 pins the approved public copy and retains the complete regression count', () => {
   const notes = readFileSync(new URL('test/fixtures/release-copy-0412.md', repository));
   assert.equal(notes.length, 2880);
-  const plugin = JSON.parse(readFileSync(new URL('plugin.json', repository), 'utf8'));
+  const plugin = JSON.parse(readFileSync(new URL('test/fixtures/release-manifest-0412.json', repository), 'utf8'));
   assert.deepEqual(plugin.description, {
     "default": "One workspace to read documents, PDFs, and EPUBs, ask AI as you read, take notes, and review.",
     "zh-CN": "把读（文档、PDF 和 EPUB），导（边读边问 AI)，记（做笔记和复习）融合在同一个工作区。"

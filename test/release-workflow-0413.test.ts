@@ -151,7 +151,8 @@ test('0.4.13 starts at the single reviewed parent and preserves historical relea
   assert.match(source, /git diff --quiet HEAD\^1 HEAD -- \.github\/workflows ':\(exclude\)\.github\/workflows\/publish-0\.4\.13\.yml'/);
   const historical: Record<string, string> = {
     '.github/workflows/publish-0.4.12.yml': 'bb9371e987f06e0f355aa6a30d031c4a1e18f0f42deef91331b45560f57165c3',
-    'test/release-workflow-0412.test.ts': '7b14c28078a1a04581c8600bd536ffa9edfd66e774d5c5a8c378ccef7b350470',
+    'test/release-workflow-0412.test.ts': 'ea39754d67a77e556a6f1b6c52ea15ae0497cba556364472ab39b2015eb30ae4',
+    'test/fixtures/release-manifest-0412.json': 'daccd54ba1587d61f679a9c80cde7d62a4afaf0233d4a3e2e3009501c408c5de',
     'test/fixtures/release-copy-0412.md': 'c789d669212cf5d00f58d04d9d0fc75f94b6b3d147078230b89a9f7b77905750',
     '.github/workflows/publish-0.4.11.yml': 'dc47c2be40b0bdf2f94e5cdcfb1f4abb429c49e3c82598bc08d8a0bd44f8b5fd',
     'test/release-workflow-0411.test.ts': 'aaba56ef8240ddb9b5c5e007660ebede6a78c2a8364ed8c095e10d6f28074251',

@@ -151,11 +151,12 @@ test('0.4.21 starts at the single reviewed parent and preserves historical relea
   assert.match(source, /git diff --quiet HEAD\^1 HEAD -- \.github\/workflows ':\(exclude\)\.github\/workflows\/publish-0\.4\.21\.yml'/);
   const historical: Record<string, string> = {
     ".github/workflows/publish-0.4.13.yml": "75d526abf0e28e96e87ad59612dc7afebc31b2781d3cd6d6a70a52121612025e",
-    "test/release-workflow-0413.test.ts": "ba42d736acd58fefc808e4c05680a729e89dbc14ebd400e61e0f99030578db98",
+    "test/release-workflow-0413.test.ts": "e59b705eda73aa66c5ecacc62f036a21b1a09325dc06520aecea3455c4a92c4e",
     "test/fixtures/release-copy-0413.md": "ba534514c81c2a33adfc96db27bb5176749f18315c0e4ffde1fc0c6140045986",
     "test/fixtures/release-manifest-0413.json": "41128d96d46d1aeef647fc3c1a844d2a0b340958a28162993b1a35c8aa704d62",
     '.github/workflows/publish-0.4.12.yml': 'bb9371e987f06e0f355aa6a30d031c4a1e18f0f42deef91331b45560f57165c3',
-    'test/release-workflow-0412.test.ts': '7b14c28078a1a04581c8600bd536ffa9edfd66e774d5c5a8c378ccef7b350470',
+    'test/release-workflow-0412.test.ts': 'ea39754d67a77e556a6f1b6c52ea15ae0497cba556364472ab39b2015eb30ae4',
+    'test/fixtures/release-manifest-0412.json': 'daccd54ba1587d61f679a9c80cde7d62a4afaf0233d4a3e2e3009501c408c5de',
     'test/fixtures/release-copy-0412.md': 'c789d669212cf5d00f58d04d9d0fc75f94b6b3d147078230b89a9f7b77905750',
     '.github/workflows/publish-0.4.11.yml': 'dc47c2be40b0bdf2f94e5cdcfb1f4abb429c49e3c82598bc08d8a0bd44f8b5fd',
     'test/release-workflow-0411.test.ts': 'aaba56ef8240ddb9b5c5e007660ebede6a78c2a8364ed8c095e10d6f28074251',
