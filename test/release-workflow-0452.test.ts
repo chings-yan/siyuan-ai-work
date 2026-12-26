@@ -143,7 +143,7 @@ test('0.4.52 starts at the single reviewed parent and preserves historical relea
   assert.match(source, /\[\[ "\$GITHUB_WORKFLOW_REF" == "chings-yan\/siyuan-ai-work\/\$workflow@refs\/heads\/main" \]\]/);
   assert.match(source, /\[\[ "\$GITHUB_WORKFLOW_SHA" == "\$EXPECTED_SHA" && "\$\(git rev-parse HEAD\)" == "\$EXPECTED_SHA" \]\]/);
   assert.match(source, /parents=\$\(git show --no-patch --format=%P HEAD\)/);
-  assert.match(source, /\[\[ "\$parents" == '91831d9f8e0d598973dcc8c0af7192d57f283a09' \]\]/);
+  assert.match(source, /\[\[ "\$parents" == 'b63e17d444d82fb40d39c143cc7da39967bb1c8a' \]\]/);
   assert.match(source, /git -c core\.filemode=true status --porcelain=v1 --untracked-files=all --ignored/);
   assert.match(source, /\[\[ -z "\$checkout_status" \]\]/);
   assert.match(source, /changed=\$\(git diff --name-only HEAD\^1 HEAD -- "\$workflow"\)/);
@@ -386,8 +386,8 @@ test('0.4.52 pins the approved public copy and retains the complete regression c
   assert.deepEqual(notes, readFileSync(new URL('RELEASE.md', repository)));
   assert.match(source, /REVIEWED_COPY_SHA256: c7c89f3d601abba0bd3aa3e0065b8b4292663fd4cf8fcffccec92643e04c9010/);
   assert.match(source, /REVIEWED_COPY_BYTES: '6650'/);
-  // The final public default suite reports 5550 cases; all must pass.
-  assert.match(source, /REVIEWED_TEST_COUNT: '5550'/);
+  // The final public default suite reports 5551 cases; all must pass.
+  assert.match(source, /REVIEWED_TEST_COUNT: '5551'/);
   assert.match(source, /assert\.deepEqual\(await zip\.file\('bridge\/README\.md'\)\.async\('nodebuffer'\), readFileSync\('README\.md'\)\)/);
 });
 
