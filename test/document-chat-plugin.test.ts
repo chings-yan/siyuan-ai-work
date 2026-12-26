@@ -241,7 +241,7 @@ for(const owners of ['single','multiple'])test('native Home browsing retains ori
   f.setBackgroundEditor(B);f.p.onProtyleSwitch();await until(()=>f.p.workController.currentWorkId===B&&!f.p.workController.isTransitioning);
   f.setBackgroundEditor(A);f.p.onProtyleSwitch();await until(()=>f.p.workController.currentDocumentId===A&&!f.p.workController.isTransitioning);
   if(owners==='single')assert.equal(f.p.workController.currentWorkId,W,'ordinary native navigation identifies the unique marked ancestor');
-  else{assert.equal(f.p.workController.currentWorkId,B);assert.match(f.root.querySelector('[data-status]')?.textContent||'',/多个 Work|明确选择/);}
+  else{assert.equal(f.p.workController.currentWorkId,B);assert.match(f.root.querySelector('[data-status]')?.textContent||'',/多个工作区.*请选择/);}
   const h=await home(f);page=h.page;
   f.setBackgroundEditor(B);f.p.onProtyleSwitch();await until(()=>f.p.workController.currentDocumentId===B&&f.p.workController.currentWorkId===B&&!f.p.workController.isTransitioning);
   f.draft('原 Work B 草稿');f.p.workController.restoreContext({mode:'none',documentIds:[B]});const original=f.p.activeThreadId,context=f.p.workController.contextChoice;
@@ -257,7 +257,7 @@ for(const owners of ['single','multiple'])test('native Home browsing retains ori
    assert.equal(f.p.workController.currentWorkId,W);const link=await f.p.workStore.chatLink(f.p.activeThreadId);assert.equal(link.workId,W);assert.equal(link.documentRootId,A);assert.equal(link.connectionId,'serve-local');assert.equal(link.profile,'default');assert.equal(link.installId,'fictional-install');
    assert.equal(f.calls.filter(x=>x.path==='/chats').length,1);assert.equal(f.calls.find(x=>x.path==='/chats')?.doc,A);assert.equal((await f.p.workStore.listChats(W)).length,1);assert.deepEqual(await f.p.workStore.listChats(B),[]);
   }else{
-   assert.equal(f.calls.filter(x=>x.path==='/chats').length,0);assert.equal(f.p.workController.currentWorkId,B);assert.equal(f.p.activeThreadId,original);assert.equal(f.input.value,'原 Work B 草稿');assert.deepEqual(f.p.workController.contextChoice,context);assert.deepEqual(f.data.get('work-formal-v2'),formal);assert.match(f.root.querySelector('[data-status]')?.textContent||'',/多个 Work|明确选择/);
+   assert.equal(f.calls.filter(x=>x.path==='/chats').length,0);assert.equal(f.p.workController.currentWorkId,B);assert.equal(f.p.activeThreadId,original);assert.equal(f.input.value,'原 Work B 草稿');assert.deepEqual(f.p.workController.contextChoice,context);assert.deepEqual(f.data.get('work-formal-v2'),formal);assert.match(f.root.querySelector('[data-status]')?.textContent||'',/多个工作区.*请选择/);
   }
  }finally{page?.dispose();f.close();}
 });
@@ -288,7 +288,7 @@ for(const failure of ['mismatch','corrupt','unknown'] as const)test(`nullWork ${
  const f=await fixture();try{
   if(failure==='unknown')f.setUnknownCreate();await f.p.startNewChat(f.root);assert.ok((await f.p.workStore.listDocumentChats(A)).length);
   if(failure==='mismatch')f.setMismatch();if(failure==='corrupt')f.data.set('work-formal-v2',{schema:2,works:[],chats:'broken'});
-  f.draft('必须保留');await f.p.send(f.root);assert.equal(f.calls.filter(x=>x.path.endsWith('/chat/stream')).length,0);assert.equal(f.input.value,'必须保留');assert.match(f.root.querySelector('[data-status]')?.textContent||'',/身份|待确认|核对|读取/);
+  f.draft('必须保留');await f.p.send(f.root);assert.equal(f.calls.filter(x=>x.path.endsWith('/chat/stream')).length,0);assert.equal(f.input.value,'必须保留');assert.match(f.root.querySelector('[data-status]')?.textContent||'',/身份|还在确认会话来源或上次发送结果|核对|读取/);
  }finally{f.close();}
 });
 test('delayed standalone create persists only A while B draft and list remain clean',async()=>{
@@ -478,7 +478,7 @@ test('current-scene pins read failure remains visible and preserves its original
 test('current-scene failed handoff remains visible while its requested new Chat is being created',async()=>{
  const f=await fixture();const creatingGate=gate();try{
   await f.p.startNewChat(f.root);f.draft('虚构准备');await f.p.send(f.root);void answerNext(f.dom.window.document);f.setQueued();f.delay.create=creatingGate;
-  const creating=f.p.startNewChat(f.root);await until(()=>f.calls.filter(x=>x.path==='/chats').length===2);assert.match(f.root.querySelector('[data-status]')?.textContent||'',/旧 Chat 暂不可用.*接力信息结果未确认/);creatingGate.release();await creating;
+  const creating=f.p.startNewChat(f.root);await until(()=>f.calls.filter(x=>x.path==='/chats').length===2);assert.match(f.root.querySelector('[data-status]')?.textContent||'',/原会话暂不可用.*接力信息结果未确认/);creatingGate.release();await creating;
  }finally{creatingGate.release();f.close();}
 });
 

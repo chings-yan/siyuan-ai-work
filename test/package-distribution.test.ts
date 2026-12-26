@@ -54,14 +54,20 @@ test('marketplace manifests identify the complete Windows desktop upgrade', asyn
   const [plugin, pkg, lock] = await Promise.all(['plugin.json', 'package.json', 'package-lock.json'].map(load));
   for (const item of [plugin, pkg, lock, lock.packages['']]) {
     assert.equal(item.name, 'siyuan-ai-collab');
-    assert.equal(item.version, '0.4.51');
+    assert.equal(item.version, '0.4.52');
   }
   assert.equal(plugin.author, 'chings-yan');
   assert.deepEqual(plugin.displayName, {default: '读 · 行', 'zh-CN': '读 · 行 阅读与任务'});
   assert.ok(plugin.keywords.includes('读行'));
   const readme = await readFile(join(project, 'README.md'), 'utf8');
   assert.equal(readme, await readFile(join(project, 'RELEASE.md'), 'utf8'));
-  assert.ok(readme.startsWith('# ' + plugin.displayName['zh-CN']));
+  // Keep the approved listing and detail opening fixed. Add release notes below them.
+  const card = "边读边记，与 AI 深度对话，用思维导图梳理知识，把想法变成任务，把任务排进日程。";
+  const opening = "# 读 · 行\n\n**让阅读有下文，让想法有着落。**\n\n从阅读一篇文章、读懂一本书，到推进一个项目，在思源里完成从思考到行动的全过程。\n\n- **阅读**　原文与笔记并排，支持思源文档、PDF、EPUB，随时继续上次的阅读。\n- **思考**　AI 导读、多视角讨论、思维导图、抽卡复习，把读过的内容变成自己的知识。\n- **行动**　收集灵感、提取待办、日历排期、番茄专注，让每一个想法都有下一步。\n\n**阅读、笔记、任务与日程，一个工作台就够了。**";
+  assert.equal(plugin.description['zh-CN'], card);
+  assert.ok(readme.startsWith('# ' + plugin.displayName.default + '\n\n'));
+  assert.ok(readme.startsWith(opening + '\n\n## 版本更新\n'));
+  assert.ok(!readme.includes(card));
   assert.equal(plugin.url, 'https://github.com/chings-yan/siyuan-ai-work');
   assert.doesNotMatch(Object.values(plugin.displayName).join(' '), /local test|本地测试/i);
   assert.equal(plugin.minAppVersion, '3.8.4');
@@ -91,10 +97,10 @@ async function assertCompanionIdentity(root: string, plugin: JSZip, companion: J
   assert.ok(publicFile, 'Companion must identify its plugin version and release track inside the ZIP');
   const identity = JSON.parse(await publicFile.async('string'));
   assert.deepEqual(identity, { schemaVersion: 1, pluginName: pluginInfo.name, pluginVersion: pluginInfo.version, track });
-  const guideName = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51'].includes(pluginInfo.version) ? 'BRIDGE-SETUP.md' : 'README.md';
+  const guideName = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52'].includes(pluginInfo.version) ? 'BRIDGE-SETUP.md' : 'README.md';
   const guideFile = companion.file(guideName);
   assert.ok(guideFile, 'Companion must preserve its complete setup guide');
-  if (['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51'].includes(pluginInfo.version)) {
+  if (['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52'].includes(pluginInfo.version)) {
     const readme = await readFile(join(root, 'README.md'));
     assert.deepEqual(await companion.file('README.md')!.async('nodebuffer'), readme);
     assert.deepEqual(await plugin.file('README.md')!.async('nodebuffer'), readme);

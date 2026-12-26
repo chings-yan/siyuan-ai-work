@@ -196,7 +196,7 @@ export function chatShellContents(taskIntegration:boolean):string {
     <nav class="sac-dock-tabs" aria-label="工作区导航">
       <button type="button" data-action="work-chat" data-dock-tab="chat" aria-current="page" aria-label="工作对话">工作对话</button>
       <button type="button" data-action="work-read" aria-label="阅读资料">阅读资料</button>
-      ${taskIntegration?'<button type="button" data-action="work-tasks" aria-label="工作区待办">工作区待办</button>':''}
+      ${taskIntegration?'<button type="button" data-action="work-tasks" aria-label="工作区任务">工作区任务</button>':''}
     </nav>
     <div class="sac-header-secondary"><div class="sac-chat-routes" role="group" aria-label="对话接入方式">
       <button type="button" data-model-route="hermes" data-action="hermes-chat" aria-label="使用 Hermes 对话" aria-pressed="true">Hermes</button>

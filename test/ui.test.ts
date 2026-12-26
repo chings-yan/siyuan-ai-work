@@ -74,7 +74,7 @@ test('chat shell is message-led with compact header, local Work picker, and fixe
   const workNav=root.querySelector('nav[aria-label="工作区导航"]');
   assert.ok(workNav);
   assert.deepEqual([...workNav.querySelectorAll('button')].map(button=>[button.dataset.action,button.textContent]),[
-    ['work-chat','工作对话'],['work-read','阅读资料'],['work-tasks','工作区待办'],
+    ['work-chat','工作对话'],['work-read','阅读资料'],['work-tasks','工作区任务'],
   ]);
   assert.deepEqual([...root.querySelectorAll('[data-dock-tab="chat"]')],[workNav.querySelector('[data-action="work-chat"]')]);
   assert.equal(root.querySelector('header [data-work-action="home"],header [data-work-action="manage"]'),null);

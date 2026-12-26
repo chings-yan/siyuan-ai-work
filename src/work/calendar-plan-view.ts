@@ -21,7 +21,7 @@ export function planTools(view:PlanView,day:string,tray:boolean){
     '<div class="cal-segment" role="group" aria-label="日历视图">'+choices+'</div>'+
     '<select data-plan-category aria-label="筛选日程分类" hidden></select>'+
     '<button type="button" data-plan="backlog" title="查看未排期的任务，拖到日历上安排时间" aria-pressed="'+flag(tray)+'">'+pageIcon('todos')+'待安排</button>'+
-    action('new',pageIcon('create')+'新增','新增日程');
+    action('new',pageIcon('create')+'新建任务','新建任务');
 }
 function event(row:ScheduleRow,when='',style='',body='',resize=false){
   const {task,meta}=row;
@@ -50,7 +50,7 @@ function monthView(days:string[],groups:Map<string,Scheduled[]>,selected:string,
     const cards=rows.slice(0,2).map(r=>event(r,clockRange(r.slot),'',r.slot.start===undefined?'':'<time>'+timeString(r.slot.start)+'</time>')).join('');
     const attrs=(day===today?' data-today':'')+(day===selected?' data-selected':'')+(day.slice(0,7)!==selected.slice(0,7)?' data-other':'');
     return '<div data-month-day="'+day+'"'+attrs+'><button type="button" data-jump="'+day+'" aria-label="查看'+day+'的日程'+(day===selected?'，当前所选':'')+'" title="查看当天日程">'+label+'</button>'+
-      '<button type="button" data-quick="'+day+'" aria-label="'+day+' 新增全天待办">+</button>'+cards+more(day,rows.length-2)+'</div>';
+      '<button type="button" data-quick="'+day+'" aria-label="'+day+' 新建任务（全天）">+</button>'+cards+more(day,rows.length-2)+'</div>';
   }).join('');
   return '<div class="plan-month">'+header+cells+'</div>';
 }
@@ -76,7 +76,7 @@ export function planGrid(view:PlanView,day:string,today:string,groups:Map<string
     }
     head.push('<div'+current+'><button type="button" data-jump="'+date+'" title="查看当天日程">周'+weekday(date)+' <b>'+Number(date.slice(-2))+'</b></button>'+
       (hidden?more(date,hidden):'')+'</div>');
-    all.push('<div data-allday="'+date+'"><button type="button" data-quick="'+date+'" aria-label="'+date+' 新增全天待办">+</button>'+
+    all.push('<div data-allday="'+date+'"><button type="button" data-quick="'+date+'" aria-label="'+date+' 新建任务（全天）">+</button>'+
       full.slice(0,2).map(r=>event(r,'全天')).join('')+more(date,full.length-2)+'</div>');
     body.push('<div data-slot="'+date+'"'+current+'>'+blocks.join('')+'</div>');
   }

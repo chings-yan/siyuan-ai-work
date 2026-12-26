@@ -183,3 +183,17 @@ test('来源、重要、计划日期切换后恢复，移除的来源或失效�
     assert.equal(expired.host.querySelectorAll('[data-results] article').length,2);
   }
 });
+
+test('只有备注或星标的输入也会保护草稿，放弃后可立即回收任务面板',async t=>{
+  const f=fixture(t);await f.idle();
+  await f.click('[data-to=schedule]');
+  f.type('[data-add] [name=note]','只输入了备注');
+  assert.equal(f.panel.canLeave(),false);
+  await f.click('[data-to=discard-draft]');
+  assert.equal(f.panel.canLeave(),true);
+  await f.click('[data-add] [name=important]');
+  assert.equal(f.panel.canLeave(),false);
+  await f.click('[data-to=discard-draft]');
+  assert.equal(f.panel.canLeave(),true);
+  assert.equal(f.count.saved,0);
+});

@@ -192,7 +192,7 @@ export class EkkoRoomUI {
        !source.selectedText.trim()||!source.originalBlock.includes(source.selectedText))throw Error('检索引用的准确原文尚未核实');
     const available=await this.options.availableSources(active.workId);
     if(!isCurrent()||!this.stillCurrent(version,active)||!this.allowRoomInteraction())throw Error('页面或房间已变化，资料尚未加入');
-    if((active.workId===null&&source.documentId!==active.documentRootId)||!available.some(item=>item.source.kind==='document'&&item.source.documentId===source.documentId))throw Error('这篇文档不在当前房间的可选资料范围；请先明确关联到当前 Work');
+    if((active.workId===null&&source.documentId!==active.documentRootId)||!available.some(item=>item.source.kind==='document'&&item.source.documentId===source.documentId))throw Error(active.workId===null?'这个房间只能引用当前文档。':'这篇文档不在房间的可选资料中。请先将它关联到当前工作区。');
     this.saveVisibleDraft();
     const draft=this.draft();if(!draft.selectedSources.some(item=>same(item,source)))draft.selectedSources.push({...source});
     if(!active.sources.some(item=>same(item.source,source)))active.sources.push({label:option.label,source:{...source}});
@@ -467,12 +467,12 @@ export class EkkoRoomUI {
       if (!this.stillCurrent(version) || this.options.getWorkId() !== workId) return;
       const links = await this.listLinks(scope);
       if(!this.stillCurrent(version))return;this.links=links;
-      if (this.stillCurrent(version) && this.options.getWorkId() === workId) { this.render(); this.setStatus(`已将 ${room.name} 关联到${workId ? '所选 Work' : '当前文档'}；点击打开才切换会话`); this.options.onChanged?.(); }
+      if (this.stillCurrent(version) && this.options.getWorkId() === workId) { this.render(); this.setStatus(`已将 ${room.name} 关联到${workId ? '所选工作区' : '当前文档'}。点击「打开」进入房间。`); this.options.onChanged?.(); }
     } catch (error) { if (this.stillCurrent(version)) this.setStatus(`关联失败：${errorText(error)}`); }
   }
 
   async unlinkRoom(link: RoomLink): Promise<void> {
-    if (!this.stillCurrent(this.version)) { this.setStatus('页面、Work 或连接已变化，请重新打开房间管理后取消关联'); return; }
+    if (!this.stillCurrent(this.version)) { this.setStatus('页面、工作区或连接已变化，请重新打开房间管理后取消关联'); return; }
     if (!sameRoomScope(this.scope(),link) || !this.links.some(item => sameLink(item, link))) return;
     const version = this.version;
     let visibleVersion = version;
@@ -483,7 +483,7 @@ export class EkkoRoomUI {
       const links = await this.listLinks(link);
       if(!this.stillCurrent(visibleVersion))return;this.links=links;
       if (!this.stillCurrent(visibleVersion) || this.options.getWorkId() !== link.workId) return;
-      this.render(); this.setStatus(`已从${link.workId === null ? '当前文档' : '当前 Work '}取消房间关联；EKKO 房间未删除`);
+      this.render(); this.setStatus(`已从${link.workId === null ? '当前文档' : '当前工作区'}取消关联，EKKO 房间仍然保留。`);
     } catch (error) { if (this.stillCurrent(visibleVersion)) this.setStatus(`取消关联结果需核对：${errorText(error)}`); }
   }
 
@@ -896,7 +896,7 @@ export class EkkoRoomUI {
     const messageScope = this.draft().reply ? '本轮发送消息文字与已选房间引用' : '本轮仅发送消息文字';
     preview.textContent = selected.length ? `本轮发送给房间所有可见成员和 Agent 的资料：${selected.map(source =>
       this.active!.sources.find(option => same(option.source, source))?.label ?? source.documentId).join('、')}` :
-      messageScope + (this.options.taskIntegration === false ? '' : '；不附带文档、Chat 固定资料或任务资料');
+      messageScope + (this.options.taskIntegration === false ? '' : '，不附带文档、对话中固定的资料或任务资料');
     preview.title=preview.textContent;
   }
 
@@ -976,7 +976,7 @@ export class EkkoRoomUI {
     let clientMessageId = '';
     this.sending.set(key, 'preparing'); this.closeMentionPicker(); this.renderSelectedAgents(); this.renderReply(); this.renderComposerState();
     try {
-      if (this.options.getWorkId() !== workId || !documentRootId) throw new Error('Work 或文档已切换，请重新核对');
+      if (this.options.getWorkId() !== workId || !documentRootId) throw new Error('工作区或文档已切换，请重新核对');
       const freshConnection = (await this.options.client().connection()).connection;
       if (!freshConnection || freshConnection.state !== 'connected' || !sameIdentity(active.link, freshConnection)) throw new Error('EKKO 连接账号或设备已变化');
       await this.options.store.assertLinked(workId, identity(freshConnection), active.link.roomId, documentRootId);
@@ -992,7 +992,7 @@ export class EkkoRoomUI {
       if (!currentConnection || currentConnection.state !== 'connected' || !sameIdentity(active.link, currentConnection)) throw new Error('EKKO 连接账号或设备已变化');
       await this.options.store.assertLinked(workId, identity(currentConnection), active.link.roomId, documentRootId);
       const currentSources = selectedSources.length ? (await prepareRoomSend(input)).sources : [];
-      if (!this.stillCurrent(version, active) || this.panel.querySelector('[data-ekko-composer]') !== textarea || this.options.getDocumentRootId() !== documentRootId) throw new Error('发送前 Work、房间或文档已切换；草稿保持不变');
+      if (!this.stillCurrent(version, active) || this.panel.querySelector('[data-ekko-composer]') !== textarea || this.options.getDocumentRootId() !== documentRootId) throw new Error('发送前已切换工作区、房间或文档。草稿已保留。');
       if (reply && !same(reply, this.replyFor(reply.messageId))) throw new Error('引用原消息已变化或不可引用，请重新选择；草稿保持不变');
       assertRoomSendCurrent(frozen, { workId: this.options.getWorkId(), roomLink: active.link,
         documentRootId: this.options.getDocumentRootId(), text: textarea.value, selectedSources: this.selectedSources(),
@@ -1278,7 +1278,7 @@ export class EkkoRoomUI {
     if (!this.online) this.renderPairForm();
     const workId = this.options.getWorkId();
     if (!validRoomScope(this.scope())) { this.panel.append(text(doc, 'p', '请先打开一个思源文档，再关联房间')); return; }
-    this.panel.append(text(doc, 'h3', workId ? '当前 Work 已关联房间' : '当前文档已关联房间'));
+    this.panel.append(text(doc, 'h3', workId ? '当前工作区已关联的房间' : '当前文档已关联的房间'));
     const linked = doc.createElement('div'); linked.className = 'sac-ekko-list';
     for (const link of this.links) {
       const row = doc.createElement('div'); row.dataset.ekkoLinkedRoom = link.roomId;
@@ -1296,7 +1296,7 @@ export class EkkoRoomUI {
       const available = doc.createElement('div'); available.className = 'sac-ekko-list';
       for (const room of this.rooms) {
         if (this.links.some(link => link.roomId === room.id && this.connection && sameIdentity(link, this.connection))) continue;
-        const row = doc.createElement('div'); row.append(text(doc, 'span', room.name), button(doc, workId ? '关联到当前 Work' : '关联到当前文档', 'link', room.id)); available.append(row);
+        const row = doc.createElement('div'); row.append(text(doc, 'span', room.name), button(doc, workId ? '关联到当前工作区' : '关联到当前文档', 'link', room.id)); available.append(row);
       }
       if (!available.children.length) available.append(text(doc, 'p', '暂无可关联房间'));
       this.panel.append(available);

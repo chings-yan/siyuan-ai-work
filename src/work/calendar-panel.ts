@@ -19,6 +19,7 @@ interface CalendarPort {
   usage:Pick<CalendarUsage,'enabled'|'setEnabled'|'stop'>;
   todos:Pick<TodoService,'read'|'kernel'>&Partial<ScheduleService>;
   plan?:boolean; intent?:PlanIntent; tasksChanged?(activityChanged:boolean):void;
+  works?(id?:string):Promise<{id:string;title:string;unavailable?:boolean}[]>;
   verifyGroupWork?(id:string,group:WorkGroupScope):Promise<boolean>;
   open(item:CalendarEntry,current:()=>boolean):Promise<void>;
   openTask(id:string,current:()=>boolean):Promise<void>;
@@ -99,7 +100,7 @@ export class CalendarPanel {
           <div class="cal-legend" role="group" aria-label="显示记录类型">${kinds.map(k=>`<button data-filter="${k}" type="button" aria-pressed="true">${badge(k)}${labels[k]}</button>`).join('')}</div>
         </section>
         <section class="cal-agenda" aria-label="当日活动">
-          <div class="cal-head"><strong data-day></strong>${button('add',pageIcon('create')+'待办','为所选日期新建待办')}</div>
+          <div class="cal-head"><strong data-day></strong>${button('add',pageIcon('create')+'新建任务','为所选日期新建任务')}</div>
           <div data-stats></div>${group?'<div data-task-group></div>':''}<div data-items></div>
         </section>
       </div><footer><span role="status"></span>${button('retry','重试','重新读取日历')}</footer>`;
@@ -174,7 +175,7 @@ export class CalendarPanel {
       this.get('[data-items]').replaceChildren();this.get('.cal-grid').replaceChildren();
       if(intent?.kind==='new'||intent?.kind==='edit'){
         this.el.setAttribute('data-quick-plan','');
-        this.el.setAttribute('aria-label',intent.kind==='new'?'新增日程':'编辑日程');
+        this.el.setAttribute('aria-label',intent.kind==='new'?'新建任务':'编辑日程');
         this.get('header').hidden=true;
       }
       if(!this.el.querySelector('style[data-plan-css]')){
@@ -184,7 +185,7 @@ export class CalendarPanel {
       }
       this.plan=new CalendarPlan(root,this.day,{
         api:this.port.todos as ScheduleService,today:()=>this.today,
-        verifyGroupWork:this.port.verifyGroupWork,
+        verifyGroupWork:this.port.verifyGroupWork,works:this.port.works,
         // Opening a single day's overflow is a one-off action. Remember only
         // the view chosen on Home or explicitly selected inside this dialog.
         selectView:view=>{this.planView=view;},

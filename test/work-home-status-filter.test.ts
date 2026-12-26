@@ -334,7 +334,7 @@ test('用户可在工作区设置直接改为待进行，并从同一工作区�
   await f.page.refresh(); f.action('detail').click(); f.action('work-settings').click();
   const select = f.root.querySelector<HTMLSelectElement>('[data-work-next-status]')!;
   assert.ok([...select.options].some(option => option.value === 'planned' && option.text === '待进行'));
-  select.closest('details')!.open = true; select.value = 'planned';
+  assert.ok(select.closest('.sac-workspace-title')); assert.equal(f.root.querySelectorAll('[data-quick-work-status]').length,1); select.value = 'planned';
   select.dispatchEvent(new f.dom.window.Event('change', {bubbles: true}));
   assert.equal(f.root.querySelector('[data-work-lifecycle] details [data-page-action="set-status"]'),null);
   await new Promise(resolve => setTimeout(resolve, 0));
@@ -347,7 +347,7 @@ test('用户可在工作区设置直接改为待进行，并从同一工作区�
   assert.match(start.textContent!, /开始工作/); start.click();
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(changes, ['planned', 'active']);
-  f.action('return-workspace').click(); f.action('back').click();
+  f.action('back').click(); f.action('back').click();
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(f.filter('planned').getAttribute('aria-pressed'), 'true'); assert.deepEqual(f.cards(), []);
   assert.equal(f.dom.window.document.activeElement, f.filter('planned'));

@@ -3,7 +3,7 @@ import { createGatewayClient } from './hermes-gateway-client.mjs';
 
 const connection = Object.freeze({id:'hermes-local',kind:'serve',profile:'default',displayName:'本机 Hermes'});
 const invalid = () => Object.assign(Error('无法核验本机 Hermes 身份'),{localState:'incompatible'});
-const localIssues = new Set(['launcher_missing','launcher_failed','gateway_offline','gateway_read','timeout',
+const localIssues = new Set(['launcher_missing','launcher_failed','package_query_failed','package_alias_missing','gateway_offline','gateway_read','timeout',
   'gateway_elevated','gateway_other_session','authorization','profile_mismatch','protocol']);
 const wsProtocol = 'hermes-gateway-v1';
 const allowed = /^\/api\/(?:model\/auxiliary|sessions\/[^/]+(?:\/(?:messages|mutation-snapshot))?)$/;

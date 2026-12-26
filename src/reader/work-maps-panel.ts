@@ -52,7 +52,7 @@ const toolsMarkup = [
   '<div class="reader-work-map-actions"><button class="reader-button" data-reader-work-map-inspect hidden>核对生成结果</button>',
   '<button class="reader-button reader-primary" data-reader-work-map-regenerate hidden>重新生成</button>',
   '<button class="reader-button" data-reader-work-map-preview hidden>查看待保存预览</button>',
-  '<button class="reader-button reader-primary" data-reader-work-map-save hidden>保存到本 Work</button>',
+  '<button class="reader-button reader-primary" data-reader-work-map-save hidden>保存到当前工作区</button>',
   '<button class="reader-button" data-reader-work-map-discard hidden>放弃预览</button></div>',
   '<p data-reader-work-map-notice role="status" hidden></p>',
   '<p data-reader-work-map-list-status role="status" hidden></p>'
@@ -319,14 +319,14 @@ export class ReaderWorkMapsPanel {
     try {
       const draft = await this.options.service.current(this.options.workId);
       if (!current()) return;
-      if (draft && draft.workId !== this.options.workId) throw Error('草稿归属与当前 Work 不符');
+      if (draft && draft.workId !== this.options.workId) throw Error('这份导图草稿不属于当前工作区');
       this.acceptDraft(draft);
       this.display();
     } catch (error) {
       if (!current()) return;
       this.draftReady = false;
       this.buttons();
-      this.say('draft-status', '无法读取本 Work 的待保存预览：' + reason(error) + '。请刷新后核对。');
+      this.say('draft-status', '无法读取当前工作区未保存的导图预览：' + reason(error) + '。请刷新后核对。');
     }
   }
   private sameOrigin(draft:Pick<WorkMapDraft,'workspaceId'|'sourceDocumentId'>) {
@@ -356,12 +356,12 @@ export class ReaderWorkMapsPanel {
       this.display();
     } catch (error) {
       if (!current()) return;
-      this.say('list-status', '无法读取本 Work 的已保存导图：' + reason(error) + '。请点击“刷新”重试。');
+      this.say('list-status', '无法读取当前工作区已保存的导图：' + reason(error) + '。请点击“刷新”重试。');
       if (!this.rowsReady && !this.draft?.preview) this.options.empty('已保存导图列表暂时无法读取。');
     }
   }
   private renderRows() {
-    this.savedSelect.replaceChildren(this.option(this.rows.length ? '选择导图' : this.rowsReady ? '暂无存图' : '读取中…', ''),
+    this.savedSelect.replaceChildren(this.option(this.rows.length ? '选择导图' : this.rowsReady ? '暂无已保存的导图' : '读取中…', ''),
       ...this.rows.filter(row=>this.sameOrigin(row)).map(row=>this.option(row.title+' · '+row.sourceTitle,row.mapDocumentId)),
       ...this.rows.filter(row=>!this.sameOrigin(row)).map(row=>this.option('其他资料 · '+row.title+' · '+row.sourceTitle,row.mapDocumentId)));
     this.savedSelect.disabled = !this.rows.length;
@@ -430,7 +430,7 @@ export class ReaderWorkMapsPanel {
       this.options.empty(this.draft?.previewUnavailable ? '原文范围暂时无法核验。可刷新重试或放弃此预览。' :
         this.draft?.state === 'pending' ? (usesBridgeReceipt(this.draft.agent) ? '等待核对本机 Bridge 的生成回执。' : '等待核对 Hermes 的生成结果。') :
         this.draft?.state === 'rejected' ? '此次生成未产生可保存的导图。' :
-        this.rowsReady ? (this.rows.length?'本篇暂无已保存的 AI 导图。可生成新图，或从上方选择其他资料的导图对照。':'本 Work 暂无已保存的 AI 导图。') : '正在读取本 Work 的导图…');
+        this.rowsReady ? (this.rows.length?'本篇暂无已保存的 AI 导图。可生成新图，或从上方选择其他资料的导图对照。':'当前工作区暂无已保存的 AI 导图。') : '正在读取当前工作区的导图…');
     }
   }
   private async openSaved(row: WorkMapSummary, current: () => boolean) {
@@ -439,11 +439,11 @@ export class ReaderWorkMapsPanel {
       if (!current()) return;
       if (map.workId !== this.options.workId || map.mapDocumentId !== row.mapDocumentId ||
           map.sourceDocumentId !== row.sourceDocumentId || map.workspaceId !== row.workspaceId || map.kind !== 'ai') {
-        throw Error('导图归属与所选成果不符');
+        throw Error('这张导图与所选记录不符');
       }
       this.draw(map, false);
     } catch (error) {
-      if (current()) this.options.empty('无法打开这张导图：' + reason(error) + '。请刷新或选择其他成果。');
+      if (current()) this.options.empty('无法打开这张导图：' + reason(error) + '。请刷新或选择其他导图。');
     }
   }
   private draw(map: WorkMapPreview | SavedWorkMap, preview: boolean) {
@@ -492,7 +492,7 @@ export class ReaderWorkMapsPanel {
     const discard = this.field<HTMLButtonElement>('discard'), open = this.field<HTMLButtonElement>('preview');
     inspect.hidden = !pending; save.hidden = !showPreview && !(draft?.previewUnavailable && savePending); open.hidden = !preview || showPreview;
     discard.hidden = !rejected && !pending && !showPreview && !draft?.previewUnavailable;
-    save.textContent = savePending ? '继续保存 / 核对保存' : '保存到本 Work';
+    save.textContent = savePending ? '继续保存 / 核对保存' : '保存到当前工作区';
     discard.textContent = rejected ? '放弃此次结果' : pending ? '放弃本地请求' : savePending ? '核对并尝试放弃预览' : '放弃预览';
     for (const button of [inspect, save, discard]) button.disabled = !unlocked;
     if (this.draftReady) {
@@ -503,7 +503,7 @@ export class ReaderWorkMapsPanel {
         receiptPending ? '响应尚未确认。服务端可能已处理，本机 Bridge 尚无可用回执。'+waitingHelp+'这不代表模型仍在运行。放弃仅清除本地记录，新生成可能重复计费。' :
         pending ? label + ' 的生成结果待核对。'+waitingHelp+'Hermes 仍可能完成原任务；放弃不会取消服务端生成。' :
         rejected ? label + ' 的生成结果未通过核验。' + (draft.issue ? draft.issue + ' ' : '') + retryHelp :
-        savePending ? label + ' 上次保存待核对。继续保存会核对同一份成果。只有确认尚未开始原生写入，才能放弃预览。' :
+        savePending ? label + ' 上次保存待核对。继续保存会先检查这张导图是否已保存。确认尚未写入思源后，才能放弃预览。' :
         preview ? (showPreview?'预览尚未保存':'另有待保存预览') + (draft && !this.sameOrigin(draft) ? ' · 来自《'+draft.sourceTitle+'》' : '') + '。保存或放弃后可生成新图。' : '');
     }
   }
@@ -557,7 +557,7 @@ export class ReaderWorkMapsPanel {
         if (generating && !inputsCurrent()) {
           ++this.draftRevision;
           this.draftReady = false;
-          this.say('notice', '原文范围或阅读模型已变化。请刷新核对本 Work 的生成结果。');
+          this.say('notice', '原文范围或阅读模型已变化。请刷新后查看当前工作区的生成结果。');
           return;
         }
         if (result.workId !== workId || (kind === 'inspect' && (result.operationId !== draft!.operationId ||
@@ -586,7 +586,7 @@ export class ReaderWorkMapsPanel {
             this.options.remember(map.mapDocumentId);
           }
         }
-        this.say('notice', '已保存到本 Work。');
+        this.say('notice', '已保存到当前工作区。');
         this.display(map);
         const revision = ++this.readRevision;
         void this.readRows(() => active() && revision === this.readRevision, map);
@@ -599,7 +599,7 @@ export class ReaderWorkMapsPanel {
       }
       if(prepareNew&&active()&&!this.draft){
         this.options.prepareNew?.();
-        this.say('notice','可以选择新图范围并生成；原有已保存导图保留。');
+        this.say('notice','请选择新图的原文范围。已保存的导图会保留。');
       }
     } catch (error) {
       if (active()) {

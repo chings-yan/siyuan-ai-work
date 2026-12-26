@@ -218,7 +218,7 @@ test('browser Work mutations stop when cross-window locks are unavailable',async
   Object.defineProperty(globalThis,'window',{configurable:true,value:{}});
   Object.defineProperty(globalThis,'navigator',{configurable:true,value:{}});
   try{
-    await assert.rejects(f.make().addGoal(doc,'后补目标',true),/安全.*锁|不支持.*锁/);
+    await assert.rejects(f.make().addGoal(doc,'后补目标',true),/无法防止重复写入/);
     assert.equal(f.children.get(doc),undefined);
   }finally{
     if(originalWindow)Object.defineProperty(globalThis,'window',originalWindow);else Reflect.deleteProperty(globalThis,'window');
@@ -329,9 +329,9 @@ for(const change of ['completed','identity','work-marker','owner'] as const)test
   if(change==='work-marker')f.attrs.set(doc,{});
   release();await blocker;await otherClaims;
   const result=await creating;
-  assert.equal(result.kind,'partial');assert.match(result.message,/重新手选|重新选择|重新核对|标记|其他 Work/);
-  if(change==='identity')assert.match(result.message,/跳过.*Work 管理.*重新手选/);
-  if(change==='owner')assert.match(result.message,/所选任务已有其他 Work.*重新手选其他任务/);
+  assert.equal(result.kind,'partial');assert.match(result.message,/重新手选|重新选择|重新核对|标记|其他工作区/);
+  if(change==='identity')assert.match(result.message,/跳过.*工作区的「任务」.*重新手选/);
+  if(change==='owner')assert.match(result.message,/所选任务已有其他工作区.*重新手选其他任务/);
   if(change==='work-marker')assert.equal(result.work,null);
   else assert.equal(result.work?.id,doc);
   assert.deepEqual(await f.store.listTasks(doc),[]);
@@ -444,7 +444,7 @@ test('preflight completed, missing, offline and other-owner tasks do not write a
   }
   await f.store.registerWork('20260929120002-abcdef0');await f.store.linkTask({taskId:'t',workId:'20260929120002-abcdef0',connectionId:'siyuan-native-local'});
   f.tasks.getTask=async()=>({kind:'found',value:{id:'t',completed:false}});
-  await assert.rejects(f.make().submit({...blank,taskId:'t'}),/其他 Work/);assert.equal(f.creates,0);
+  await assert.rejects(f.make().submit({...blank,taskId:'t'}),/其他工作区/);assert.equal(f.creates,0);
 });
 test('post-write storage failure fences another submit and restart can reconcile stored intent',async()=>{
   const f=fixture(),c=f.make(),native=f.host.createDocument;

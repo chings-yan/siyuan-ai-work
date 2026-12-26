@@ -11,8 +11,8 @@ export type { TodoView, TodoPage, TodoFilter } from './projection.ts';
 // Local wall-clock time. A date-only due is all day. An optional end belongs
 // to the same date and can reach the exclusive day boundary at 24:00.
 export interface TodoSchedule { due?:string; endTime?:string }
-export interface TodoPlan extends TodoSchedule { category?:string }
-export interface TodoFields extends TodoPlan { workId?:string; important?:boolean }
+export interface TodoPlan extends TodoSchedule { category?:string; important?:boolean; note?:string }
+export interface TodoFields extends TodoPlan { workId?:string }
 export interface TodoMeta extends TodoFields {
   source?:string;
   // Only a deliberate single-block import can opt a block into collection independently.
@@ -44,6 +44,11 @@ function validCategory(raw:unknown) {
   try{return !!raw && categoryName(raw)===raw;}
   catch{return false;}
 }
+// A note is local user input. Never pass it to native task creation or AI.
+function validNote(value:unknown) {
+  return value===undefined || (typeof value==='string' && value.length<=500
+    && !/[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f\ud800-\udfff]/u.test(value));
+}
 function validFields(value:TodoFields) {
   return (value.workId===undefined || validId(value.workId))
     && validEnd(value)
@@ -62,7 +67,7 @@ function decode(raw:unknown):TodoState {
   let manual=0;
   for(const id in state.items){
     const m = state.items[id];
-    if(!validId(id) || !m || !validId(m.rootId) || !validId(m.box) || !validFields(m) || !validCategory(m.category)
+    if(!validId(id) || !m || !validId(m.rootId) || !validId(m.box) || !validFields(m) || !validNote(m.note) || !validCategory(m.category)
       || (m.source!==undefined && !validId(m.source)) || (m.manual!==undefined && typeof m.manual!=='boolean')
       || (m.manual && ++manual>MAX_MANUAL)) throw invalid();
   }
@@ -74,8 +79,10 @@ function assertCollected(state:TodoState, task:NativeTodo) {
 }
 function fields(input:TodoFields):TodoFields {
   if (!validFields(input)) throw new Error(validEnd(input)?'请检查日期和工作区。':'请选择开始时间，结束时间须晚于开始时间且不超过当天 24:00。');
+  if(!validNote(input.note))throw Error('请填写不超过 500 字的有效备注。');
+  const note=input.note?.trim();
   const category=categoryName(input.category);
-  return {...category && {category},...input.due && {due:input.due},...input.endTime && {endTime:input.endTime},
+  return {...note && {note},...category && {category},...input.due && {due:input.due},...input.endTime && {endTime:input.endTime},
     ...input.workId && {workId:input.workId},...input.important && {important:true}};
 }
 
@@ -136,22 +143,25 @@ export class TodoService {
     return this.kernel.toggle(task,!task.done,true);
   }
   async reschedule(task:NativeTodo,base:TodoMeta|undefined,next:TodoPlan,group?:WorkGroupScope):Promise<TodoState>{
-    // Dragging and old clients send dates only. Only an explicit empty
-    // category in the editor can clear an assignment.
+    // Date-only drags and old clients omit optional fields. An explicit
+    // undefined from the editor clears one field without replacing the others.
     const category=Object.hasOwn(next,'category')?next.category:base?.category;
-    return this.edit(task,base,fields({due:next.due,endTime:next.endTime,category}),undefined,group);
+    const important=Object.hasOwn(next,'important')?next.important:base?.important;
+    const note=Object.hasOwn(next,'note')?next.note:base?.note;
+    return this.edit(task,base,fields({due:next.due,endTime:next.endTime,category,important,note}),undefined,group);
   }
   async saveDraft(task:NativeTodo,base:TodoMeta|undefined,input:TodoFields,source?:string,group?:WorkGroupScope) {
     // Older callers may only know the start. Keep the end on a date-only move
     // of the same time slot. An explicit undefined always removes it.
     const keep=base?.endTime && !Object.hasOwn(input,'endTime') && base.due?.slice(11)===input.due?.slice(11);
     const category=Object.hasOwn(input,'category')?input.category:base?.category;
-    const data=fields({...input,category,endTime:keep?base.endTime:input.endTime});
-    return this.edit(task,base,data,{important:data.important,workId:data.workId,source},group);
+    const note=Object.hasOwn(input,'note')?input.note:base?.note;
+    const data=fields({...input,category,note,endTime:keep?base.endTime:input.endTime});
+    return this.edit(task,base,data,{workId:data.workId,source},group);
   }
   // Keep the edit baseline in the dialog, never in the persisted document.
   private async edit(task:NativeTodo,base:TodoMeta|undefined,next:TodoPlan,
-      details?:Pick<TodoMeta,'important'|'workId'|'source'>,group?:WorkGroupScope) {
+      details?:Pick<TodoMeta,'workId'|'source'>,group?:WorkGroupScope) {
     const current=await this.kernel.get(task.id);
     const moved=(m:TodoMeta|undefined)=>m && (m.rootId!==task.rootId || m.box!==task.box);
     const stale=()=>Error('原待办已变化，请刷新后再编辑。');
@@ -169,31 +179,29 @@ export class TodoService {
       if(group && (moved(latest) || !inWorkGroup(group,latest?.workId) || latest?.workId!==base?.workId))throw stale();
       const merged:TodoMeta={...latest,box:current.box,rootId:current.rootId};
       const conflict=()=>Error('该字段已在其他位置修改。请刷新后再编辑。');
-      // Classification is independent of dates. Merge a category-only edit
-      // with a concurrent move, while committing a combined change atomically.
-      const recategorize=base?.category!==next.category;
-      if(recategorize){
-        if(latest?.category!==base?.category && latest?.category!==next.category)throw conflict();
-        if(next.category)merged.category=next.category;else delete merged.category;
+      // A changed note, star or category can merge with a concurrent
+      // move. A same-field conflict rejects the entire edit before saving.
+      let scheduleOnly=!details;
+      const desired={...next,...details};
+      for(const key of ['note','important','category','workId','source'] as const){
+        if(!details && (key==='workId'||key==='source'))continue;
+        const prev=base?.[key],want=desired[key],now=latest?.[key];
+        if(prev===want)continue;
+        scheduleOnly=false;
+        if(now!==prev && now!==want)throw conflict();
+        if(want===undefined)delete merged[key];
+        else Object.assign(merged,{[key]:want});
       }
       // Treat both endpoints as one value. Otherwise a stale drag could merge
       // a duration from another window with the dragged start, even if valid.
-      const scheduleOnly=!details&&!recategorize;
       if(scheduleOnly || !sameSchedule(base,next)){
         if(!sameSchedule(base,latest) && (scheduleOnly || !sameSchedule(next,latest)))throw conflict();
         if(scheduleOnly && sameSchedule(next,latest))return state;
         if(next.due)merged.due=next.due;else delete merged.due;
         if(next.endTime)merged.endTime=next.endTime;else delete merged.endTime;
       }
-      if(details)for(const key of ['important','workId','source'] as const){
-        const prev=base?.[key],want=details[key],now=latest?.[key];
-        if(prev===want)continue;
-        if(now!==prev && now!==want)throw conflict();
-        if(want===undefined)delete merged[key];
-        else Object.assign(merged,{[key]:want});
-      }
       const items={...state.items};
-      if(!merged.source && !merged.manual && !merged.due && !merged.important && !merged.workId && !merged.category)delete items[task.id];
+      if(!merged.note && !merged.source && !merged.manual && !merged.due && !merged.important && !merged.workId && !merged.category)delete items[task.id];
       else items[task.id]=merged;
       return {...state,items};
     });
@@ -229,8 +237,9 @@ export class TodoService {
       const source=opts.source ?? old?.source;
       const items={...s.items};
       const category=Object.hasOwn(input,'category')?extra.category:old?.category;
-      if(!manual && !source && !category && !Object.keys(extra).length) delete items[task.id];
-      else items[task.id]={rootId:task.rootId,box:task.box,...extra,...category && {category},...source && {source},...manual && {manual:true}};
+      const note=Object.hasOwn(input,'note')?extra.note:old?.note;
+      if(!manual && !source && !category && !note && !Object.keys(extra).length) delete items[task.id];
+      else items[task.id]={rootId:task.rootId,box:task.box,...extra,...note && {note},...category && {category},...source && {source},...manual && {manual:true}};
       return {...s,items};
     });
   }

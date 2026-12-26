@@ -61,6 +61,9 @@ test('settings uses a document modal and explains local Bridge address without s
   dialog.open(root);
   const overlay=dom.window.document.querySelector<HTMLElement>('.sac-settings-overlay')!;
   assert.ok(overlay);
+  assert.equal(overlay.querySelector('[data-settings-action=work]')?.textContent,'默认保存位置');
+  assert.match(overlay.querySelector('[data-settings-pane=work]')!.textContent!,/默认笔记本.*已有文档不会移动/);
+  assert.doesNotMatch(overlay.textContent!,/工作区设置|Work 默认/);
   assert.equal(overlay.querySelector('[role="dialog"]')?.getAttribute('aria-modal'),'true');
   assert.match(overlay.textContent||'', /127\.0\.0\.1.*这台电脑/);
   assert.equal(overlay.querySelector('[data-settings-action="create"]'),null,'Work creation belongs in the Work flow');
@@ -110,7 +113,7 @@ test('关联确认未读到名称时明确给出文档 ID，避免把 ID 当成�
   assert.match(root.querySelector('.sac-quick-context')!.textContent||'',/名称待核对/);
   root.querySelector<HTMLButtonElement>('[data-quick-action="link"]')!.click();await tick();
   assert.match(confirmation,/资料文档：当前文档（名称待核对）\n文档 ID：20261009120000-aaaaaaa/);
-  assert.match(confirmation,/目标 Work：虚构工作/);
+  assert.match(confirmation,/目标工作区：虚构工作/);
   picker.dispose();dom.window.close();
 });
 
@@ -169,7 +172,7 @@ test('工作区选择器按行提供阅读或续读，显式关联、新建与�
     assert.equal(f.button('browse')?.textContent,'管理工作区');
     assert.equal(f.button('read',workA)?.textContent,'继续阅读');assert.equal(f.button('read',workB)?.textContent,'阅读资料');
     assert.equal(f.button('read',missingWork),null);assert.equal(f.button('enter',missingWork),null);
-    assert.ok(f.button('settings',workA));assert.equal(f.button('settings',workB),null);
+    assert.equal(f.button('settings',workA)?.textContent,'目标与计划');assert.equal(f.button('settings',workB),null);
     assert.ok(f.button('link',workB));assert.ok(f.button('enter',workB));f.button('read',workB)!.click();await tick();
     f.selector.click();await tick();f.button('settings',workA)!.click();await tick();
     f.selector.click();await tick();f.button('browse')!.click();await tick();

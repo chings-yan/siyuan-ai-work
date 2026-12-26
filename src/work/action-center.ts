@@ -1,3 +1,4 @@
+import { workListLabel } from './destinations.ts';
 import {markPluginRoot,scopePluginStyles} from '../plugin-identity.ts';
 import type {ReaderAiTask} from '../reader/ai-tasks.ts';
 import {actionCenterStyles} from './action-center-styles.ts';
@@ -50,8 +51,8 @@ const jobSymbol:Record<CenterTask['state'],SymbolStyle>={
   running:['activity'],queued:['clock','muted'],pending:['notice'],paused:['pause','schedule'],done:['check','success'],error:['notice']
 };
 const shortcutSymbol:Record<string,SymbolStyle>={
-  '日历':['calendar'],'待办收集箱':['inbox'],'今日待办':['check','schedule'],'未来待办':['check','schedule'],'工作区待办':['check'],
-  '选中文字添加待办':['add'],'工作区首页':['workspace'],'切换工作区':['folder'],'专注计时':['clock','schedule'],
+  '日历':['calendar'],'待办收集箱':['inbox'],'今日待办':['check','schedule'],'未来待办':['check','schedule'],'工作区任务':['check'],
+  '选中文字添加待办':['add'],'工作台首页':['workspace'],[workListLabel]:['folder'],'切换工作区':['folder'],'专注计时':['clock','schedule'],
   '打开协作侧栏':['sidebar','info'],'关联已有会话':['link','info'],'连接设置':['settings','muted'],'AI 任务':['activity','info']
 };
 const keyHints='<span><kbd>↑</kbd><kbd>↓</kbd>选择</span><span><kbd>↵</kbd>打开</span><span><kbd>Esc</kbd>关闭</span>';
@@ -261,7 +262,7 @@ export class WorkbenchActionCenter {
     }else if(this.port.captureTodo && /^[+＋]/.test(q)){
       const draft=this.input.value.trim().slice(1).trim();
       if(draft.length>500)empty='待办请控制在 500 字内。';
-      else row(draft||'新建待办','预览后添加到收集箱',()=>this.port.captureTodo!(draft),undefined,['add']);
+      else row(draft||'新建任务','预览后添加到收集箱',()=>this.port.captureTodo!(draft),undefined,['add']);
     }else{
       const works=q.startsWith('#'),hermes=q.startsWith('@');
       const query=q.replace(/^[#@/]\s*/,'');

@@ -1,4 +1,5 @@
 import {groupName} from './work-group.ts';
+import {normalizePeriod,type WorkPeriod} from './work-period.ts';
 import { isValidDocumentRootId } from '../core.ts';
 import type { NativeTaskReader, TaskView } from '../task/reader.ts';
 import { WorkService, WorkGoalError, type WorkRecord } from './service.ts';
@@ -9,7 +10,7 @@ export type Notebook = { id: string; name: string };
 export type ExistingDocument = { id: string; title: string; notebookId: string };
 export type CreateContext = { documentId: string; title: string; focusBlockId?: string | null };
 export type TaskSelection = Pick<TaskView, 'id' | 'title' | 'documentId' | 'projectId'>;
-export type CreateInput = { group?:string; mode: 'blank' | 'current'; title: string; goal: string; notebookId: string; documentId: string | null; taskId: string | null; taskSelection?: TaskSelection; template?: WorkTemplateSnapshot };
+export type CreateInput = { group?:string; period?:WorkPeriod; mode: 'blank' | 'current'; title: string; goal: string; notebookId: string; documentId: string | null; taskId: string | null; taskSelection?: TaskSelection; template?: WorkTemplateSnapshot };
 export type CreationHost = {
   listNotebooks(): Promise<Notebook[]>;
   getDocumentNotebook(id: string): Promise<string>;
@@ -25,9 +26,14 @@ export type CreateResult = { kind: 'complete' | 'pending' | 'partial'; operation
 export type GoalResult = { kind: 'complete' | 'pending'; operationId: string; work: WorkRecord | null; message: string };
 type GoalIntent = { version: 1; goal: string; attempted: boolean };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
-function createdMessage(text:string,work:WorkRecord,requested?:string):string{
-  if(!requested||requested===work.group)return text;
-  return text+'。所选分组未能确认，已保留文档现有属性，请在首页核对分组。';
+function periodDiffers(input:CreateInput,work:WorkRecord):boolean{
+  return !!input.period&&(input.period.start!==work.period?.start||input.period.end!==work.period?.end);
+}
+function createdMessage(text:string,work:WorkRecord,input:CreateInput):string{
+  const missing=[];
+  if(input.group&&input.group!==work.group)missing.push('分组');
+  if(periodDiffers(input,work))missing.push('计划周期');
+  return missing.length?text+'。'+missing.join('和')+'未能确认，已保留文档现有属性，请在工作区核对。':text;
 }
 const prefix = 'work-create:';
 const goalPrefix = 'work-goal:';
@@ -83,18 +89,18 @@ export class WorkCreator {
     });
   }
   async goalPending(workId: string): Promise<PendingOperation | null> {
-    if(!isValidDocumentRootId(workId))throw new Error('需要有效的 Work 根文档');
+    if(!isValidDocumentRootId(workId))throw new Error('需要有效的 工作区主文档');
     const pending=(await this.store.listPending()).find(p=>p.id===goalPrefix+workId);
     if(pending&&(pending.kind!=='work'||pending.workId!==workId))throw new Error('目标待核对记录身份冲突或损坏，已停止写入');
     return pending??null;
   }
   async addGoal(workId: string, requestedGoal: string, approved: boolean): Promise<GoalResult> {
     return this.exclusive(async () => {
-      if(!approved)throw new Error('请先确认向 Work 添加目标');
-      if(!isValidDocumentRootId(workId))throw new Error('需要有效的 Work 根文档');
+      if(!approved)throw new Error('请先确认向工作区添加目标');
+      if(!isValidDocumentRootId(workId))throw new Error('需要有效的 工作区主文档');
       const goal=requestedGoal.trim().replace(/\s+/g,' ');
       if(!goal)throw new Error('请填写要添加的工作目标');
-      if((await this.pending()).some(p=>p.workId===workId))throw new Error('这篇 Work 有待核对的创建记录，请先核对后再添加目标');
+      if((await this.pending()).some(p=>p.workId===workId))throw new Error('这个工作区 有待核对的创建记录，请先核对后再添加目标');
       const id=goalPrefix+workId,previous=await this.goalPending(workId);
       let intent:GoalIntent={version:1,goal,attempted:false};
       if(previous){
@@ -107,11 +113,11 @@ export class WorkCreator {
         if(previous?.state==='unknown')return {kind:'pending',operationId:id,work:null,message:`上次目标写入结果仍待核对：${message(error)}。不会再次写入`};
         throw error;
       }
-      if(!work)throw new Error('Work 标记不存在，不能添加目标');
+      if(!work)throw new Error('工作区标记不存在，不能添加目标');
       if(work.goal){
-        if(work.goal!==goal)throw new Error('Work 已有不同目标；不会覆盖，请先核对文档');
+        if(work.goal!==goal)throw new Error('工作区已有其他目标，未覆盖原内容。请先核对主文档');
         if(previous)await this.store.clearPending(id);
-        return {kind:'complete',operationId:id,work,message:'目标已读回，Work 保持原有身份和关联'};
+        return {kind:'complete',operationId:id,work,message:'已确认目标，原有工作区关联已保留。'};
       }
       if(intent.attempted)return {kind:'pending',operationId:id,work,message:'上次目标写入结果尚未读回。不会再次写入；请稍后核对文档'};
       if(previous)return {kind:'pending',operationId:id,work,message:'已有未完成的目标记录；先核对原文档和记录，不会从另一窗口再次写入'};
@@ -121,7 +127,7 @@ export class WorkCreator {
       try{
         work=await this.service.repairMissingGoal(workId,goal,true,async()=>{await this.store.setPending(pending(true));writeMayHaveStarted=true;});
         await this.store.clearPending(id);
-        return {kind:'complete',operationId:id,work,message:'目标已添加并读回，原 Work 关系已保留'};
+        return {kind:'complete',operationId:id,work,message:'目标已添加，原有工作区关联已保留。'};
       }catch(error){
         if(!writeMayHaveStarted){
           try{await this.store.clearPending(id);}
@@ -133,15 +139,15 @@ export class WorkCreator {
     });
   }
   private async exclusive<T>(run: () => Promise<T>): Promise<T> {
-    if (this.busy) throw new Error('Work 创建或核对正在进行，请等待');
+    if (this.busy) throw new Error('工作区创建或核对正在进行，请等待');
     this.busy = true;
     try {
       const locks=typeof navigator==='undefined'?undefined:navigator.locks;
       if(locks)return await locks.request('siyuan-ai-collab:work-mutation',{mode:'exclusive',ifAvailable:true},async lock=>{
-        if(!lock)throw new Error('另一窗口正在创建或核对 Work，请稍后重新读取');
+        if(!lock)throw new Error('另一窗口正在创建或核对工作区，请稍后重新读取');
         return run();
       });
-      if(typeof window!=='undefined')throw new Error('当前窗口不支持安全并发锁，已停止 Work 写入；请在思源桌面重新打开插件后重试');
+      if(typeof window!=='undefined')throw new Error('当前窗口无法防止重复写入，请在思源桌面端重新打开插件后重试');
       return await run();
     } finally { this.busy = false; }
   }
@@ -155,7 +161,7 @@ export class WorkCreator {
     if (expected && (actual.id!==expected.id || actual.title!==expected.title || actual.documentId!==expected.documentId || actual.projectId!==expected.projectId))
       throw new Error('任务标题、项目或关联文档已变化；请重新手选并核对');
     for (const id of await this.store.listWorks()) {
-      if (id !== workId && (await this.store.listTasks(id)).some(t => t.taskId === taskId && t.connectionId === 'siyuan-native-local')) throw new Error('所选任务已有其他 Work，不能改变归属；请重新手选其他任务或跳过');
+      if (id !== workId && (await this.store.listTasks(id)).some(t => t.taskId === taskId && t.connectionId === 'siyuan-native-local')) throw new Error('所选任务已有其他工作区，不能改变归属；请重新手选其他任务或跳过');
     }
     return actual;
   }
@@ -172,6 +178,10 @@ export class WorkCreator {
       !(i.taskSelection === undefined || (validTaskSelection(i.taskSelection) && i.taskSelection.id === i.taskId)) ||
       (i.mode === 'current' && value.documentId !== i.documentId)) throw new Error('创建恢复记录格式错误，请人工核对');
     if(i.group!==undefined && groupName(i.group)!==i.group)throw Error('创建记录中的分组名称无法核对。');
+    if(i.period!==undefined){
+      const period=normalizePeriod(i.period);
+      if(!period||period.start!==i.period.start||period.end!==i.period.end)throw Error('创建记录中的计划周期无法核对。');
+    }
     if (i.template !== undefined) {
       assertWorkTemplateSnapshot(i.template);
       if (i.mode !== 'blank' || (value.workReady && value.templateVerified !== true)) throw new Error('创建恢复记录中的模板状态无法核验');
@@ -187,12 +197,12 @@ export class WorkCreator {
   async submit(input: CreateInput): Promise<CreateResult> {
     // Capture before the first await: callers/editor changes cannot retarget a submitted operation.
     if (!this.taskIntegration && (input.taskId || input.taskSelection)) throw new Error('任务接入已暂停');
-    const captured = { ...input, taskSelection:input.taskSelection === undefined ? undefined : {...input.taskSelection}, template:input.template === undefined ? undefined : {...input.template} };
+    const captured = { ...input, period:normalizePeriod(input.period), taskSelection:input.taskSelection === undefined ? undefined : {...input.taskSelection}, template:input.template === undefined ? undefined : {...input.template} };
     return this.exclusive(async () => {
       if(captured.group!==undefined)captured.group=groupName(captured.group)||undefined;
       if (captured.template !== undefined) {
         assertWorkTemplateSnapshot(captured.template);
-        if (captured.mode !== 'blank') throw new Error('模板仅用于新建工作文档，不会写入现有文档');
+        if (captured.mode !== 'blank') throw new Error('模板仅用于新建主文档，不会写入现有文档');
         if (!this.host.verifyCreatedTemplate) throw new Error('当前环境不能完整核验模板创建，请选择空白文档或更新插件');
       }
       const blocked=(await this.pending()).some(p=>{
@@ -201,7 +211,7 @@ export class WorkCreator {
         const intent=this.decode(p);
         return intent.input.mode!=='current'||intent.documentId!==deferredId||captured.mode==='current'&&captured.documentId===deferredId;
       });
-      if (blocked) throw new Error('存在待核对的 Work 创建，请先核对；暂放的原文档不能重复提交');
+      if (blocked) throw new Error('存在待核对的工作区创建，请先核对；暂放的原文档不能重复提交');
       if (captured.mode === 'blank') {
         if (!captured.title.trim() || captured.title !== captured.title.trim() || /[\/\\\u0000-\u001f\u007f]/u.test(captured.title) || ['.','..'].includes(captured.title)) throw new Error('名称不能为空或包含首尾空格、控制字符、斜杠 / 或反斜杠；请使用单篇文档名称');
         if (!(await this.host.listNotebooks()).some(n => n.id === captured.notebookId)) throw new Error('请选择一个已打开的笔记本');
@@ -213,10 +223,11 @@ export class WorkCreator {
         // A known invalid existing Work is a preflight failure, not an unknown native write.
         try {
           const existing=await this.service.readWork(captured.documentId);
-          if(existing&&captured.group&&existing.group!==captured.group)throw Error('文档已是工作区，请在首页修改它的分组。');
-          if(existing&&!existing.goal&&captured.goal.trim())throw new Error('这篇文档已是无目标 Work；请在 Work 管理页明确添加目标，本次不会改写');
+          if(existing&&captured.group&&existing.group!==captured.group)throw Error('文档已是工作区，请在「目标与计划」中更改分组。');
+          if(existing&&periodDiffers(captured,existing))throw Error('文档已是工作区，请在「目标与计划」中调整日期。');
+          if(existing&&!existing.goal&&captured.goal.trim())throw new Error('这篇文档已经是工作区，请在「目标与计划」中添加目标，本次不会改写');
         }
-        catch(error) { if(error instanceof WorkGoalError)throw new Error('所选文档已有重复的工作目标标记。请打开文档核对，或选择其他文档；本次未建立 Work');throw error; }
+        catch(error) { if(error instanceof WorkGoalError)throw new Error('所选文档已有重复的工作目标标记。请打开文档核对，或选择其他文档；本次未建立工作区');throw error; }
       }
       if (captured.taskSelection !== undefined && (!validTaskSelection(captured.taskSelection) || captured.taskSelection.id!==captured.taskId)) throw new Error('所选任务身份不完整，请重新手选任务');
       if (captured.taskId) captured.taskSelection = await this.checkTask(captured.taskId, captured.mode === 'current' ? captured.documentId : null, captured.taskSelection);
@@ -242,8 +253,8 @@ export class WorkCreator {
       const intent = this.decode(p);
       if (!this.taskIntegration && intent.workReady && intent.input.taskId && intent.documentId) {
         const work = await this.service.readWork(intent.documentId);
-        if (!work) throw new Error('已建立的 Work 标记暂时无法核对');
-        return {kind:'complete',operationId:id,work,message:createdMessage('Work 已建立',work,intent.input.group)};
+        if (!work) throw new Error('已建立的工作区标记暂时无法核对');
+        return {kind:'complete',operationId:id,work,message:createdMessage('工作区已创建',work,intent.input)};
       }
       // Persist before continuing any partial operation, including association-only retries.
       try { await this.save(id,intent); } catch(error) { return {kind:intent.workReady?'partial':'pending',operationId:id,work:null,message:`恢复记录保存失败，未继续：${message(error)}`}; }
@@ -257,10 +268,10 @@ export class WorkCreator {
       if(!p)throw new Error('未找到待核对的创建操作');
       const intent=this.decode(p);
       if(intent.input.mode!=='current'||!intent.documentId||p.workId!==intent.documentId||intent.workReady)
-        throw new Error('只可对已标记、尚未完成的现有 Work 选择无目标继续');
+        throw new Error('只可对已标记、尚未完成的现有工作区选择无目标继续');
       if(intent.repairAttempted)throw new Error('上次修复结果仍待核对，不能跳过未知的目标写入');
       const work=await this.service.readWork(intent.documentId);
-      if(!work||work.goal)throw new Error('Work 标记或目标已变化，请核对原文档后再继续');
+      if(!work||work.goal)throw new Error('工作区标记或目标已变化，请核对原文档后再继续');
       const omitted:Intent={...intent,input:{...intent.input,goal:''}};
       await this.save(id,omitted);
       this.deferredExisting.delete(id);
@@ -269,7 +280,7 @@ export class WorkCreator {
   }
   async setAsideExistingCreation(id: string, approved: boolean): Promise<void> {
     return this.exclusive(async () => {
-      if(!approved)throw new Error('请先确认保留待核对记录并另建其他 Work');
+      if(!approved)throw new Error('请确认保留上次的创建记录并另建工作区');
       const pending=(await this.pending()).find(p=>p.id===id);
       if(!pending)throw new Error('未找到待核对的创建操作');
       const intent=this.decode(pending);
@@ -287,7 +298,7 @@ export class WorkCreator {
   }
   async repairExistingCreation(id: string, approved: boolean): Promise<CreateResult> {
     return this.exclusive(async () => {
-      if (!approved) throw new Error('请先确认修复这篇 Work');
+      if (!approved) throw new Error('请先确认修复这个工作区');
       const pending = (await this.pending()).find(p => p.id === id);
       if (!pending) throw new Error('未找到待核对的创建操作');
       const intent = this.decode(pending);
@@ -353,19 +364,20 @@ export class WorkCreator {
       }
       if (intent.workReady) {
         work = await this.service.readWork(intent.documentId);
-        if (!work) throw new Error('已创建 Work 的标记无法核对');
+        if (!work) throw new Error('已创建工作区的标记无法核对');
       } else {
         if(intent.input.mode==='current'&&intent.input.goal.trim()){
           const existing=await this.service.readWork(intent.documentId);
-          if(existing&&!existing.goal)throw new Error('旧记录仍有上次填写的目标；请明确选择“补写目标”或“无需目标，继续 Work”');
+          if(existing&&!existing.goal)throw new Error('旧记录仍有上次填写的目标；请明确选择“补写目标”或“跳过目标，继续创建”');
         }
-        work = await this.service.createFromDocument({documentId:intent.documentId,goal:intent.input.goal,...intent.input.group&&{group:intent.input.group},approved:true});
+        const {goal,group,period}=intent.input;
+        work = await this.service.createFromDocument({documentId:intent.documentId,goal,...group&&{group},...period&&{period},approved:true});
         intent.workReady = true;
         await this.save(id,intent);
       }
       if (!this.taskIntegration && intent.input.taskId) {
         // The Work is usable. Keep the original link intent for a version with task integration.
-        return {kind:'complete',operationId:id,work,message:createdMessage('Work 已建立',work,intent.input.group)};
+        return {kind:'complete',operationId:id,work,message:createdMessage('工作区已创建',work,intent.input)};
       }
       let retainedTask = false;
       if (intent.input.taskId) {
@@ -390,7 +402,7 @@ export class WorkCreator {
               let current:WorkRecord|null;
               try {current=await this.service.readWork(workId);}
               catch(error){markerReadFailed=true;throw error;}
-              if (!current){markerReadFailed=true;throw new Error('Work 标记已变化；请重新核对 Work 后重新手选任务');}
+              if (!current){markerReadFailed=true;throw new Error('工作区标记已变化；请重新核对工作区后重新手选任务');}
               await this.checkTask(taskId,workId,selected);
             },
             checkCurrent:()=>{if(intent.documentId!==workId || intent.input.taskId!==taskId)throw new Error('创建目标或任务已变化；请重新核对后手选');},
@@ -399,14 +411,14 @@ export class WorkCreator {
       }
       await this.store.clearPending(id);
       this.volatile.delete(id);
-      const text=!this.taskIntegration?'Work 已建立':retainedTask?'Work 已建立，原任务关联已保留':intent.input.taskId?'Work 已建立，任务已关联':'Work 已建立，未关联任务';
-      return {kind:'complete',operationId:id,work,message:createdMessage(text,work,intent.input.group)};
+      const text=!this.taskIntegration?'工作区已创建':retainedTask?'工作区已创建，原任务关联已保留':intent.input.taskId?'工作区已创建，任务已关联':'工作区已创建，未关联任务';
+      return {kind:'complete',operationId:id,work,message:createdMessage(text,work,intent.input)};
     } catch(error) {
-      if(markerReadFailed)return {kind:'partial',operationId:id,work:null,message:`Work 标记无法核对，任务未关联：${message(error)}。待核对记录已保留；请核对文档后再处理任务`};
+      if(markerReadFailed)return {kind:'partial',operationId:id,work:null,message:`工作区标记无法核对，任务未关联：${message(error)}。待核对记录已保留；请核对文档后再处理任务`};
       if (intent.repairAttempted && !work) return {kind:intent.workReady?'partial':'pending',operationId:id,work:null,message:`上次修复结果仍待核对：${message(error)}。不会再次写入目标；请核对原文档`};
-      if(error instanceof WorkGoalError&&!intent.workReady&&intent.input.mode==='current')return {kind:'pending',operationId:id,work:null,message:'这次创建选用的旧文档有多个目标角色块。原文档、已有关联和待核对记录已保留；请打开文档核对。'};
-      const taskAdvice=this.taskIntegration && work && intent.input.taskId && !skipTask?'。若任务身份已变化，可在待核对区跳过本次任务，再到 Work 管理中重新手选关联':'';
-      return {kind:work || intent.workReady?'partial':'pending',operationId:id,work,message:`${work || intent.workReady?'Work 已建立，后续步骤未全部完成':'创建结果待核对'}：${message(error)}${submissionError?`（提交或保存返回：${submissionError}）`:''}${taskAdvice}`};
+      if(error instanceof WorkGoalError&&!intent.workReady&&intent.input.mode==='current')return {kind:'pending',operationId:id,work:null,message:'这次创建选用的旧文档有多个目标块。原文档、已有关联和待核对记录已保留；请打开文档核对。'};
+      const taskAdvice=this.taskIntegration && work && intent.input.taskId && !skipTask?'。若任务身份已变化，可在待核对区跳过本次任务，再到 工作区的「任务」中重新手选关联':'';
+      return {kind:work || intent.workReady?'partial':'pending',operationId:id,work,message:`${work || intent.workReady?'工作区已创建，后续步骤未全部完成':'创建结果待核对'}：${message(error)}${submissionError?`（提交或保存返回：${submissionError}）`:''}${taskAdvice}`};
     }
   }
 }

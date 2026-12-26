@@ -76,7 +76,7 @@ test('a repaired Work awaiting its optional task does not look like an unresolve
   const recovery={id:'work-create:repair-task-pending',workId:doc,details:JSON.stringify({version:1,input:{mode:'current',documentId:doc,title:'旧文档',goal:'恢复目标',taskId:'task-1'},documentId:doc,workReady:true,repairAttempted:true})};
   const creator={prepare:async()=>({context:null,notebooks:[{id:box,name:'工作本'}],notebookId:box,locationError:''}),recentTasks:async()=>({kind:'found',value:[]}),pending:async()=>[recovery]} as unknown as WorkCreator;
   const view=new form.WorkCreateForm(creator,async()=>{});await view.open(null);await tick();
-  assert.match(dom.window.document.body.textContent||'',/记录显示 Work 已建立.*剩余关联/);
+  assert.match(dom.window.document.body.textContent||'',/工作区已创建.*剩余关联/);
   assert.equal(dom.window.document.querySelector('[data-create-action="repair"]'),null);
   assert.match(dom.window.document.querySelector('[data-create-action="resume"]')?.textContent||'',/继续.*关联/);
   assert.ok(dom.window.document.querySelector('[data-create-action="skip"]'));
@@ -273,7 +273,7 @@ test('new Work preview follows the draft without replacing the typing field or w
   assert.equal(submissions[0].title,name);assert.equal(submissions[0].notebookId,second);
   assert.equal(submissions[0].template?.markdown,body);assert.equal(submissions[0].documentId,null);
   assert.deepEqual(created,[doc]);assert.deepEqual(entered,[]);
-  assert.match(page.body.textContent!,/打开「工作区待办」即可添加任务/);
+  assert.match(page.body.textContent!,/打开「工作区任务」即可添加任务/);
   assert.equal(page.querySelector('[data-create-action="enter"]')?.textContent,'进入工作区');
   assert.equal(page.querySelectorAll('[data-create-action="submit"]').length,0);
   assert.equal(page.querySelector('img'),null);
@@ -320,4 +320,28 @@ test('creation callback ignores unverified results and runs once per confirmed d
     page.querySelector<HTMLButtonElement>('[data-create-action="resume"]')!.click();await tick();
     assert.deepEqual(created,expected);
   }
+});
+
+test('创建工作区先显示名称和日期，换文档保留计划，倒序日期不会提交，创建后可直接添加任务',async t=>{
+  const dom=new JSDOM('<body></body>');Object.assign(globalThis,{document:dom.window.document,window:dom.window});
+  const calls:any[]=[],tasks:string[]=[];
+  const creator={taskIntegration:false,prepare:async()=>({context:{documentId:doc,title:'原文'},notebooks:[{id:box,name:'工作本'}],notebookId:box,locationError:''}),
+    pending:async()=>[],submit:async(value:any)=>{calls.push(value);return {kind:'complete',operationId:'new',message:'已建立',work:{id:doc,title:'阅读计划'}};}} as unknown as WorkCreator;
+  const view=new form.WorkCreateForm(creator,async()=>{},undefined,undefined,undefined,undefined,id=>tasks.push(id));
+  t.after(()=>{view.dispose();dom.window.close();});
+  await view.open(null,'blank',{names:['阅读'],selected:'阅读'});
+  const field=(name:string)=>dom.window.document.querySelector<HTMLInputElement>('[name='+name+']')!;
+  const set=(name:string,value:string)=>{const input=field(name);input.value=value;input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));};
+  const click=(name:string)=>dom.window.document.querySelector<HTMLButtonElement>('[data-create-action='+name+']')!.click();
+  assert.equal(dom.window.document.activeElement,field('title'));
+  assert.equal(field('periodStart').type,'date');assert.equal(field('periodEnd').value,'');
+  set('title','阅读计划');set('periodStart','2028-02-29');set('periodEnd','2028-02-28');
+  set('mode','current');assert.equal(field('periodStart').value,'2028-02-29');set('mode','blank');
+  click('submit');await tick();
+  assert.equal(calls.length,0);assert.ok(dom.window.document.querySelector('[role=alert]')?.textContent);
+  set('periodEnd','2028-03-05');click('submit');await tick();
+  assert.equal(calls.length,1);assert.equal(calls[0].group,'阅读');
+  assert.deepEqual(calls[0].period,{start:'2028-02-29',end:'2028-03-05'});
+  assert.deepEqual(tasks,[]);click('add-todo');assert.deepEqual(tasks,[doc]);
+  assert.equal(dom.window.document.querySelector('.sac-create-overlay'),null);
 });

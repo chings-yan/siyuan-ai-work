@@ -1,3 +1,4 @@
+import {periodStyles} from './work-period-fields.ts';
 import {sceneStyles} from "./work-scenes-styles.ts";
 import {homeCalendarStyles} from "./home-calendar-styles.ts";
 import { surfaceTokens } from './surface.ts';
@@ -172,9 +173,8 @@ export const WORK_PAGE_CSS = `
 .sac-page-tabs button{color:var(--hwb-label);min-width:min(90px,24cqw)}
 .sac-page-tabs [aria-current=page],.sac-page-tabs button[aria-current=page]:hover{background:var(--hwb-paper);color:var(--hwb-ink);box-shadow:var(--hwb-raised);font-weight:600}
 .sac-material-tools{margin:12px 0 18px;gap:6px}
-.sac-material-tools details,.sac-material-class{font-size:12px;color:var(--hwb-label)}
-.sac-material-tools details{margin-inline-start:auto;max-width:100%}
-.sac-material-tools details[open]{flex-basis:100%}
+.sac-epub-repair{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px}
+.sac-material-class{font-size:12px;color:var(--hwb-label)}
 .sac-material-tools :is([data-page-action=add-pdf],[data-page-action=add-epub]){background:var(--hwb-wash);color:inherit}
 .sac-material-tools [data-page-action=open-reader]{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .sac-page-inner .sac-material-tools small{margin:0;color:inherit}
@@ -275,12 +275,25 @@ export const WORK_PAGE_CSS = `
 .sac-task-panel .sac-task-document-actions button:hover{background:var(--b3-list-hover)}
 .sac-task-panel .sac-task-document-actions small{display:none}
 .sac-task-panel [data-page-task-results]>p,.sac-task-unavailable p{font-size:12px;color:var(--hwb-label)}
-.sac-work-lifecycle{padding:12px;margin-top:16px;border-radius:8px;background:var(--b3-theme-surface)}
-.sac-work-lifecycle>div{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.sac-work-lifecycle span{font-size:12px;color:var(--hwb-label)}
-.sac-work-lifecycle details{margin-top:8px}
-.sac-work-lifecycle summary{font-size:12px;cursor:pointer}
-.sac-work-lifecycle p{font-size:12px}
+${periodStyles}
+.sac-page-inner .sac-period-dialog{width:min(410px,92vw)}
+.sac-page-inner .sac-period-dialog input{margin:0}
+.sac-page-inner .sac-period-dialog p{margin:6px 0 15px}
+.sac-workspace-title>div{min-width:0;max-width:100%}
+.sac-workspace-title [data-page-action=add-todo]{background:var(--hwb-soft);font-weight:550}
+.sac-work-period{display:flex;gap:5px;align-items:center;color:var(--hwb-label);font-size:12px;font-variant-numeric:tabular-nums}
+.sac-work-period svg{width:14px;height:14px}
+.sac-workspace-title .sac-work-period{margin-top:4px}
+.sac-plan-row{padding:15px 2px;display:grid;grid-template-columns:7em minmax(0,1fr) auto;gap:6px 16px;align-items:center;border-bottom:1px solid var(--hwb-line)}
+.sac-page-inner .sac-plan-row h3{font-size:14px;font-weight:550;color:var(--hwb-label)}
+.sac-plan-row .sac-page-actions{justify-content:end}
+@container work-page (max-width:610px){
+  .sac-plan-row{grid-template-columns:1fr auto;padding:12px 0}
+  .sac-plan-row>div:first-of-type{grid-row:2;grid-column:1/-1}
+  .sac-page-inner .sac-page-tabs{gap:1px;max-width:100%;flex-wrap:nowrap}
+  .sac-page-inner .sac-page-tabs button{padding-inline:clamp(4px,2.5cqw,12px);min-width:0;white-space:nowrap}
+}
+
 .sac-session-group{margin:20px 0;padding:12px 0;border-top:1px solid var(--hwb-line,var(--b3-border-color))}
 .sac-session-group .sac-section-heading{margin:0}
 .sac-session-group h3 span{font-size:12px;font-weight:400;margin-left:6px;color:var(--hwb-label)}
@@ -410,7 +423,6 @@ export const WORK_PAGE_CSS = `
   .sac-page-inner>.sac-page-header .sac-tool-action span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
   .sac-page-inner>.sac-page-header{gap:4px}
   .sac-page-inner>.sac-page-header .sac-breadcrumb button{padding-inline:4px}
-  .sac-material-tools details{margin-inline-start:0}
 }
 @container work-page (max-width:455px){
   .sac-home-statuses{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px}
@@ -420,7 +432,6 @@ export const WORK_PAGE_CSS = `
   .sac-home-statuses button{gap:4px;justify-content:center;white-space:normal}
   .sac-home-statuses button span{margin-inline-start:0}
   .sac-rail-tools{gap:2px}
-  .sac-material-tools details{flex-basis:100%;order:1}
   .sac-material-tools [data-page-action=open-reader]{justify-content:center;flex-basis:100%}
   .sac-material-tools [data-page-action=link]{flex-basis:100%;text-align:start}
   .sac-page-inner [data-material-target]{padding-inline:6px}

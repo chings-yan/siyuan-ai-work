@@ -6,8 +6,8 @@ import {UnconfirmedAppend} from './inbox-id.ts';
 import type {TodoService} from './service.ts';
 import type {WorkGroupScope} from './types.ts';
 
-type Options={signal:AbortSignal;draft:string;category?:string;source?:string;workId?:string;
-  group?:WorkGroupScope;verifyWork?:(id:string,group:WorkGroupScope)=>Promise<void>;onBusy:(writing:boolean)=>void;onSaved:(count:number,category?:string)=>void};
+type Options={signal:AbortSignal;draft:string;category?:string;source?:string;workId?:string;workTitle?:string;
+  group?:WorkGroupScope;verifyWork?:(id:string,group?:WorkGroupScope)=>Promise<void>;onBusy:(writing:boolean)=>void;onSaved:(count:number,category?:string)=>void};
 type Suggestion=Awaited<ReturnType<TodoAssistant['extract']>>[number];
 type Input=Parameters<TodoService['add']>[0];
 const message=(error:unknown)=>error instanceof Error?error.message:'暂时无法完成操作，请稍后重试。';
@@ -28,6 +28,7 @@ export const EXTRACT_CSS=`
 .hwb-inbox .to-extract [data-entry] .to-line+.to-line{padding-left:24px}
 .hwb-inbox .to-extract [data-entry]:disabled input{opacity:.65}
 .hwb-inbox .to-extract [data-dest]{padding:8px 0}
+.hwb-inbox .to-extract [data-work-title]{overflow-wrap:anywhere}
 .hwb-inbox .to-extract [data-batch-work]{max-width:15em;text-overflow:ellipsis}
 `;
 
@@ -63,13 +64,14 @@ export class ExtractPanel {
         <span>收集箱</span><select data-notebook class="to-spacer" aria-label="存放收集箱的笔记本" hidden></select>
         <label hidden>归属 <select data-batch-work aria-label="所选待办的工作区"></select></label>
         <label data-batch-category></label>
-        <label hidden><input type="checkbox" data-work>关联当前工作区</label>
+        <label hidden><input type="checkbox" data-work><span data-work-title></span></label>
         <label hidden><input type="checkbox" data-source>保留来源链接</label>
       </div>
       <div class="to-line"><small class="to-spacer">可编辑标题、日期和重要性。</small>
         <button type="button" data-save class="to-primary" disabled>确认添加</button></div>
     </fieldset>
     <output tabindex="-1" aria-live="polite"></output>`;
+    this.get('[data-work-title]').textContent='关联工作区「'+(opts.workTitle||'未命名')+'」';
     root.append(host);
     opts.signal.addEventListener('abort',()=>{this.catalog?.abort();this.models=[];host.remove();},{once:true});
     const text=this.get('textarea');
@@ -265,8 +267,8 @@ export class ExtractPanel {
         try{
           // Resolve the chosen workspace immediately before each append.
           // Previously acknowledged rows must never be repeated after a move.
-          if(this.opts.group){
-            if(!this.opts.verifyWork||!input.fields.workId)throw Error('请重新选择工作区。');
+          if(this.opts.group||input.fields.workId){
+            if(!this.opts.verifyWork||!isValidDocumentRootId(input.fields.workId))throw Error('请重新选择工作区。');
             await this.opts.verifyWork(input.fields.workId,this.opts.group);
             if(signal.aborted)return;
           }

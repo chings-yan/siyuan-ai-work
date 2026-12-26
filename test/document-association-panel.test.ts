@@ -34,6 +34,17 @@ test('ordinary document task link, native edit, refreshed completion and exact u
  f.click('[data-doc-action="unlink-task"]');await until(()=>!f.linked());assert.equal(f.sends(),0);
  }finally{f.close();}
 });
+test('文档关联面板的查找、打开和新建指向工作区，已关联文档标明角色',async t=>{
+ const f=await fixture(false);t.after(f.close);
+ f.options.loadWorks=async()=>[{id:OTHER,title:'阅读计划',goal:'',status:'active',relation:'root'}];
+ f.click('[data-dock-tab="associations"]');await until(()=>!!f.q('[data-doc-action="open-work"]'));
+ assert.equal(f.q('[data-doc-search]')!.getAttribute('aria-label'),'查找工作区');
+ assert.equal(f.q('[data-doc-results]')!.getAttribute('aria-label'),'可关联的工作区');
+ assert.match(f.q('[data-doc-action="create-work"]')!.textContent!,/新建工作区/);
+ assert.equal(f.q('[data-doc-action="open-work"]')!.textContent,'打开工作区');
+ assert.match(f.q('[data-doc-results]')!.textContent!,/工作区主文档/);
+ assert.equal(f.q('[data-doc-action="link-work"]'),null);
+});
 test('Work association confirms one target and refreshes its existing relation in place',async()=>{
  const f=await fixture();try{f.click('[data-dock-tab="associations"]');await until(()=>!!f.q('[data-doc-action="link-work"]'));f.click('[data-doc-action="link-work"]');await until(()=>/已关联资料/.test(f.q('[data-doc-results]')!.textContent||''));assert.ok(f.workLinked());assert.equal(f.root.dataset.dockView,'associations');}finally{f.close();}
 });

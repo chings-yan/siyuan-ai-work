@@ -1,4 +1,5 @@
 import {categoryInput,categoryName,categoryNames,categorySuggestions} from '../category.ts';
+import {isValidDocumentRootId as validId} from '../core.ts';
 import type {WorkGroupScope} from '../todos/types.ts';
 import {action,safe} from './calendar-plan-view.ts';
 import {checkDay,minutes,timeString,type ScheduleRow,type ScheduleService,type Slot} from './calendar-schedule.ts';
@@ -11,30 +12,38 @@ function workspace(group:WorkGroupScope,row?:ScheduleRow){
     (works.size===1?'':'<option value="">选择工作区</option>')+options+'</select></label>';
 }
 
+export type PlanWorks=(id?:string)=>Promise<{id:string;title:string;unavailable?:boolean}[]>;
 export class PlanEditor {
   readonly form:HTMLFormElement;
   private ready:boolean;
+  private loadingWorks=false;
   private previousStart?:number;
   constructor(host:HTMLElement,api:ScheduleService,slot:Slot,readonly row?:ScheduleRow,
-      category?:string,names:readonly string[]=[],private readonly group?:WorkGroupScope){
+      category?:string,names:readonly string[]=[],private readonly group?:WorkGroupScope,works?:PlanWorks){
     const editing=!!row;
     this.ready=editing;
     this.previousStart=slot.start??540;
     const form=this.form=host.ownerDocument.createElement('form');
     form.className='plan-editor';
-    form.setAttribute('aria-label',editing?'编辑日程':'新增日程');
+    form.setAttribute('aria-label',editing?'编辑日程':'新建任务');
     form.noValidate=true;
     const start=timeString(this.previousStart);
     const end=slot.start===undefined?'10:00':slot.end!==undefined&&slot.end<1440?timeString(slot.end):'';
-    form.innerHTML='<strong>'+(editing?'编辑日程':'新增日程')+'</strong>'+
-      (row?'<div class="plan-title">'+safe(row.task.title)+'</div>':'<input name="title" aria-label="待办内容" maxlength="500" placeholder="要做什么？" autocomplete="off" required>')+
+    form.innerHTML='<strong>'+(editing?'编辑日程':'新建任务')+'</strong>'+
+      '<div class="plan-pair">'+
+      (row?'<div class="plan-title"><small>任务名称</small>'+safe(row.task.title)+'</div>':
+        '<label>任务名称<input name="title" maxlength="500" placeholder="要做什么？" autocomplete="off" required></label>')+
+      '<label class="plan-check plan-star"><input name="important" type="checkbox" '+(row?.meta?.important?'checked':'')+'>重要</label></div>'+
       '<div class="plan-pair"><label>日期<input type="date" name="date" value="'+slot.day+'" required></label>'+
       '<label class="plan-check"><input name="allDay" type="checkbox" '+(slot.start===undefined?'checked':'')+'>全天</label></div>'+
       '<div class="plan-times"><div class="plan-pair"><label>开始<input name="start" type="time" value="'+start+'"></label>'+
       '<label>结束（可选）<input name="end" type="time" value="'+end+'"></label></div>'+
       '<label class="plan-check"><input name="midnight" type="checkbox" '+(slot.end===1440?'checked':'')+'>至当日 24:00</label></div>'+
-      (group?workspace(group,row):'')+
-      '<label>分类'+categoryInput('category',row?row.meta?.category:category,names)+'</label>'+
+      '<div class="plan-pair">'+(group?workspace(group,row):row?
+        '<small class="plan-owner" data-plan-owner>归属 · '+(row.meta?.workId?'工作区':'收集箱')+'</small>':works?
+        '<label>归属'+action('assign','收集箱（未分配） ▾','选择工作区')+'</label>':'')+
+      '<label>分类'+categoryInput('category',row?row.meta?.category:category,names)+'</label></div>'+
+      '<label>备注<textarea name="note" maxlength="500" rows="2" placeholder="选填，仅显示在工作台">'+safe(row?.meta?.note||'')+'</textarea></label>'+
       (editing?'':'<div class="plan-book">正在读取收集箱…</div>')+
       '<div class="plan-error" role="alert"></div>'+
       (row?'<div class="plan-extras">'+action('original','打开原文')+action('toggle',row.task.done?'恢复待办':'标记完成')+(row.meta?.due?action('unschedule','移出日历'):'')+'</div>':'')+
@@ -59,6 +68,16 @@ export class PlanEditor {
     this.sync();
     this.field(row?'date':'title').focus();
     if(!editing)void this.destination(api,!names.length);
+    else if(!group && row?.meta?.workId && works)void this.showOwner(row.meta.workId,works);
+  }
+  private async showOwner(id:string,works:PlanWorks){
+    const label=this.form.querySelector<HTMLElement>('[data-plan-owner]')!;
+    // Only resolve the selected task's owner. Keep editing available if it is offline.
+    let title='';
+    try {
+      if(validId(id))title=(await works(id)).find(w=>w.id===id&&!w.unavailable)?.title??'';
+    }catch{ /* Keep the existing assignment. */ }
+    if(label.isConnected)label.textContent='归属 · '+(title||'工作区暂不可用');
   }
   private field(name:string){return this.form.elements.namedItem(name) as HTMLInputElement;}
   private end(){
@@ -71,8 +90,35 @@ export class PlanEditor {
     this.setSaving(false);
   }
   setSaving(locked:boolean){
-    this.form.querySelector<HTMLButtonElement>('[data-plan=save]')!.disabled=locked||!this.ready;
+    this.form.querySelector<HTMLButtonElement>('[data-plan=save]')!.disabled=locked||!this.ready||this.loadingWorks;
     this.form.inert=locked;
+  }
+  async chooseWork(works:PlanWorks){
+    const button=this.form.querySelector<HTMLButtonElement>('[data-plan=assign]');
+    if(!button||this.loadingWorks||this.group||this.row)return;
+    this.loadingWorks=true;
+    button.disabled=true;
+    this.setSaving(false);
+    try{
+      const rows=await works();
+      if(!this.form.isConnected)return;
+      const options=rows.filter(w=>!w.unavailable&&validId(w.id));
+      if(!options.length){this.error('没有可用工作区，可直接添加到收集箱。');return;}
+      const select=this.form.ownerDocument.createElement('select');
+      select.name='work';
+      select.innerHTML='<option value="">收集箱（未分配）</option>'+
+        options.map(w=>'<option value="'+w.id+'">'+safe(w.title)+'</option>').join('');
+      button.replaceWith(select);
+      this.form.querySelector('.plan-error')!.textContent='';
+      select.focus();
+      try{select.showPicker?.();}catch{/* User activation can expire during lookup. */}
+    }catch{
+      if(this.form.isConnected)this.error('暂时无法读取工作区，可重试或直接添加到收集箱。');
+    }finally{
+      this.loadingWorks=false;
+      button.disabled=false;
+      if(this.form.isConnected)this.setSaving(false);
+    }
   }
   private async destination(api:ScheduleService,loadCategories:boolean){
     const book=this.form.querySelector<HTMLElement>('.plan-book')!;
@@ -86,7 +132,7 @@ export class PlanEditor {
       // Quick add has no schedule board. Reuse the inbox read without
       // replacing the input or discarding text typed while it was loading.
       if(loadCategories)this.field('category').list!.innerHTML=categorySuggestions(categoryNames(state.items,this.group));
-      if(state.inbox||state.pendingInbox)book.textContent=this.group?'原文保存在收集箱文档，待办关联所选工作区。':'保存到待办收集箱';
+      if(state.inbox||state.pendingInbox)book.textContent='原文保存在「'+(state.inbox?.title||'待办收集箱')+'」';
       else{
         const books=await api.kernel.notebooks();
         if(!this.form.isConnected)return;
@@ -103,9 +149,9 @@ export class PlanEditor {
     this.form.querySelector<HTMLElement>('.plan-error')!.textContent=text;
   }
   value(){
-    if(!this.ready)return;
+    if(!this.ready||this.loadingWorks)return;
     const title=this.field('title')?.value.trim(),notebook=this.field('notebook')?.value;
-    if(!this.row&&!title){this.error('请填写待办内容。');this.field('title').focus();return;}
+    if(!this.row&&!title){this.error('请填写任务名称。');this.field('title').focus();return;}
     const workId=this.field('work')?.value;
     if(this.group&&!this.row&&(!workId||!this.group.works.has(workId))){
       this.error('请选择本组内的工作区。');this.field('work')?.focus();return;
@@ -123,7 +169,9 @@ export class PlanEditor {
     }
     try{
       const category=categoryName(this.field('category').value)||undefined;
-      return {title,notebook,slot,category,workId};
+      const important=this.field('important').checked||undefined;
+      const note=this.field('note').value.trim()||undefined;
+      return {title,notebook,slot,category,important,note,workId};
     }catch(err){
       this.error(err instanceof Error?err.message:'请检查分类。');
       this.field('category').focus();

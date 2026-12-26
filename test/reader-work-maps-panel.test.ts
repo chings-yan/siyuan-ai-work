@@ -339,6 +339,8 @@ test('map generation settings retain the open preview and its original Agent whe
     assert.equal(h.q('[data-reader-work-map-provenance]'),provenance);
     assert.match(provenance.textContent!, /research/);
     assert.equal(h.button('work-map-save').disabled,false);
+    assert.equal(h.button('work-map-save').textContent,'保存到当前工作区');
+    assert.equal(h.q('[data-reader-map-caption]').textContent,'AI 导图 · 当前工作区');
     assert.deepEqual([...h.actions,...h.submissions],[]);
   } finally {h.close();}
 });

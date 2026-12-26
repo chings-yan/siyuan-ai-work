@@ -968,7 +968,7 @@ test('the Reader opens scoped conversation, detail and tasks separately from its
   assert.equal(reader.element.querySelector('[data-reader-open-work-detail]')?.textContent,'返回工作区');
   h.click(reader.element,'[data-reader-open-work-detail]');await tick();
   assert.deepEqual(opened,['chat '+V,'detail '+V]);assert.equal(saves,2);
-  assert.equal(reader.element.querySelector('[data-reader-open-work-tasks]')?.textContent,'工作区待办');
+  assert.equal(reader.element.querySelector('[data-reader-open-work-tasks]')?.textContent,'工作区任务');
   h.click(reader.element,'[data-reader-open-work-tasks]');await tick();
   assert.deepEqual(opened,['chat '+V,'detail '+V,'tasks '+V]);assert.equal(saves,3);
   assert.match(reader.element.querySelector('[data-reader-work-task-button]')!.textContent!,/筛选资料/);

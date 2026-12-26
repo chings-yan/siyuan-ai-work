@@ -409,3 +409,45 @@ test('同一排期并发拖动只写入一次，过期的撤销也不能回滚�
   await assert.rejects(service.reschedule(row,latest,initial),/其他位置/);
   assert.deepEqual((await service.read()).items[row.id],{rootId,box,due:'2028-03-03'});
 });
+
+test('备注只存在本地附加信息中，超长输入在创建前拦截，旧客户端和拖放保留备注',async()=>{
+  const {service,calls}=fixture();
+  for(const note of ['x'.repeat(501),'包含\x00字符',42 as unknown as string]){
+    await assert.rejects(service.add({title:'读书',notebook:box,fields:{note}}),/备注/);
+  }
+  assert.deepEqual(calls,[]);
+  const note='准备\n两个例子';
+  const {task}=await service.add({title:'读书',notebook:box,fields:{note:' '+note+'  ',important:true}});
+  assert.equal(task.title,'读书');
+  const item=async()=>(await service.read()).items[task.id];
+  assert.deepEqual(await item(),{rootId,box,important:true,note});
+  await service.reschedule(task,await item(),{due:'2032-02-29'});
+  assert.deepEqual(await item(),{rootId,box,important:true,note,due:'2032-02-29'});
+  await service.update(task,{important:true});
+  await service.saveDraft(task,await item(),{important:false});
+  assert.deepEqual(await item(),{rootId,box,note});
+  await service.saveDraft(task,await item(),{note:'  '});
+  assert.equal(await item(),undefined);
+});
+
+test('日历和待办对同一备注的冲突写入原子拒绝，独立星标、来源和时间调整可合并',async()=>{
+  const {service,disk}=fixture();
+  const due='2031-11-01';
+  const {task}=await service.add({title:'复习',notebook:box,fields:{due,workId,note:'查资料'},source:id(537)});
+  const item=async()=>(await service.read()).items[task.id];
+  const original=await item();
+  const later='2031-11-03';
+  await service.reschedule(task,original,{due:later});
+  await service.reschedule(task,original,{due,note:'对照原文',important:true});
+  assert.deepEqual(await item(),{...original,due:later,important:true,note:'对照原文'});
+  const saves=disk.saves;
+  await assert.rejects(service.reschedule(task,original,{due,note:'另一个版本',category:'旧'}),/其他位置/);
+  await assert.rejects(service.saveDraft(task,original,{due,note:'',important:true},undefined),/其他位置/);
+  assert.equal(disk.saves,saves);
+  const latest=await item();
+  await service.saveDraft(task,latest,{...latest,note:'新版本'},latest.source);
+  await service.reschedule(task,latest,{due:later,important:false});
+  assert.deepEqual(await item(),{...original,due:later,note:'新版本'});
+  await service.reschedule(task,await item(),{note:undefined});
+  assert.deepEqual(await item(),{rootId,box,source:id(537),workId});
+});

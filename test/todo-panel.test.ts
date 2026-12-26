@@ -432,7 +432,7 @@ test('工作区已失效时，不静默改为未分配或写入，保留草稿�
   await f.panel.dispose();
 });
 
-test('新建待办清除不兼容的来源和重要筛选，分页外的新待办提供原文入口',async t=>{
+test('新建任务清除不兼容的来源和重要筛选，分页外的新待办提供原文入口',async t=>{
   const f=fixture();t.after(()=>f.dom.window.close());await f.idle();
   await f.click('[data-to=filter]');await f.click('[data-flag]');
   const src=f.query('[data-origin]') as HTMLSelectElement;
@@ -452,7 +452,7 @@ test('新建待办清除不兼容的来源和重要筛选，分页外的新待�
 test('首页快速新建不读取任务列表或监听事件，确认写入后自动关闭，取消不通知新增',async t=>{
   const f=fixture({compose:true,workNames:new Map([[work,'实例工作区']])});t.after(()=>f.dom.window.close());
   await f.idle();
-  assert.equal(f.el.getAttribute('aria-label'),'新建待办');
+  assert.equal(f.el.getAttribute('aria-label'),'新建任务');
   assert.equal(f.query('.to-submit').textContent,'添加');
   assert.equal(f.el.querySelector('[data-results],[data-search],[data-tools],[data-tab]'),null);
   assert.equal(f.doc.activeElement,f.input);
@@ -538,7 +538,7 @@ test('从日历添加时沿用选定日期，输入明确日期可覆盖，非�
   }
 });
 
-test('新建待办可直接安排时间，列表和编辑器保留时间段，全天和取消日期会一起清除时间',async t=>{
+test('新建任务可直接安排时间，列表和编辑器保留时间段，全天和取消日期会一起清除时间',async t=>{
   const f=fixture();t.after(()=>f.dom.window.close());await f.idle();
   const field=(s:string)=>f.query(s) as HTMLInputElement;
   f.input.value='2030-01-10 09:00 一起读书';
@@ -572,7 +572,7 @@ test('新建待办可直接安排时间，列表和编辑器保留时间段，�
 test('快捷添加处理时间冲突，不会在报错时写入原生块或丢掉已选时间',async t=>{
   const f=fixture({compose:true,dueDay:'2032-02-29'});t.after(()=>f.dom.window.close());await f.idle();
   const field=(s:string)=>f.query(s) as HTMLInputElement;
-  await f.click('[data-to=schedule]');
+  assert.equal(f.query('[data-add-schedule]').hidden,false);
   assert.equal(field('[name=day]').value,'2032-02-29');
   const clock=field('[name=clock]');
   clock.value='13:30';
@@ -596,4 +596,161 @@ test('时间选择可撤销，关闭后不提交隐藏时间和过期草稿',asy
   await f.add('2031-04-02 交换意见',true);
   assert.equal((await f.service.read()).items[f.rows[0].id].due,'2031-04-02');
   await f.panel.dispose();
+});
+
+test('首页展示任务名称、日期、起止时间、星标和备注，可仅填名称或写入带备注的任务',async t=>{
+  for(const full of [false,true]){
+    const f=fixture({compose:true});t.after(()=>f.dom.window.close());await f.idle();
+    const field=(name:string)=>f.query('[data-add] [name='+name+']') as HTMLInputElement;
+    assert.equal(f.input.getAttribute('aria-label'),'任务名称');
+    for(const name of ['day','clock','endTime','important','note'])assert.equal(field(name).closest('[hidden]'),null);
+    assert.equal(field('day').value,'');
+    assert.equal(f.query('[data-location]').hidden,false);
+    if(full){
+      field('important').click();
+      field('note').value='  准备两页材料  ';
+      field('day').value='2030-01-02';
+      field('clock').value='08:00';field('endTime').value='09:10';
+    }
+    await f.add('会议',true);
+    const meta=(await f.service.read()).items[f.rows[0].id];
+    assert.deepEqual(meta,full?{rootId,box,note:'准备两页材料',important:true,due:'2030-01-02T08:00',endTime:'09:10'}:undefined);
+    assert.equal(f.rows[0].title,'会议');
+    assert.equal(f.counts().reads,0);assert.equal(f.counts().listeners,0);
+  }
+});
+
+test('快录手动星标覆盖标题识别，备注仅在列表摘要和编辑中可见，保存后不污染下一条',async t=>{
+  const f=fixture();t.after(()=>f.dom.window.close());await f.idle();
+  const flag=f.query('[data-add] [name=important]') as HTMLInputElement;
+  f.input.value='!2031-11-04 09:00 写新报告';f.input.dispatchEvent(new f.dom.window.Event('input'));
+  assert.equal(flag.checked,true);flag.click();
+  await f.click('[data-to=schedule]');
+  const note='</textarea><img src=x>\n第二行';
+  (f.query('[data-add] [name=note]') as HTMLTextAreaElement).value=note;
+  await f.add(f.input.value,true);
+  const current=async()=>(await f.service.read()).items[f.rows[0].id];
+  assert.deepEqual(await current(),{rootId,box,note,due:'2031-11-04T09:00'});
+  assert.match(f.query('[data-item-note]').textContent!,/第二行/);
+  assert.equal(f.panel.canLeave(),true);
+  assert.equal(flag.checked,false);
+  await f.click('[data-to=edit]');
+  const editor=f.query('[data-edit] [name=note]') as HTMLTextAreaElement;
+  assert.equal(editor.value,note);
+  assert.equal(f.el.querySelector('img'),null);
+  editor.value='';await f.click('[data-edit] [type=submit]');
+  assert.equal((await current()).note,undefined);
+  await f.add('独立任务');
+  assert.equal((await f.service.read()).items[f.rows[1].id],undefined);
+  await f.panel.dispose();
+});
+
+test('详情中的日期快捷键优先于名称解析，清除日期后重新输入标题不会恢复旧时间',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:new Date(2032,1,28,14)});
+  const f=fixture({compose:true});t.after(()=>f.dom.window.close());await f.idle();
+  const field=(name:string)=>f.query('[data-add] [name='+name+']') as HTMLInputElement;
+  f.input.value='!2031-11-04 09:00 会议';
+  f.input.dispatchEvent(new f.dom.window.Event('input'));
+  await f.click('[data-to=due-today]');
+  assert.equal(field('day').value,'2032-02-28');
+  await f.click('[data-to=due-tomorrow]');
+  assert.equal(field('day').value,'2032-02-29');
+  assert.equal(field('clock').value,'09:00');
+  field('endTime').value='10:00';
+  await f.click('[data-to=due-clear]');
+  for(const fieldName of ['day','clock','endTime'])assert.equal(field(fieldName).value,'');
+  field('important').click();
+  assert.doesNotMatch(f.query('[data-preview]').textContent!,/重要|2031/);
+  await f.add('!2031-11-04 09:00 复盘会议',true);
+  assert.equal((await f.service.read()).items[f.rows[0].id],undefined);
+  assert.equal(f.rows[0].title,'复盘会议');
+});
+
+test('任务改归属前只复查所选工作区，已删除时保留收集箱记录和编辑内容',async t=>{
+  const f=fixture({text:'校对摘要'},undefined,{works:async key=>key?[]:[{id:work,title:'临时工作区'}]});
+  t.after(()=>f.dom.window.close());
+  await f.idle();
+  (f.query('[data-destination]') as HTMLSelectElement).value=box;
+  await f.click('.to-submit');await f.click('[data-to=edit]');await f.click('[data-to=works]');
+  (f.query('[name=work]') as HTMLSelectElement).value=work;
+  const note=f.query('[data-edit] [name=note]') as HTMLTextAreaElement;
+  note.value='仍在编辑';await f.click('[data-edit] [type=submit]');
+  assert.match(f.el.textContent!,/所选工作区暂不可用/);
+  assert.ok(note.isConnected);assert.equal(note.value,'仍在编辑');
+  assert.equal((await f.service.read()).items[f.rows[0].id]?.workId,undefined);
+  await f.panel.dispose();
+});
+
+test('保存时锁定正在编辑的表单，失败后恢复原草稿并允许重试',async t=>{
+  const f=fixture();t.after(()=>f.dom.window.close());
+  await f.idle();await f.add('整理资料',true);await f.click('[data-to=edit]');
+  const form=f.query('[data-edit]') as HTMLFormElement;
+  const note=f.query('[data-edit] [name=note]') as HTMLTextAreaElement;
+  note.value='保持草稿';
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>release=resolve);
+  const save=f.service.saveDraft.bind(f.service);
+  f.service.saveDraft=async()=>{await gate;throw Error('保存失败');};
+  f.query('[data-edit] [type=submit]').click();assert.equal(form.inert,true);
+  release();await f.idle();assert.ok(form.isConnected);assert.equal(form.inert,false);
+  assert.equal(note.value,'保持草稿');
+  f.service.saveDraft=save;
+  await f.click('[data-edit] [type=submit]');
+  assert.equal((await f.service.read()).items[f.rows[0].id].note,'保持草稿');
+  await f.panel.dispose();
+});
+
+test('AI 写入只关联草稿里明确选择的工作区，未勾选和收集箱不复用入口工作区',async t=>{
+  const other=id(8),name='项目 B <img>';
+  const tick=()=>new Promise<void>(resolve=>setImmediate(resolve));
+  for(const mode of ['assign','unchecked','inbox','removed','closing']){
+    const lookups:(string|undefined)[]=[];
+    const sent:string[]=[];
+    let release!:()=>void;
+    const tools={assistant:()=>({
+      catalog:async()=>[{kind:'api',key:'test',label:'测试模型'}],
+      extract:async(_choice:unknown,draft:string)=>{sent.push(draft);return [{title:'确认细节'}];},
+    })} as unknown as PanelOptions['tools'];
+    const f=fixture({workId:work,workNames:new Map([[work,'项目 A'],[other,name]]),documentId:rootId,draft:'会议记录'},undefined,{
+      tools,async works(key){
+        lookups.push(key);
+        if(mode==='closing')await new Promise<void>(resolve=>{release=resolve;});
+        return [{id:other,title:name,unavailable:mode==='removed'},{id:work,title:'项目 A'}];
+      }
+    });
+    t.after(()=>f.dom.window.close());await f.idle();
+    const select=(selector:string,value:string)=>{
+      const el=f.query(selector) as HTMLSelectElement;
+      el.value=value;
+      el.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));
+    };
+    select('[data-add-work]',mode==='inbox'?'':other);
+    await f.click('[data-to=tools]');
+    select('[data-kind]','api');await tick();
+    await f.click('[data-generate]');await tick();
+    assert.deepEqual(sent,['会议记录']);
+    const owner=f.query('[data-work]').closest('label')!;
+    assert.equal(owner.hidden,mode==='inbox');
+    if(!owner.hidden)assert.ok(owner.textContent!.includes(name));
+    assert.equal(f.el.querySelector('img'),null);
+    select('[data-notebook]',box);await f.click('[data-choose]');
+    const shouldLink=mode!=='inbox'&&mode!=='unchecked';
+    if(shouldLink)await f.click('[data-work]');
+    assert.deepEqual(lookups,[]);
+    await f.click('[data-save]');await tick();
+    assert.deepEqual(lookups,shouldLink?[other]:[]);
+    if(mode==='closing'){
+      await f.panel.dispose();release();await tick();
+      assert.equal(f.counts().writes,0);continue;
+    }
+    if(mode==='removed'){
+      assert.equal(f.counts().writes,0);
+      assert.match(f.query('output').textContent!,/工作区/);
+      await f.click('[data-work]');await f.click('[data-save]');await tick();
+      assert.deepEqual(lookups,[other]);
+    }
+    assert.equal(f.rows.length,1);
+    assert.equal((await f.service.read()).items[f.rows[0].id]?.workId,mode==='assign'?other:undefined);
+    await f.panel.dispose();
+  }
 });

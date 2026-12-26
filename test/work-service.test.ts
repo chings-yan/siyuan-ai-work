@@ -36,7 +36,7 @@ test('状态核对等待期间离开页面不写入，写入未能读回时明�
   f.host.getDocumentTitle=async id=>{current=false;return title(id);};
   f.host.setAttrs=async()=>{writes++;};
   await assert.rejects((f.service.setStatus as any)(root,'completed',true,{isCurrent:()=>current}),/页面|状态已变化/);assert.equal(writes,0);
-  f.host.getDocumentTitle=title;await assert.rejects(f.service.setStatus(root,'completed',true),/读回/);assert.equal(writes,1);
+  f.host.getDocumentTitle=title;await assert.rejects(f.service.setStatus(root,'completed',true),/未能确认工作区状态/);assert.equal(writes,1);
 });
 
 test('未知的非空 Work 状态需人工核对，不能被默认状态覆盖',async()=>{

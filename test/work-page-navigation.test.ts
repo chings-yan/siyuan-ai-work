@@ -119,9 +119,8 @@ test('returning from workspace settings keeps the previous section, card focus a
     const entry = f.enter(B); entry.focus(); entry.click();
     f.button('[data-section="sessions"]').click();
     const settings = f.button('[data-page-action="work-settings"]'); settings.focus(); settings.click();
-    const backToWork = [...f.root.querySelectorAll<HTMLButtonElement>('[data-workspace-settings] button')]
-      .find(button => button.textContent?.includes('返回工作区'));
-    assert.ok(backToWork); backToWork.click();
+    assert.doesNotMatch(f.root.textContent!,/返回工作区|工作区设置/);
+    f.button('[data-page-action="back"]').click();
     assert.equal(f.root.querySelector('[data-section="sessions"]')?.getAttribute('aria-current'), 'page');
     assert.equal(f.dom.window.document.activeElement, f.root.querySelector('[data-page-action="work-settings"]'));
     f.button('[data-page-action="back"]').click();
@@ -293,7 +292,7 @@ test('当前工作区设置集中承载所选工作区的目标与状态，文�
     f.button('[data-section="documents"]').click();
     assert.ok(f.root.querySelector('[data-page-action="document"]'));
     const settings = f.button('[data-page-action="work-settings"]');
-    assert.match(settings.textContent!, /设置/); settings.focus(); settings.click();
+    assert.equal(settings.textContent,'目标与计划');assert.ok(settings.closest('.sac-page-tabs')); settings.focus(); settings.click();
     assert.ok(f.root.querySelector('[data-work-lifecycle]'));
     f.button('[data-page-action="add-goal"]').click(); await tick();
     f.button('[data-next-status="completed"]').click(); await tick();
@@ -947,8 +946,8 @@ test('with task integration paused, existing task routes open the same Work mate
       assert.equal(f.root.querySelector('[data-workspace-screen]')?.getAttribute('data-workspace-screen'), A);
       assert.equal(f.root.querySelector('[data-section][aria-current=page]')?.getAttribute('data-section'),'documents');
       assert.equal(f.root.querySelector(taskElements),null);
-      assert.ok(f.root.querySelector('[data-material-category=note]'));
-      assert.ok(f.root.querySelector('[data-material-category=map]'));
+      assert.equal(f.root.querySelector('[data-material-category=note],[data-material-category=map]'),null);
+      assert.ok(f.root.querySelector('[data-material-category=document]'));
     }
     f.button('[data-material-id="'+DOC+'"] [data-page-action=read-material]').click();
     await tick();
@@ -970,5 +969,89 @@ test('workspace opens its own reading model settings directly without leaving th
     choice.click();assert.deepEqual(calls,[A]);assert.ok(choice.isConnected);
     assert.ok(f.root.querySelector('[data-section="documents"][aria-current="page"]'));
     choice.dataset.workId=B;choice.click();assert.deepEqual(calls,[A]);
+  }finally{f.close();}
+});
+
+test('计划属于当前工作区，切换分栏不重复入栈，任务新建直达本工作区',async()=>{
+  const row=work(A,'项目');row.record.value!.period={end:'2028-03-25'};
+  const tasks:string[]=[];
+  const f=fixture([row],{addTodo:id=>tasks.push(id),readingModel:()=>{},setStatus:async()=>true});
+  try{
+    await f.page.refresh();assert.match(f.enter(A).textContent!,/截止.*2028/);
+    f.enter(A).click();f.button('[data-page-action=add-todo]').click();assert.deepEqual(tasks,[A]);
+    f.button('.sac-page-tabs [data-page-action=work-settings]').click();
+    assert.ok(f.root.querySelector('[data-workspace-screen] [data-workspace-settings]'));
+    assert.equal(f.root.querySelectorAll('[data-quick-work-status]').length,1);
+    assert.equal(f.root.querySelectorAll('[data-page-action=reading-model]').length,1);
+    assert.equal(f.root.querySelector('.sac-page-tabs [aria-current=page]')?.textContent,'目标与计划');
+    f.button('[data-section=documents]').click();f.button('[data-page-action=back]').click();
+    assert.ok(f.enter(A));assert.equal(f.root.querySelector('[data-workspace-screen]'),null);
+  }finally{f.close();}
+});
+
+test('编辑周期可拒绝倒序，双击只保存一次，移除日期不改状态和目标',async()=>{
+  const row=work(A,'项目');row.record.value!.period={start:'2028-03-23'};
+  const writes:unknown[]=[];
+  const f=fixture([row],{setPeriod:async(id,p,old,current)=>{assert.equal(id,A);assert.ok(current());writes.push([p,old]);}});
+  try{
+    await f.page.refresh();f.enter(A).click();f.button('[data-page-action=work-settings]').click();
+    const open=()=>f.button('[data-page-action=edit-period]').click();
+    const save=()=>f.button('[data-page-action=save-period]').click();
+    const field=(name:string)=>f.root.querySelector<HTMLInputElement>('dialog [name='+name+']')!;
+    open();assert.equal(field('periodStart').value,'2028-03-23');
+    field('periodEnd').value='2028-03-22';save();await tick();assert.equal(writes.length,0);assert.ok(f.root.querySelector('dialog [role=alert]')!.textContent);
+    field('periodEnd').value='2028-03-29';save();save();await tick();
+    assert.deepEqual(writes,[[{start:'2028-03-23',end:'2028-03-29'},{start:'2028-03-23'}]]);
+    assert.ok(f.root.querySelector('[data-workspace-settings]')?.textContent?.includes('2028/3/29'));
+    assert.equal(f.dom.window.document.activeElement,f.button('[data-page-action=edit-period]'));
+    open();field('periodStart').value='';field('periodEnd').value='';save();await tick();
+    assert.deepEqual(writes[1],[undefined,{start:'2028-03-23',end:'2028-03-29'}]);
+    assert.equal(row.record.value!.period,undefined);assert.equal(row.record.value!.status,'active');assert.equal(row.record.value!.goal,'项目目标');
+  }finally{f.close();}
+});
+
+test('刷新期间计划按钮与工作状态同步禁用，完成后只为当前工作区打开目标',async()=>{
+  const calls:string[][]=[];
+  const f=fixture([work(A,'行业研究')],{addGoal:async(...args)=>{calls.push(args);},addTodo:()=>{},setGroup:async()=>{},setPeriod:async()=>{},setStatus:async()=>true});
+  try{
+    await f.page.refresh();f.enter(A).click();f.button('[data-page-action=work-settings]').click();
+    const actions=['edit-period','add-goal','work-group','add-todo','set-status'];
+    const disabled=()=>actions.map(action=>f.button('[data-page-action='+action+']').disabled);
+    const loading=f.page.refresh();
+    assert.ok(disabled().every(Boolean));
+    await loading;
+    assert.ok(!disabled().some(Boolean));
+    f.button('[data-page-action=add-goal]').click();
+    assert.deepEqual(calls,[[A,'行业研究目标','行业研究']]);
+  }finally{f.close();}
+});
+
+test('保存后暂时切走标签页，已确认的日期会更新且不会抢走其他标签页焦点',async()=>{
+  let finish!:()=>void;
+  const f=fixture([work(A,'阅读')],{setPeriod:()=>new Promise<void>(resolve=>finish=resolve)});
+  try{
+    await f.page.refresh();f.enter(A).click();f.button('[data-page-action=work-settings]').click();
+    f.button('[data-page-action=edit-period]').click();
+    f.root.querySelector<HTMLInputElement>('[name=periodEnd]')!.value='2028-04-30';
+    f.button('[data-page-action=save-period]').click();
+    const other=f.dom.window.document.createElement('button');
+    f.dom.window.document.body.append(other);
+    f.root.hidden=true;other.focus();finish();await tick();f.root.hidden=false;
+    assert.equal(f.dom.window.document.activeElement,other);
+    assert.match(f.root.querySelector('[data-workspace-settings]')!.textContent!,/2028\/4\/30/);
+    f.button('[data-page-action=edit-period]').click();
+    assert.equal(f.root.querySelector<HTMLInputElement>('[name=periodEnd]')!.value,'2028-04-30');
+  }finally{f.close();}
+});
+
+test('单一资料不重复展示目录和空分类，EPUB 修复操作收在更多操作里',async()=>{
+  const f=fixture([work(A,'阅读')],{addEpubMaterial:async()=>{}});
+  try{
+    await f.page.refresh();f.openMaterials(A);
+    assert.equal(f.root.querySelector('[data-material-index]'),null);
+    assert.equal(f.root.querySelectorAll('[data-material-category]').length,1);
+    assert.equal(f.root.querySelector('.sac-material-tools [data-page-action=reimport-epub]'),null);
+    assert.ok(f.root.querySelector('.sac-work-more [data-page-action=reimport-epub]'));
+    assert.ok(f.root.querySelector('.sac-material-tools [data-page-action=add-epub]'));
   }finally{f.close();}
 });

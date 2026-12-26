@@ -35,8 +35,85 @@ function windowsUserHome(env) {
   });
 }
 
+// Hermes Desktop's stable product identities and MSIX manifest. The packaged
+// binary cannot be run directly by an external process such as SiYuan.
+const windowsPublishers = new Map([
+  ['NousResearch.HermesBundled','CN=Nous Research Inc., O=Nous Research Inc., L=Austin, S=Texas, C=US'],
+  ['NousResearchInc.HermesAgent','CN=EE6D86E4-606F-4E38-B940-AD7248C9D519'],
+]);
+const packagedCli = 'app\\resources\\agent-payload\\bin\\hermes.exe';
+async function windowsPackages(env) {
+  if (!localDrive(env.SYSTEMROOT)) return [];
+  const system = win32.join(env.SYSTEMROOT,'System32');
+  const ps = win32.join(system,'WindowsPowerShell','v1.0');
+  // Only fixed product constants enter this command. No user input, package
+  // path, application arguments or service credentials cross the shell boundary.
+  const names = [...windowsPublishers.keys()].map(name=>"'"+name+"'").join(',');
+  const query = [
+    "$ErrorActionPreference='Stop'",
+    "$ProgressPreference='SilentlyContinue'",
+    '[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)',
+    '$packages = @(foreach ($name in @('+names+')) {Appx\\Get-AppxPackage -Name $name -PackageTypeFilter Main})',
+    // Only use the foreground user's running desktop to resolve a tie between
+    // registered packages. Never execute a process path or return it to Node.
+    '$running=@()',
+    'if ($packages.Count -gt 1) {',
+    '  $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+    '  $session=[Diagnostics.Process]::GetCurrentProcess().SessionId',
+    '  $filter="Name=\'Hermes Agent.exe\' AND SessionId=$session"',
+    '  $targets=Get-CimInstance -ClassName Win32_Process -Filter $filter -Property ProcessId,ExecutablePath -ErrorAction SilentlyContinue',
+    '  foreach ($proc in $targets) {',
+    '    $owner=Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid -ErrorAction SilentlyContinue',
+    '    if ($owner.Sid -eq $sid -and $proc.ExecutablePath) {$running+=$proc.ExecutablePath}',
+    '  }',
+    '}',
+    '$rows = foreach ($pkg in $packages) {',
+    '    $name=$pkg.Name',
+    '    $xml=Appx\\Get-AppxPackageManifest -Package $pkg.PackageFullName',
+    '    $id=$xml.Package.Identity',
+    '    if ($id.Name -cne $name -or $id.Publisher -ine $pkg.Publisher) {continue}',
+    "    $cli=@($xml.Package.Applications.Application | Where-Object { $_.Executable -ieq '"+packagedCli+"' })",
+    "    $active=$running -contains ([IO.Path]::Combine($pkg.InstallLocation,'app','Hermes Agent.exe'))",
+    '    [pscustomobject]@{name=$name;publisher=$pkg.Publisher;signature=[string]$pkg.SignatureKind;status=[string]$pkg.Status;development=$pkg.IsDevelopmentMode;declaresCli=($cli.Count -eq 1);family=$pkg.PackageFamilyName;running=$active}',
+    '}',
+    '[Console]::Write((ConvertTo-Json -InputObject @($rows) -Compress))',
+  ].join('\n');
+  const output = await new Promise((resolve,reject) => {
+    execFile(win32.join(ps,'powershell.exe'),['-NoLogo','-NoProfile','-NonInteractive','-Command',query],
+      {windowsHide:true,shell:false,timeout:3500,maxBuffer:16384,encoding:'utf8',
+       env:{SystemRoot:env.SYSTEMROOT,WINDIR:env.SYSTEMROOT,USERPROFILE:env.USERPROFILE,
+         LOCALAPPDATA:env.LOCALAPPDATA,APPDATA:env.APPDATA,TEMP:env.TEMP,TMP:env.TMP,
+         PATH:system+';'+ps,PSModulePath:win32.join(ps,'Modules')}},
+      (error,out) => error ? reject(unavailable('offline','package_query_failed')) : resolve(out));
+  });
+  return JSON.parse(output.trim());
+}
+
+function verifiedPackage(pkg) {
+  return pkg && windowsPublishers.has(pkg.name) && windowsPublishers.get(pkg.name)===pkg.publisher &&
+    pkg.status==='Ok' && pkg.development===false && pkg.declaresCli===true &&
+    (pkg.signature==='Store' || (pkg.name==='NousResearch.HermesBundled' &&
+      ['Enterprise','Developer'].includes(pkg.signature))) &&
+    typeof pkg.family==='string' && pkg.family.startsWith(pkg.name+'_') &&
+    /^[a-z0-9]{13}$/i.test(pkg.family.slice(pkg.name.length+1));
+}
+
+// Check the link itself. Following it with realpath or accepting a regular
+// file here would lose the Windows package identity required for activation.
+function windowsAliasPresent(file,env) {
+  if (!localDrive(env.SYSTEMROOT)) return false;
+  const exe=win32.join(env.SYSTEMROOT,'System32','fsutil.exe');
+  return new Promise(resolve=>{
+    execFile(exe,['reparsepoint','query',file],{
+      windowsHide:true,shell:false,timeout:1200,maxBuffer:65536,encoding:'latin1',
+      env:{SystemRoot:env.SYSTEMROOT,WINDIR:env.SYSTEMROOT},
+    },(error,out)=>resolve(!error && /0x8000001b\b/i.test(out.split(/\r?\n/,1)[0])));
+  });
+}
+
 export async function installedHermes(env = process.env, {
   platform = process.platform, home = homedir(), cwd = process.cwd(),
+  readWindowsPackages = windowsPackages, aliasPresent = windowsAliasPresent,
   readUserHome = windowsUserHome, isFile = fileExists, isDirectory = directoryExists, executable = checkExecutable,
 } = {}) {
   const win = platform === 'win32', p = win ? win32 : posix;
@@ -59,14 +136,18 @@ export async function installedHermes(env = process.env, {
   root = p.normalize(root);
   if (p.basename(p.dirname(root)).toLowerCase()==='profiles') root = p.dirname(p.dirname(root));
   const paths = [], seen = new Set();
+  const apps = win ? p.join(env.LOCALAPPDATA || p.join(home,'AppData','Local'),'Microsoft','WindowsApps') : '';
+  const appAlias = file => win && key(file).startsWith(key(apps)+p.sep);
   function add(file) {
     if (!absolute(file) || key(p.dirname(file))===key(cwd) || seen.has(key(file))) return;
+    if (appAlias(file)) return; // The shared alias can be owned by a different package.
     seen.add(key(file));
     if (!isFile(file)) return;
     try {
       const real = executable(file);
       if (win) {
         if (!localDrive(real) || key(p.dirname(real))===key(cwd)) return;
+        if (appAlias(real)) return;
         const resources = p.join(p.dirname(real),'resources');
         if (isFile(p.join(resources,'app.asar')) || isDirectory(p.join(resources,'app.asar.unpacked'))) return;
       }
@@ -86,6 +167,21 @@ export async function installedHermes(env = process.env, {
   if (win) bin(p.join(env.LOCALAPPDATA || p.join(home,'AppData','Local'),'hermes','bin'));
   bin(p.join(home,'.local','bin'));
   for (const dir of (env.PATH || env.Path || '').split(p.delimiter)) bin(dir.trim().replace(/^"(.+)"$/,'$1'));
+  if (win && paths.length===0 && localDrive(apps)) {
+    let packages;
+    try { packages = await readWindowsPackages(env); }
+    catch { throw unavailable('offline','package_query_failed'); }
+    if (!Array.isArray(packages)) throw unavailable('offline','package_query_failed');
+    const registered=packages.filter(verifiedPackage);
+    const running=registered.filter(pkg=>pkg.running===true);
+    for (const pkg of running.length ? running : registered) {
+      const dir=p.join(apps,pkg.family);
+      if (key(dir)===key(cwd)) continue;
+      const file=p.join(dir,'hermes.exe');
+      if (await aliasPresent(file,env)) paths.push({path:file,home:root});
+    }
+    if (registered.length && !paths.length) throw unavailable('offline','package_alias_missing');
+  }
   return paths;
 }
 

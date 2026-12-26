@@ -14,7 +14,7 @@ import type {NotebookMap} from './notebook.ts';
 import {aiNotebookSource} from './notebook-maps.ts';
 import type {ReaderExcerpt} from './ai-context.ts';
 import type {OpenGenerationSettings} from './workspace.ts';
-export const readerMapsMarkup=()=>`<div class="reader-map-bar"><div class="reader-map-modes" role="tablist" aria-label="导图模式"><button class="reader-button" role="tab" data-reader-map-mode="outline">目录图</button><button class="reader-button" role="tab" data-reader-map-mode="ai">AI 导图</button></div><span class="reader-spacer"></span><div class="reader-map-actions"><button type="button" class="reader-button" data-reader-map-notebook hidden title="从这张 AI 导图的观点分支新建阅读笔记">用图建笔记</button><button class="reader-button" data-reader-map-setup aria-expanded="true" hidden>生成新图</button><button class="reader-button" data-reader-map-expand>扩大</button></div></div><div class="reader-map-caption" data-reader-map-caption></div><div data-reader-outline-tools><div class="reader-map-bar"><button class="reader-button" data-reader-outline-check>检查更新</button><button class="reader-button" data-reader-outline-update disabled>更新目录图</button></div><div class="reader-map-caption" data-reader-outline-state role="status"></div></div><label class="reader-map-bar" data-reader-ai-map-picker hidden>已保存导图<select class="reader-map-choice" data-reader-ai-map-select aria-label="已保存 AI 导图"></select></label>${mapReadingControls}<div class="reader-empty" data-reader-map-empty hidden></div><div class="reader-map-viewport" data-reader-map-viewport><div class="reader-map-bar" data-reader-map-zoom-controls><button class="reader-button" data-reader-map-readable title="恢复可读字号并回到中心主题">阅读字号</button><button class="reader-button" data-reader-map-fit title="查看整张导图的结构">全图概览</button><button class="reader-button" data-reader-map-zoom="1" aria-label="放大导图">＋</button><button class="reader-button" data-reader-map-zoom="-1" aria-label="缩小导图">−</button><span data-reader-map-status role="status"></span><button class="reader-button" data-reader-map-retry hidden>重试</button></div><div class="reader-map-canvas" data-reader-map-canvas></div><div class="reader-map-reading-list" data-reader-map-reading-list role="region" aria-label="导图分支阅读" tabindex="0" hidden></div></div><p class="reader-map-hint" data-reader-map-hint hidden>拖动平移 · 点击节点查看依据</p><div class="reader-map-footer" data-reader-ai-generation hidden><button class="reader-button" data-reader-map-generate disabled>生成 AI 导图（仅限 Work）</button><p class="reader-source-caption">此处可查看本阅读记录的已保存导图。要生成新图，请从阅读首页进入 Work。</p></div>`;
+export const readerMapsMarkup=()=>`<div class="reader-map-bar"><div class="reader-map-modes" role="tablist" aria-label="导图模式"><button class="reader-button" role="tab" data-reader-map-mode="outline">目录图</button><button class="reader-button" role="tab" data-reader-map-mode="ai">AI 导图</button></div><span class="reader-spacer"></span><div class="reader-map-actions"><button type="button" class="reader-button" data-reader-map-notebook hidden title="从这张 AI 导图的观点分支新建阅读笔记">用图建笔记</button><button class="reader-button" data-reader-map-setup aria-expanded="true" hidden>生成新图</button><button class="reader-button" data-reader-map-expand>扩大</button></div></div><div class="reader-map-caption" data-reader-map-caption></div><div data-reader-outline-tools><div class="reader-map-bar"><button class="reader-button" data-reader-outline-check>检查更新</button><button class="reader-button" data-reader-outline-update disabled>更新目录图</button></div><div class="reader-map-caption" data-reader-outline-state role="status"></div></div><label class="reader-map-bar" data-reader-ai-map-picker hidden>已保存导图<select class="reader-map-choice" data-reader-ai-map-select aria-label="已保存 AI 导图"></select></label>${mapReadingControls}<div class="reader-empty" data-reader-map-empty hidden></div><div class="reader-map-viewport" data-reader-map-viewport><div class="reader-map-bar" data-reader-map-zoom-controls><button class="reader-button" data-reader-map-readable title="恢复可读字号并回到中心主题">阅读字号</button><button class="reader-button" data-reader-map-fit title="查看整张导图的结构">全图概览</button><button class="reader-button" data-reader-map-zoom="1" aria-label="放大导图">＋</button><button class="reader-button" data-reader-map-zoom="-1" aria-label="缩小导图">−</button><span data-reader-map-status role="status"></span><button class="reader-button" data-reader-map-retry hidden>重试</button></div><div class="reader-map-canvas" data-reader-map-canvas></div><div class="reader-map-reading-list" data-reader-map-reading-list role="region" aria-label="导图分支阅读" tabindex="0" hidden></div></div><p class="reader-map-hint" data-reader-map-hint hidden>拖动平移 · 点击节点查看依据</p><div class="reader-map-footer" data-reader-ai-generation hidden><button class="reader-button" data-reader-map-generate disabled>生成 AI 导图（需进入工作区）</button><p class="reader-source-caption">这里可查看已保存的导图。要生成新图，请从阅读首页进入工作区。</p></div>`;
 interface Options {newNotebook?:(map:NotebookMap)=>void;annotationStorage?:StoragePort;pdfSource?:()=>{scope:Extract<ReaderMapScope,{kind:'pdf-pages'|'pdf-document'}>|null;label:string}|null;workMaps?:WorkMapPort;openGenerationSettings?:OpenGenerationSettings;sourceChapter?:()=>Pick<ReaderHeading,'id'|'text'>|undefined;sourceExcerpt?:()=>ReaderExcerpt|null;beforeCapture?:()=>Promise<void>;isCurrentSource?:()=>boolean;beginOutlineCheck?:()=>((headings:ReaderHeading[])=>boolean);beforeOutlineCheck?:()=>Promise<void>;workId?:string;element:HTMLElement;workspace:ReaderWorkspace;library:ReaderLibraryPort;state:()=>Omit<ReaderWorkspaceUi,'rightTab'>&{rightTab:ReaderTool};persist:(patch:Partial<ReaderWorkspaceUi>)=>void;locate:(ref:ReaderTreeNode['sourceRefs'][number],isCurrent?:()=>boolean)=>void|Promise<void>}
 const message=(error:unknown)=>error instanceof Error?error.message:String(error);
 // The rendered tree and source navigation own their copies already. Refresh
@@ -191,10 +191,10 @@ export class ReaderMapsPanel {
     try{await this.flushAnnotations();}catch(e){if(!this.disposed)this.annotations?.notice(message(e));return;}
     if(this.disposed||!this.sourceAvailable)return;const pdf=!!this.options.pdfSource?.(),generation=++this.generation,mode=pdf?'ai':this.options.state().mapMode;this.reset();this.workMaps?.hide();this.savedEvidence?.hide();this.outline=undefined;
     this.options.element.classList.remove('reader-show-saved-evidence');
-    this.query('[data-reader-outline-tools]').hidden=mode!=='outline';this.outlineNotice('正在检查内核已保存章节…');this.outlineControls(true);
+    this.query('[data-reader-outline-tools]').hidden=mode!=='outline';this.outlineNotice('正在检查已保存的章节…');this.outlineControls(true);
     this.options.element.querySelectorAll<HTMLButtonElement>('[data-reader-map-mode]').forEach(button=>{button.hidden=pdf&&button.dataset.readerMapMode==='outline';button.disabled=pdf&&button.dataset.readerMapMode==='outline';const selected=button.dataset.readerMapMode===mode;button.setAttribute('aria-selected',String(selected));button.tabIndex=selected?0:-1;});
     this.query('[data-reader-ai-map-picker]').hidden=mode!=='ai';this.query('[data-reader-ai-generation]').hidden=mode!=='ai';
-    this.query('[data-reader-map-caption]').textContent=mode==='outline'?'目录图按原文章节排列，点击标题可跳转。更新目录图会保留已有笔记。':'AI 导图 · 当前工作区独立保存 · 只读';
+    this.query('[data-reader-map-caption]').textContent=mode==='outline'?'目录图按原文章节排列，点击标题可跳转。更新目录图会保留已有笔记。':'AI 导图 · 此阅读记录仅供查看';
     this.query('[data-reader-map-status]').textContent='正在读取已保存导图…';const current=()=>this.isCurrent(generation);
     try{
       let map;
@@ -221,25 +221,25 @@ export class ReaderMapsPanel {
       else {
         if(this.options.workId){
           if(this.workMaps){
-            this.query('[data-reader-map-caption]').textContent='AI 导图 · 当前 Work 的成果';
+            this.query('[data-reader-map-caption]').textContent='AI 导图 · 当前工作区';
             if(current())this.workMaps.open(current);return;
           }
           this.query('[data-reader-ai-map-picker]').hidden=true;
           this.query('[data-reader-map-generate]').textContent='生成 AI 导图（服务未配置）';
-          this.query('[data-reader-ai-generation] p').textContent='请检查 Reader 插件版本及 Work 导图配置。旧版阅读记录仍可从首页打开。';
-          this.empty('当前环境未配置 Work 导图服务。');return;
+          this.query('[data-reader-ai-generation] p').textContent='请检查插件版本和工作区的导图配置。旧版阅读记录仍可从阅读首页打开。';
+          this.empty('工作区尚未配置导图服务。');return;
         }
         const maps=await this.options.library.listAiMaps(this.options.workspace);if(!current())return;
         const select=this.query<HTMLSelectElement>('[data-reader-ai-map-select]');select.replaceChildren();select.disabled=!maps.length;
         const selected=this.options.state().activeAiMapDocumentId;
-        const blank=this.options.element.ownerDocument.createElement('option');blank.value='';blank.textContent=maps.length?'选择已保存的 AI 图':'暂无已保存图';select.append(blank);
+        const blank=this.options.element.ownerDocument.createElement('option');blank.value='';blank.textContent=maps.length?'选择已保存的 AI 导图':'暂无已保存的导图';select.append(blank);
         for(const item of maps){const option=this.options.element.ownerDocument.createElement('option');option.value=item.mapDocumentId;option.textContent=item.title;select.append(option);}
-        if(!maps.length){if(selected)this.options.persist({activeAiMapDocumentId:null});this.empty('此工作区暂无已保存的 AI 导图。可切换到「目录图」查看书本结构。');return;}
-        if(selected&&!maps.some(item=>item.mapDocumentId===selected)){this.options.persist({activeAiMapDocumentId:null});this.empty('之前选择的 AI 导图已不存在或不属于当前工作区，请重新选择。');return;}
+        if(!maps.length){if(selected)this.options.persist({activeAiMapDocumentId:null});this.empty('此阅读记录暂无已保存的 AI 导图。可切换到「目录图」查看书本结构。');return;}
+        if(selected&&!maps.some(item=>item.mapDocumentId===selected)){this.options.persist({activeAiMapDocumentId:null});this.empty('之前选择的 AI 导图已删除或不属于此阅读记录，请重新选择。');return;}
         const id=selected??maps[0].mapDocumentId;select.value=id;if(!selected)this.options.persist({activeAiMapDocumentId:id});map=await this.options.library.loadAiMap(this.options.workspace,id);
       }
       if(!current())return;
-      if(map.sourceDocumentId!==this.options.workspace.sourceDocumentId||map.kind!==mode||(mode==='ai'&&map.workspaceId!==this.options.workspace.workspaceId))throw Error('导图与当前模式或工作区不符');
+      if(map.sourceDocumentId!==this.options.workspace.sourceDocumentId||map.kind!==mode||(mode==='ai'&&map.workspaceId!==this.options.workspace.workspaceId))throw Error('导图与当前模式或阅读记录不符');
       if(mode==='outline')this.options.persist({activeMapDocumentId:map.mapDocumentId});
       const identity={mapDocumentId:map.mapDocumentId},status=map.kind==='ai'?'已保存 · 只读快照 · '+map.title:'目录图';
       if(map.kind==='ai' && this.savedEvidence && hasSavedWorkMapQuality(map)) {

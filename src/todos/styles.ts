@@ -75,7 +75,42 @@ export const TODO_CSS=`
 .hwb-inbox [data-add-category]{white-space:nowrap}
 .hwb-inbox input[name=category]{color:var(--ink);padding:4px 7px;width:11em}
 .hwb-inbox [data-to=schedule]{font-size:12px;padding:4px 7px;background:var(--mist)}
-.hwb-inbox [data-add-schedule]{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:8px;font-size:13px}
+.hwb-inbox [data-add]{container:task-add / inline-size}
+.hwb-inbox .to-star{flex:none;cursor:pointer;color:var(--hint);font-size:12px;gap:2px;min-height:26px}
+.hwb-inbox .to-star input{appearance:none;cursor:pointer;width:24px;height:24px;display:grid;place-items:center;padding:0;margin:0}
+.hwb-inbox .to-star input::before{content:"☆";font:21px/1 sans-serif}
+.hwb-inbox .to-star input:checked::before{content:"★";font-size:19px}
+.hwb-inbox .to-star:has(:checked),.hwb-inbox .to-star:hover{color:var(--to-accent)}
+.hwb-inbox:not([data-compose]) .to-star span{display:none}
+.hwb-inbox [data-location]{font-size:12px;color:var(--hint);margin-top:8px;overflow-wrap:anywhere}
+.hwb-inbox [data-add-schedule]{display:grid;grid-template-columns:minmax(150px,1.35fr) repeat(2,minmax(108px,1fr));gap:6px 10px;max-width:520px;margin-top:12px}
+.hwb-inbox :is(.to-note,.to-label),.hwb-inbox [data-add-schedule] label,
+.hwb-inbox[data-compose] :is([data-assign-controls],[data-add-category]){
+  display:flex;flex-direction:column;align-items:stretch;gap:5px;font-size:13px;color:var(--hint)
+}
+.hwb-inbox .to-label{margin-bottom:5px}
+.hwb-inbox [data-add-schedule] input,.hwb-inbox .to-note textarea,
+.hwb-inbox[data-compose] [data-assignment] :is(input,button,select){
+  box-sizing:border-box;min-width:0;width:100%;max-width:100%;font:inherit;font-size:14px;line-height:1.45;
+  background:var(--mist);color:var(--ink);border:0;border-radius:8px;padding:6px 8px;text-align:start
+}
+.hwb-inbox [data-add-schedule] input{font-variant-numeric:tabular-nums;padding-inline:6px}
+.hwb-inbox [data-add-schedule] :is(.to-dates,[data-midnight]){grid-column:1/-1}
+.hwb-inbox .to-dates{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+.hwb-inbox .to-dates button{padding:3px 8px;color:var(--to-accent);background:var(--mist);font-size:12px}
+.hwb-inbox .to-dates [data-to=due-clear]{background:none;color:var(--hint)}
+.hwb-inbox [data-add-note]{margin-top:12px}
+.hwb-inbox .to-note textarea{resize:vertical;min-height:44px;max-height:140px;white-space:pre-wrap;overflow-wrap:anywhere}
+.hwb-inbox .to-note textarea:focus{outline:2px solid var(--to-accent);outline-offset:1px}
+.hwb-inbox .to-task [data-item-note]{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hwb-inbox .to-row .to-task{min-width:0}
+@container task-add (max-width:410px){
+  .hwb-inbox [data-add-schedule]{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .hwb-inbox [data-add-schedule] label:first-child{grid-column:1/-1}
+}
+@container task-add (max-width:250px){
+  .hwb-inbox [data-add-schedule]{grid-template-columns:minmax(0,1fr)}
+}
 .hwb-inbox :is([data-add-schedule],[data-edit]) label{white-space:nowrap}
 .hwb-inbox [data-midnight]{color:var(--hint)}
 .hwb-inbox [data-location] select{max-width:min(46%,160px);text-overflow:ellipsis;padding:4px 7px;color:var(--ink)}
@@ -169,11 +204,15 @@ export const TODO_CSS=`
 @media(max-width:319px){
   .hwb-inbox header{flex-wrap:wrap}
 }
-.hwb-inbox[data-compose]{width:min(490px,94vw);height:fit-content}
+.hwb-inbox[data-compose]{width:min(500px,94vw);height:fit-content}
 .hwb-inbox[data-compose] header{padding:18px var(--pad) 10px}
 .hwb-inbox[data-compose] [data-add-group]{min-width:0;margin-left:6px;font-size:13px;color:var(--hint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hwb-inbox[data-compose] .to-list{padding:3px var(--pad) 16px;flex:auto}
-.hwb-inbox[data-compose] [data-assignment]{margin-top:12px;row-gap:10px}
+.hwb-inbox[data-compose] [data-assignment]{margin-top:12px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr));gap:10px}
+.hwb-inbox[data-compose] .to-star{padding-inline:3px}
+.hwb-inbox[data-compose] [data-assignment] [data-assign-controls] button{color:var(--to-accent)}
+.hwb-inbox[data-compose] [data-location]{margin-top:12px}
+.hwb-inbox[data-compose] [data-destination]{max-width:min(100%,220px)}
 .hwb-inbox[data-compose] footer{justify-content:flex-end;gap:8px;padding:18px 0 0}
 .hwb-inbox[data-compose] [data-to=close]{margin:0;color:var(--ink);padding:7px 16px}
 .hwb-inbox[data-compose] .to-submit{width:auto;height:auto;border-radius:8px;padding:7px 18px}

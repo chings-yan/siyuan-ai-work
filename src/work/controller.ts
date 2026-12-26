@@ -146,15 +146,15 @@ export class WorkController {
   }
   private async documentCandidates(documentId: string): Promise<string[]> {
     const path = await this.options.host.getDocumentPath(documentId);
-    if (!path) throw new Error('文档暂时无法读取，请重试归属核对');
+    if (!path) throw new Error('文档暂时无法读取，请稍后重试');
     const parts = path.slice(1, -3).split('/');
-    if (!path.startsWith('/') || !path.endsWith(`/${documentId}.sy`) || !parts.every(isValidDocumentRootId)) throw new Error('文档路径无效，无法核对归属');
+    if (!path.startsWith('/') || !path.endsWith(`/${documentId}.sy`) || !parts.every(isValidDocumentRootId)) throw new Error('文档路径无效，无法确认所属工作区');
     const marked: string[] = [];
     for (let i = 0; i < parts.length; i++) {
       const id = parts[i];
-      if (i < parts.length - 1 && await this.options.host.getDocumentPath(id) !== `/${parts.slice(0, i + 1).join('/')}.sy`) throw new Error('父文档路径不一致，无法核对归属');
+      if (i < parts.length - 1 && await this.options.host.getDocumentPath(id) !== `/${parts.slice(0, i + 1).join('/')}.sy`) throw new Error('父文档路径不一致，无法确认所属工作区');
       const attrs = await this.options.host.getAttrs(id);
-      if ('custom-ai-work-v0' in attrs && attrs['custom-ai-work-v0'] !== '1') throw new Error('Work 标记格式未知，请核对原文档');
+      if ('custom-ai-work-v0' in attrs && attrs['custom-ai-work-v0'] !== '1') throw new Error('无法识别工作区标记，请检查原文档');
       if (await this.options.service.readWork(id)) marked.push(id);
     }
     // Register only after the entire exact tree has been verified.
@@ -167,15 +167,15 @@ export class WorkController {
   /** Explicit New/Associate resolves the opened document, never an unrelated retained Work. */
   async prepareChatScope(documentId: string, guard?: ChatScopeGuard): Promise<string | null> {
     if (!isValidDocumentRootId(documentId)) throw new Error('请先打开一个思源文档');
-    if (this.isTransitioning) throw new Error('文档归属正在核对，请稍后重试');
+    if (this.isTransitioning) throw new Error('正在确认文档所属的工作区，请稍后重试');
     const sequence = ++this.navigationSequence;
     this.checkNavigation(sequence);
     const check = () => {this.checkNavigation(sequence);if(guard&&!guard.isCurrent())throw new Error('文档、连接或视图已变化，请重新操作');};
     const candidates = await this.documentCandidates(documentId);
     check();
-    if (this.options.currentDocumentId() !== documentId) throw new Error('文档已变化，请重新核对归属');
+    if (this.options.currentDocumentId() !== documentId) throw new Error('文档已变化，请重新确认所属工作区');
     if (candidates.length > 1 && (!this.workId || !candidates.includes(this.workId))) {
-      this.choiceWorkIds = candidates;this.resolveMessage = '文档关联多个 Work，请明确选择';this.options.status(this.resolveMessage);void this.renderAll();
+      this.choiceWorkIds = candidates;this.resolveMessage = '这篇文档关联了多个工作区，请选择一个继续。';this.options.status(this.resolveMessage);void this.renderAll();
       throw new Error(this.resolveMessage);
     }
     const owner = candidates.includes(this.workId || '') ? this.workId : candidates[0] || null;
@@ -209,11 +209,11 @@ export class WorkController {
       this.focusBlockId = this.options.currentFocusBlockId();
       this.resumeAllowed = Boolean(this.workId && candidates.includes(this.workId));
       if (decision.kind === 'switch') await this.selectWork(decision.workId, true, sequence);
-      else if (decision.kind === 'choose') { this.choiceWorkIds = decision.workIds; this.resolveMessage = '文档关联多个 Work，请明确选择';this.options.status(this.resolveMessage); }
+      else if (decision.kind === 'choose') { this.choiceWorkIds = decision.workIds; this.resolveMessage = '这篇文档关联了多个工作区，请选择一个继续。';this.options.status(this.resolveMessage); }
       else {
         this.choiceWorkIds = [];
         const protectedScene = this.options.isBusy() || this.options.hasPendingWrite();
-        this.resolveMessage = protectedScene && (!this.workId || !candidates.includes(this.workId)) ? '当前生成或待处理修改仍属于原会话；新文档仅供浏览，处理完成后请明确进入。' : candidates.length ? '' : (this.workId ? '当前文档仅供浏览，未自动加入 Work' : '文档对话 · Work 可选');
+        this.resolveMessage = protectedScene && (!this.workId || !candidates.includes(this.workId)) ? '回复或待处理的修改仍在原对话中。处理完后，可再切换工作区。' : candidates.length ? '' : (this.workId ? '当前文档未关联到这个工作区。' : '可直接围绕当前文档对话，无需选择工作区。');
         if (!this.workId && !protectedScene && this.sceneDocumentId !== documentId) {this.sceneDocumentId = documentId;await this.options.onWorkChanged(null);}
         if(this.resolveMessage)this.options.status(this.resolveMessage);
       }
@@ -221,7 +221,7 @@ export class WorkController {
       this.renderAll();
     } catch (error) {
       if (sequence !== this.navigationSequence) return;
-      this.resolveMessage = `Work 归属暂不可核对：${error instanceof Error ? error.message : String(error)}`;
+      this.resolveMessage = `暂时无法确认文档所属的工作区：${error instanceof Error ? error.message : String(error)}`;
       this.options.status(this.resolveMessage);
       this.renderAll();
     } finally {finishTransition();}
@@ -232,12 +232,12 @@ export class WorkController {
     return ()=>{if(ownsTransition&&this.transition===sequence)this.transition=0;};
   }
   private checkNavigation(sequence: number): void {
-    if(this.disposed || sequence!==this.navigationSequence)throw new Error('导航已变化，请重新进入所选 Work');
-    if(this.options.isBusy() || this.options.hasPendingWrite())throw new Error('当前生成或待处理修改期间不能切换 Work');
+    if(this.disposed || sequence!==this.navigationSequence)throw new Error('导航已变化，请重新进入所选工作区');
+    if(this.options.isBusy() || this.options.hasPendingWrite())throw new Error('请等待回复生成结束，或处理完待确认的修改后，再切换工作区。');
   }
   private checkDocumentNavigation(sequence: number): void {
     this.checkDocumentSequence(sequence);
-    if(this.options.hasPendingWrite() || this.options.isBusy() && !this.options.canBrowseDocuments?.())throw new Error('当前生成或待处理修改期间不能切换 Work');
+    if(this.options.hasPendingWrite() || this.options.isBusy() && !this.options.canBrowseDocuments?.())throw new Error('请等待回复生成结束，或处理完待确认的修改后，再切换工作区。');
   }
   private checkDocumentSequence(sequence: number): void {
     if(this.disposed || sequence!==this.navigationSequence)throw new Error('导航已变化，请重新打开所选文档');
@@ -246,7 +246,7 @@ export class WorkController {
     this.checkNavigation(sequence);
     const finishTransition=this.beginTransition(sequence);
     try {
-    if (!(await this.options.service.readWork(workId))) throw new Error('Work 不存在或标记损坏');
+    if (!(await this.options.service.readWork(workId))) throw new Error('工作区不存在或标记损坏');
     this.checkNavigation(sequence);
     if (this.workId === workId) return;
     const saved = await this.options.store.getResume(workId);
@@ -338,7 +338,7 @@ export class WorkController {
       if (!(await this.options.host.getDocumentPath(documentId))) {
         if(entry)throw Error('上次协作的文档不存在或暂不可读取，请刷新首页。');
         documentId=workId;
-        if(!(await this.options.host.getDocumentPath(documentId)))throw Error('Work 文档不存在');
+        if(!(await this.options.host.getDocumentPath(documentId)))throw Error('工作区主文档不存在');
       }
       const focus=saved?.focusBlockId&&await this.options.host.getDocumentRoot(saved.focusBlockId)===documentId?saved.focusBlockId:null;
       this.checkDocumentNavigation(sequence);
@@ -388,7 +388,7 @@ export class WorkController {
       if (this.options.isBusy() || this.options.hasPendingWrite() || this.isTransitioning) throw new Error('生成、导航或待处理修改期间不能关联任务');
     };
     checkCurrent();
-    if (!(await this.options.service.readWork(workId))) throw new Error('Work 不存在或标记损坏');
+    if (!(await this.options.service.readWork(workId))) throw new Error('工作区不存在或标记损坏');
     checkCurrent();
     const readConfirmedTask = async () => {
       const task = await this.checkSelectableTask(expected.id, workId);
@@ -399,12 +399,12 @@ export class WorkController {
       return task;
     };
     const checked = await readConfirmedTask();
-    if (!(await this.options.service.readWork(workId))) throw new Error('Work 不存在或标记损坏');
+    if (!(await this.options.service.readWork(workId))) throw new Error('工作区不存在或标记损坏');
     checkCurrent();
     await this.options.store.linkTask({ taskId: checked.id, workId, connectionId: 'siyuan-native-local' }, {
       validate: async () => {
         checkCurrent();
-        if (!(await this.options.service.readWork(workId))) throw new Error('Work 不存在或标记损坏，请重新核对任务');
+        if (!(await this.options.service.readWork(workId))) throw new Error('工作区不存在或标记损坏，请重新核对任务');
         checkCurrent();
         await readConfirmedTask();
       },
@@ -500,7 +500,7 @@ export class WorkController {
       this.options.service.readWork(workId), this.options.host.getDocumentPath(documentId), this.options.taskReader.getTask(taskId),
     ]);
     check();
-    if (work?.id !== workId) throw new Error('Work 不存在或标记损坏，请刷新核对');
+    if (work?.id !== workId) throw new Error('工作区不存在或标记损坏，请刷新核对');
     if (checked.kind === 'unavailable') throw new Error(`任务状态暂不可读取：${checked.reason}`);
     if (checked.kind === 'missing') throw new Error('任务已不存在，请刷新核对');
     if (checked.value.id !== taskId) throw new Error('任务接口返回的 ID 不一致，请刷新核对');
@@ -664,14 +664,14 @@ export class WorkController {
     const beforeOpen=()=>{this.checkDocumentNavigation(sequence);if(guard&&!guard.isCurrent())throw Error('阅读页面或原对话已变化，请重新核对。');};
     beforeOpen();const browseOnly=this.options.isBusy();const finishTransition=this.beginTransition(sequence);
     try {
-    if (!(await this.options.service.readWork(workId))) throw new Error('Work 不存在或标记损坏');
+    if (!(await this.options.service.readWork(workId))) throw new Error('工作区不存在或标记损坏');
     if (!(await this.options.host.getDocumentPath(documentId))) throw new Error('文档不存在或暂不可读取');
     this.checkDocumentNavigation(sequence);
     // Native editor readiness precedes lazy chat creation in onWorkChanged.
     await this.openDocumentKeepingWork(documentId,focus,sequence,beforeOpen,()=>this.checkDocumentSequence(sequence),guard?.beforeOpen);
     if(browseOnly || this.options.isBusy() || this.options.hasPendingWrite()){
       this.choiceWorkIds=[];
-      this.resolveMessage='已打开工作文档；回复或待处理修改仍属于原 Work。处理完成后可再次进入此 Work，切换工作上下文。';
+      this.resolveMessage='文档已打开，回复或待处理的修改仍在原工作区。处理完后，请重新进入这个工作区。';
       this.options.status(this.resolveMessage);this.renderAll();return;
     }
     await this.selectWork(workId, true, sequence,guard?.beforeSelect);
@@ -820,14 +820,14 @@ export class WorkController {
       if (action === 'task') { this.closeRecentTaskMenu(root); await this.enterTask(button.dataset.taskId || ''); return; }
       if (action === 'pin') {
         const chatId = this.options.currentChatId();
-        if (!chatId) throw new Error('请先选择并连接 Chat');
+        if (!chatId) throw new Error('请先选择并连接一个对话');
         const workId=this.workId,connection=this.options.currentConnection?.(),documents=[...this.selectedDocuments];
         const pins = await this.options.store.getPins(chatId);
-        if(this.disposed||!this.roots.has(root)||this.workId!==workId||this.options.currentChatId()!==chatId||this.options.currentConnection?.()!==connection)throw new Error('Work、Chat 或连接已变化，请重新固定资料');
+        if(this.disposed||!this.roots.has(root)||this.workId!==workId||this.options.currentChatId()!==chatId||this.options.currentConnection?.()!==connection)throw new Error('工作区、对话或连接已变化，请重新固定资料');
         const next = [...pins, ...documents.filter(id => !pins.some(x => x.documentId === id)).map(documentId => ({ documentId, blockId: null, kind: 'document' as const }))];
         await this.options.store.setPins(chatId, next);
         if(this.disposed||!this.roots.has(root)||this.workId!==workId||this.options.currentChatId()!==chatId||this.options.currentConnection?.()!==connection)return;
-        this.options.status('资料已固定到当前 Chat；固定待用不代表每轮自动发送。');
+        this.options.status('资料已固定到当前对话。每次发送前仍需勾选。');
         this.renderAll(); return;
       }
     } catch (error) { this.options.status(error instanceof Error ? error.message : String(error)); }
@@ -872,14 +872,14 @@ export class WorkController {
         const mode=this.contextMode==='document'?'当前文档全文':this.contextMode==='selection'?'当前选区':this.selectedDocuments.size||this.referenceCount?'不附当前文档':'仅对话';
         const documentTitle=this.documentId?await this.options.host.getDocumentTitle(this.documentId).catch(()=>this.documentId):'未选择文档';
         if(sequence!==this.renderSequence)return;
-        panel.innerHTML=`<details data-context-details ${open?'open':''}><summary>本轮资料：<span data-context-mode-label>${esc(mode)}</span>${this.contextMode==='none'?'':` · ${esc(documentTitle)}`} · 明确勾选 ${this.selectedDocuments.size} 篇 · <span data-context-references>引用 ${this.referenceCount} 项</span></summary>
+        panel.innerHTML=`<details data-context-details ${open?'open':''}><summary>本轮资料：<span data-context-mode-label>${esc(mode)}</span>${this.contextMode==='none'?'':` · ${esc(documentTitle)}`} · 已选 ${this.selectedDocuments.size} 篇 · <span data-context-references>引用 ${this.referenceCount} 项</span></summary>
           ${this.resolveMessage?`<small role="status">${esc(this.resolveMessage)}</small>`:''}
           ${choices.length?`<div class="sac-work-actions">${choices.map(choice=>`<button type="button" data-work-action="choose-owner" data-work-id="${esc(choice.id)}">${esc(choice.title)}</button>`).join('')}</div>`:''}
           <div class="sac-work-context">${(['document','selection','none'] as const).map(value=>`<label><input type="radio" data-context-mode name="work-context-${esc(root.id||'dock')}" value="${value}" ${this.contextMode===value?'checked':''}>${value==='document'?'当前文档全文':value==='selection'?'当前选区':'仅对话'}</label>`).join('')}</div>
-          <small>本轮发送：${esc(this.contextMode==='none'?'不附当前文档':mode)}${this.contextMode==='none'?'':' · '+esc(documentTitle)}${this.selectedDocuments.size?'；文档：'+esc([...this.selectedDocuments].map(id=>titles.find(t=>t[0]===id)?.[1]||id).join('、')):''}。引用另列于下方引用篮。发送前会重读；本次最多 120000 字符，模型预算未知。</small>
+          <small>本轮发送：${esc(this.contextMode==='none'?'不附当前文档':mode)}${this.contextMode==='none'?'':' · '+esc(documentTitle)}${this.selectedDocuments.size?'；文档：'+esc([...this.selectedDocuments].map(id=>titles.find(t=>t[0]===id)?.[1]||id).join('、')):''}。引用见下方。发送前会重新读取原文，最多 12 万字符。模型可接收的字数可能更少。</small>
           ${titles.map(([id,title])=>`<label><input type="checkbox" data-work-doc value="${esc(id)}" ${this.selectedDocuments.has(id)?'checked':''}>${esc(title)}</label>`).join('')}
-          ${docs.length?'<button type="button" data-work-action="pin">固定所选到 Chat</button>':''}
-          <details><summary>Chat 固定待选资料 (${pins.length}) · 不会自动发送</summary>${pins.map(x=>`<div>${esc(titles.find(t=>t[0]===x.documentId)?.[1]||x.documentId)} <button type="button" data-work-action="unpin" data-document-id="${esc(x.documentId)}">移除</button></div>`).join('')}<small>移除不会清除已发送的历史内容。</small></details></details>`;
+          ${docs.length?'<button type="button" data-work-action="pin">固定到当前对话</button>':''}
+          <details><summary>当前对话已固定的资料 (${pins.length}) · 不会自动发送</summary>${pins.map(x=>`<div>${esc(titles.find(t=>t[0]===x.documentId)?.[1]||x.documentId)} <button type="button" data-work-action="unpin" data-document-id="${esc(x.documentId)}">移除</button></div>`).join('')}<small>移除不会清除已发送的历史内容。</small></details></details>`;
         continue;
       }
       panel.innerHTML = `<div class="sac-work-bar"><button type="button" data-work-action="home">工作区首页</button><strong>当前工作</strong>${work ? `<button type="button" data-work-action="resume">继续上次工作</button>` : ''}</div>

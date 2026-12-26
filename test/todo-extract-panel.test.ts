@@ -21,7 +21,8 @@ function setup(t:TestContext,inbox=true){
  const api={read:async()=>inbox?{inbox:{id:source}}:{},kernel:{notebooks:async()=>{notebooks++;return [{id:box,title:'私有笔记本'}];}},
   add:async(input:Parameters<TodoService['add']>[0]):Promise<{warning?:string}>=>{writes.push(input);return {};}};
  new ExtractPanel(root,api as unknown as TodoService,assistant as unknown as TodoAssistant,{
-  signal:ctl.signal,draft:'选中原话',workId,source,onBusy:v=>busy.push(v),onSaved:n=>saved.push(n)});
+  signal:ctl.signal,draft:'选中原话',workId,workTitle:'产品',source,verifyWork:async id=>{assert.equal(id,workId);},
+  onBusy:v=>busy.push(v),onSaved:n=>saved.push(n)});
  const get=(q:string)=>root.querySelector<HTMLInputElement>(q)!;
  const set=(q:string,value:string)=>{get(q).value=value;get(q).dispatchEvent(new dom.window.Event('change',{bubbles:true}));};
  const click=(q:string)=>get(q).click();

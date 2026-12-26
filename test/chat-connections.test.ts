@@ -145,7 +145,7 @@ test('legacy API is available for binding but cannot create a Chat', async()=>{
   assert.match(renderConnectionChoices(plugin.connectionViews,plugin.selectedConnectionId),/value="legacy-api" selected/);
   const originalFetch=globalThis.fetch;globalThis.fetch=async()=>{calls++;throw new Error('must not create');};
   try{await plugin.startNewChat(root as HTMLElement);}finally{globalThis.fetch=originalFetch;}
-  assert.equal(calls,0);assert.match(root.querySelector('[data-status]')!.textContent||'',/旧 API.*只能关联/);
+  assert.equal(calls,0);assert.match(root.querySelector('[data-status]')!.textContent||'',/旧版 API.*只能关联/);
 });
 
 test('successful create acknowledgement with local save failure preserves ID as pending evidence', async()=>{
@@ -163,7 +163,7 @@ test('failed formal and pending stores still show the exact acknowledged Chat ID
   plugin.workStore={getPins:async()=>[],linkChat:async()=>{throw new Error('formal damaged');},setPending:async()=>{throw new Error('pending damaged');}};
   const originalFetch=globalThis.fetch;globalThis.fetch=async(_url:any,init:any)=>{sentId=JSON.parse(init.body).chat_id;return Response.json({chat:{chatId:sentId,connectionId:'serve-local',kind:'serve',profile:'default',documentRootId:ROOT,title:'新对话',state:'pending',storedSessionId:null,installId:'install-1'}});};
   try{await plugin.startNewChat(root as HTMLElement);}finally{globalThis.fetch=originalFetch;}
-  assert.equal(plugin.activeThreadId,sentId);assert.match(root.querySelector('[data-status]')!.textContent||'',new RegExp(sentId));assert.match(root.querySelector('[data-status]')!.textContent||'',/未决事项也未保存/);
+  assert.equal(plugin.activeThreadId,sentId);assert.match(root.querySelector('[data-status]')!.textContent||'',new RegExp(sentId));assert.match(root.querySelector('[data-status]')!.textContent||'',/核对记录也未保存/);
 });
 
 test('offline Serve keeps choice and local source-unknown Chat visible', async()=>{
@@ -286,7 +286,7 @@ test('pending unknown association blocks a new UUID for the same candidate', asy
   plugin.workStore={listChats:async()=>[],listPending:async()=>[{id:'chat:old-local',kind:'chat',workId:'work-1',state:'unknown',details:`关联 Chat 回执后本地正式关系保存失败；chatId=old-local connectionId=studio-default documentRootId=${ROOT} storedSessionId=external-1`,updatedAt:'2026-09-24T00:00:00Z'}]};
   const originalFetch=globalThis.fetch;globalThis.fetch=async(url:any)=>{if(String(url).endsWith('/sessions'))return Response.json({data:[{id:'external-1',title:'已有对话'}]});binds++;throw new Error('must not bind');};
   try{await plugin.associateStudio(root as HTMLElement);const radio=root.querySelector<HTMLInputElement>('input[type=radio]')!;radio.checked=true;radio.dispatchEvent(new (root.ownerDocument.defaultView as any).Event('change',{bubbles:true}));root.querySelector<HTMLButtonElement>('[data-studio-confirm]')!.click();await tick();await tick();}finally{globalThis.fetch=originalFetch;}
-  assert.equal(binds,0);assert.match(root.querySelector('[data-status]')!.textContent||'',/核对.*勿重复关联/);assert.doesNotMatch(root.querySelector('[data-status]')!.textContent||'',/old-local|Chat ID|分配/);
+  assert.equal(binds,0);assert.match(root.querySelector('[data-status]')!.textContent||'',/核对.*勿重复关联/);assert.doesNotMatch(root.querySelector('[data-status]')!.textContent||'',/old-local|Chat ID|会话编号|分配/);
 });
 
 test('double candidate confirmation sends one bind request', async()=>{
@@ -349,7 +349,7 @@ test('returning to a Work shows pending Chat IDs missing from formal links', asy
   plugin.workStore={listChats:async()=>[],getResume:async()=>null,listPending:async()=>[{id:'chat:lost-local',kind:'chat',workId:'work-1',state:'unknown',details:`关联 Chat 回执后本地正式关系保存失败；chatId=lost-local connectionId=studio-default documentRootId=${ROOT} storedSessionId=external-1`,updatedAt:'2026-09-24T00:00:00Z'}]};
   const originalFetch=globalThis.fetch;globalThis.fetch=async()=>{requests++;throw new Error('must not request');};
   try{await plugin.onWorkChanged('work-1');}finally{globalThis.fetch=originalFetch;}
-  assert.equal(requests,0);assert.match(root.querySelector('[data-pending-chats]')!.textContent||'',/lost-local.*未决/);
+  assert.equal(requests,0);assert.match(root.querySelector('[data-pending-chats]')!.textContent||'',/lost-local.*待核对/);
   assert.equal(plugin.threads.some((item:any)=>item.id==='lost-local'),false,'pending evidence must not become a ready Chat');
 });
 
@@ -359,7 +359,7 @@ test('damaged pending store reports failure while retaining formal Chat list', a
   const originalFetch=globalThis.fetch;globalThis.fetch=async()=>Response.json({data:[]});
   try{await plugin.onWorkChanged('work-1');}finally{globalThis.fetch=originalFetch;}
   assert.equal(plugin.threads[0].id,'formal-local');assert.match(root.querySelector('[data-thread-selector]')!.textContent||'',/正式 Chat/);
-  assert.match(root.querySelector('[data-pending-chats]')!.textContent||'',/未决.*读取失败/);
+  assert.match(root.querySelector('[data-pending-chats]')!.textContent||'',/待核对的会话暂时无法读取.*已有会话仍可查看/);
 });
 
 test('Work restore reports both offline history and pending Chat evidence', async()=>{
@@ -367,8 +367,8 @@ test('Work restore reports both offline history and pending Chat evidence', asyn
   plugin.workStore={listChats:async()=>[link],getResume:async()=>null,listPending:async()=>[{id:'chat:lost-local',kind:'chat',workId:'work-1',state:'unknown',details:'chatId=lost-local',updatedAt:'2026-09-24T00:00:00Z'}]};
   const originalFetch=globalThis.fetch;globalThis.fetch=async()=>{throw new Error('history offline');};
   try{await plugin.onWorkChanged('work-1');}finally{globalThis.fetch=originalFetch;}
-  assert.match(root.querySelector('[data-status]')!.textContent||'',/历史暂不可读取/);
-  assert.match(root.querySelector('[data-pending-chats]')!.textContent||'',/lost-local.*未决/);
+  assert.match(root.querySelector('[data-status]')!.textContent||'',/会话记录暂时无法读取/);
+  assert.match(root.querySelector('[data-pending-chats]')!.textContent||'',/lost-local.*待核对/);
 });
 
 test('pending notice survives connection refresh and clears when switching to a clean Work', async()=>{
@@ -413,7 +413,7 @@ test('failed pin carry does not hide an already saved pending Chat', async()=>{
   const originalFetch=globalThis.fetch;globalThis.fetch=async(_url:any,init:any)=>{const body=JSON.parse(init.body);return Response.json({chat:{chatId:body.chat_id,connectionId:'serve-local',kind:'serve',profile:'default',documentRootId:ROOT,title:'新对话',state:'pending',storedSessionId:null,installId:'install-1'}});};
   try{await plugin.startNewChat(root as HTMLElement);}finally{globalThis.fetch=originalFetch;}
   assert.equal(saved.length,1);assert.equal(plugin.activeThreadId,saved[0].chatId);
-  assert.match(root.querySelector('[data-status]')!.textContent||'',/固定资料.*失败/);
+  assert.match(root.querySelector('[data-status]')!.textContent||'',/固定资料未能沿用/);
 });
 
 test('unknown create transport outcome preserves local ID without re-sending', async()=>{
@@ -466,5 +466,5 @@ test('old Studio Chat and its local title remain visible when history is offline
   try{await plugin.onWorkChanged('work-1');}finally{globalThis.fetch=originalFetch;}
   assert.equal(plugin.activeThreadId,link.chatId);assert.equal(plugin.threads[0].storedSessionId,'old-external');
   assert.match(root.querySelector('[data-thread-selector]')!.textContent||'',/保留的 Studio 对话.*Studio/);
-  assert.match(root.querySelector('[data-status]')!.textContent||'',/历史暂不可读取/);
+  assert.match(root.querySelector('[data-status]')!.textContent||'',/会话记录暂时无法读取/);
 });

@@ -96,3 +96,32 @@ test('floating picker reveals the Work page only while its own navigation is sti
   assert.equal(f.p.activeThreadId, f.chat);
   assert.equal(input.value, '浮窗草稿');
 });
+
+for(const action of ['browse','settings'])test('浮窗只在本次导航成功后收起，保留对话草稿 · '+action,async t=>{
+  const f=await fixture();t.after(f.close);
+  f.p.workController.refreshFromEditor=async()=>{};
+  f.p.toggleFloatingPanel();
+  const root=f.p.floatingPanel as HTMLElement;
+  const input=root.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;
+  input.value='切换页面前的草稿';
+  input.dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));
+  assert.equal(f.input.value,input.value);
+  const pages:WorkPageRoute[]=[];
+  let done!:()=>void;
+  f.p.openWorkPage=async(route:WorkPageRoute)=>{
+    pages.push(route);await new Promise<void>(resolve=>done=resolve);
+  };
+  const go=async()=>{
+    root.querySelector<HTMLButtonElement>('[data-action=work-picker]')!.click();
+    await tick();
+    root.querySelector<HTMLButtonElement>('[data-quick-action='+action+']')!.click();
+  };
+  await go();
+  root.querySelector<HTMLButtonElement>('[data-quick-action=close]')!.click();
+  done();await tick();assert.equal(root.hidden,false);
+  await go();done();await tick();
+  assert.equal(root.hidden,true);assert.equal(f.p.activeThreadId,f.chat);
+  assert.equal(f.input.value,'切换页面前的草稿');assert.equal(input.value,f.input.value);
+  const route=action==='browse'?{kind:'home',area:'works'}:{kind:'detail',workId:originalWork,section:'settings'};
+  assert.deepEqual(pages,[route,route]);
+});

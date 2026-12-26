@@ -131,6 +131,7 @@ test('配对表单仅提交一次凭据并立即清空密码输入', async () =>
 test('同一房间可手动关联两个 Work，失联保留已有关系', async () => {
   const f = fixture();
   await f.ui.enter();
+  assert.equal(f.root.querySelector('[data-ekko-action="link"]')?.textContent, '关联到当前工作区');
   await f.ui.linkRoom(room.id);
   f.setWork(B);
   await f.ui.workChanged();

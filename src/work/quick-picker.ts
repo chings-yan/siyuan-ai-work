@@ -1,3 +1,4 @@
+import { workListLabel, workPlanLabel } from './destinations.ts';
 import { bindDismissibleMenu } from './dismissible-menu.ts';
 import { documentLinkName, documentLinkConfirmation } from './document-link.ts';
 
@@ -17,7 +18,7 @@ type PickerOptions = {
   settings?: OpenWorkAction;
   link(id: string, document: CurrentDocument, isCurrent: () => boolean): Promise<void>;
   create(): Promise<void>;
-  browse(): void;
+  browse(current: () => boolean): void | Promise<void>;
   status(message: string): void;
   confirm(message: string): boolean|Promise<boolean>;
 };
@@ -154,11 +155,11 @@ export class WorkQuickPicker {
   private render(body: HTMLElement): void {
     const currentWork = this.rows.find(row => row.id === this.workAtOpen && !row.error);
     const documentContext = !this.intent && this.captured ? `<p class="sac-quick-context">可关联的当前文档：${esc(documentLinkName(this.captured))}</p>` : '';
-    const settings = currentWork && this.options.settings ? `<button type="button" data-quick-action="settings" data-work-id="${esc(currentWork.id)}">当前工作区设置</button>` : '';
+    const settings = currentWork && this.options.settings ? `<button type="button" data-quick-action="settings" data-work-id="${esc(currentWork.id)}">${workPlanLabel}</button>` : '';
     body.innerHTML = `<label>查找工作区<input data-quick-search aria-label="查找工作区" placeholder="搜索名称、分组或目标"></label>
       ${documentContext}<div class="sac-quick-results">${this.results('')}</div>
       <p data-quick-status role="alert" hidden></p>
-      ${this.intent ? '' : `<div class="sac-quick-footer">${settings}<button type="button" data-quick-action="create">新建工作区</button><button type="button" data-quick-action="browse">管理工作区</button></div>`}`;
+      ${this.intent ? '' : `<div class="sac-quick-footer">${settings}<button type="button" data-quick-action="create">新建工作区</button><button type="button" data-quick-action="browse">${workListLabel}</button></div>`}`;
   }
 
   private results(query: string): string {
@@ -170,8 +171,8 @@ export class WorkQuickPicker {
       const progress = `<span data-quick-progress="${index}">${readingLabel(row)}</span>`;
       if (row.error) return `<div class="sac-quick-row">${summary}<small role="alert">${esc(row.error)}</small></div>`;
       if (this.intent) {
-        const label = this.intent === 'tasks' ? '工作区待办' : readingLabel(row);
-        return `<button type="button" class="sac-quick-choice" data-quick-action="${this.intent}" data-work-id="${id}" aria-label="${label}：${title}">${summary}${this.intent === 'read' ? progress : '<span>工作区待办</span>'}</button>`;
+        const label = this.intent === 'tasks' ? '工作区任务' : readingLabel(row);
+        return `<button type="button" class="sac-quick-choice" data-quick-action="${this.intent}" data-work-id="${id}" aria-label="${label}：${title}">${summary}${this.intent === 'read' ? progress : '<span>工作区任务</span>'}</button>`;
       }
       const read = this.options.read ? `<button type="button" data-quick-action="read" data-work-id="${id}" aria-label="${readingLabel(row)}：${title}">${progress}</button>` : '';
       const link = this.captured && this.captured.id !== row.id ? `<button type="button" data-quick-action="link" data-work-id="${id}" aria-label="关联当前文档到${title}">关联当前文档</button>` : '';
@@ -194,7 +195,7 @@ export class WorkQuickPicker {
     if (action === 'close') { this.close(true); return; }
     if (this.busy || !this.sameWork()) return;
     if (action === 'retry') { void this.open(this.intent); return; }
-    if (action === 'browse') { this.close(); this.options.browse(); return; }
+    if (action === 'browse') { void this.browse(); return; }
     if (action === 'create') {
       this.close(true);
       const version = this.version;
@@ -206,6 +207,20 @@ export class WorkQuickPicker {
     const row = this.rows.find(item => item.id === button.dataset.workId && !item.error);
     if (row && (!this.intent || this.intent === action)) void this.choose(action, row);
   };
+
+  private async browse(): Promise<void> {
+    const version=this.version;
+    const current=()=>this.current(version)&&this.options.currentWork()===this.workAtOpen;
+    this.busy=true;
+    try {
+      await this.options.browse(current);
+      if(current())this.close();
+    } catch(error) {
+      if(current())this.options.status(errorText(error));
+    } finally {
+      if(this.version===version)this.busy=false;
+    }
+  }
 
   private async choose(action: string | undefined, row: QuickWork): Promise<void> {
     const version = this.version, current = () => this.current(version);

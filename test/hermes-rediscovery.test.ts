@@ -35,6 +35,64 @@ test('a Windows home explicitly cleared by the caller never reads a different pr
  assert.deepEqual(options,[{home:'C:\\User\\Local\\hermes',path:'C:\\User\\Local\\hermes\\bin\\hermes.cmd'}]);
 });
 
+const store={name:'NousResearchInc.HermesAgent',publisher:'CN=EE6D86E4-606F-4E38-B940-AD7248C9D519',
+ signature:'Store',status:'Ok',development:false,declaresCli:true,family:'NousResearchInc.HermesAgent_sznbd6dv1j3v4'};
+const bundle={...store,name:'NousResearch.HermesBundled',signature:'Enterprise',
+ family:'NousResearch.HermesBundled_e60prshbsznhj',
+ publisher:'CN=Nous Research Inc., O=Nous Research Inc., L=Austin, S=Texas, C=US'};
+const storeAlias='C:\\Local\\Microsoft\\WindowsApps\\NousResearchInc.HermesAgent_sznbd6dv1j3v4\\hermes.exe';
+const bundleAlias='C:\\Local\\Microsoft\\WindowsApps\\NousResearch.HermesBundled_e60prshbsznhj\\hermes.exe';
+const packaged=(rows:unknown[],overrides:Record<string,unknown>={})=>native.installedHermes(
+ {LOCALAPPDATA:'C:\\Local',HERMES_HOME:'E:\\资料',Path:''},
+ {platform:'win32',home:'C:\\User',cwd:'C:\\App',readWindowsPackages:async()=>rows,
+  isFile:()=>false,isDirectory:()=>false,aliasPresent:async(s:string)=>s===storeAlias||s===bundleAlias,
+  executable:(s:string)=>s,...overrides});
+
+test('a Windows Store install appearing after startup works without a PATH alias, keeping the selected home',async()=>{
+ const rows:unknown[]=[];
+ assert.deepEqual(await packaged(rows),[]);
+ rows.push(store);
+ assert.deepEqual(await packaged(rows),[{path:storeAlias,home:'E:\\资料'}]);
+});
+test('the signed standalone MSIX supplies only its declared native Hermes launcher',async()=>{
+ assert.deepEqual(await packaged([bundle]),[{path:bundleAlias,home:'E:\\资料'}]);
+ assert.deepEqual(await packaged([bundle,{...store,running:true}]),[{path:storeAlias,home:'E:\\资料'}]);
+ assert.deepEqual(await packaged([{...store,running:true,publisher:'other'},bundle]),[{path:bundleAlias,home:'E:\\资料'}]);
+ await assert.rejects(packaged([bundle,{...store,running:true}],{aliasPresent:async(s:string)=>s===bundleAlias}),
+   {localIssue:'package_alias_missing'});
+ await assert.rejects(packaged([bundle],{cwd:bundleAlias.slice(0,-11)}),{localIssue:'package_alias_missing'});
+ await assert.rejects(packaged([bundle],{aliasPresent:async()=>false}),{localIssue:'package_alias_missing'});
+});
+test('unverified Windows packages, remote locations and unrelated desktop apps are never launched',async()=>{
+ for(const change of [{publisher:'CN=Other'},{signature:'None'},{name:'NousResearch.HermesLight'},
+   {status:'Disabled'},{development:true},{declaresCli:false},{family:'\\\\server\\other'},
+   {family:'NousResearchInc.HermesAgent_..\\other'},{family:bundle.family},{name:'NousResearch.HermesBundled'}]){
+  assert.deepEqual(await packaged([{...store,...change}],{aliasPresent:async()=>true}),[]);
+ }
+ assert.deepEqual(await packaged([null,{}]),[]);
+});
+test('a shared WindowsApps executable on PATH cannot replace the package alias, even if it looks executable',async()=>{
+ const paths=await native.installedHermes({LOCALAPPDATA:'C:\\Local',HERMES_HOME:'E:\\资料',
+  Path:'C:\\Local\\Microsoft\\WindowsApps'}, {platform:'win32',home:'C:\\User',cwd:'C:\\App',
+  readWindowsPackages:async()=>[store],executable:(s:string)=>s,isDirectory:()=>false,
+  isFile:(s:string)=>s==='C:\\Local\\Microsoft\\WindowsApps\\hermes.exe',aliasPresent:async()=>true});
+ assert.deepEqual(paths,[{path:storeAlias,home:'E:\\资料'}]);
+});
+test('a working launcher takes priority and failure to query the Store stays recoverable',async()=>{
+ let reads=0;
+ const readWindowsPackages=async()=>{reads++;throw Error('Package API unavailable');};
+ const path='E:\\资料\\bin\\hermes.exe';
+ assert.deepEqual(await packaged([],{readWindowsPackages,isFile:(s:string)=>s===path}),[{path,home:'E:\\资料'}]);
+ assert.equal(reads,0);
+ const gateway=localHermesGateway({channel:native.discoverChannel(()=>packaged([],{readWindowsPackages}))});
+ try {
+  const result=await gateway.probe();
+  assert.deepEqual(result,{state:'offline',localIssue:'package_query_failed'});
+  assert.equal(validatedConnections([{...local,...result,installId:null}])[0].localIssue,'package_query_failed');
+ } finally {gateway.close();}
+ assert.equal(reads,1);
+});
+
 test('the same Bridge sees a later launcher and its replacement without exposing CLI details', {skip:process.platform==='win32'},async()=>{
  const dir=await mkdtemp(join(tmpdir(),'siyuan-client-')),bin=join(dir,'bin');
  const env=process.env;
@@ -108,6 +166,8 @@ test('a rejected original pairing does not erase the reason for waiting or reque
   f.p.openSettings(f.root,'hermes');
   const card=()=>f.doc.querySelector('[data-bridge-status]')!.textContent!;
   assert.match(card(),/未找到.*Hermes/);
+  assert.match(card(),/命令行|命令入口/);
+  assert.match(f.doc.querySelector('[data-connection-next]')!.textContent!,/应用执行别名.*自动连接|自动连接.*应用执行别名/);
   assert.equal(f.doc.querySelector<HTMLButtonElement>('[data-settings-action="choose-pairing"]')!.hidden,true);
   const summary=buildConnectionDiagnostic(report,{pluginVersion:'0.4.13',freshness:'current',candidateKind:null,confirmedKind:'serve',saveOutcome:'failed'});
   assert.match(JSON.stringify(summary),/launcher_missing/);

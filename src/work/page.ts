@@ -1,4 +1,7 @@
 import {workbenchName, workbenchSubtitle} from '../plugin-identity.ts';
+import { workPlanLabel, workPlanRoute } from './destinations.ts';
+import {periodLabel,type WorkPeriod} from './work-period.ts';
+import {editPeriod} from './work-period-fields.ts';
 import {WorkScenes,isArea,isPanel,navigation,type WorkArea,type ScenePorts} from './work-scenes.ts';
 import type {WorkGroupScope} from '../todos/types.ts';
 import {byGroup,groupOf,groupsOf,groupScope,type GroupChoices} from './work-group.ts';
@@ -29,7 +32,7 @@ import type {FocusPort} from './focus-timer.ts';
 
 export type WorkPageContext = { documentId: string; title: string; focusBlockId: string | null };
 type WorkPageSection = 'overview' | 'documents' | 'tasks' | 'sessions' | 'settings';
-export type WorkPageRoute = { kind: 'home' } | { kind: 'list'; mode?: 'enter' | 'link' } | { kind: 'detail'; workId: string; section?: WorkPageSection; taskId?: string; documentId?: string };
+export type WorkPageRoute = { kind: 'home'; area?: 'works' } | { kind: 'list'; mode?: 'enter' | 'link' } | { kind: 'detail'; workId: string; section?: WorkPageSection; taskId?: string; documentId?: string };
 type LinkedTask = NonNullable<CatalogWork['tasks']['value']>[number];
 type TaskOwner = { row: CatalogWork; link: LinkedTask };
 type Relation = { task: TaskView; material: CatalogDocument; role: 'primary' | 'supplemental' };
@@ -41,6 +44,8 @@ export type WorkPageActions = {
   calendar?:OpenCalendar;
   shortcuts?():void;
   todos?(workId?:string):void;
+  addTodo?(workId:string):void;
+  setPeriod?(id:string,value:WorkPeriod|undefined,expected:WorkPeriod|undefined,current:()=>boolean):Promise<void>;
   resumeReading?(workId:string,reading:RecentWorkReading,current:()=>boolean):Promise<void>;
   resumeDocument?(workId:string,documentId:string,current:()=>boolean):Promise<void>;
   startDocument?(context: WorkPageContext, isCurrent: () => boolean): Promise<void>;
@@ -59,7 +64,7 @@ export type WorkPageActions = {
   setGroup?(workId:string,group:string,expected:string|undefined,current:()=>boolean):Promise<void>;
   editTask?(workId:string,taskId:string,current:()=>boolean):Promise<string>;
   settings?():void;createTask?(workId?:string,context?:WorkPageContext|null,current?:()=>boolean):Promise<void>;linkTask?(workId:string,current?:()=>boolean):Promise<boolean|void>; linkDocument(workId: string, context: WorkPageContext, current?:()=>boolean): Promise<boolean | void>;
-  addGoal?(workId: string, currentGoal: string): Promise<void>;
+  addGoal?(workId: string, currentGoal: string, title: string): Promise<void>;
   setStatus?(workId:string,status:WorkStatus,expectedStatus:WorkStatus,current:()=>boolean):Promise<boolean>;
   modelChat?(workId:string,current:()=>boolean):void;
   readingModel?(workId:string,source:HTMLElement):void;
@@ -289,6 +294,10 @@ export class WorkPage {
     if(this.scenes?.mounted){
       if(!this.scenes.canLeave())return true;
       this.scenes.release();
+    }
+    if (route.kind==='home' && route.area) {
+      if(this.scenes)area=route.area;
+      route={kind:'home'};
     }
     // Old tabs and commands can still request the former full list. Only
     // document association needs a separate selection screen.
@@ -570,7 +579,7 @@ export class WorkPage {
         try { hasProgress = await this.options.hasReadingProgress!(id); } catch { /* The card remains usable when its reading index is unavailable. */ }
         if (this.disposed || progress !== this.readingProgress) continue;
         progress.set(id, hasProgress);
-        const hint = this.readingButtons.get(id)?.querySelector('small');
+        const hint = this.readingButtons.get(id)?.querySelector('[data-read-label]');
         if (hint) hint.textContent = readingHint(hasProgress);
       }
     } finally { this.readingWorkers--; }
@@ -883,7 +892,7 @@ export class WorkPage {
     const attrs = `data-work-id="${esc(owner.row.id)}" data-task-id="${id}" data-document-id="${esc(documentId)}"` + (task.completed ? ' data-completed="true"' : '');
     const collab = button('task-collab', intentLabel('文档协作', '编辑原文 · 工作对话'), attrs+' title="编辑原文 · 本工作区的工作对话" aria-description="编辑原文 · 本工作区的工作对话"');
     const reader = this.options.actions.openReader && this.readableMaterial(owner.row, documentId)
-      ? button('task-read', intentLabel('阅读与笔记', '共享笔记 · 阅读问答'), attrs+' title="用 Reader 阅读原文、共享笔记和阅读问答" aria-description="用 Reader 阅读原文、共享笔记和阅读问答"') : '';
+      ? button('task-read', intentLabel('阅读与笔记', '共享笔记 · 阅读问答'), attrs+' title="阅读原文、写笔记或提问" aria-description="阅读原文、写笔记或提问"') : '';
     const outside = this.options.actions.openReader && !reader ? '<small>Reader 可阅读本工作区的原文和已引用的资料。</small>' : '';
     return documentRow(`<fieldset class="sac-task-document-actions" aria-label="打开关联文档"${this.pending ? ' disabled' : ''}>${collab}${reader}</fieldset>`) + outside;
   }
@@ -1105,16 +1114,7 @@ export class WorkPage {
       this.options.actions.todos?.(this.route.kind==='detail'?this.route.workId:undefined);
       return;
     }
-    if (action === 'back' || action === 'return-workspace') {
-      if (action === 'return-workspace') {
-        if (this.route.kind !== 'detail' || this.route.section !== 'settings' || this.route.workId !== id) return;
-        const prior = this.history[this.history.length - 1]?.route;
-        if (prior?.kind !== 'detail' || prior.workId !== id || prior.section === 'settings') {
-          this.route = {kind:'detail',workId:id,section:this.defaultSection};
-          this.returnFocus = {route:this.route,action:'work-settings',workId:id};
-          this.requestedRowFocus = false; this.notice = ''; this.renderRoute(); return;
-        }
-      }
+    if (action === 'back') {
       const leaving=this.route;
       const previous=this.history.pop();this.route=previous?.route||{kind:'home'};this.query=previous?.query||'';this.group=previous?.group;this.status=previous?.status||'all';
       this.area=previous?.area??'home';
@@ -1140,7 +1140,14 @@ export class WorkPage {
         .find(button=>button.dataset.group===key)?.focus({preventScroll:true});
       return;
     }
-    if(action==='work-group'&&this.route.kind==='home'){
+    if(action==='add-todo'&&this.route.kind==='detail'&&this.route.workId===id){
+      if(!this.pending&&this.displayedFocusWork()===id&&isValidDocumentRootId(id))this.options.actions.addTodo?.(id);
+      return;
+    }
+    if(action==='edit-period'){
+      this.changePeriod(target,id);return;
+    }
+    if(action==='work-group'){
       this.chooseGroup(target,id);
       return;
     }
@@ -1171,7 +1178,13 @@ export class WorkPage {
       return;
     }
     if (action === 'detail') { this.show({kind:'detail',workId:id});return; }
-    if (action === 'work-settings') { this.show({kind:'detail',workId:id,section:'settings'});return; }
+    if (action === 'work-settings') {
+      if(this.route.kind==='detail'&&this.route.workId===id&&this.route.section!=='settings'){
+        this.show(workPlanRoute(id));
+        this.root.querySelector<HTMLElement>('.sac-page-tabs [aria-current]')?.focus({preventScroll:true});
+      }
+      return;
+    }
     if(action==='material-group'){
       const category=target.dataset.materialTarget;
       if(this.route.kind==='detail'&&this.route.section==='documents'&&this.route.workId===id&&category&&Object.hasOwn(categoryLabels,category)){
@@ -1193,6 +1206,10 @@ export class WorkPage {
     if (action === 'section' && this.route.kind === 'detail') {
       const section = target.dataset.section as WorkPageSection;
       if (!Object.hasOwn(this.sections, section)) return;
+      // The former settings deep link is now a peer tab. Only consume the
+      // extra history entry made by that tab, never a cross-workspace jump.
+      const previous=this.history.at(-1)?.route;
+      if(this.route.section==='settings'&&previous?.kind==='detail'&&previous.workId===this.route.workId&&previous.section!=='settings')this.history.pop();
       this.route = {kind: 'detail', workId: this.route.workId, section}; this.requestedRowFocus = false; this.returnFocus = undefined; this.notice = ''; this.renderRoute();
       this.root.querySelector<HTMLButtonElement>('.sac-page-tabs [aria-current="page"]')?.focus();
       return;
@@ -1229,7 +1246,7 @@ export class WorkPage {
     if (action === 'set-status') {
       const route = this.route, work = this.snapshot?.works.find(row => row.id === id)?.record.value;
       const next = target.dataset.nextStatus;
-      if (!work || work.id !== id || !next || !Object.hasOwn(statuses,next)) { this.updateNotice('请刷新后重新选择 Work 状态'); return; }
+      if (!work || work.id !== id || !next || !Object.hasOwn(statuses,next)) { this.updateNotice('请刷新后重新选择工作区状态'); return; }
       const current = () => !this.disposed && this.route === route && route.kind === 'detail' && route.workId === id
         && route.section === 'settings' && target.closest<HTMLElement>('[data-workspace-settings]')?.dataset.workspaceSettings === id
         && this.root.contains(target) && isWorkPageVisible(this.root);
@@ -1330,7 +1347,11 @@ export class WorkPage {
       }
       else if(action==='create-task'){const route=this.route;await actions.createTask?.(route.kind==='detail'?route.workId:undefined,this.context,()=>!this.disposed&&this.route===route);}
       else if(action==='link-task'){const route=this.route;const completed=await actions.linkTask?.(id,()=>!this.disposed&&this.route===route);if(completed!==false&&!this.disposed&&this.route===route)await this.refresh();}
-      else if (action === 'add-goal') await actions.addGoal?.(id,this.snapshot?.works.find(row=>row.id===id)?.record.value?.goal||'');
+      else if (action === 'add-goal') {
+        const work=this.snapshot?.works.find(row=>row.id===id)?.record.value;
+        if(work?.id===id && this.route.kind==='detail' && this.route.section==='settings' && this.route.workId===id)
+          await actions.addGoal?.(id,work.goal,work.title);
+      }
       else if (action === 'link' && this.context) {
         const context=this.context,entryCurrent=this.currentEntry('link',target.dataset);
         const current=()=>this.context===context && entryCurrent();
@@ -1367,15 +1388,42 @@ export class WorkPage {
   }
   private setPending(pending:boolean):void {
     this.pending=pending;
-    for (const field of this.root.querySelectorAll<HTMLSelectElement|HTMLButtonElement>('[data-quick-work-status],[data-page-action=set-status]')) field.disabled = pending || this.loading;
+    for (const field of this.root.querySelectorAll<HTMLSelectElement|HTMLButtonElement>('[data-quick-work-status],[data-page-action=set-status],[data-page-action=work-group],[data-page-action=edit-period],[data-page-action=add-goal],[data-page-action=add-todo]')) field.disabled = pending || this.loading;
     // The fieldset blocks a second gesture without revoking the selected button's own eligibility.
     for(const group of this.root.querySelectorAll<HTMLFieldSetElement>('fieldset.sac-task-document-actions'))group.disabled=pending;
+  }
+  private changePeriod(trigger:HTMLButtonElement,id:string){
+    const {route,snapshot}=this,write=this.options.actions.setPeriod;
+    const work=snapshot?.works.find(row=>row.id===id)?.record.value;
+    if(!snapshot||!write||!work||work.id!==id||this.pending||this.loading||!isValidDocumentRootId(id)||
+       route.kind!=='detail'||route.section!=='settings'||route.workId!==id||
+       trigger.closest<HTMLElement>('[data-workspace-settings]')?.dataset.workspaceSettings!==id)return;
+    const expected=work.period;
+    const current=()=>!this.disposed&&this.route===route&&snapshot===this.snapshot&&!this.loading&&
+      this.root.contains(trigger)&&isWorkPageVisible(this.root)&&trigger.dataset.workId===id;
+    editPeriod(trigger,work.title,expected,async next=>{
+      if(!current()||this.pending)throw Error('工作区已变化，请刷新后再修改日期。');
+      this.setPending(true);
+      try{
+        await write(id,next,expected,current);
+        // A tab may become hidden during the kernel write. Apply its verified result
+        // to the same snapshot without taking focus from the user's new tab.
+        if(this.disposed||this.route!==route||snapshot!==this.snapshot||this.loading)return;
+        for(const rows of [snapshot.works,snapshot.continueWorks]){
+          const row=rows.find(item=>item.id===id);
+          if(row?.record.value?.id===id)row.record={value:{...row.record.value,period:next}};
+        }
+        this.render();
+        return isWorkPageVisible(this.root)?this.root.querySelector<HTMLElement>('[data-page-action=edit-period]'):null;
+      }finally{this.setPending(false);}
+    });
   }
   private chooseGroup(trigger:HTMLButtonElement,id:string){
     const write=this.options.actions.setGroup;
     const snapshot=this.snapshot,route=this.route;
     if(!write||!snapshot||this.pending||this.loading||!isValidDocumentRootId(id)||
-      trigger.closest<HTMLElement>('[data-work-card]')?.dataset.workCard!==id)return;
+      !(route.kind==='home'&&trigger.closest<HTMLElement>('[data-work-card]')?.dataset.workCard===id||
+        route.kind==='detail'&&route.section==='settings'&&route.workId===id&&trigger.closest<HTMLElement>('[data-workspace-settings]')?.dataset.workspaceSettings===id))return;
     const row=snapshot.works.find(w=>w.id===id),work=row?.record.value;
     if(!work||work.id!==id)return;
     const expected=work.group;
@@ -1386,7 +1434,9 @@ export class WorkPage {
       this.setPending(true);
       try{
         await write(id,next,expected,current);
-        if(!current())return;
+        // A tab may become hidden during the kernel write. Apply its verified result
+        // to the same snapshot without taking focus from the user's new tab.
+        if(this.disposed||this.route!==route||snapshot!==this.snapshot||this.loading)return;
         // Only a change to the active membership needs a new task projection.
         // Never widen an emptied group silently to the whole workspace list.
         for(const rows of [snapshot.works,snapshot.continueWorks]){
@@ -1395,6 +1445,11 @@ export class WorkPage {
         }
         if(this.newWorkId===id)this.newWorkId=undefined;
         this.foldedGroups.delete(next);
+        if(route.kind==='detail'){
+          if(this.group!==undefined)this.syncTaskGroup();
+          this.render();
+          return isWorkPageVisible(this.root)?this.root.querySelector<HTMLElement>('[data-page-action=work-group]'):null;
+        }
         if(this.group!==undefined&&this.syncTaskGroup())this.refreshHomeTodos(false,true);
         const selector=this.root.querySelector<HTMLSelectElement>('[data-work-group-filter]');
         if(selector)this.syncGroupFilter(selector);
@@ -1402,7 +1457,7 @@ export class WorkPage {
         const target=this.root.querySelector<HTMLElement>('[data-page-action=work-group][data-work-id="'+id+'"]');
         const fallback=selector&&!selector.hidden?selector:this.root.querySelector<HTMLElement>('[data-work-search]');
         this.updateNotice(target?'':'「'+work.title+'」'+(next?'已移至「'+next+'」':'已移出分组'));
-        return target??fallback;
+        return isWorkPageVisible(this.root)?target??fallback:null;
       }finally{this.setPending(false);}
     });
   }
@@ -1554,7 +1609,7 @@ export class WorkPage {
   }
   private readerButton(row: CatalogWork): string {
     if (!this.options.actions.openReader || row.record.value?.id !== row.id) return '';
-    return button('open-reader', pageIcon('book')+intentLabel('读资料', readingHint(this.readingProgress.get(row.id) === true)), `data-work-id="${esc(row.id)}"`);
+    return button('open-reader', pageIcon('book')+'<span data-read-label>'+readingHint(this.readingProgress.get(row.id) === true)+'</span>', `data-work-id="${esc(row.id)}"`);
   }
   private moreWorkActions(row: CatalogWork): string {
     const attrs = `data-work-id="${esc(row.id)}"`;
@@ -1562,8 +1617,10 @@ export class WorkPage {
     const resume = row.record.value?.status === 'active' && row.resume.value
       ? button('resume', '恢复上次协作的文档位置', attrs) : '';
     const issue = row.resume.error ? errorMarkup(row.resume.error) : '';
-    return native || resume || issue
-      ? `<details class="sac-work-more"><summary>更多操作</summary><div class="sac-page-actions">${native}${resume}</div>${issue}</details>` : '';
+    const repair=this.route.kind==='detail'&&this.route.section==='documents'&&this.options.actions.addEpubMaterial
+      ? `<div class="sac-epub-repair">${button('reimport-epub','修复 EPUB 目录',attrs)}<small>选择原文件，按书中目录导入副本。原资料、笔记和导图会保留，副本使用新笔记。</small></div>`:'';
+    return native || resume || issue || repair
+      ? `<details class="sac-work-more"><summary>更多操作</summary><div class="sac-page-actions">${native}${resume}</div>${repair}${issue}</details>` : '';
   }
   private quickStatus(row: CatalogWork): string {
     const work = row.record.value;
@@ -1618,13 +1675,13 @@ export class WorkPage {
       ? this.focusPanel.cardDescriptionPrefix + '-' + row.id : '';
     const focus = focusId ? `<span id="${focusId}"><span class="sac-focus-label">累计专注 </span><span data-focus-work-total="${id}">读取中…</span></span>` : '';
     const meta = status || tasks || focus ? `<span class="sac-card-meta">${status}${tasks}${focus}</span>` : '';
-    const text = `<span class="sac-card-name"><span class="sac-card-title">${title}</span>${goal}</span>${meta}`;
+    const text = `<span class="sac-card-name"><span class="sac-card-title">${title}</span>${this.periodCaption(work)}${goal}</span>${meta}`;
     const enterLabel=`<span class="sac-card-enter" aria-hidden="true">${pageIcon('next')}</span>`;
     const action = linking
       ? `<div class="sac-card-summary">${text}</div>${this.context?.documentId === row.id ? '<small>当前文档不能作为自己的引用。</small>' : work && this.context ? button('link','关联当前文档作为资料',`data-work-id="${id}"`) : ''}`
       : button('detail', text+enterLabel, `class="sac-card-entry" data-work-id="${id}" aria-label="进入工作区 ${title}"${focusId ? ` aria-describedby="${focusId}"` : ''}`);
     const todoButton=this.homeTodos && this.route.kind==='home' && work?.id===row.id && isValidDocumentRootId(row.id)
-      ?toolButton('work-todos','checklist','待办',`data-work-id="${id}" aria-haspopup="dialog" aria-label="查看工作区待办 · ${title}"`):'';
+      ?toolButton('work-todos','checklist','任务',`data-work-id="${id}" aria-haspopup="dialog" aria-label="查看工作区任务 · ${title}"`):'';
     const group=this.options.actions.setGroup&&this.route.kind==='home'&&work?.id===row.id&&isValidDocumentRootId(row.id)
       ?button('work-group',esc(work.group||'分组'),`data-work-id="${id}" aria-haspopup="dialog" title="设置分组 · ${esc(work.group||'未分组')}" aria-label="调整「${title}」的分组，当前${esc(work.group||'未分组')}"`):'';
     const controls=todoButton||group?`<div class="sac-work-row-tools">${group}${todoButton}${control}</div>`:control;
@@ -1647,14 +1704,22 @@ export class WorkPage {
   private filters(): string {
     return `<div class="sac-page-filters"><input data-work-search aria-label="搜索工作区名称或目标" placeholder="搜索名称、分组、目标或状态" value="${esc(this.query)}"><select data-work-status aria-label="筛选工作区状态"><option value="all">全部状态</option>${Object.entries(statuses).map(([value,label])=>`<option value="${value}" ${value===this.status?'selected':''}>${label}</option>`).join('')}</select></div><div class="sac-page-grid" data-work-results>${this.cards()}</div>`;
   }
-  private lifecycle(work:WorkRecord):string {
+  private periodCaption(work?:WorkRecord){
+    return work?.period?`<span class="sac-work-period">${pageIcon('planned')}${esc(periodLabel(work.period))}</span>`:'';
+  }
+  private workPlan(work:WorkRecord):string {
     const id = `data-work-id="${esc(work.id)}"`;
+    const actions=this.options.actions;
     const start = work.status === 'active' ? '' : button('set-status', work.status === 'planned' ? '开始工作' : '恢复工作', `${id} data-next-status="active"`);
-    const finish = work.status === 'completed' ? '' : button('set-status', '完成 Work', `${id} data-next-status="completed"`);
-    const controls = this.options.actions.setStatus ? `<div class="sac-page-actions">${start}${finish}</div>
-      <details><summary>更改状态／结束工作</summary><p>达到预期结果后，手动标记“已完成”；不再推进时标记“已关闭”。${this.tasksEnabled ? '任务完成或 AI 回复结束不会自动结束 Work，' : ''}文档、资料与会话会继续保留。</p>
-      <div class="sac-page-actions"><label>改为 ${this.statusSelect(work,true)}</label></div></details>` : '';
-    return `<section class="sac-work-lifecycle" data-work-lifecycle aria-label="工作状态"><h3>工作状态</h3><div><strong>${statuses[work.status]}</strong><span>${workStatusDescriptions[work.status]}</span></div>${controls}</section>`;
+    const finish = work.status === 'completed' ? '' : button('set-status', '标记完成', `${id} data-next-status="completed"`);
+    const item=(label:string,value:string,control:string,extra='')=>
+      `<div class="sac-plan-row" ${extra}><h3>${label}</h3><div>${value}</div><div class="sac-page-actions">${control}</div></div>`;
+    return `<section data-workspace-settings="${esc(work.id)}" aria-label="${workPlanLabel}">
+      ${item('工作目标',esc(work.goal||'尚未填写'),actions.addGoal ? button('add-goal',work.goal?'查看与修改':'添加目标',id):'')}
+      ${item('计划周期',esc(periodLabel(work.period)||'未设日期'),actions.setPeriod?button('edit-period',work.period?'调整日期':'设置日期',id+' aria-haspopup="dialog"'):'')}
+      ${item('分组',esc(work.group||'未分组'),actions.setGroup?button('work-group','更改分组',id+' aria-haspopup="dialog"'):'')}
+      ${item('工作状态',statuses[work.status]+' · '+workStatusDescriptions[work.status],actions.setStatus?start+finish:'','data-work-lifecycle')}
+    </section>`;
   }
   private sessionGroup(work:WorkRecord,kind:SessionChoice['kind'],choices:SessionChoice[],error?:string):string {
     const id=work.id;
@@ -1736,7 +1801,7 @@ export class WorkPage {
           open=button('open-derived',derived.role==='reader-notes'?'打开共享笔记':'查看导图',attrs);
       }
       const read=!derived&&actions.openReader&&actions.openMaterial&&this.readableMaterial(row,doc.id)
-        ?button('read-material','用 Reader 阅读',attrs):'';
+        ?button('read-material','打开阅读',attrs):'';
       const editor=doc.classifiable&&this.options.actions.classifyMaterial
         ?`<details class="sac-material-class"><summary>更改分类</summary><label>在此工作区归为<select data-material-class>${(['document','note','appendix'] as const).map(value=>`<option value="${value}"${doc.category===value?' selected':''}>${categoryLabels[value]}</option>`).join('')}</select></label>${button('classify-material','保存分类',attrs)}</details>`:'';
       const taskSource=derived?.pdf?.primary?row.documents.value?.find(item=>item.id===derived.sourceDocumentId):!derived?doc:undefined;
@@ -1744,19 +1809,20 @@ export class WorkPage {
       return `<article class="sac-material-row" data-material-id="${esc(doc.id)}"${source} tabindex="-1"${isSelected(doc)?' aria-current="true"':''}><div><strong>${esc(doc.title.value||doc.id)}</strong><small>${caption}</small>${tasks}</div><div class="sac-page-actions">${read}${open}${editor}</div></article>`;
     };
     const categories=(Object.keys(categoryLabels) as MaterialCategory[]).map(category=>({category,docs:items.filter(doc=>doc.category===category)}))
-      .filter(({category,docs})=>category!=='pdf'||docs.length||this.options.actions.addPdfMaterial||this.options.actions.openPdfMaterial);
-    const index=categories.map(({category,docs})=>button('material-group',categoryLabels[category]+' '+docs.length,
-      `data-work-id="${esc(row.id)}" data-material-target="${category}"${docs.length?'':' disabled'}`)).join('');
+      .filter(({docs})=>docs.length>0);
+    const index=categories.length>1?categories.map(({category,docs})=>button('material-group',categoryLabels[category]+' '+docs.length,
+      `data-work-id="${esc(row.id)}" data-material-target="${category}"`)).join(''):'';
     const groups=categories.map(({category,docs})=>{
       const sections=([['本工作区的资料',false],['已引用的资料',true]] as const).map(([label,external])=>{
         const rows=docs.filter(doc=>(doc.kind==='external')===external).map(renderRow);
-        return rows.length?`<section aria-label="${label}"><h4>${label}</h4>${rows.join('')}</section>`:'';
+        const heading=external||rows.length!==docs.length?`<h4>${label}</h4>`:'';
+        return rows.length?`<section aria-label="${label}">${heading}${rows.join('')}</section>`:'';
       }).join('');
       const hint=category==='appendix'?'<small>可将思源文档归为附录。</small>':'';
-      return `<div class="sac-material-category" data-material-category="${category}" role="group" aria-label="${categoryLabels[category]}" tabindex="-1"><h3>${categoryLabels[category]}</h3>${hint}${sections||`<small>暂无${categoryLabels[category]}</small>`}</div>`;
+      return `<div class="sac-material-category" data-material-category="${category}" role="group" aria-label="${categoryLabels[category]}" tabindex="-1"><h3>${categoryLabels[category]}</h3>${hint}${sections}</div>`;
     }).join('');
     const warning = relations ? `<p data-relations-warning role="status"${relations.incomplete?'':' hidden'}>部分任务与资料的关联暂不可核实，以下显示已核实的关联。</p>` : '';
-    return `<div data-work-materials role="region" tabindex="-1" aria-label="工作区资料"><nav data-material-index class="sac-page-actions" aria-label="按资料分类定位">${index}</nav>${missing}${issues}${warning}${groups}</div>`;
+    return `<div data-work-materials role="region" tabindex="-1" aria-label="工作区资料">${index?`<nav data-material-index class="sac-page-actions" aria-label="按资料分类定位">${index}</nav>`:''}${missing}${issues}${warning}${groups||(!missing&&!issues?'<p>还没有资料。可以添加 PDF、EPUB 或关联思源文档。</p>':'')}</div>`;
   }
   private materialTasksMarkup(row: CatalogWork, doc: CatalogDocument, relations: MaterialRelations): string {
     const related = relations.byMaterial.get(doc.id);
@@ -1792,28 +1858,28 @@ export class WorkPage {
     if (!work) return `<h2>工作区</h2>${errorMarkup(row.record.error)}`;
     if (work.id !== row.id || !Object.hasOwn(statuses,work.status)) return `<h2>工作区</h2>${errorMarkup('工作区身份或状态暂不可核对，请刷新后再试。')}`;
     const model=this.options.actions.readingModel?button('reading-model','阅读模型',workId+' aria-haspopup="dialog"'):'';
-    if (section === 'settings') {
-      return `<section data-workspace-settings="${esc(id)}"><div class="sac-section-heading"><h2>工作区设置</h2>${model}${button('return-workspace','返回工作区',workId)}</div>
-        <p>${esc(work.title)}</p><section aria-label="工作目标"><h3>工作目标</h3><p>${esc(work.goal || '尚未填写目标')}</p>
-        ${this.options.actions.addGoal ? button('add-goal',work.goal ? '查看／核对目标' : '添加目标（可选）',workId) : ''}</section>${this.lifecycle(work)}</section>`;
-    }
+    const planning=section==='settings';
     const tabs = Object.entries(this.sections).map(([key,label]) =>
-      button('section',label,`data-section="${key}" ${section === key ? 'aria-current="page"' : ''}`)).join('');
-    const header = `<div class="sac-workspace-title"><div><h2>${esc(work.title)}</h2>${work.goal ? `<p>${esc(work.goal)}</p>` : ''}</div>
-      <div class="sac-page-actions">${this.quickStatus(row) || statusTag(work)}${model}${toolButton('work-settings','settings','工作区设置',workId)}</div></div>
+      button('section',label,`data-section="${key}" ${section === key ? 'aria-current="page"' : ''}`)).join('')+
+      button('work-settings',workPlanLabel,workId+(planning?' aria-current="page"':''));
+    const status=planning&&this.options.actions.setStatus?this.statusSelect(work,true):this.quickStatus(row)||statusTag(work);
+    const add=this.options.actions.addTodo?toolButton('add-todo','create','新建任务',workId+' aria-haspopup="dialog"'):'';
+    const header = `<div class="sac-workspace-title"><div><h2>${esc(work.title)}</h2>
+      ${planning?'':this.periodCaption(work)}${work.goal&&!planning ? `<p>${esc(work.goal)}</p>` : ''}</div>
+      <div class="sac-page-actions">${status}${model}${add}</div></div>
       ${this.focusPanel && isValidDocumentRootId(id) ? focusDetail(id) : ''}
       <nav class="sac-page-actions sac-page-tabs" aria-label="工作内容分类">${tabs}</nav>`;
     let content: string;
-    if (section === 'documents') {
+    if(planning)content=this.workPlan(work);
+    else if (section === 'documents') {
       const link = this.context && this.context.documentId !== row.id ? button('link','关联当前文档作为资料',workId) : '';
       const pdf=this.options.actions.addPdfMaterial?button('add-pdf','添加 PDF',workId)+button('retry-pdf','重试添加 PDF',workId+' hidden'):'';
-      const epub=this.options.actions.addEpubMaterial?button('add-epub','添加 EPUB',workId+' title="保留电子书原件，按章节导入思源正文，无需 OCR"')+button('retry-epub','继续导入 EPUB',workId+' hidden')+
-        '<details><summary>旧 EPUB 目录有误？</summary><p>选择原 EPUB，按正式目录重新导入一个副本。旧正文、笔记和导图保留在旧资料下；副本默认新建笔记，不自动迁移或覆盖。</p>'+button('reimport-epub','创建目录修订副本',workId)+'</details>':'';
+      const epub=this.options.actions.addEpubMaterial?button('add-epub','添加 EPUB',workId+' title="保留电子书原件，按章节导入思源正文，无需 OCR"')+button('retry-epub','继续导入 EPUB',workId+' hidden'):'';
       content = `<div class="sac-page-actions sac-material-tools">${this.readerButton(row)}${pdf}${epub}${link}</div>${this.materials(row)}`;
     } else if (section === 'sessions') {
       const choices = sessionChoices(id,row.chats.value || [],row.rooms.value || []);
       const reading = this.options.actions.openReader
-        ? `<section class="sac-reading-conversation" aria-label="阅读问答"><div><h3>阅读问答</h3><p>在 Reader 中就选定的资料提问。在这个工作区换读资料时，可以继续同一段阅读问答。</p></div>${button('reading-materials','选择资料去阅读',workId)}</section>` : '';
+        ? `<section class="sac-reading-conversation" aria-label="阅读问答"><div><h3>阅读问答</h3><p>在阅读页提问。切换本工作区的资料后，可以继续这段对话。</p></div>${button('reading-materials','选择资料去阅读',workId)}</section>` : '';
       const botRooms=this.options.botRooms
         ? `<section class="sac-session-group" data-session-kind="hermes-bots" aria-label="Hermes Bot 群聊"><div class="sac-section-heading"><h3>Hermes Bot 群聊</h3><div class="sac-page-actions">${button('bot-rooms','进入 Hermes 群聊',workId)}</div></div><p>与 Hermes Desktop 的 Bot 在群内讨论。</p></section>` : '';
       content = this.sessionGroup(work,'hermes',choices,row.chats.error) + reading + this.sessionGroup(work,'ekko',choices,row.rooms.error) + botRooms;
@@ -1821,7 +1887,7 @@ export class WorkPage {
       const actions = `${this.options.actions.linkTask ? button('link-task','关联已有任务',workId) : ''}${this.options.actions.createTask ? button('create-task','新建任务') : ''}`;
       const browse = row.tasks.value?.length === 0 ? button('section','选择资料','data-section="documents"') : '';
       content = `<section class="sac-workspace-tasks"><div class="sac-section-heading"><div><h3>工作区任务</h3><small data-task-progress="${esc(id)}">${this.progressLabel(row)}</small></div><div class="sac-page-actions">${actions}</div></div>
-        <div data-linked-tasks tabindex="-1" role="region" aria-label="工作区待办">${this.linkedTasks(row)}</div>${browse}</section>`;
+        <div data-linked-tasks tabindex="-1" role="region" aria-label="工作区任务">${this.linkedTasks(row)}</div>${browse}</section>`;
     }
     return `<main data-workspace-screen="${esc(id)}" aria-label="${esc(work.title)} 工作区">${header}${content}${this.moreWorkActions(row)}</main>`;
   }
@@ -1969,7 +2035,7 @@ export class WorkPage {
     const {shortcuts,todos,settings} = this.options.actions;
     const dialog = 'aria-haspopup="dialog"';
     return [
-      todos && !(this.homeTodos&&this.route.kind==='home') ? toolButton('todos','todos',this.route.kind==='detail'?'工作区待办':'收集箱',dialog) : '',
+      todos && !(this.homeTodos&&this.route.kind==='home') ? toolButton('todos','todos',this.route.kind==='detail'?'工作区任务':'收集箱',dialog) : '',
       this.options.actions.calendar && !(this.homeCalendar&&this.route.kind==='home') ? toolButton('calendar','planned','日历',dialog) : '',
       shortcuts ? toolButton('shortcuts','shortcuts','快捷操作',dialog) : '',
       settings ? toolButton('settings','settings','全局设置',dialog) : '',
@@ -2116,7 +2182,7 @@ export class WorkPage {
           ${toolButton('back','back','返回')}${this.scenes?'':button('home','首页')}${pageIcon('next')}
           <span aria-current="page">${this.route.kind==='detail'?'工作区':'关联文档'}</span>
         </nav>
-        <div class="sac-page-actions">${this.scenes?(this.route.kind==='detail'&&this.options.actions.todos?toolButton('todos','checklist','工作区待办','aria-haspopup="dialog"'):''):this.tools()}${toolButton('refresh','refresh','刷新')}</div>
+        <div class="sac-page-actions">${this.scenes?(this.route.kind==='detail'&&this.options.actions.todos?toolButton('todos','checklist','工作区任务','aria-haspopup="dialog"'):''):this.tools()}${toolButton('refresh','refresh','刷新')}</div>
       </header>${feedback}`;
     const content=`<div class="sac-page-inner" data-work-page="${this.route.kind}">${header}${body}</div>`;
     const screen=this.scenes
@@ -2127,6 +2193,7 @@ export class WorkPage {
       if((this.botPanel||this.pdfPicker||this.epubPicker)&&previous?.classList.contains('sac-work-page'))previous.outerHTML=screen;
       else this.root.innerHTML=screen;
     }
+    if(this.pending||this.loading)this.setPending(this.pending);
     const groupFilter=this.root.querySelector<HTMLSelectElement>('[data-work-group-filter]');
     if(groupFilter)this.syncGroupFilter(groupFilter);
     if(this.scenes&&(this.route.kind!=='home'||this.area!=='home'))this.homeTodos?.park();

@@ -19,7 +19,8 @@ test('bundle registers a visible RightTop dock before async settings load', asyn
       calls.push({ kind: 'dock', options });
       const element = document.createElement('div');
       options.init.call({ element });
-      assert.match(element.textContent || '', /Work/);
+      assert.match(element.textContent || '', /选择工作区/);
+      assert.doesNotMatch(element.textContent || '', /工作区设置|未选择 Work/);
       assert.ok(element.querySelector('[data-action="add-reference"]'), 'dock must offer add-current-selection');
       assert.ok(element.querySelector('[data-references]'), 'dock must render reference basket');
       assert.ok(element.querySelector('[data-action="chat-menu-new"]'), 'dock must offer new conversation');

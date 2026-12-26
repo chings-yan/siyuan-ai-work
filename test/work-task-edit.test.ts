@@ -125,7 +125,7 @@ test('旧页任务读取在途时新页收到保存通知，串行转交新页�
   const second=f.page.refreshTasks();assert.equal(first,second);release({kind:'found',value:task('one',false)});await Promise.all([first,second]);
   assert.equal(calls,2);assert.equal(peak,1);
   assert.equal(f.root.querySelector('[data-work-next-status]'),select);assert.equal(select.value,'closed');assert.equal(f.dom.window.document.activeElement,select);assert.equal(f.row.tasks.value.length,1);
-  const workspace=[...f.root.querySelectorAll<HTMLButtonElement>('[data-workspace-settings] button')].find(button=>button.textContent?.includes('返回工作区'));
+  const workspace=f.root.querySelector<HTMLButtonElement>('[data-section="tasks"]');
   assert.ok(workspace);workspace.click();
   assert.match(f.root.querySelector('[data-task-progress]')!.textContent||'',/已完成 1\/1/);
   assert.match(f.root.querySelector('[data-linked-tasks]')!.textContent||'',/已完成/);

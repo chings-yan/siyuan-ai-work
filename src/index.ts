@@ -1,3 +1,4 @@
+import { workListLabel, workListRoute, workPlanRoute } from './work/destinations.ts';
 import type {PlanIntent} from './work/calendar-schedule.ts';
 import {dueDays,homeTodoSource} from './work/calendar-due.ts';
 import {CalendarHistory} from './work/calendar-history.ts';
@@ -298,7 +299,7 @@ export default class HermesWorkbench extends Plugin {
   add('日历','安排待办和查看使用记录',()=>this.openCalendar(),'排期 日程 阅读记录 时间 字数 活动 读书 月历');
   add('未来待办','查看明天及以后的待办',()=>this.openTodos({view:'later'}),'待办计划 任务');
   if(work){
-   add('工作区待办','当前工作区',()=>this.openTodos({workId:work}),'任务');
+   add('工作区任务','当前工作区',()=>this.openTodos({workId:work}),'任务');
    add('继续工作对话','Hermes',()=>this.openReaderWorkChat(work,current),'会话 私聊');
    add('阅读资料','当前工作区',()=>reader?.openWork(work),'读书');
   }
@@ -307,13 +308,14 @@ export default class HermesWorkbench extends Plugin {
    add('关联已有会话','Hermes',()=>this.associateFromDock(this.showChatDock('work')),'查找 私聊 群聊');
   }
   add('打开协作侧栏','Hermes',()=>{this.showChatDock();},'对话');
-  add('工作区首页','管理工作区',()=>this.openWorkPage({kind:'home'}),'全部工作区 我的工作区');
+  add('工作台首页','日历、任务和最近的工作区',()=>this.openWorkPage({kind:'home'}),'工作区首页');
+  add(workListLabel,'查看和筛选所有工作区',()=>this.openWorkPage(workListRoute),'全部工作区 我的工作区');
   if(reader)add('阅读首页','选择工作区',()=>reader.open(),'读书 Reader');
   if(this.focusShortcut)add('专注计时','番茄钟',()=>this.focusShortcut?.toggle());
   add('连接设置','Hermes',()=>this.openSettings(document.activeElement as HTMLElement||document.body,'hermes'),'配对');
   this.actionCenter=new WorkbenchActionCenter({
    doc:document,name:this.name,shortcuts,
-   captureTodo:draft=>{if(current())this.openTodos({draft});},
+   captureTodo:draft=>{if(current())this.openTodos({draft,compose:true});},
    works:async signal=>(await this.selectableWorks(undefined,signal)).filter(w=>!w.unavailable).map(w=>({
     label:w.title,hint:w.id===work?'当前工作区':'打开工作区',run:()=>this.openWorkPage({kind:'detail',workId:w.id})
    })),
@@ -346,8 +348,8 @@ export default class HermesWorkbench extends Plugin {
   if(this.disposed||attrs['custom-ai-work-v0']!=='1'||(Object.hasOwn(attrs,'id')&&attrs.id!==id))return false;
   return group.name ? readGroup(attrs)===group.name : !attrs[groupAttribute];
  };
- private calendarOptions(doc:Document):Pick<ConstructorParameters<typeof CalendarPanel>[0],'doc'|'name'|'usage'|'todos'|'history'|'verifyGroupWork'|'openTask'|'open'>{
-  return {name:this.name,doc,usage:this.calendarUsage!,todos:this.todoService,history:this.calendarHistory,verifyGroupWork:this.verifyGroupWork,
+ private calendarOptions(doc:Document):Pick<ConstructorParameters<typeof CalendarPanel>[0],'doc'|'name'|'usage'|'todos'|'history'|'works'|'verifyGroupWork'|'openTask'|'open'>{
+  return {name:this.name,doc,usage:this.calendarUsage!,todos:this.todoService,history:this.calendarHistory,works:id=>this.selectableWorks(id),verifyGroupWork:this.verifyGroupWork,
    openTask:async(id,current)=>{
     if(!await this.todoService.kernel.get(id))throw Error('待办已移除');
     if(!this.disposed&&current())await openTab({app:this.app,doc:{id,action:['cb-get-focus']}});
@@ -489,8 +491,11 @@ export default class HermesWorkbench extends Plugin {
   }
  };
  private readonly workCreator = new WorkCreator(this.workHost,this.workStore,this.workService,this.taskReader,{taskIntegration});
- private readonly workCreateForm = new WorkCreateForm(this.workCreator,id=>this.openWorkPage({kind:'detail',workId:id}),()=>this.readWorkNotebookSetting(),async id=>{if(!(await this.workHost.getDocumentPath(id)))throw new Error('问题文档不存在或暂不可读取');await openTab({app:this.app,doc:{id}});},this.name,id=>this.workTab?.createdWork(id));
-  private readonly workGoalForm = new WorkGoalForm(this.workCreator,async()=>{this.workTab?.refresh();},this.name);
+ private readonly workCreateForm = new WorkCreateForm(this.workCreator,id=>this.openWorkPage({kind:'detail',workId:id}),()=>this.readWorkNotebookSetting(),async id=>{if(!(await this.workHost.getDocumentPath(id)))throw new Error('问题文档不存在或暂不可读取');await openTab({app:this.app,doc:{id}});},this.name,id=>this.workTab?.createdWork(id),workId=>this.openTodos({workId,compose:true}));
+  private readonly workGoalForm = new WorkGoalForm(this.workCreator,async()=>{this.workTab?.refresh();},this.name,async id=>{
+  if(!await this.workHost.getDocumentPath(id))throw Error('工作区主文档已移除或暂时无法读取。');
+  if(!this.disposed)await openTab({app:this.app,doc:{id}});
+ });
  private workTab?: WorkNativeTab;
  private readerFeature?: ReaderFeature;
  private settingsDialog?: SettingsDialog;
@@ -522,7 +527,7 @@ export default class HermesWorkbench extends Plugin {
    currentConnection:()=>this.connectionIdentity(),
    currentChat: (): { title: string; linked: boolean } | null => { const active=this.threads.find(thread=>thread.id===this.activeThreadId); return active ? { title:active.title||'当前对话', linked:Boolean(active.connectionId) } : null; },
    onOpenPage: route => { void this.openWorkPage(route); },
-   onBeginCreate: async id => { await this.workCreateForm.open(id?{documentId:id,title:await this.workHost.getDocumentTitle(id)}:null,'current'); },
+   onBeginCreate: id=>this.createWorkFromDock(id,'current'),
    onContextChanged: choice => {if(this.activeDraft)this.activeDraft.context=choice;},
    isBusy: () => this.chatBusy(), hasPendingWrite: () => Boolean(this.pendingProposal),
    canBrowseDocuments: () => this.activeRunPhase==='submitting' && Boolean(this.abortController) && !this.preparing && !this.accepting && !this.settingsSaving,
@@ -556,7 +561,7 @@ export default class HermesWorkbench extends Plugin {
      return this.connectionViews.find(view=>view.id===id)??choices.find(view=>view.id===id);
     },botRooms:(id,current,signal,local)=>this.hermesRoomPort({workId:id},current,signal,local),work:this.workStore.checkedChatPort(this.workflowStorage),pending:this.workStore.pendingPort(this.workflowStorage),config:()=>this.catalogConnection()},
     workContext:this.readerWorkContext,taskLabels:ids=>this.readerDocuments.readablePaths(ids),pdfSources:ids=>this.readerDocuments.sourcesWithPdfAttachments(ids),
-    manageWorks:()=>this.openWorkPage({kind:'home'}),
+    manageWorks:()=>this.openWorkPage(workListRoute),
     openModelChat:(host,context)=>this.openOrdinaryChat(host,context),
     onModelProvidersChanged:()=>this.refreshModelChatPanels(),
     readModelAnswer:(scope,chatId,messageId,sourceId)=>this.ordinaryChatService().answer(scope,chatId,messageId,sourceId),
@@ -727,7 +732,7 @@ export default class HermesWorkbench extends Plugin {
   if(prior)return prior;
   const existing=await this.workStore.chatLink(chat.chatId);
   if(!current())return null;
-  if(existing)throw Error(`原 Chat ${chat.chatId} 已有正式归属，请核对原 Work`);
+  if(existing)throw Error(`会话 ${chat.chatId} 已有关联，请核对原工作区`);
   const link=this.chatLinkFromView(chat,workId);
   try{await this.workStore.linkChat(link);}catch(error){
    await this.workStore.setPending({id:`chat:${chat.chatId}`,kind:'chat',workId,state:'unknown',details:`关联读回后本地保存未确认；chatId=${chat.chatId} connectionId=${connection.id} documentRootId=${documentRootId} storedSessionId=${storedSessionId}`,updatedAt:new Date().toISOString()});
@@ -742,16 +747,16 @@ export default class HermesWorkbench extends Plugin {
   let pendingSaved=false;
   try{await this.workStore.setPending({id:`chat:${link.chatId}`,kind:'chat',workId:link.workId,state:'unknown',details:evidence,updatedAt:new Date().toISOString()});pendingSaved=true;}catch{/* 显示 ID 供人工核对，不能重试外部写入 */}
    if(current()&&this.chatScopeCurrent(link.workId,link.documentRootId)){if(activate)this.saveDraft(root);const unknown={...link,state:'unknown' as const};this.threads=[...this.threads.filter(thread=>thread.id!==link.chatId),this.threadFromLink(unknown)];if(activate){this.activeThreadId=link.chatId;this.activateDraft();this.rememberThreads();}this.roomViews.forEach((_view,panel)=>{this.renderThreads(panel);if(activate)this.renderMessages(panel);});}
-  if(current())this.setStatus(root,`${operation} 已获 Bridge 回执，但本地关系保存失败；Chat ID：${link.chatId}${pendingSaved?'，已记录未决事项':'，未决事项也未保存'}。请核对后处理，勿重复请求。`);
+  if(current())this.setStatus(root,`${operation}已收到回复，但本地关联未能保存。会话编号为 ${link.chatId}${pendingSaved?'，已保留核对记录':'，核对记录也未保存'}。请先核对，勿重复操作。`);
  }
  private async linkCurrentChat():Promise<void>{
   const workId=this.workController.currentWorkId;
   const thread=this.ensureThread();
-  if(!workId||!thread)throw new Error('请先选择 Work 和 Chat');
-  if(thread.adapter==='unresolved')throw new Error('请先新建或关联 Hermes Chat，不能把待确认来源的本地占位对话写成正式关系');
+  if(!workId||!thread)throw new Error('请先选择工作区和会话');
+  if(thread.adapter==='unresolved')throw new Error('请先新建或关联 Hermes 会话。当前对话的来源尚未确认。');
   await this.workStore.linkChat({chatId:thread.id,workId,documentRootId:thread.documentRootId,connectionId:thread.connectionId!,adapter:thread.adapter,profile:thread.profile,storedSessionId:thread.storedSessionId||null,installId:thread.installId||null,title:thread.title,state:thread.state});
   this.workController.noteChat();
-  this.roomViews.forEach((_view,root)=>this.setStatus(root,'当前 Chat 已关联 Work'));
+  this.roomViews.forEach((_view,root)=>this.setStatus(root,'当前会话已关联到工作区'));
  }
  private async startNewChat(root:HTMLElement):Promise<void>{
   if(this.newChatInFlight)return;
@@ -768,7 +773,7 @@ export default class HermesWorkbench extends Plugin {
   if(!preparation.isCurrent())return;
   let connection:ConnectionView;
   try{connection=this.checkSelectedConnection();}catch(error){this.setStatus(root,error instanceof Error?error.message:String(error));return;}
-  if(connection.kind==='legacy-api'){this.setStatus(root,'旧 API 连接只能关联已有会话，不能新建 Chat');return;}
+  if(connection.kind==='legacy-api'){this.setStatus(root,'旧版 API 只能关联已有会话，无法新建会话');return;}
   const originConnection=this.connectionIdentity(),originGeneration=this.workLoadSeq,originNavigation=this.workController.navigationVersion,originView=this.viewCleanup.get(root);
   const isCurrent=()=>this.chatScopeCurrent(workId,documentRootId)&&root.isConnected&&originConnection===this.connectionIdentity()&&originGeneration===this.workLoadSeq&&originNavigation===this.workController.navigationVersion&&originView===this.viewCleanup.get(root);
   try{
@@ -776,12 +781,12 @@ export default class HermesWorkbench extends Plugin {
    const pending=await this.workStore.listPending();
    const unknown=links.find(link=>link.connectionId===connection.id&&link.documentRootId===documentRootId&&link.state==='unknown');
    const unresolved=pending.find(item=>item.kind==='chat'&&item.workId===workId&&item.id.startsWith('chat:')&&item.details.split(/\s+/).includes(`connectionId=${connection.id}`)&&item.details.split(/\s+/).includes(`documentRootId=${documentRootId}`));
-   if(unknown||unresolved){if(isCurrent())this.setStatus(root,`已有未决新建 Chat ID：${unknown?.chatId||unresolved!.id.slice(5)}，请先核对结果，不能重复新建。`);return;}
-  }catch(error){if(isCurrent())this.setStatus(root,`正式关系或未决记录无法读取，已停止新建：${error instanceof Error?error.message:String(error)}`);return;}
+   if(unknown||unresolved){if(isCurrent())this.setStatus(root,`上次新建的会话还未确认，编号为 ${unknown?.chatId||unresolved!.id.slice(5)}，请先核对结果，不能重复新建。`);return;}
+  }catch(error){if(isCurrent())this.setStatus(root,`无法读取会话关联或上次创建记录，已停止新建：${error instanceof Error?error.message:String(error)}`);return;}
   if(!isCurrent())return;
   const old=this.ensureThread(),originalThread=this.activeThreadId;
   let oldPins:ContextRef[]=[];
-  try{if(old)oldPins=await this.workStore.getPins(old.id);}catch(error){if(isCurrent())this.setStatus(root,`旧 Chat 固定资料无法读取，已停止新建：${error instanceof Error?error.message:String(error)}`);return;}
+  try{if(old)oldPins=await this.workStore.getPins(old.id);}catch(error){if(isCurrent())this.setStatus(root,`原会话的固定资料无法读取，已停止新建：${error instanceof Error?error.message:String(error)}`);return;}
   if(!isCurrent())return;
   const sameSource=()=>isCurrent()&&this.activeThreadId===originalThread&&!this.chatBusy()&&!this.pendingProposal;
   if(!sameSource())return;
@@ -794,7 +799,7 @@ export default class HermesWorkbench extends Plugin {
   if(generate===null||!sameSource())return;
   if(generate&&old){
    try{
-    if(!this.snapshot||this.snapshot.documentId!==old.documentRootId)throw new Error('旧 Chat 缺少当前文档快照');
+    if(!this.snapshot||this.snapshot.documentId!==old.documentRootId)throw new Error('原会话缺少当前文档快照');
     const result=await streamThreadChat(old,'请为用户即将新建的对话生成 100–300 汉字的接力信息，只说明尚未写入文档但对继续讨论有用的事项；不要声称已修改正文。',this.snapshot,{bridgeUrl:this.bridgeUrl,capabilityToken:this.bridgeToken,documentRootId:old.documentRootId,references:[]},()=>{});
     if(!isCurrent())return;
     if(result.state!=='complete')throw new Error('接力信息结果未确认');
@@ -802,7 +807,7 @@ export default class HermesWorkbench extends Plugin {
     const edited=await editDecision(root,{title:'检查对话摘要',message:'确认后将这段内容带到新对话。',accept:'带入新对话',cancel:'跳过'},result.text);
     if(edited===null||!sameSource())return;
     handoff=edited.trim();
-   }catch(error){if(isCurrent())this.setStatus(root,`旧 Chat 暂不可用，新 Chat 将不继承讨论：${error instanceof Error?error.message:String(error)}`);}
+   }catch(error){if(isCurrent())this.setStatus(root,`原会话暂不可用，新会话将不含先前讨论：${error instanceof Error?error.message:String(error)}`);}
   }
   if(!sameSource())return;
   const local=newThread(documentRootId,'新对话');
@@ -818,28 +823,28 @@ export default class HermesWorkbench extends Plugin {
    if(!isCurrent()){return;}
    this.saveDraft(root);const thread=this.threadFromLink(link);this.threads.push(thread);this.activeThreadId=thread.id;this.activateDraft();this.rememberThreads();
    this.workController.noteChat();this.renderThreads(root);this.renderMessages(root);
-   if(pinsError)this.setStatus(root,`新 Chat 已保存，但固定资料沿用失败：${pinsError instanceof Error?pinsError.message:String(pinsError)}`);
+   if(pinsError)this.setStatus(root,`新会话已保存，但固定资料未能沿用：${pinsError instanceof Error?pinsError.message:String(pinsError)}`);
    if(handoff){const textarea=root.querySelector<HTMLTextAreaElement>('textarea');if(textarea){textarea.value=`【用户确认的接力信息】\n${handoff}\n\n`;textarea.dispatchEvent(new Event('input',{bubbles:true}));}}
   }catch(error){
-   if(acceptedLink&&!formalSaved){await this.preserveUnstoredChat(root,acceptedLink,'新建 Chat',isCurrent());return;}
+   if(acceptedLink&&!formalSaved){await this.preserveUnstoredChat(root,acceptedLink,'新建会话',isCurrent());return;}
    if(responseSeen||!(error instanceof BridgeError)||error.status>=500){
     const unknown:ChatLink={chatId:local.id,workId,documentRootId,connectionId:connection.id,adapter:connection.kind,profile:connection.profile,storedSessionId:null,installId:connection.installId,title:local.title,state:'unknown'};
     try{await this.workStore.linkChat(unknown);if(isCurrent()){this.saveDraft(root);this.threads.push(this.threadFromLink(unknown));this.activeThreadId=unknown.chatId;this.activateDraft();this.rememberThreads();this.renderThreads(root);this.renderMessages(root);}}
-    catch{await this.preserveUnstoredChat(root,unknown,'新建 Chat',isCurrent());return;}
+    catch{await this.preserveUnstoredChat(root,unknown,'新建会话',isCurrent());return;}
    }
-   if(isCurrent())this.setStatus(root,`新 Chat ${local.id} 结果待核对：${error instanceof Error?error.message:String(error)}；请勿重复点击新建。`);
+   if(isCurrent())this.setStatus(root,`新会话 ${local.id} 结果待核对：${error instanceof Error?error.message:String(error)}；请勿重复点击新建。`);
   }
  }
   private async selectChat(root:HTMLElement,chatId:string,connectionId?:string):Promise<void>{
    if(this.chatBusy()||this.pendingProposal||this.workController.isTransitioning){this.setStatus(root,'请先处理当前生成、导航或修改建议');return;}
    const selected=this.threads.find(thread=>thread.id===chatId&&(!connectionId||thread.connectionId===connectionId));
-   if(!selected){this.setStatus(root,'所选对话不属于当前 Work，请重新选择');return;}
+   if(!selected){this.setStatus(root,'所选会话不属于当前工作区，请重新选择');return;}
    this.saveDraft(root);++this.historyVersion;this.roomViews.get(root)?.leave();this.activeThreadId=chatId;this.activateDraft();await this.restoreDurableNotice();this.rememberThreads();this.workController.noteChat();
    this.roomViews.forEach((_view,panel)=>{this.renderThreads(panel);this.renderMessages(panel);});
    if(selected.adapter==='unresolved'||selected.state!=='ready'){this.setStatus(root,'对话来源或创建结果仍待确认，暂不能读取历史');return;}
    const generation=this.workLoadSeq;
    try{if(await this.loadThreadMessages(selected,generation)===false)return;if(this.activeThreadId===chatId&&generation===this.workLoadSeq){this.roomViews.forEach((_view,panel)=>this.renderMessages(panel));this.setStatus(root,'Hermes · 已连接');}}
-   catch(error){if(this.activeThreadId===chatId&&generation===this.workLoadSeq)this.setStatus(root,`Chat 历史暂不可读取：${error instanceof Error?error.message:String(error)}`);}
+   catch(error){if(this.activeThreadId===chatId&&generation===this.workLoadSeq)this.setStatus(root,`会话记录暂时无法读取：${error instanceof Error?error.message:String(error)}`);}
   }
  private async onWorkChanged(workId:string|null,isCurrent:()=>boolean=()=>true,onSelected?:(chatId:string)=>void):Promise<void>{
   if(!isCurrent())return;
@@ -888,18 +893,18 @@ export default class HermesWorkbench extends Plugin {
      scope.threads=scope.threads.map(thread=>thread.id===link.chatId?updated:thread);
      if(current){this.threads=scope.threads;if(selected)this.activateDraft();this.rememberThreads();this.roomViews.forEach((_view,root)=>this.renderThreads(root));}
     }
-   }catch(error){if(currentScope()&&this.activeThreadId===link.chatId)this.roomViews.forEach((_view,root)=>this.setStatus(root,`旧 Chat 来源仍待确认：${error instanceof Error?error.message:String(error)}`));}
+   }catch(error){if(currentScope()&&this.activeThreadId===link.chatId)this.roomViews.forEach((_view,root)=>this.setStatus(root,`原会话来源仍待确认：${error instanceof Error?error.message:String(error)}`));}
   }
   if(!currentScope())return;
   const active=this.threads.find(thread=>thread.id===this.activeThreadId);
   let historyIssue='';
-  if(active&&active.adapter!=='unresolved')try{await this.loadThreadMessages(active,generation,currentScope);}catch(error){historyIssue=`Chat 历史暂不可读取：${error instanceof Error?error.message:String(error)}`;}
+  if(active&&active.adapter!=='unresolved')try{await this.loadThreadMessages(active,generation,currentScope);}catch(error){historyIssue=`会话记录暂时无法读取：${error instanceof Error?error.message:String(error)}`;}
   if(currentScope()){
    this.roomViews.forEach((_view,root)=>this.renderMessages(root));
    try{
     const pending=(await this.workStore.listPending()).filter(item=>item.kind==='chat'&&item.workId===workId&&item.state==='unknown'&&(workId!==null||links.some(link=>item.id===`chat:${link.chatId}`||item.id===`chat-run:${link.chatId}`)||item.details.split(/\s+/).includes(`documentRootId=${documentId}`)));
-    if(currentScope()){const ids=pending.map(item=>item.id.replace(/^chat:/,'')).join('、');const issue=pending.length?`Chat ID ${ids} 有未决关系，请人工核对；未自动关联或重发。`:'';this.roomViews.forEach((_view,root)=>{this.renderPendingChatNotice(root,issue);if(historyIssue)this.setStatus(root,historyIssue);});}
-   }catch(error){if(currentScope())this.roomViews.forEach((_view,root)=>{this.renderPendingChatNotice(root,`未决 Chat 记录读取失败；正式 Chat 仍可查看：${error instanceof Error?error.message:String(error)}`);if(historyIssue)this.setStatus(root,historyIssue);});}
+    if(currentScope()){const ids=pending.map(item=>item.id.replace(/^chat:/,'')).join('、');const issue=pending.length?`会话 ${ids} 的关联或发送结果待核对。没有自动关联或重发。`:'';this.roomViews.forEach((_view,root)=>{this.renderPendingChatNotice(root,issue);if(historyIssue)this.setStatus(root,historyIssue);});}
+   }catch(error){if(currentScope())this.roomViews.forEach((_view,root)=>{this.renderPendingChatNotice(root,`待核对的会话暂时无法读取，已有会话仍可查看：${error instanceof Error?error.message:String(error)}`);if(historyIssue)this.setStatus(root,historyIssue);});}
   }
  }
  private async associateFromDock(root:HTMLElement){
@@ -1049,7 +1054,7 @@ export default class HermesWorkbench extends Plugin {
     let attempted=false,responseSeen=false,formalSaved=false;
     let acceptedLink:ChatLink|undefined;
     try{
-     if(!isCurrent()||workId&&!(await this.workService.readWork(workId)))throw new Error('Work 或文档已切换，请重新选择');
+     if(!isCurrent()||workId&&!(await this.workService.readWork(workId)))throw new Error('工作区或文档已切换，请重新选择');
      if(!isCurrent())throw new Error('页面或连接已变化，请重新选择');
      attempted=true;
      this.activeBindingKeys.add(bindingKey);
@@ -1060,7 +1065,7 @@ export default class HermesWorkbench extends Plugin {
      const showUi=isCurrent();closePicker();
      if(!showUi)return;
       const thread=this.threadFromLink(link);if(this.chatScopeCurrent(workId,documentRootId)){this.threads.push(thread);this.rememberThreads();this.roomViews.forEach((_view,panel)=>this.renderThreads(panel));}
-      this.workTab?.refresh();this.showAssociatedChatAction(root,thread.id,workId,`对话已关联到${workId?'所选 Work':'当前文档'}；当前对话未切换。可点击“打开对话”或在上方选择。`);
+      this.workTab?.refresh();this.showAssociatedChatAction(root,thread.id,workId,`对话已关联到${workId?'所选工作区':'当前文档'}；当前对话未切换。可点击“打开对话”或在上方选择。`);
     }catch(error){
       if(shared&&error instanceof BridgeError&&error.status===409&&error.code==='session_claimed'&&isCurrent()){
        try{
@@ -1073,12 +1078,12 @@ export default class HermesWorkbench extends Plugin {
         candidateError(candidateId,`已有会话入口，但读回未确认：${recoveryError instanceof Error?recoveryError.message:String(recoveryError)}；请核对原关联。`,error);return;
        }
       }
-      if(acceptedLink&&!formalSaved){const showUi=isCurrent();closePicker();await this.preserveUnstoredChat(root,acceptedLink,'关联 Chat',showUi,false);return;}
+      if(acceptedLink&&!formalSaved){const showUi=isCurrent();closePicker();await this.preserveUnstoredChat(root,acceptedLink,'关联会话',showUi,false);return;}
      if(attempted&&(responseSeen||!(error instanceof BridgeError)||error.status>=500)){
       const unknown:ChatLink={chatId:local.id,workId,documentRootId,connectionId:connection.id,adapter:connection.kind,profile:connection.profile,storedSessionId:candidateId,installId:connection.installId,title:local.title,state:'unknown'};
        let showUi=false;
        try{await this.workStore.linkChat(unknown);showUi=isCurrent();closePicker();if(showUi&&this.chatScopeCurrent(workId,documentRootId)){this.threads.push(this.threadFromLink(unknown));this.rememberThreads();this.roomViews.forEach((_view,panel)=>this.renderThreads(panel));}}
-       catch{const showUi=isCurrent();closePicker();await this.preserveUnstoredChat(root,unknown,'关联 Chat',showUi,false);return;}
+       catch{const showUi=isCurrent();closePicker();await this.preserveUnstoredChat(root,unknown,'关联会话',showUi,false);return;}
        // Closing the picker invalidates isCurrent; retain only this freshly checked result,
        // and keep the independent scene guard for any synchronous rendering callbacks.
        if(showUi&&sceneCurrent())this.setStatus(root,'上次关联结果待核对，当前对话未切换；请先核对原对话，勿重复关联。');
@@ -1171,7 +1176,7 @@ export default class HermesWorkbench extends Plugin {
  private unavailableService(service:ConnectionView|undefined,bound:boolean){
   if(!service)return new BridgeError(bound?'原会话的服务已变更，请核对原连接':'请选择可用的 Hermes 服务',409,'service_missing');
   const transient=service.state==='offline'&&(!localHermes(service)||
-   ['gateway_offline','gateway_read','timeout','launcher_missing','launcher_failed'].includes(localProblem(service)));
+   ['gateway_offline','gateway_read','timeout','launcher_missing','launcher_failed','package_query_failed','package_alias_missing'].includes(localProblem(service)));
   return new BridgeError(connectionAdvice(service),transient?503:409,transient?'service_offline':'service_unavailable');
  }
  private async syncHermesSessions():Promise<boolean>{
@@ -1397,7 +1402,7 @@ export default class HermesWorkbench extends Plugin {
   const readOriginal=async()=>{
    const link=await this.workStore.chatLink(expected.chatId);
    if(!current()||busy())return null;
-   if(!link||link.state!=='ready'||(['chatId','workId','documentRootId','connectionId','adapter','profile','installId','storedSessionId','legacyBridgeUrl'] as const).some(key=>link[key]!==expected[key]))throw new Error('原 Chat 正式关系已变化或结果待确认，请重新核对');
+   if(!link||link.state!=='ready'||(['chatId','workId','documentRootId','connectionId','adapter','profile','installId','storedSessionId','legacyBridgeUrl'] as const).some(key=>link[key]!==expected[key]))throw new Error('原会话的关联已变化或仍待确认，请重新核对');
    return link;
   };
   try{
@@ -1409,9 +1414,9 @@ export default class HermesWorkbench extends Plugin {
     generation=this.workLoadSeq;documentId=this.currentDocumentId();workId=this.workController.currentWorkId;activeChat=this.activeThreadId;history=this.historyVersion;
     link=await readOriginal();if(!link)return;
    }
-   if(!this.chatScopeCurrent(link.workId,link.documentRootId))throw new Error('当前文档或 Work 已变化，请重新核对原 Chat');
+   if(!this.chatScopeCurrent(link.workId,link.documentRootId))throw new Error('当前文档或工作区已变化，请重新核对原会话');
    const existing=this.threads.find(thread=>thread.id===link.chatId);
-   if(existing){if(existing.documentRootId!==link.documentRootId||existing.connectionId!==link.connectionId||existing.profile!==link.profile||(existing.installId||null)!==link.installId||(existing.storedSessionId||null)!==link.storedSessionId||existing.legacyBridgeUrl!==link.legacyBridgeUrl||existing.adapter!==link.adapter||existing.state!=='ready')throw new Error('原 Chat 本地身份已变化，请重新核对');}
+   if(existing){if(existing.documentRootId!==link.documentRootId||existing.connectionId!==link.connectionId||existing.profile!==link.profile||(existing.installId||null)!==link.installId||(existing.storedSessionId||null)!==link.storedSessionId||existing.legacyBridgeUrl!==link.legacyBridgeUrl||existing.adapter!==link.adapter||existing.state!=='ready')throw new Error('原会话的本地记录已变化，请重新核对');}
    else this.threads.push(this.threadFromLink(link));
    await this.selectChat(root,link.chatId,link.connectionId);
   }catch(error){if(current()&&!busy())this.setStatus(root,error instanceof Error?error.message:String(error));}
@@ -1430,7 +1435,7 @@ export default class HermesWorkbench extends Plugin {
   this.renderStatus(root);
  }
  private renderPendingChatNotice(root:HTMLElement,text:string){const el=root.querySelector<HTMLElement>('[data-pending-chats]');if(el){el.textContent=text;el.toggleAttribute('hidden',!text);}const alert=root.querySelector<HTMLElement>('[data-status-alert]');if(alert)alert.toggleAttribute('hidden',!text&&!root.querySelector<HTMLElement>('[data-status]')?.textContent);}
- private renderConnection(root:HTMLElement){this.syncModelControls(root);this.renderReplyActivities();const inChat=this.isHermesSurface(root),connected=this.connectionOk&&this.currentConnectionReady();const badge=root.querySelector<HTMLElement>('[data-connection]');badge?.toggleAttribute('hidden',!inChat);const label=root.querySelector<HTMLElement>('[data-connection-label]');if(badge)badge.dataset.state=connected?'connected':(this.connectionText.includes('未连接')?'error':'disconnected');if(badge){const actual=this.actualConnection();badge.title=actual?`${connectionLabel(actual)}：${connectionAdvice(actual)}${!connected?'；原 Chat 未连接，请重连核对':''}`:this.connectionText;}if(label)label.textContent=connected?'已连接':this.resumePrivateStartup?'等待恢复':!this.bridgeToken?'未配置':this.connectionText.includes('Studio 授权未通过')?'授权待更新':'未连接';const retry=root.querySelector<HTMLButtonElement>('[data-action="reconnect-hermes"]');if(retry)retry.hidden=!inChat||!this.bridgeToken||connected||(!this.connectionOk&&this.connectionText.includes('未连接')&&!this.operationNotices.get(root)&&!this.activeDraft?.pending);}
+ private renderConnection(root:HTMLElement){this.syncModelControls(root);this.renderReplyActivities();const inChat=this.isHermesSurface(root),connected=this.connectionOk&&this.currentConnectionReady();const badge=root.querySelector<HTMLElement>('[data-connection]');badge?.toggleAttribute('hidden',!inChat);const label=root.querySelector<HTMLElement>('[data-connection-label]');if(badge)badge.dataset.state=connected?'connected':(this.connectionText.includes('未连接')?'error':'disconnected');if(badge){const actual=this.actualConnection();badge.title=actual?`${connectionLabel(actual)}：${connectionAdvice(actual)}${!connected?'；原会话未连接，请重新连接':''}`:this.connectionText;}if(label)label.textContent=connected?'已连接':this.resumePrivateStartup?'等待恢复':!this.bridgeToken?'未配置':this.connectionText.includes('Studio 授权未通过')?'授权待更新':'未连接';const retry=root.querySelector<HTMLButtonElement>('[data-action="reconnect-hermes"]');if(retry)retry.hidden=!inChat||!this.bridgeToken||connected||(!this.connectionOk&&this.connectionText.includes('未连接')&&!this.operationNotices.get(root)&&!this.activeDraft?.pending);}
  private updateConnectionUI(syncOk:boolean,error?:unknown){if(this.disposed)return;const text=this.resumePrivateStartup?'正在等待本机连接恢复，原配对已保留。':connectionStatus({hasToken:Boolean(this.bridgeToken),syncOk,error});this.connectionText=text;this.connectionOk=syncOk;if(!syncOk){const actual=this.actualConnection();if(actual?.state==='ready')this.connectionViews=this.connectionViews.map(v=>v.id===actual.id?{...v,state:'offline'}:v);}this.roomViews.forEach((_view,root)=>{this.renderConnection(root);this.renderStatus(root);if(syncOk){this.ensureThread();this.renderThreads(root);this.renderMessages(root);}});}
  private refreshConnection(){if(!this.bridgeToken){this.updateConnectionUI(false);return Promise.resolve();}return this.reconnectController?.refreshNow()??Promise.resolve();}
  private renderThreads(root:HTMLElement){
@@ -1546,7 +1551,7 @@ export default class HermesWorkbench extends Plugin {
   const textarea=root.querySelector<HTMLTextAreaElement>('textarea')!;
   const draftText=textarea.value,text=draftText.trim();if(!text)return;
   const t=this.ensureThread();if(!t){this.setStatus(root,'请先打开一个思源文档');return;}
-  if(t.adapter==='unresolved'||(t.state!=='ready'&&!(t.state==='pending'&&(t.adapter==='serve'||t.adapter==='studio')))){this.setStatus(root,'Chat 来源或结果待确认，不能发送');return;}
+  if(t.adapter==='unresolved'||(t.state!=='ready'&&!(t.state==='pending'&&(t.adapter==='serve'||t.adapter==='studio')))){this.setStatus(root,'还在确认会话来源或上次发送结果，请稍后再试');return;}
   const frozenThread={...t};
   const frozenBridgeUrl=this.bridgeUrl,frozenBridgeToken=this.bridgeToken;
   const sendDocument=documentRootId,sendView=this.viewCleanup.get(root),sendScene=this.workLoadSeq;
@@ -1572,7 +1577,7 @@ export default class HermesWorkbench extends Plugin {
   const link=await this.workStore.chatLink(t.id);
   if(this.preSubmitCancelled)return;
   if(!workId&&frozenThread.documentRootId!==documentRootId){this.setStatus(root,'此文档仅供浏览；原对话属于其他文档，请返回原文档或在当前文档新建对话');return;}
-  if(!link||link.workId!==workId||link.documentRootId!==frozenThread.documentRootId||link.connectionId!==frozenThread.connectionId||link.adapter!==frozenThread.adapter||link.profile!==frozenThread.profile||link.installId!==(frozenThread.installId??null)||link.storedSessionId!==(frozenThread.storedSessionId??null)||link.state!==frozenThread.state){this.setStatus(root,'Chat 正式关系已变化或缺失；草稿已保留，请核对后发送');return;}
+  if(!link||link.workId!==workId||link.documentRootId!==frozenThread.documentRootId||link.connectionId!==frozenThread.connectionId||link.adapter!==frozenThread.adapter||link.profile!==frozenThread.profile||link.installId!==(frozenThread.installId??null)||link.storedSessionId!==(frozenThread.storedSessionId??null)||link.state!==frozenThread.state){this.setStatus(root,'会话关联已变化或缺失；草稿已保留，请核对后发送');return;}
   const pending=await this.workStore.listPending();
   if(this.preSubmitCancelled)return;
   if(pending.some(item=>item.id===`chat-run:${t.id}`)){this.setStatus(root,'上轮发送结果未核对；草稿已保留，不能重复提交');return;}
@@ -1582,10 +1587,10 @@ export default class HermesWorkbench extends Plugin {
    snapshot=await this.prepareRequestSnapshot(root,documentRootId,choice,refs);
    if(this.preSubmitCancelled)return;
    const current=this.threads.find(item=>item.id===t.id);
-   if(this.workController.currentWorkId!==workId||this.activeThreadId!==frozenThread.id||this.currentDocumentId()!==documentRootId||this.bridgeUrl!==frozenBridgeUrl||this.bridgeToken!==frozenBridgeToken||current?.connectionId!==frozenThread.connectionId||current?.storedSessionId!==frozenThread.storedSessionId||current?.state!==frozenThread.state||JSON.stringify(this.references.list())!==originalRefs||JSON.stringify(this.workController.contextChoice)!==originalChoice)throw new Error('发送前 Work、Chat、Bridge 连接或资料已变化；草稿已保留');
+   if(this.workController.currentWorkId!==workId||this.activeThreadId!==frozenThread.id||this.currentDocumentId()!==documentRootId||this.bridgeUrl!==frozenBridgeUrl||this.bridgeToken!==frozenBridgeToken||current?.connectionId!==frozenThread.connectionId||current?.storedSessionId!==frozenThread.storedSessionId||current?.state!==frozenThread.state||JSON.stringify(this.references.list())!==originalRefs||JSON.stringify(this.workController.contextChoice)!==originalChoice)throw new Error('发送前工作区、会话、连接或资料已变化；草稿已保留');
    const latest=await this.workStore.chatLink(t.id);
    if(this.preSubmitCancelled)return;
-   if(!latest||latest.workId!==link.workId||latest.documentRootId!==link.documentRootId||latest.connectionId!==link.connectionId||latest.adapter!==link.adapter||latest.profile!==link.profile||latest.installId!==link.installId||latest.storedSessionId!==link.storedSessionId||latest.state!==link.state)throw new Error('发送前 Chat 正式关系已变化；草稿已保留');
+   if(!latest||latest.workId!==link.workId||latest.documentRootId!==link.documentRootId||latest.connectionId!==link.connectionId||latest.adapter!==link.adapter||latest.profile!==link.profile||latest.installId!==link.installId||latest.storedSessionId!==link.storedSessionId||latest.state!==link.state)throw new Error('发送前会话关联已变化；草稿已保留');
    if(textarea.value.trim()!==text)throw new Error('草稿在读取资料期间变化；请重新检查后发送');
   }catch(error){this.setStatus(root,error instanceof Error?error.message:String(error));return;}
   const request=freezeRequest({workId,chatId:frozenThread.id,connectionId:frozenThread.connectionId!,storedSessionId:frozenThread.storedSessionId??null,chatRootId:frozenThread.documentRootId,targetDocumentId:snapshot.documentId,documentId:snapshot.documentId,context:snapshot.contextText});
@@ -1668,7 +1673,7 @@ export default class HermesWorkbench extends Plugin {
    if(blockerDurable){this.setStatus(root,e?.code==='studio_interaction_required'?`需在 Hermes Studio 处理；Chat ID：${t.id}。未决记录已保留。`:`本轮结果或后续状态未确认；Chat ID：${t.id}。原未决记录已保留，请人工核对，勿重复发送。`);return;}
    this.setStatus(root,`发送前检查或未决记录保存失败；草稿已保留，未提交：${e instanceof Error?e.message:String(e)}`);
   }finally{if(!this.disposed&&this.viewCleanup.get(root)===sendView&&this.operationNotices.get(root)===waitingNotice)this.setStatus(root,'');finishActivity('review');this.setGenerating(root,false);if(this.activeRunBridge===activeRun){this.abortController=undefined;this.activeRunChatId='';this.activeRunBridge=undefined;}}
-  }catch(error){this.setStatus(root,`发送前无法核对 Chat：${error instanceof Error?error.message:String(error)}；草稿已保留`);}
+  }catch(error){this.setStatus(root,`发送前无法核对会话：${error instanceof Error?error.message:String(error)}；草稿已保留`);}
   finally{this.sendInFlight=false;this.activeRunPhase=null;this.preSubmitCancelled=false;await this.restoreDurableNotice(sendCurrent);this.rememberThreads();}
  }
 
@@ -1695,7 +1700,7 @@ export default class HermesWorkbench extends Plugin {
    if(!link.workId){const preparation=this.prepareChatOperation(root,link.documentRootId,undefined,available);navigation=this.workController.navigationVersion;const owner=await preparation.scope;if(!preparation.isCurrent()||owner!==null)throw Error('原文档归属已变化，请核对原会话');}
    ownScene();link=await readOriginal();
   }
-  if(!this.chatScopeCurrent(link.workId,link.documentRootId))throw Error('原文档或 Work 未确认，请重新核对');
+  if(!this.chatScopeCurrent(link.workId,link.documentRootId))throw Error('原文档或工作区未确认，请重新核对');
   const thread=this.threads.find(item=>item.id===link.chatId);
   if(!thread||thread.connectionId!==link.connectionId||thread.documentRootId!==link.documentRootId||thread.adapter!==link.adapter||thread.profile!==link.profile||(thread.installId||null)!==link.installId||(thread.storedSessionId||null)!==link.storedSessionId||thread.legacyBridgeUrl!==link.legacyBridgeUrl)throw Error('原会话本地身份已变化，请重新核对');
   this.documentPanels.get(root)?.show('chat');
@@ -1751,7 +1756,7 @@ export default class HermesWorkbench extends Plugin {
   if(this.disposed||!root.isConnected)return;
   if(this.workController.isTransitioning)throw Error('工作区正在切换，完成后请再打开。');
   if(!workId){await this.quickPickers.get(root)?.openFor('read');return;}
-  if(!this.readerFeature)throw Error('Reader 暂不可用，请核对思源版本及插件加载状态。');
+  if(!this.readerFeature)throw Error('阅读页暂不可用，请核对思源版本及插件加载状态。');
   await this.readerFeature.openWork(workId);
   if(root===this.floatingPanel&&current())root.hidden=true;
  }
@@ -1921,13 +1926,13 @@ export default class HermesWorkbench extends Plugin {
      const linked=fresh.find(link=>link.chatId===id);
      const bindingKeys=['workId','documentRootId','connectionId','adapter','profile','installId','storedSessionId','legacyBridgeUrl','state'] as const;
      const intact=original?linked&&bindingKeys.every(key=>original[key]===linked[key]):!fresh.length&&memory.threads.includes(remembered!);
-     if(!sameOrigin()||this.workController.navigationVersion!==restore.navigation||!intact)throw Error('原对话关系已变化，请回到 Work 详情核对。');
+     if(!sameOrigin()||this.workController.navigationVersion!==restore.navigation||!intact)throw Error('原对话关系已变化，请回到工作区详情核对。');
      restore.links=fresh;this.readerChatRestore=restore;
     }
    });
    restore.navigation=this.workController.navigationVersion;await entering;
    if(this.disposed||this.connectionIdentity()!==connection||this.workController.navigationVersion!==restore.navigation)return;
-   if(!targetActive()||this.activeThreadId!==id)throw Error('原对话已变化，请从 Work 详情重新核对。');
+   if(!targetActive()||this.activeThreadId!==id)throw Error('原对话已变化，请从工作区详情重新核对。');
    reveal();
   }finally{if(this.readerChatRestore===restore)this.readerChatRestore=undefined;}
  }
@@ -1946,9 +1951,9 @@ export default class HermesWorkbench extends Plugin {
  }
  private async preparePageSession(workId:string,association=false):Promise<HTMLElement>{
   if(this.disposed||this.chatBusy()||this.pendingProposal)throw new Error('当前生成或待处理修改期间不能切换会话；请先完成当前操作');
-  if(association&&this.workController.currentWorkId!==workId)throw new Error('请先进入此 Work，再关联会话。当前会话和草稿已保留。');
+  if(association&&this.workController.currentWorkId!==workId)throw new Error('请先进入此工作区，再关联会话。当前会话和草稿已保留。');
   if(this.workController.currentWorkId!==workId)await this.workController.enterWork(workId);
-  if(this.disposed||this.chatBusy()||this.pendingProposal||this.workController.currentWorkId!==workId)throw new Error('当前 Work 或生成状态已变化，请重新打开会话');
+  if(this.disposed||this.chatBusy()||this.pendingProposal||this.workController.currentWorkId!==workId)throw new Error('当前工作区或生成状态已变化，请重新打开会话');
   return this.showChatDock('work');
  }
  private mountWorkPage(element:HTMLElement,context:WorkPageContext|null):WorkPage{
@@ -1956,7 +1961,7 @@ export default class HermesWorkbench extends Plugin {
   const openMaterial=async(id:string,documentId:string,current:()=>boolean,mode:'document'|'pdf')=>{
    if(this.disposed||!current())return;
    const reader=this.readerFeature;
-   if(!reader)throw Error('Reader 暂不可用，请重新打开工作区。');
+   if(!reader)throw Error('阅读页暂不可用，请重新打开工作区。');
    await reader.openWorkSource(id,documentId,{label:'返回工作区资料',open:async visible=>{
     if(visible()&&!this.disposed)await this.openWorkPage({kind:'detail',workId:id,section:'documents'});
    }},undefined,mode);
@@ -1982,6 +1987,7 @@ export default class HermesWorkbench extends Plugin {
    hasReadingProgress:id=>this.readerFeature?.hasReadingProgress(id)??Promise.resolve(false),actions:{
    calendar:(day,plan,intent)=>this.openCalendar(day,plan,intent),shortcuts:()=>this.showActions(),
    todos:workId=>this.openTodos({workId}),
+   addTodo:workId=>this.openTodos({workId,compose:true}),
    modelChat:(id,current)=>{if(this.disposed||!current())return;const root=this.showChatDock('work');const scope=this.dockChatScope(root.ownerDocument);if(scope?.kind!=='work'||scope.id!==id)throw Error('请在此工作区的详情页重新打开模型对话。');this.showModelConversation(root);},
    resumeReading:this.canReadInWorkbench()?(id,reading,current)=>this.readerFeature!.resumeReading(id,reading,()=>!this.disposed&&current()):undefined,
    resumeDocument:async(id,documentId,current)=>{
@@ -1999,14 +2005,14 @@ export default class HermesWorkbench extends Plugin {
    addPdfMaterial:this.canReadInWorkbench()?async(workId,file,current)=>{
     if(this.disposed||!current())return;
     const reader=this.readerFeature;
-    if(!reader)throw Error('Reader 暂不可用，请重新打开工作区。');
+    if(!reader)throw Error('阅读页暂不可用，请重新打开工作区。');
     const sourceId=await reader.importWorkPdf(workId,file,current);
     await openMaterial(workId,sourceId,current,'pdf');
    }:undefined,
    addEpubMaterial:this.canReadInWorkbench()?async(workId,file,current,navigationCopy)=>{
     if(this.disposed||!current())return;
     const reader=this.readerFeature;
-    if(!reader)throw Error('Reader 暂不可用，请重新打开工作区。');
+    if(!reader)throw Error('阅读页暂不可用，请重新打开工作区。');
     const sourceId=await reader.importWorkEpub(workId,file,current,navigationCopy);
     await openMaterial(workId,sourceId,current,'document');
    }:undefined,
@@ -2022,15 +2028,16 @@ export default class HermesWorkbench extends Plugin {
     await this.workController.openWorkDocument(id,documentId,null,undefined,guard);this.showChatDock('work');
    },
    create:async (captured,mode,groups)=>{await this.workCreateForm.open(captured,mode,groups);},
-   settings:()=>this.openSettings(element,'hermes'),
+   settings:()=>this.openSettings(element),
    readingModel:this.canReadInWorkbench()?(id,source)=>this.readerFeature?.openGenerationSettings(source,id):undefined,
-    addGoal:async (id,currentGoal)=>{await this.workGoalForm.open(id,await this.workHost.getDocumentTitle(id),currentGoal);},
+   addGoal:(id,currentGoal,title)=>this.workGoalForm.open(id,title,currentGoal),
+   setPeriod:(id,period,expected,current)=>this.workService.setPeriod(id,period,expected,()=>!this.disposed&&current()),
    setGroup:(id,group,expected,current)=>this.workService.setGroup(id,group,expected,()=>!this.disposed&&current()),
    setStatus:async(id,status,expectedStatus,current)=>{
     const canChange=()=>!this.disposed&&current()&&!this.chatBusy()&&!this.pendingProposal;
     if(!canChange())throw Error('请先处理正在回复或待接受的修改，再更改工作状态');
     const work=await this.workService.readWork(id);
-    if(!work)throw Error('Work 不存在或标记损坏');
+    if(!work)throw Error('工作区已移除或暂时无法读取');
     if(!canChange()||work.status!==expectedStatus)throw Error('页面或工作状态已变化，请刷新后重新确认');
     await this.workService.setStatus(id,status,true,{expectedStatus,isCurrent:canChange});
     return true;
@@ -2043,7 +2050,7 @@ export default class HermesWorkbench extends Plugin {
     if(current&&current!==captured.documentId)throw new Error('当前编辑器已切换文档；请重新从目标文档打开主页，再关联资料');
     const work=await this.workService.readWork(id);
     if(!currentPage())return false;
-    if(!work)throw new Error('目标 Work 不存在或标记已移除，请刷新后重新选择');
+    if(!work)throw new Error('工作区已移除，请刷新后重新选择');
     if(this.chatBusy()||this.pendingProposal||this.currentDocumentId()!==current)throw new Error('当前文档或会话状态已变化，请重新核对关联目标');
     if(!await askDecision(element,{title:'关联工作区资料',accept:'关联资料',
       message:documentLinkConfirmation({id:captured.documentId,title:captured.title},work)}))return false;
@@ -2185,14 +2192,14 @@ export default class HermesWorkbench extends Plugin {
   try {
    if(!isValidDocumentRootId(documentId))throw Error('请先打开一个思源文档');
    if(this.chatBusy()||this.pendingProposal||this.workController.isTransitioning||this.ekkoSettings.isPairing||[...this.roomViews.values()].some(view=>view.isSending))throw Error('请先完成当前生成、发送、修改或文档归属核对');
-   if(targetWorkId!==undefined&&targetWorkId!==workId)throw Error('请先进入此 Work，再关联房间');
+   if(targetWorkId!==undefined&&targetWorkId!==workId)throw Error('请先进入此工作区，再关联房间');
    const prepared=this.workController.prepareChatScope(documentId,{isCurrent:current,beforeSceneChange:owner=>{
     if(!current())throw Error('文档、连接或视图已变化，请重新关联');
     workId=owner;scene=this.chatScopeKey(owner,documentId);generation++;expectedRoom=null;
    }});
    navigation=this.workController.navigationVersion;
    const owner=await prepared;if(!current())return;
-   if(targetWorkId!==undefined&&owner!==targetWorkId)throw Error('当前文档不属于所选 Work，请核对后再关联');
+   if(targetWorkId!==undefined&&owner!==targetWorkId)throw Error('当前文档不属于所选工作区，请核对后再关联');
    workId=owner;
    retainRooms();
    scopePreparing=false;
@@ -2295,10 +2302,10 @@ export default class HermesWorkbench extends Plugin {
  private async readKnowledgeScope(choice:KnowledgeScopeChoice,signal:AbortSignal):Promise<KnowledgeScope>{
   signal?.throwIfAborted();if(choice==='all')return freezeKnowledgeScope({kind:'all'});
   const documentId=this.currentDocumentId(),workId=this.workController.currentWorkId,navigation=this.workController.navigationVersion;
-  const check=()=>{signal?.throwIfAborted();if(this.disposed||documentId!==this.currentDocumentId()||workId!==this.workController.currentWorkId||navigation!==this.workController.navigationVersion)throw Error('当前文档或 Work 已变化，请重新检索');};
+  const check=()=>{signal?.throwIfAborted();if(this.disposed||documentId!==this.currentDocumentId()||workId!==this.workController.currentWorkId||navigation!==this.workController.navigationVersion)throw Error('当前文档或工作区已变化，请重新检索');};
   const host=new SiYuanWorkHost((path,body)=>{check();return this.api(path,body,signal);});const service=new WorkService(host,this.workStore);
   let ids=[documentId];
-  if(choice==='work'){if(!workId)throw Error('当前没有选定 Work，可检索当前文档');const children=await boundedKnowledgeRead(()=>host.listDescendantDocuments(workId),signal);check();const external=await boundedKnowledgeRead(()=>service.listExternalDocuments(workId),signal);check();ids=[documentId,workId,...children,...external];}
+  if(choice==='work'){if(!workId)throw Error('当前没有选定工作区，可检索当前文档');const children=await boundedKnowledgeRead(()=>host.listDescendantDocuments(workId),signal);check();const external=await boundedKnowledgeRead(()=>service.listExternalDocuments(workId),signal);check();ids=[documentId,workId,...children,...external];}
   const roots=[...new Set(ids.filter(isValidDocumentRootId))];if(!roots.length||roots.length>200)throw Error('请先选择有效且不超过 200 篇的文档范围');
   const documents:KnowledgeDocument[]=[];
   for(const rootId of roots){const info=await boundedKnowledgeRead(readSignal=>this.api('/api/block/getBlockInfo',{id:rootId},readSignal),signal);check();if(!info||info.rootID!==rootId||info.id!==undefined&&info.id!==rootId)throw Error('文档来源未核实');const title=await boundedKnowledgeRead(()=>host.getDocumentTitle(rootId),signal);check();documents.push({rootId,box:info.box,path:info.path,title});}
@@ -2327,31 +2334,37 @@ export default class HermesWorkbench extends Plugin {
   if(!await this.replyTargetCurrent(link)||url!==this.bridgeUrl||token!==this.bridgeToken||signal.aborted)throw Error('原会话关系或连接已变化');
   return snapshot;
  }
+ private async openWorkFromDock(root:HTMLElement,route:WorkPageRoute,current:()=>boolean):Promise<void>{
+  if(this.disposed||!root.isConnected||!current())return;
+  await this.openWorkPage(route);
+  if(!this.disposed&&root===this.floatingPanel&&root.isConnected&&current())root.hidden=true;
+ }
+ private async createWorkFromDock(documentId:string|null=this.currentDocumentId(),mode:'blank'|'current'='blank'):Promise<void>{
+  if(this.disposed)return;
+  // WorkCreator.prepare resolves the frozen document's title once, after the dialog opens.
+  await this.workCreateForm.open(documentId?{documentId,title:''}:null,mode);
+ }
  private mountDocumentPanel(root:HTMLElement,shell:HTMLElement):void {
   const panel=new DocumentAssociationPanel(shell,{taskIntegration,
    currentDocument:()=>{const id=this.currentDocumentId();return id?{id,title:readEditorDocumentTitle(this.currentEditor()?.protyle?.element)}:null;},
    onViewChanged:view=>{this.dockNavigation.get(root)?.showDock(view);const panel=this.knowledgePanels.get(root),area=shell.querySelector<HTMLElement>('[data-knowledge-panel]');if(area)area.hidden=view!=='knowledge';if(view==='knowledge')panel?.show();else panel?.hide();},
    loadWorks:id=>this.documentAssociations.listWorks(id),linkWork:(id,work,current)=>this.documentAssociations.linkWork(id,work,current),
-   openWork:id=>{void this.openWorkPage({kind:'detail',workId:id});},
-   createWork:async()=>{const id=this.currentDocumentId();await this.workCreateForm.open(id?{documentId:id,title:await this.workHost.getDocumentTitle(id)}:null);},confirm:(message,remove)=>askDecision(shell,{title:remove?'移除关联':'关联资料',message,accept:remove?'移除关联':'关联资料'}),
+   openWork:(id,current)=>this.openWorkFromDock(root,{kind:'detail',workId:id},current),
+   createWork:()=>this.createWorkFromDock(),confirm:(message,remove)=>askDecision(shell,{title:remove?'移除关联':'关联资料',message,accept:remove?'移除关联':'关联资料'}),
   });this.documentPanels.set(root,panel);
  }
  private mountQuickPicker(root:HTMLElement,shell:HTMLElement):void {
   const picker=new WorkQuickPicker(shell,{taskIntegration,
    load:async()=>readWorkRows(await this.workStore.listWorks(),4,async id=>{
-    try{const work=await this.workService.readWork(id);return work?{id,title:work.title,goal:work.goal,group:work.group,status:work.status}:{id,title:id,goal:'',status:'',error:'Work 文档缺失或标记已移除，请核对'};}
+    try{const work=await this.workService.readWork(id);return work?{id,title:work.title,goal:work.goal,group:work.group,status:work.status}:{id,title:id,goal:'',status:'',error:'工作区已移除或主文档暂时无法读取'};}
     catch(error){return {id,title:id,goal:'',status:'',error:error instanceof Error?error.message:String(error)};}
    }),
    currentDocument:()=>{const id=this.currentDocumentId();if(!id)return null;return {id,title:readEditorDocumentTitle(this.currentEditor()?.protyle?.element)};},
    currentWork:()=>this.workController.currentWorkId,
-   enter:async(id,current)=>{
-    if(this.disposed||!current())return;
-    await this.openWorkPage({kind:'detail',workId:id});
-    if(root===this.floatingPanel&&current())root.hidden=true;
-   },
+   enter:(id,current)=>this.openWorkFromDock(root,{kind:'detail',workId:id},current),
    hasReadingProgress:id=>this.readerFeature?.hasReadingProgress(id)??Promise.resolve(false),
    read:async(id,current)=>{if(current())await this.openDockReading(root,id,current);},
-   settings:async(id,current)=>{if(current()&&!this.disposed&&this.workController.currentWorkId===id)await this.openWorkPage({kind:'detail',workId:id,section:'settings'});},
+   settings:(id,current)=>this.openWorkFromDock(root,workPlanRoute(id),()=>current()&&this.workController.currentWorkId===id),
    link:async(id,doc,current)=>{
     const navigation=this.workController.navigationVersion;
     const beforeWrite=()=>{
@@ -2361,8 +2374,8 @@ export default class HermesWorkbench extends Plugin {
     beforeWrite();
     await this.workService.linkExternalDocument(id,doc.id,true,beforeWrite);
    },
-   create:async()=>{const id=this.currentDocumentId();await this.workCreateForm.open(id?{documentId:id,title:await this.workHost.getDocumentTitle(id)}:null);},
-   browse:()=>{void this.openWorkPage({kind:'home'}).catch(error=>this.setScopePreparationStatus(root,error instanceof Error?error.message:'工作区首页暂不可打开'));},
+   create:()=>this.createWorkFromDock(),
+   browse:current=>this.openWorkFromDock(root,workListRoute,current),
    status:message=>this.setScopePreparationStatus(root,message),
    confirm:message=>askDecision(shell,{title:'关联工作区资料',message,accept:'关联资料'}),
   });

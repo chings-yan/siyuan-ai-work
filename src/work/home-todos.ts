@@ -74,7 +74,7 @@ export class HomeTodos {
         <button data-page-action="clear-todo-category" type="button" title="清除日程与待办的分类筛选" ${this.category===undefined?'hidden':''}>${escape(this.category||'未分类')} ×</button>
         <div class="sac-page-actions">
           <button type="button" data-page-action="todos" ${compact?'':'aria-haspopup="dialog"'}>${compact?'查看全部':'管理待办'}</button>
-          <button type="button" class="sac-tool-action" data-page-action="todo-add" aria-haspopup="dialog">${pageIcon('create')}新建待办</button>
+          <button type="button" class="sac-tool-action" data-page-action="todo-add" aria-haspopup="dialog">${pageIcon('create')}新建任务</button>
         </div>
       </div>
       <div data-home-todo-results>${this.results()}</div>
@@ -93,7 +93,7 @@ export class HomeTodos {
       const overdue=date && date<today;
       const day=date===today?'今天':date?.startsWith(today.slice(0,4))?date.slice(5):date;
       const when=due?`<time datetime="${escape(due)}" ${overdue?'data-overdue':''}>${overdue?'逾期 ':''}${escape(day!)}${due.length>10?' '+escape(due.slice(11))+(endTime?'–'+escape(endTime):''):''}</time>`:'';
-      const owner=name?`<button type="button" data-page-action="work-todos" data-work-id="${escape(workId!)}" aria-haspopup="dialog" title="查看工作区待办 · ${escape(name)}">${pageIcon('layers')}<span>${escape(name)}</span></button>`
+      const owner=name?`<button type="button" data-page-action="work-todos" data-work-id="${escape(workId!)}" aria-haspopup="dialog" title="查看工作区任务 · ${escape(name)}">${pageIcon('layers')}<span>${escape(name)}</span></button>`
         :workId?'<span>工作区暂不可用</span>':'<span>收集箱</span>';
       return `<div data-home-todo="${escape(task.id)}">
         <button type="button" data-page-action="todo-toggle" aria-label="完成待办 ${title}" title="标为完成" ${this.writing?'disabled':''}><span></span></button>
@@ -115,7 +115,7 @@ export class HomeTodos {
     const add=this.root.querySelector<HTMLButtonElement>('[data-home-todos] [data-page-action=todo-add]');
     if(add){
       add.disabled=this.group?.works.size===0;
-      add.title=add.disabled?'请先新建工作区或切换分组':'新建待办';
+      add.title=add.disabled?'请先新建工作区或切换分组':'新建任务';
     }
     const inbox=this.root.querySelector<HTMLButtonElement>('[data-todo-view=inbox]');
     if(inbox){

@@ -89,7 +89,7 @@ test('material page classifies a referenced native document by explicit click an
     classifyMaterial:(...args)=>f.materials.classify(...args)}});
   try {
     page.show({kind:'detail',workId:A,section:'documents'});await page.refresh();
-    assert.deepEqual([...root.querySelectorAll<HTMLElement>('[data-material-category]')].map(group=>group.dataset.materialCategory),['document','note','appendix','map']);
+    assert.deepEqual([...root.querySelectorAll<HTMLElement>('[data-material-category]')].map(group=>group.dataset.materialCategory),['document']);
     const row=()=>root.querySelector<HTMLElement>('[data-material-id="'+DOC+'"]')!;
     assert.ok(row());assert.match(row().textContent!,/引用/);
     assert.equal(root.querySelector('[data-material-id="'+managed+'"]'),null);
@@ -188,7 +188,7 @@ test('material index reports real counts and its keyboard-accessible action focu
     page.show({kind:'detail',workId:A,section:'documents'});await page.refresh();
     const buttons=[...root.querySelectorAll<HTMLButtonElement>('nav[data-material-index] button')];
     assert.deepEqual(buttons.map(b=>[b.dataset.materialTarget,b.disabled,b.textContent?.trim()]),[
-      ['document',false,'文档资料 1'],['note',false,'笔记 1'],['appendix',true,'附录 0'],['map',true,'导图 0']
+      ['document',false,'文档资料 1'],['note',false,'笔记 1']
     ]);
     buttons[1].focus();buttons[1].click();
     assert.equal(dom.window.document.activeElement,root.querySelector('[data-material-category="note"]'));
@@ -361,7 +361,7 @@ test('a Work PDF group shows its own count and reads the selected source while t
     const group=v.root.querySelector<HTMLElement>('[data-material-category="pdf"]');
     assert.ok(group,'PDF group is visible');
     assert.match(v.root.querySelector('[data-material-target="pdf"]')!.textContent!,/PDF 资料 1/);
-    assert.match(v.root.querySelector('[data-material-target="appendix"]')!.textContent!,/附录 0/);
+    assert.equal(v.root.querySelector('[data-material-target="appendix"]'),null);
     const pdf=group.querySelector('[data-material-role="reader-pdf"][data-source-document-id="'+DOC+'"]')!;
     assert.match(pdf.textContent!,/实地调研\.pdf/);
     assert.equal(pdf.querySelector('[data-page-action="document"],[data-page-action="read-material"],[data-material-class]'),null);

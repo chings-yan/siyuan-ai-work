@@ -34,7 +34,7 @@ export class KnowledgePanel {
   const qLabel=el('label','检索词');this.query=el('input',undefined,'data-knowledge-query');this.query.type='search';this.query.maxLength=500;this.query.placeholder='输入关键词或要查找的问题';qLabel.append(this.query);
   const choices=el('div');choices.className='sac-knowledge-choices';
   const scopeLabel=el('label','范围');this.scope=el('select',undefined,'data-knowledge-scope');
-  for(const [value,text] of [['current','当前文档'],['work','当前 Work 资料'],['all','全部笔记库']]){const option=el('option',text);option.value=value;this.scope.append(option)}scopeLabel.append(this.scope);
+  for(const [value,text] of [['current','当前文档'],['work','当前工作区资料'],['all','全部笔记库']]){const option=el('option',text);option.value=value;this.scope.append(option)}scopeLabel.append(this.scope);
   const modeLabel=el('label','方式');this.mode=el('select',undefined,'data-knowledge-mode');
   for(const [value,text] of [['keyword','关键词'],['semantic','语义检索']]){const option=el('option',text);option.value=value;this.mode.append(option)}modeLabel.append(this.mode);
   this.search=el('button','检索','data-knowledge-search');this.search.type='submit';choices.append(scopeLabel,modeLabel,this.search);form.append(qLabel,choices);
@@ -82,7 +82,7 @@ export class KnowledgePanel {
    const issues=[...new Set([...(append?previous!.issues:[]),...read.issues])];
    this.snapshot={scope,choice,query,mode,page,rows:[...rows.values()],hasMore:read.hasMore,scene:this.ports.currentScene(),issues};this.renderRows();this.status.textContent=this.summary({...read,issues},this.snapshot.rows.length);
   }catch{
-   if(operation.current())this.status.textContent=previous?'本次读取失败，已保留上次结果；引用前仍会重新核对来源。':mode==='semantic'?'暂未取得可用语义结果：能力、索引或模型读取失败，可切换关键词重试。':'检索失败，范围或读取能力暂不可核实，请稍后重试。';
+   if(operation.current())this.status.textContent=previous?'检索失败，已保留上次结果。引用前会重新核对来源。':mode==='semantic'?'语义检索失败，请检查思源中的索引和模型设置，或切换到关键词检索。':'检索失败，请检查检索范围后重试。';
   }finally{if(operation.current())this.busy(false);}
  }
  private summary(page:KnowledgeSearchPage,total:number):string{
@@ -113,7 +113,7 @@ export class KnowledgePanel {
    const exact=await readKnowledgeBlock((path,body,signal)=>this.ports.api(path,body,signal),snapshot.scope,row,operation.signal);if(!operation.current())return;
    if(action==='add'){await this.ports.addReference(exact,operation.current);if(operation.current())this.status.textContent='已加入本轮引用。';}
    else if(action==='open'){await this.ports.openDocument(row.rootId,row.id,operation.current);if(operation.current())this.status.textContent='已请求在思源打开文档。';}
-   else {const title=this.root.ownerDocument.createElement('h4');title.textContent='原文预览';const body=this.root.ownerDocument.createElement('pre');body.setAttribute('data-knowledge-body','');body.textContent=exact.markdown;this.preview.replaceChildren(title,body);this.preview.hidden=false;this.status.textContent='已重新读取准确块正文；加入引用时会再次核对。';}
+   else {const title=this.root.ownerDocument.createElement('h4');title.textContent='原文预览';const body=this.root.ownerDocument.createElement('pre');body.setAttribute('data-knowledge-body','');body.textContent=exact.markdown;this.preview.replaceChildren(title,body);this.preview.hidden=false;this.status.textContent='已加载最新原文。加入引用时会再次核对。';}
   }catch{if(operation.current())this.status.textContent='操作未完成：当前范围、文档来源或引用权限无法核实，请重新检索后再试。';}
   finally{if(operation.current())this.busy(false);}
  }

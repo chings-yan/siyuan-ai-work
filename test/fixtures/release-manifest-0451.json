@@ -1,0 +1,37 @@
+{
+  "name": "siyuan-ai-collab",
+  "author": "chings-yan",
+  "url": "https://github.com/chings-yan/siyuan-ai-work",
+  "version": "0.4.51",
+  "minAppVersion": "3.8.4",
+  "backends": [
+    "windows"
+  ],
+  "frontends": [
+    "desktop"
+  ],
+  "displayName": {
+    "default": "读 · 行",
+    "zh-CN": "读 · 行 阅读与任务"
+  },
+  "description": {
+    "default": "Read and take notes side by side in SiYuan. Capture your next steps as tasks and drag them onto the calendar.",
+    "zh-CN": "在思源里并排阅读和记笔记，把下一步记成待办，拖到日历上安排时间。"
+  },
+  "readme": {
+    "default": "README.md",
+    "zh-CN": "README.md"
+  },
+  "icon": "icon.png",
+  "keywords": [
+    "AI",
+    "context",
+    "collaboration",
+    "读行",
+    "阅读",
+    "笔记",
+    "任务",
+    "待办",
+    "Hermes"
+  ]
+}

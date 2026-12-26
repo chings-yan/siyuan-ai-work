@@ -1,10 +1,12 @@
 import {categoryFilter,categoryOptions} from '../category.ts';
+import type {TodoPlan} from '../todos/service.ts';
+import {isValidDocumentRootId as validId} from '../core.ts';
 import type {WorkGroupScope} from '../todos/types.ts';
 import {UnconfirmedAppend} from '../todos/inbox-id.ts';
 import {dayOffset} from '../todos/date.ts';
 import {shiftPeriod} from './calendar-trends.ts';
 import {CalendarDrag} from './calendar-drag.ts';
-import {PlanEditor} from './calendar-plan-editor.ts';
+import {PlanEditor,type PlanWorks} from './calendar-plan-editor.ts';
 import {action,listView,planGrid,planTools,trayView} from './calendar-plan-view.ts';
 import {checkDay,clockRange,fieldsFor,fromMeta,rangeFor,readSchedule,readUnscheduled,selectTime,
   type PlanIntent,type PlanView,type ScheduleService,type Scheduled,type ScheduleRow,type Slot} from './calendar-schedule.ts';
@@ -12,15 +14,24 @@ import {checkDay,clockRange,fieldsFor,fromMeta,rangeFor,readSchedule,readUnsched
 interface PlanPort {
   api:ScheduleService;
   today:()=>string;
+  works?:PlanWorks;
   verifyGroupWork?(id:string,group:WorkGroupScope):Promise<boolean>;
   selectView(view:PlanView):void;
   close:()=>void;
   changed:()=>void;
   open:(id:string)=>Promise<void>;
 }
-type CategoryChange={category:string|undefined};
-type Undo={row:ScheduleRow;slot?:Slot;classification?:CategoryChange};
-const hint='点按或拖选空白时段新增，拖动待办改期，拉动上下边缘调整时间。';
+type Details=Pick<TodoPlan,'category'|'important'|'note'>;
+type Undo={row:ScheduleRow;slot?:Slot;details?:Details};
+// A missing key preserves the latest value; an explicit undefined clears it.
+function changes(from:Details|undefined,to:Details):Details|undefined{
+  const patch:Details={};
+  if(from?.category!==to.category)patch.category=to.category;
+  if(!!from?.important!==!!to.important)patch.important=to.important;
+  if(from?.note!==to.note)patch.note=to.note;
+  return Object.keys(patch).length?patch:undefined;
+}
+const hint='点按或拖选空白时段新建任务，拖动待办改期，拉动上下边缘调整时间。';
 const before=(row:ScheduleRow)=>row.meta?.due?fromMeta(row.meta):undefined;
 export class CalendarPlan {
   private view:PlanView;
@@ -112,7 +123,7 @@ export class CalendarPlan {
       if(!this.editor)this.get('[role=status]').textContent=text;
       return;
     }
-    this.get('[role=status]').textContent=text|| (this.view==='month'?'点击空白处新增，拖动待办调整日期。':hint);
+    this.get('[role=status]').textContent=text|| (this.view==='month'?'点击空白处新建任务，拖动待办调整日期。':hint);
     this.get('[data-plan=undo]').hidden=!this.undo;
   }
   private busy(){this.root.setAttribute('aria-busy',String(this.saving||this.loading));}
@@ -191,7 +202,7 @@ export class CalendarPlan {
           if(el&&(!same||focus))board.scrollLeft=el.offsetLeft-(board.clientWidth-el.offsetWidth)/2;
         }
       }
-      this.status(message||(!groups.size&&this.category!==undefined?'当前分类在这段时间还没有日程。点空白处新增日程。':''));
+      this.status(message||(!groups.size&&this.category!==undefined?'当前分类在这段时间还没有日程。点空白处新建任务。':''));
     }catch{
       if(!current())return;
       board.textContent='暂时无法读取日程。';
@@ -220,8 +231,8 @@ export class CalendarPlan {
   }
   private edit(slot:Slot,row?:ScheduleRow){
     const layer=this.quick?this.root:this.overlay();
-    layer.setAttribute('aria-label',row?'编辑日程':'新增日程');
-    this.editor=new PlanEditor(layer,this.port.api,slot,row,this.category,this.categories,this.group);
+    layer.setAttribute('aria-label',row?'编辑日程':'新建任务');
+    this.editor=new PlanEditor(layer,this.port.api,slot,row,this.category,this.categories,this.group,this.port.works);
   }
   private list(day:string){
     const layer=this.overlay();
@@ -237,6 +248,7 @@ export class CalendarPlan {
     const {plan,planView,jump,event,list,quick}=button?.dataset??{};
     if(plan==='cancel'){this.dismiss();return;}
     if(this.editor){
+      if(plan==='assign'&&this.port.works){void this.editor.chooseWork(this.port.works);return;}
       const row=this.editor.row;
       if(row){
         if(plan==='unschedule')void this.change(row);
@@ -276,7 +288,7 @@ export class CalendarPlan {
       void this.load();return;
     }
     if(this.loading)return;
-    if(plan==='undo'&&this.undo){void this.change(this.undo.row,this.undo.slot,true,this.undo.classification);return;}
+    if(plan==='undo'&&this.undo){void this.change(this.undo.row,this.undo.slot,true,this.undo.details);return;}
     if(list){this.list(list);return;}
     const day=quick??target.dataset.monthDay??target.dataset.allday;
     if(day){this.edit({day});return;}
@@ -290,44 +302,47 @@ export class CalendarPlan {
   // is a snapshot and may have been changed from another SiYuan window.
   private async verifyOwner(workId?:string){
     const group=this.group;
-    if(!group)return;
-    if(!workId||!group.works.has(workId)||!await this.port.verifyGroupWork?.(workId,group))
-      throw Error('工作区已移组或暂不可用，请回到首页刷新分组。');
+    if(group){
+      if(!workId||!group.works.has(workId)||!await this.port.verifyGroupWork?.(workId,group))
+        throw Error('工作区已移组或暂不可用，请回到首页刷新分组。');
+    }else if(!validId(workId)||!(await this.port.works?.(workId))?.some(w=>w.id===workId&&!w.unavailable)){
+      throw Error('工作区暂不可用，请重新选择归属或改为收集箱。');
+    }
     if(this.disposed||!this.root.isConnected)throw Error('已关闭日历。');
   }
   private async save(){
     const editor=this.editor;
     if(!editor||this.saving)return;
     const value=editor.value();if(!value)return;
-    const {slot,title,notebook,category,workId}=value;
-    if(editor.row)return this.change(editor.row,slot,false,category===editor.row.meta?.category?undefined:{category});
+    const {slot,title,notebook,category,important,note,workId}=value;
+    if(editor.row)return this.change(editor.row,slot,false,changes(editor.row.meta,value));
     await this.write(async()=>{
-      if(this.group)await this.verifyOwner(workId);
+      if(this.group||workId)await this.verifyOwner(workId);
       const result=await this.port.api.add({title:title!,notebook,fields:{...fieldsFor(slot),...category&&{category},
-        ...this.group&&workId&&{workId}}});
+        ...important&&{important},...note&&{note},...workId&&{workId}}});
       this.undo=undefined;this.port.changed();
-      return result.warning?{warning:result.warning}:this.receipt(this.group?'已添加到所选工作区':'已添加到待办收集箱',category);
+      return result.warning?{warning:result.warning}:this.receipt(workId?'已添加到所选工作区':'已添加到待办收集箱',category);
     },slot);
   }
   private receipt(message:string,category?:string){
     return this.category===undefined||this.category===(category??'')?message:message+' · 不在当前分类中';
   }
-  private async change(row:ScheduleRow,slot?:Slot,undo=false,classification?:CategoryChange){
-    const fields={...fieldsFor(slot),...classification};
+  private async change(row:ScheduleRow,slot?:Slot,undo=false,details?:Details){
+    const fields={...fieldsFor(slot),...details};
     const rescheduled=fields.due!==row.meta?.due||fields.endTime!==row.meta?.endTime;
-    if(!rescheduled&&!classification){
+    if(!rescheduled&&!details){
       if(this.editor)this.dismiss();return;
     }
     await this.write(async()=>{
       if(this.group)await this.verifyOwner(row.meta?.workId);
       const result=await this.port.api.reschedule(row.task,row.meta,fields,this.group);
       const saved={task:row.task,meta:result.items[row.task.id]};
-      // Never undo a concurrent move when the user changed only the
-      // category. Likewise a drag or unschedule never writes a category.
+      // Reverse only fields edited here. A concurrently changed date, note
+      // or category must not become part of this window's undo.
       this.undo=undo?undefined:{row:saved,slot:before(rescheduled?row:saved),
-        classification:classification?{category:row.meta?.category}:undefined};
+        details:details?changes({...row.meta,...details},row.meta??{}):undefined};
       this.port.changed();
-      const message=undo?'已撤销日程修改':!rescheduled?'已更新分类':slot?'已安排到 '+slot.day+' · '+clockRange(slot):'已移出日历，待办保留';
+      const message=undo?'已撤销日程修改':!rescheduled?'已更新日程详情':slot?'已安排到 '+slot.day+' · '+clockRange(slot):'已移出日历，待办保留';
       return this.receipt(message,saved.meta?.category);
     },rescheduled?slot:undefined);
   }

@@ -150,3 +150,18 @@ test('继续对话仅使用该工作区、文档下唯一的已就绪会话，�
   const button=f.find('[data-page-action=resume-chat]');
   assert.ok(button.hidden);button.click();await tick();assert.deepEqual(f.info.chats,['one']);
 });
+
+test('管理工作区直达完整列表，旧首页入口仍只显示最近三项，切换时保留筛选',async t=>{
+  const {workListRoute}=await import('../src/work/destinations.ts');
+  const f=await mount(t);
+  f.page.show(workListRoute);
+  assert.equal(f.active(),'works');
+  assert.equal(f.root.querySelectorAll('[data-work-card]').length,5);
+  f.change('[data-work-search]','书目 2','input');
+  f.page.show({kind:'home'});
+  assert.equal(f.active(),'home');
+  assert.equal(f.root.querySelectorAll('[data-work-card]').length,3);
+  f.page.show(workListRoute);
+  assert.equal(f.find('[data-work-search]').value,'书目 2');
+  assert.equal(f.root.querySelectorAll('[data-work-card]').length,1);
+});

@@ -134,7 +134,7 @@ export function readerWorkActionButtons(root:HTMLElement,work:ReaderWorkActions&
   const buttons:HTMLButtonElement[]=[];
   const actions: Array<[string,string,ReaderWorkActions['openWorkTasks']]> = [
     ['readerOpenWorkChat','工作对话',work.openWorkChat],
-    ['readerOpenWorkTasks','工作区待办',work.openWorkTodos??work.openWorkTasks],
+    ['readerOpenWorkTasks','工作区任务',work.openWorkTodos??work.openWorkTasks],
     ['readerOpenWorkDetail','返回工作区',work.openWorkDetail],
   ];
   const origin=options.returnAction;

@@ -1,4 +1,5 @@
 import {encodeGroup, groupAttribute, groupName, readGroup} from './work-group.ts';
+import {encodePeriod,periodAttribute,readPeriod,type WorkPeriod} from './work-period.ts';
 import { isValidDocumentRootId, normalizeForReadback } from '../core.ts';
 import { WorkStore } from './store.ts';
 
@@ -11,9 +12,9 @@ const isStoredStatus = (status: string): status is Exclude<WorkStatus, 'planned'
 function statusAttributes(status: WorkStatus): Record<string, string> {
   return {'custom-ai-work-status': status === 'planned' ? 'paused' : status, [plannedAttribute]: status === 'planned' ? '1' : ''};
 }
-export type WorkRecord = { id: string; title: string; goal: string; group?:string; status: WorkStatus };
+export type WorkRecord = { id: string; title: string; goal: string; group?:string; period?:WorkPeriod; status: WorkStatus };
 export class WorkGoalError extends Error {
-  constructor(readonly workId: string, readonly goalCount: number) { super('Work 目标角色块重复，已停止更新'); }
+  constructor(readonly workId: string, readonly goalCount: number) { super('主文档有多个目标块，已停止更新'); }
 }
 export const WORK_ATTR_BATCH_SIZE = 100;
 export type WorkHost = {
@@ -44,14 +45,15 @@ export async function readWorkRows<T,R>(items: T[], limit: number, load: (item:T
 
 // Web Locks coordinate SiYuan windows. The fallback only retains in-flight
 // writes for this JS context and drops its entry on success or failure.
-const localGroups=new Map<string,Promise<void>>();
-function writeGroup(id:string,run:()=>Promise<void>){
+const localWrites=new Map<string,Promise<void>>();
+function writeMetadata(id:string,run:()=>Promise<void>){
   const locks=globalThis.navigator?.locks;
+  // Keep the existing lock name for windows running the previous version.
   if(locks)return locks.request('siyuan-ai-collab:work-group:'+id,run);
-  const previous=localGroups.get(id)??Promise.resolve();
+  const previous=localWrites.get(id)??Promise.resolve();
   const pending=previous.then(run,run);
-  localGroups.set(id,pending);
-  const done=()=>{if(localGroups.get(id)===pending)localGroups.delete(id);};
+  localWrites.set(id,pending);
+  const done=()=>{if(localWrites.get(id)===pending)localWrites.delete(id);};
   void pending.then(done,done);
   return pending;
 }
@@ -95,65 +97,66 @@ export class WorkService {
     if (goals.length > 1) throw new WorkGoalError(workId, goals.length);
     const markdown = goals.length ? await this.host.getBlockMarkdown(goals[0].id) : '';
     const goal = markdown.replace(/\n\{:[^}]*\}\s*$/u, '').replace(/^\*\*目标\*\*：/u, '').trim();
-    if (goals.length && !goal) throw new Error('Work 目标角色块内容为空，请先在文档中核对该块');
+    if (goals.length && !goal) throw new Error('主文档的目标块内容为空，请先在文档中核对该块');
     const stored = attrs['custom-ai-work-status'] || 'active';
-    if (!isStoredStatus(stored)) throw new Error('Work 状态未知，请核对原文档属性');
+    if (!isStoredStatus(stored)) throw new Error('工作区状态未知，请核对原文档属性');
     const status = stored === 'paused' && attrs[plannedAttribute] === '1' ? 'planned' : stored;
     const external=rows.filter(row=>row.attrs['custom-ai-work-role']==='external-ref')
       .map(row=>row.attrs['custom-ai-work-document-id']).filter(isValidDocumentRootId);
     // A selected Reader root already has a title in its verified path row.
     const title=await indexedTitle?.()??await this.host.getDocumentTitle(workId);
-    const group=readGroup(attrs);
-    return {work:{id:workId,title,goal,status,...group&&{group}},external};
+    const group=readGroup(attrs),period=readPeriod(attrs);
+    return {work:{id:workId,title,goal,status,...group&&{group},...period&&{period}},external};
   }
-  async createFromDocument(input: { documentId: string; goal: string; group?:string; approved: boolean }): Promise<WorkRecord> {
-    if (!input.approved) throw new Error('请先确认将当前文档设为 Work');
+  async createFromDocument(input: { documentId: string; goal: string; group?:string; period?:WorkPeriod; approved: boolean }): Promise<WorkRecord> {
+    if (!input.approved) throw new Error('请先确认将当前文档设为工作区');
     if (!isValidDocumentRootId(input.documentId)) throw new Error('需要有效的思源根文档');
-    const group=groupName(input.group);
+    const group=groupName(input.group),period=encodePeriod(input.period);
     const goal = input.goal.trim().replace(/\s+/g, ' ');
     if (!(await this.host.getDocumentPath(input.documentId))) throw new Error('文档不存在或无法读取');
     const existing = await this.readWork(input.documentId);
     if (existing) {
       // A previous attempt may have written the native marker but not yet
-      // registered this Work. Never overwrite a group changed in the meantime.
-      if (goal && !existing.goal) throw new Error('这篇文档已是无目标 Work；请在 Work 管理页明确添加目标');
+      // registered this Work. Preserve metadata changed in the meantime.
+      if (goal && !existing.goal) throw new Error('这篇文档已经是工作区，请在「目标与计划」中添加目标');
       await this.store.registerWork(input.documentId); return existing;
     }
     const goalBlocks = await this.roleBlocks(input.documentId, 'goal');
-    if (goalBlocks.length > 1) throw new Error('检测到多个 Work 目标块，请人工核对');
+    if (goalBlocks.length > 1) throw new Error('检测到多个工作区目标块，请人工核对');
     if (!goalBlocks.length && goal) {
       await this.host.prependMarkdown(input.documentId, `**目标**：${goal}\n{: custom-ai-work-role="goal"}`);
       if ((await this.roleBlocks(input.documentId, 'goal')).length !== 1) throw new Error('目标块未能读回角色标记；已停止创建，请核对原文档');
     }
     const mark:Record<string,string>={ 'custom-ai-work-v0': '1', ...statusAttributes('active') };
-    if(group){
+    if(group||period){
       const attrs=await this.host.getAttrs(input.documentId);
       if((Object.hasOwn(attrs,'id')&&attrs.id!==input.documentId)||attrs['custom-ai-work-v0']==='1')
         throw Error('工作区已变化，请重新核对。');
       // An unfamiliar value may be from another version. Leave it intact.
-      if(!attrs[groupAttribute])mark[groupAttribute]=encodeGroup(group);
+      if(group&&!attrs[groupAttribute])mark[groupAttribute]=encodeGroup(group);
+      if(period&&!attrs[periodAttribute])mark[periodAttribute]=period;
     }
     await this.host.setAttrs(input.documentId,mark);
     const work = await this.readWork(input.documentId);
-    // An optional group mismatch is reported by WorkCreator, not a reason
+    // An optional metadata mismatch is reported by WorkCreator, not a reason
     // to leave a verified document outside the catalog and block all creation.
-    if (!work) throw new Error('Work 标记写入后未能读回，请核对文档');
+    if (!work) throw new Error('工作区标记写入后未能读回，请核对文档');
     await this.store.registerWork(input.documentId);
     return work;
   }
   async repairMissingGoal(workId: string, pendingGoal: string, approved: boolean, beforeWrite?: () => Promise<void>): Promise<WorkRecord> {
-    if (!approved) throw new Error('请先确认修复这篇 Work 的目标');
+    if (!approved) throw new Error('请先确认修复这个工作区 的目标');
     if (!isValidDocumentRootId(workId)) throw new Error('需要有效的思源根文档');
     const goal = pendingGoal.trim().replace(/\s+/g, ' ');
     if (!goal) throw new Error('旧创建记录没有可恢复的工作目标，请人工核对');
     if (!(await this.host.getDocumentPath(workId))) throw new Error('问题文档不存在或暂不可读取');
     const rootAttrs = await this.host.getAttrs(workId);
-    if (rootAttrs['custom-ai-work-v0'] !== '1') throw new Error('原文档已没有 Work 标记，请使用核对并继续');
+    if (rootAttrs['custom-ai-work-v0'] !== '1') throw new Error('原文档已没有工作区标记，请使用核对并继续');
     const marked = await this.roleBlocks(workId, 'goal');
     if (marked.length > 1) throw new WorkGoalError(workId, marked.length);
     if (marked.length === 1) {
       const recovered = (await this.readWork(workId))!;
-      if (recovered.goal !== goal) throw new Error('Work 目标已变化，请先核对文档和旧创建记录');
+      if (recovered.goal !== goal) throw new Error('工作区目标已变化，请先核对文档和旧创建记录');
       return recovered;
     }
 
@@ -174,32 +177,37 @@ export class WorkService {
     return work;
   }
   async setGroup(workId:string,value:string,expected:string|undefined,current:()=>boolean):Promise<void>{
-    const next=groupName(value);
+    await this.updateMetadata(workId,groupAttribute,encodeGroup(groupName(value)),encodeGroup(expected??''),current);
+  }
+  async setPeriod(workId:string,value:WorkPeriod|undefined,expected:WorkPeriod|undefined,current:()=>boolean):Promise<void>{
+    await this.updateMetadata(workId,periodAttribute,encodePeriod(value),encodePeriod(expected),current);
+  }
+  private async updateMetadata(workId:string,key:typeof groupAttribute|typeof periodAttribute,next:string,expected:string,current:()=>boolean):Promise<void>{
     if(!isValidDocumentRootId(workId)||!current())throw Error('请选择当前工作区。');
+    const label=key===groupAttribute?'分组':'计划周期';
     const valid=(attrs:Record<string,string>)=>attrs['custom-ai-work-v0']==='1'&&(!Object.hasOwn(attrs,'id')||attrs.id===workId);
-    await writeGroup(workId,async()=>{
+    await writeMetadata(workId,async()=>{
       if(!current())throw Error('请选择当前工作区。');
       const attrs=await this.host.getAttrs(workId);
-      if(!valid(attrs)||!current()||(attrs[groupAttribute]||'')!==encodeGroup(expected??'')){
-        throw Error('工作区或分组已变化，请刷新后重试。');
+      if(!valid(attrs)||!current()||(attrs[key]||'')!==expected){
+        throw Error('工作区或'+label+'已变化，请刷新后重试。');
       }
-      if(next===(expected??''))return;
-      const raw=encodeGroup(next);
-      await this.host.setAttrs(workId,{[groupAttribute]:raw});
+      if(next===expected)return;
+      await this.host.setAttrs(workId,{[key]:next});
       const actual=await this.host.getAttrs(workId);
-      if(!valid(actual)||(actual[groupAttribute]||'')!==raw)throw Error('分组保存结果未能确认，请刷新核对。');
+      if(!valid(actual)||(actual[key]||'')!==next)throw Error(label+'保存结果未能确认，请刷新核对。');
     });
   }
   async setStatus(workId: string, status: WorkStatus, approved: boolean, guard:{expectedStatus?:WorkStatus;isCurrent?:()=>boolean}={}): Promise<void> {
-    if (!approved) throw new Error('请先确认修改 Work 状态');
-    if (status !== 'planned' && !isStoredStatus(status)) throw new Error('Work 状态无效');
+    if (!approved) throw new Error('请先确认修改工作区状态');
+    if (status !== 'planned' && !isStoredStatus(status)) throw new Error('工作区状态无效');
     if(guard.isCurrent && !guard.isCurrent())throw new Error('页面或操作状态已变化，请重新确认');
     const work=await this.readWork(workId);
-    if (!work) throw new Error('Work 不存在');
+    if (!work) throw new Error('工作区不存在');
     if(guard.isCurrent && !guard.isCurrent())throw new Error('页面或操作状态已变化，请重新确认');
-    if(guard.expectedStatus && work.status!==guard.expectedStatus)throw new Error('Work 状态已变化，请刷新后重新确认');
+    if(guard.expectedStatus && work.status!==guard.expectedStatus)throw new Error('工作区状态已变化，请刷新后重新确认');
     await this.host.setAttrs(workId, statusAttributes(status));
-    if ((await this.readWork(workId))?.status !== status) throw new Error('Work 状态未能读回');
+    if ((await this.readWork(workId))?.status !== status) throw new Error('未能确认工作区状态，请刷新后查看');
   }
   async listExternalDocuments(workId: string): Promise<string[]> {
     return (await this.readCatalogWork(workId)).external;
@@ -213,7 +221,7 @@ export class WorkService {
     checkCurrent();
     if (!approved) throw new Error('请先确认关联资料');
     if (!isValidDocumentRootId(documentId)) throw new Error('需要有效文档 ID');
-    if (!(await this.readWork(workId))) throw new Error('Work 不存在');
+    if (!(await this.readWork(workId))) throw new Error('工作区不存在');
     checkCurrent();
     if (!(await this.host.getDocumentPath(documentId))) throw new Error('关联文档不存在或无法读取');
     checkCurrent();

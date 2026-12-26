@@ -11,7 +11,7 @@ const tick=()=>new Promise<void>(r=>setImmediate(r));
 const day='2028-02-29',tomorrow='2028-03-01';
 const key=(n:number)=>'20280229080000-'+String(n).padStart(7,'0');
 const box=key(20),rootId=key(21),id=key(1),workId=key(22);
-function fixture(t:TestContext,plan=true,first=false,intent?:PlanIntent,initialDay?:string){
+function fixture(t:TestContext,plan=true,first=false,intent?:PlanIntent,initialDay?:string,works?:ConstructorParameters<typeof CalendarPanel>[0]['works']){
   const dom=new JSDOM('<!doctype html><button id="home">日历</button>',{pretendToBeVisual:true});
   const doc=dom.window.document;
   const get=<T extends HTMLElement=HTMLElement>(s:string)=>doc.querySelector<T>(s)!;
@@ -41,7 +41,7 @@ function fixture(t:TestContext,plan=true,first=false,intent?:PlanIntent,initialD
     loadData(){stats.reads++;return structuredClone(disk.state);},
     saveData(_,v){stats.writes++;disk.state=structuredClone(v) as TodoState;}
   },kernel,()=>rootId);
-  const panel=new CalendarPanel({name:'test',doc,plan,intent,initialDay,now:()=>new Date(day+'T08:00'),todos:api,
+  const panel=new CalendarPanel({name:'test',doc,plan,intent,initialDay,works,now:()=>new Date(day+'T08:00'),todos:api,
     history:{async month(){stats.history++;return [];},async clearMonth(){}},
     usage:{enabled:true,setEnabled(){},stop(){}},addTask(){},async open(){},
     async openTask(id){stats.opened=id;},tasksChanged(){stats.refresh++;},closed(){stats.closed++;}});
@@ -266,4 +266,93 @@ test('日历仅用一个使用记录按钮往返，回到日程释放记录节�
   }
   assert.equal(f.doc.activeElement,toggle);
   assert.equal(f.doc.querySelectorAll('style[data-plan-css]').length,1);
+});
+
+test('日历新增与快录共享任务详情，归属按需读取并复核，不选择时不查询工作区',async t=>{
+  const calls:(string|undefined)[]=[];
+  const works=async(id?:string)=>{
+    calls.push(id);
+    return [{id:workId,title:'读书 <img>'},{id:key(23),title:'已撤销',unavailable:true},{id:'无效',title:'错误'}];
+  };
+  const f=fixture(t,true,false,{kind:'new'},day,works);await tick();
+  assert.deepEqual(calls,[]);
+  assert.equal(f.get('.plan-editor strong').textContent,'新建任务');
+  assert.equal(f.get('.plan-editor').getAttribute('aria-label'),'新建任务');
+  assert.match(f.input('title').closest('label')!.textContent!,/任务名称/);
+  f.input('title').value='阅读';
+  f.input('important').checked=true;
+  f.input('note').value='归纳\n两个框架';
+  await f.act('assign');
+  assert.deepEqual(calls,[undefined]);
+  assert.equal(f.get('img'),null);
+  assert.deepEqual([...f.get<HTMLSelectElement>('[name=work]').options].map(o=>o.value),['',workId]);
+  f.change('work',workId);
+  await f.act('save');
+  assert.deepEqual(calls,[undefined,workId]);
+  assert.equal(f.rows[2].title,'阅读');
+  assert.deepEqual(f.disk.state.items[key(3)],{rootId,box,workId,due:day+'T09:00',endTime:'10:00',important:true,note:'归纳\n两个框架'});
+  const inbox=fixture(t,true,false,{kind:'new'},day,works);await tick();
+  inbox.input('title').value='直接添加';
+  await inbox.act('save');
+  assert.deepEqual(calls,[undefined,workId]);
+  assert.equal(inbox.disk.state.items[key(3)].workId,undefined);
+});
+
+test('未分组新建中工作区失效保留草稿，可改回收集箱，查找期间不误写',async t=>{
+  let release!:(v:{id:string;title:string}[])=>void;
+  const f=fixture(t,true,false,{kind:'new'},day,id=>id?Promise.resolve([]):new Promise(resolve=>{release=resolve;}));
+  await tick();
+  f.input('title').value='保留草稿';
+  await f.act('assign');
+  await f.act('save');
+  assert.equal(f.stats.creates,0);
+  release([{id:workId,title:'将移除'}]);await tick();
+  f.change('work',workId);
+  await f.act('save');
+  assert.match(f.get('.plan-error').textContent!,/工作区/);
+  assert.equal(f.stats.creates,0);
+  assert.equal(f.input('title').value,'保留草稿');
+  f.change('work','');
+  await f.act('save');
+  assert.equal(f.stats.creates,1);
+});
+
+test('仅撤销自己改动的备注、星标和时间，兼容另一个窗口的改动，保留原生任务名称',async t=>{
+  const f=fixture(t);
+  const original='思路</textarea><img>\n第二条';
+  f.disk.state.items[id].note=original;
+  await tick();
+  await f.click('[data-event]');
+  assert.equal(f.input('title'),null);
+  assert.equal(f.input('important').checked,true);
+  assert.equal(f.input('note').value,original);
+  assert.equal(f.get('img'),null);
+  f.input('important').checked=false;f.input('note').value='  ';
+  f.disk.state.items[id].category='新分类';
+  f.disk.state.items[id].due=tomorrow+'T10:00';
+  await f.act('save');
+  assert.deepEqual(f.disk.state.items[id],{rootId,box,workId,category:'新分类',due:tomorrow+'T10:00',endTime:'11:00'});
+  f.disk.state.items[id].category='又改了';
+  await f.act('undo');
+  assert.deepEqual(f.disk.state.items[id],{rootId,box,workId,category:'又改了',due:tomorrow+'T10:00',endTime:'11:00',important:true,note:original});
+  await f.click('[data-event]');
+  f.input('note').value='阅读感受';f.change('date',day);
+  await f.act('save');
+  f.disk.state.items[id].note='另一个窗口的感受';
+  await f.act('undo');
+  assert.equal(f.disk.state.items[id].note,'另一个窗口的感受');
+  assert.equal(f.disk.state.items[id].due,day+'T10:00');
+  assert.match(f.get('.plan-bottom').textContent!,/其他位置/);
+});
+
+test('日历点开已有任务只查询本条所属工作区，标题以文本显示，保存保留归属',async t=>{
+  const calls:(string|undefined)[]=[];
+  const f=fixture(t,true,false,undefined,day,async key=>{calls.push(key);return [{id:workId,title:'读书 <img>'}];});
+  await tick();assert.deepEqual(calls,[]);
+  await f.click('[data-event]');await tick();
+  assert.equal(f.get('[data-plan-owner]').textContent,'归属 · 读书 <img>');
+  assert.equal(f.get('[data-plan-owner] img'),null);
+  assert.deepEqual(calls,[workId]);
+  f.input('note').value='改好';await f.act('save');
+  assert.equal(f.disk.state.items[id].workId,workId);
 });

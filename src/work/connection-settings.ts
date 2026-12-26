@@ -38,7 +38,9 @@ export function automaticHermes(views:ConnectionView[],savedId?:string):Connecti
 export function connectionLabel(view:Pick<ConnectionView,'kind'> & {id?:string}):string{return localHermes(view)?'本机 Hermes':view.kind==='serve'?'Hermes 服务':view.kind==='studio'?'Hermes Studio 服务':'旧会话服务';}
 export const STUDIO_PARTIAL_READ_NOTICE='部分会话归属尚未核验，无法关联；已核验归属的会话可继续使用。';
 const localGuidance:Record<LocalHermesIssue,readonly [string,string]>={
- launcher_missing:['未找到本机 Hermes 客户端','请打开已安装的 Hermes 桌面版。回到思源时会重新查找。'],
+ package_alias_missing:['已找到 Hermes Agent，命令行入口不可用','请在 Windows 设置中搜索「应用执行别名」，打开 Hermes Agent 的 hermes.exe，回到思源点「自动连接」。'],
+ package_query_failed:['无法读取 Windows 的应用安装信息','请稍后点「自动连接」重试。也可以在 Windows 设置中搜索「应用执行别名」，检查 Hermes Agent 的 hermes.exe 是否已启用。'],
+ launcher_missing:['未找到 Hermes Agent 的命令行入口','请确认当前 Windows 账号已安装完整版 Hermes Agent。打开后点「自动连接」。如果仍找不到，请在 Windows 的「应用执行别名」中检查 hermes.exe。'],
  launcher_failed:['Hermes 客户端未能启动','请确认能正常打开本机 Hermes，并检查系统是否阻止了它的运行。'],
  gateway_elevated:['Hermes 正在以管理员权限运行','请用普通权限打开 Hermes，和思源保持一致。'],
  gateway_other_session:['Hermes 在另一个系统会话中运行','请在打开思源的同一登录会话中打开 Hermes。'],

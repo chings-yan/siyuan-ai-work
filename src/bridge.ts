@@ -66,7 +66,7 @@ export type StudioIssue = 'connection_refused'|'timeout'|'network'|'http_error';
 export function validatedStudioIssue(value:unknown):StudioIssue|undefined{
  return value==='connection_refused'||value==='timeout'||value==='network'||value==='http_error'?value:undefined;
 }
-const LOCAL_HERMES_ISSUES=['launcher_missing','launcher_failed','gateway_offline','gateway_read','timeout',
+const LOCAL_HERMES_ISSUES=['launcher_missing','launcher_failed','package_query_failed','package_alias_missing','gateway_offline','gateway_read','timeout',
  'gateway_elevated','gateway_other_session','authorization','profile_mismatch','protocol'] as const;
 export type LocalHermesIssue=typeof LOCAL_HERMES_ISSUES[number];
 export function validatedLocalIssue(value:unknown):LocalHermesIssue|undefined{

@@ -15,7 +15,7 @@ test('Work 资料确认读取原生可编辑标题，分清资料文档与目标
   root.querySelector<HTMLButtonElement>('[data-action="work-picker"]')!.click();await tick();
   assert.match(root.querySelector('.sac-quick-context')!.textContent||'',/虚构访谈记录/);
   root.querySelector<HTMLButtonElement>(`[data-quick-action="link"][data-work-id="${W}"]`)!.click();await tick();
-  assert.match(await confirmation,/关联当前文档为 Work 资料\n\n资料文档：虚构访谈记录\n目标 Work：虚构工作计划/);
+  assert.match(await confirmation,/把当前文档添加到工作区\n\n资料文档：虚构访谈记录\n目标工作区：虚构工作计划/);
   assert.deepEqual(writes,[]);
   void answerNext(dom.window.document);root.querySelector<HTMLButtonElement>(`[data-quick-action="link"][data-work-id="${W}"]`)!.click();await tick();
   assert.deepEqual(writes,[[W,source,true]]);assert.equal(p.activeThreadId,chat);assert.equal(input.value,'虚构草稿');

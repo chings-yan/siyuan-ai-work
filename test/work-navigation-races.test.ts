@@ -58,7 +58,7 @@ test('等待回复时从 Work 入口打开文档，原 Work、会话及最近位
   f.controller.noteChat();await f.controller.flushResume();
   assert.deepEqual({...await f.store.getResume(A),updatedAt:''},{...saved,updatedAt:''});
   assert.equal(await f.store.getResume(B),null);
-  assert.match(f.status.at(-1)||'',/原会话|原 Work/);
+  assert.match(f.status.at(-1)||'',/原工作区/);
   f.setBusy(false);await f.controller.enterWork(B);assert.equal(f.controller.currentWorkId,B);
  }finally{f.close();}
 });
@@ -76,7 +76,7 @@ test('回复在原生打开文档期间结束并留下待处理修改时，文�
   await f.controller.flushResume();
   assert.deepEqual({...await f.store.getResume(A),updatedAt:''},{...saved,updatedAt:''});
   assert.equal(await f.store.getResume(B),null);
-  assert.match(f.status.at(-1)||'',/原 Work|待处理修改/);
+  assert.match(f.status.at(-1)||'',/待处理的修改.*原工作区/);
  }finally{f.close();}
 });
 
@@ -154,7 +154,7 @@ test('pin freezes source selection and rejects a changed Chat or connection befo
  const f=await fixture();try{let writes=0;const gate=deferred<any[]>();f.store.getPins=()=>gate.promise;f.store.setPins=async()=>{writes++;};(f.controller as any).selectedDocuments=new Set([A]);const button=f.dom.window.document.createElement('button');button.dataset.workAction='pin';f.root.append(button);const pending=(f.controller as any).onClick(f.root,{target:button});f.setChat('chat-b');f.setConnection('connection-b');(f.controller as any).selectedDocuments=new Set([B]);gate.resolve([]);await pending;assert.equal(writes,0);assert.match(f.status.join(' '),/变化|切换/);}finally{f.close();}
 });
 test('creation result stays open with visible error when Enter is refused',async()=>{
- const f=await fixture();try{const creator:any={recentTasks:async()=>({kind:'found',value:[]}),prepare:async()=>({context:null,notebooks:[],notebookId:'',locationError:''}),pending:async()=>[]};const form=new WorkCreateForm(creator,id=>f.controller.enterWork(id));await form.open(null);(form as any).draft.result={work:{id:B},message:'已建立'};(form as any).render();f.setBusy(true);f.dom.window.document.querySelector<HTMLButtonElement>('[data-create-action="enter"]')!.click();await new Promise(r=>setTimeout(r,0));assert.match(f.dom.window.document.querySelector('[role=alert]')?.textContent||'',/生成|待处理/);assert.ok(f.dom.window.document.querySelector('[aria-label="创建 Work"]'));assert.equal(f.controller.currentWorkId,A);form.dispose();}finally{f.close();}
+ const f=await fixture();try{const creator:any={recentTasks:async()=>({kind:'found',value:[]}),prepare:async()=>({context:null,notebooks:[],notebookId:'',locationError:''}),pending:async()=>[]};const form=new WorkCreateForm(creator,id=>f.controller.enterWork(id));await form.open(null);(form as any).draft.result={work:{id:B},message:'已建立'};(form as any).render();f.setBusy(true);f.dom.window.document.querySelector<HTMLButtonElement>('[data-create-action="enter"]')!.click();await new Promise(r=>setTimeout(r,0));assert.match(f.dom.window.document.querySelector('[role=alert]')?.textContent||'',/生成|待处理/);assert.ok(f.dom.window.document.querySelector('[aria-label="新建工作区"]'));assert.equal(f.controller.currentWorkId,A);form.dispose();}finally{f.close();}
 });
 
 test('Task4 delayed task navigation cannot override a newer explicit Work selection',async()=>{

@@ -250,7 +250,7 @@ for (const change of ['title', 'documentId', 'projectId', 'completed', 'wrong-id
     if (change === 'owner') { await f.store.registerWork(otherWorkId); await f.store.linkTask({ taskId: selected.id, workId: otherWorkId, connectionId: 'siyuan-native-local' }); }
     const controller = f.controller as any;
     assert.equal(typeof controller.linkSelectedTask, 'function', 'manual task association must have a guarded entry');
-    await assert.rejects(controller.linkSelectedTask(documentId, selected, () => current), /任务|Work|页面|变化|核对/);
+    await assert.rejects(controller.linkSelectedTask(documentId, selected, () => current), /任务|工作区|页面|变化|核对/);
     assert.deepEqual(await f.store.listTasks(documentId), []);
     assert.deepEqual(f.opened, []);
   } finally { f.controller.detach(); f.dom.window.close(); }

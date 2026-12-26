@@ -109,7 +109,7 @@ test('two focused split headers without an identifiable active window cannot cla
 for (const interruption of ['other tab', 'other document', 'pending write', 'connection']) {
   test('native editor readiness observes ' + interruption + ' before touching Work or chat', async () => {
     const h = await loadingNativeEditor(); try {
-      const rejected = assert.rejects(h.f.enter(), /变化|待处理|导航/); await h.checking.promise;
+      const rejected = assert.rejects(h.f.enter(), /变化|待确认的修改|导航/); await h.checking.promise;
       h.ready();
       if (interruption === 'other tab') { h.tab.headElement.classList.remove('item--focus'); h.doc.querySelector('li:last-child')!.classList.add('item--focus'); }
       if (interruption === 'other document') h.f.state.editor = B;

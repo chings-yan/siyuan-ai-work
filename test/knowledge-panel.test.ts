@@ -20,6 +20,7 @@ function setup(overrides:Partial<KnowledgePanelPorts>={}){
 }
 test('panel defaults to current document and keyword, and never searches on show or mode choice',()=>{
  const f=setup();assert.equal(f.el<HTMLSelectElement>('[data-knowledge-scope]').value,'current');assert.equal(f.el<HTMLSelectElement>('[data-knowledge-mode]').value,'keyword');
+ assert.equal(f.el('[data-knowledge-scope] option[value="work"]').textContent,'当前工作区资料');
  const mode=f.el<HTMLSelectElement>('[data-knowledge-mode]');mode.value='semantic';mode.dispatchEvent(new f.dom.window.Event('change'));assert.match(f.root.textContent!,/已配置.*模型/);assert.deepEqual(f.calls,[]);f.panel.dispose();
 });
 test('result snippets are inert text; preview and reference use fresh exact block reads',async()=>{

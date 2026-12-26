@@ -5,6 +5,7 @@ import {WorkCreator,type CreateInput,type CreationHost} from '../src/work/create
 import {WorkService,type WorkHost} from '../src/work/service.ts';
 import {WorkStore} from '../src/work/store.ts';
 import {groupName,encodeGroup,readGroup,groupAttribute,groupsOf} from '../src/work/work-group.ts';
+import {normalizePeriod,periodLabel,periodAttribute} from '../src/work/work-period.ts';
 import type {CatalogWork} from '../src/work/catalog.ts';
 
 const doc='20290621130000-abcdef0',box='20290621130001-abcdef0';
@@ -176,4 +177,120 @@ test('分组和分类都按数字排序并去重',()=>{
   const expected=['团队1','团队2','团队10'];
   assert.deepEqual(groupsOf(rows),expected);
   assert.deepEqual(categoryNames(Object.fromEntries(names.map((category,i)=>[String(i),{category}]))),expected);
+});
+
+test('计划周期可留空、只填一端或跨年，按本地日历日期显示',()=>{
+  assert.equal(normalizePeriod(undefined),undefined);
+  assert.equal(normalizePeriod({start:'',end:''}),undefined);
+  assert.equal(periodLabel(), '');
+  assert.deepEqual(normalizePeriod({start:'2028-02-29',end:''}),{start:'2028-02-29'});
+  assert.deepEqual(normalizePeriod({end:'2028-02-29',start:''}),{end:'2028-02-29'});
+  assert.equal(periodLabel({start:'2026-03-08'}),'开始 2026/3/8');
+  assert.equal(periodLabel({end:'2026-11-01'}),'截止 2026/11/1');
+  assert.equal(periodLabel({start:'2026-12-28',end:'2027-01-12'}),'2026/12/28 – 2027/1/12');
+  const oneDay={start:'2028-02-29',end:'2028-02-29'};
+  assert.deepEqual(normalizePeriod(oneDay),oneDay);
+});
+
+test('周期无效时拒绝写入文档和待核对记录，恢复记录同样校验',async()=>{
+  const f=fixture();
+  for(const period of [{start:'2027-02-29'},{end:'2026-06-31'},{end:'2027-1-1'},
+    {start:'2027-01-01T10:05'},{start:'2027-05-03',end:'2027-05-02'}]){
+    await assert.rejects(f.creator().submit({...blank,period}),/日期/);
+  }
+  for(const invalid of [null,42,[],{start:42},{end:null},{from:'2027-10-01'}])
+    assert.throws(()=>normalizePeriod(invalid),/日期|周期/);
+  assert.equal(f.creates,0);
+  assert.equal(f.writes.length,0);
+  assert.equal(f.disk.size,0);
+  const id='work-create:saved';
+  const input={...blank,mode:'current',documentId:doc,period:{end:'2027-13-31'}};
+  await f.store.setPending({id,kind:'work',workId:doc,state:'partial',updatedAt:'2026-12-26',
+    details:JSON.stringify({version:1,input,documentId:doc,workReady:false})});
+  await assert.rejects(f.creator().resume(id),/日期|周期/);
+  assert.equal(f.writes.length,0);
+  assert.equal((await f.creator().pending()).length,1);
+});
+
+test('创建时冻结周期并与分组一次保存，修改、清空不影响工作区、状态和原有属性',async()=>{
+  const f=fixture(),period={start:'2026-12-28',end:'2027-01-12'};
+  const submitted=f.creator().submit({...blank,period});
+  period.end='2027-01-24';
+  const result=await submitted;
+  assert.equal(result.kind,'complete');
+  const original={start:'2026-12-28',end:'2027-01-12'};
+  assert.deepEqual(result.work?.period,original);
+  assert.equal(f.writes.length,1);
+  assert.equal(f.writes[0]['custom-ai-work-period'],'v1:2026-12-28/2027-01-12');
+  assert.equal(f.writes[0][groupAttribute],encodeGroup('阅读'));
+  const service=new WorkService(f.host,f.store);
+  assert.deepEqual((await service.readCatalogWork(doc)).work?.period,original);
+  await service.setPeriod(doc,original,original,()=>true);
+  assert.equal(f.writes.length,1);
+  await service.setPeriod(doc,{end:period.end},original,()=>true);
+  assert.deepEqual(f.writes[1],{[periodAttribute]:'v1:/2027-01-24'});
+  assert.deepEqual((await service.readWork(doc))?.period,{end:'2027-01-24'});
+  await service.setPeriod(doc,undefined,{end:period.end},()=>true);
+  assert.deepEqual(f.writes[2],{[periodAttribute]:''});
+  assert.deepEqual(await service.readWork(doc),{id:doc,title:'原文档',status:'active',group:'阅读',goal:''});
+  assert.equal(f.attrs['custom-user-note'],'原有属性');
+});
+
+test('已有工作区只能在详情修改周期，漏填时沿用原周期，未知格式不覆盖',async()=>{
+  const input={...blank,mode:'current' as const,documentId:doc,group:undefined};
+  const f=fixture();
+  f.attrs['custom-ai-work-v0']='1';
+  f.attrs[periodAttribute]='v1:2027-01-12/';
+  await assert.rejects(f.creator().submit({...input,period:{start:'2027-01-13'}}),/已是工作区/);
+  assert.equal(f.disk.size,0);
+  assert.deepEqual((await f.creator().submit(input)).work?.period,{start:'2027-01-12'});
+  assert.equal(f.writes.length,0);
+  for(const raw of ['v2:future','v1:2027-02-29/','v1:2027-01-13/2027-01-12','v1://']){
+    const other=fixture();
+    other.attrs[periodAttribute]=raw;
+    const result=await other.creator().submit({...input,period:{start:'2027-01-12'}});
+    assert.equal(result.kind,'complete');
+    assert.match(result.message,/周期.*核对/);
+    assert.equal(result.work?.period,undefined);
+    assert.equal(Object.hasOwn(other.writes[0],periodAttribute),false);
+    await assert.rejects(other.service.setPeriod(doc,{end:'2028-01-12'},undefined,()=>true),/变化/);
+    assert.equal(other.attrs[periodAttribute],raw);
+  }
+});
+
+test('恢复登记时读取其他窗口修改的周期，保留新值并明确提示，不重复创建',async()=>{
+  const f=fixture(),register=f.store.registerWork.bind(f.store);
+  f.store.registerWork=async()=>{throw Error('登记失败');};
+  const first=await f.creator().submit({...blank,period:{start:'2027-01-12'}});
+  assert.equal(first.kind,'pending');
+  f.store.registerWork=register;
+  f.attrs[periodAttribute]='v1:2027-02-01/';
+  const result=await f.creator().resume(first.operationId);
+  assert.equal(result.kind,'complete');
+  assert.deepEqual(result.work?.period,{start:'2027-02-01'});
+  assert.match(result.message,/周期.*核对/);
+  assert.equal(f.creates,1);
+  assert.equal(f.writes.length,1);
+  assert.deepEqual(await f.creator().pending(),[]);
+});
+
+test('并发周期编辑只接受首个提交，切走或读回失败均不会误报成功',async()=>{
+  const f=fixture(),other=new WorkService(f.host,f.store),set=f.host.setAttrs;
+  f.attrs['custom-ai-work-v0']='1';
+  f.host.setAttrs=async(id,patch)=>{await new Promise<void>(r=>setImmediate(r));await set(id,patch);};
+  const edits=await Promise.allSettled([
+    f.service.setPeriod(doc,{end:'2027-05-01'},undefined,()=>true),
+    other.setPeriod(doc,{end:'2027-06-01'},undefined,()=>true),
+  ]);
+  assert.equal(edits.filter(r=>r.status==='fulfilled').length,1);
+  assert.equal(f.writes.length,1);
+  const actual=(await other.readWork(doc))?.period;
+  const read=f.host.getAttrs;
+  let current=true;
+  f.host.getAttrs=async id=>{current=false;return read(id);};
+  await assert.rejects(f.service.setPeriod(doc,undefined,actual,()=>current),/变化/);
+  assert.equal(f.writes.length,1);
+  f.host.getAttrs=read;
+  f.host.setAttrs=async()=>{};
+  await assert.rejects(other.setPeriod(doc,undefined,actual,()=>true),/未能确认/);
 });
