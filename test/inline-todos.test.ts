@@ -1,0 +1,185 @@
+import {test,type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import {JSDOM} from 'jsdom';
+import {TodoPanel} from '../src/todos/panel.ts';
+import {dayOffset} from '../src/todos/date.ts';
+import {TodoService,type TodoState} from '../src/todos/service.ts';
+import type {NativeTodo,TodoKernel,TodoSeed} from '../src/todos/types.ts';
+
+const key=(n:number)=>'20281222120000-'+String(n).padStart(7,'0');
+const rootId=key(1),box=key(2),work=key(3);
+const tick=()=>new Promise<void>(resolve=>setImmediate(resolve));
+const group={name:'读书',works:new Map([[work,'精读']])};
+
+function fixture(t:TestContext,seed:TodoSeed={},holds:{read?:Promise<void>;write?:Promise<void>}={}){
+  const dom=new JSDOM('<body><button>任务</button><main data-scene-host></main><a href="#next">下一步</a></body>');
+  const doc=dom.window.document;
+  const origin=doc.querySelector('button')!;origin.focus();
+  const host=doc.querySelector('main')!;
+  const rows:NativeTodo[]=[
+    {id:key(5),rootId,box,done:false,title:'书摘讨论',updated:''},
+    {id:key(6),rootId,box,done:false,title:'未分配的事项',updated:''},
+  ];
+  let data:TodoState={schema:1,scopes:[],inbox:{box,id:rootId,title:'收集箱'},
+    items:{[key(5)]:{rootId,box,workId:work,category:'写作'}}};
+  const count={listen:0,closed:0,reads:0,queries:0,saved:0};
+  const changed:string[]=[],opened:string[]=[];
+  const kernel:TodoKernel={
+    async notebooks(){return [];},async document(){return null;},async createInbox(){throw Error();},
+    async list(q){
+      count.queries++;
+      return rows.filter(r=>r.done===q.done&&(!q.search||r.title.includes(q.search))&&
+        (q.ids?.includes(r.id)||q.scopes?.some(s=>s.id===rootId))).slice(0,q.limit);
+    },
+    async get(id){return rows.find(r=>r.id===id)??null;},
+    async create(_,title){
+      await holds.write;
+      const row={id:key(98),rootId,box,title,done:false,updated:''};
+      rows.push(row);return row;
+    },
+    async toggle(task,done){task.done=done;return task;},
+  };
+  const api=new TodoService({
+    async loadData(){count.reads++;await holds.read;return structuredClone(data);},
+    saveData(_key,value){count.saved++;data=structuredClone(value) as TodoState;}
+  },kernel);
+  const panel=new TodoPanel(api,{
+    doc,host,name:'inline-todo-test',onSection:s=>changed.push(s),
+    listen:()=>{count.listen++;return ()=>{count.listen--;};},
+    async works(){return [{id:work,title:'精读'}];},
+    async openBlock(id){opened.push(id);},
+    tools:{assistant:()=>({}),daily:{current:()=>({}),save(){}}} as unknown as ConstructorParameters<typeof TodoPanel>[1]['tools']
+  },seed,()=>count.closed++);
+  t.after(async()=>{await panel.dispose();dom.window.close();});
+  const get=(selector:string)=>host.querySelector<HTMLInputElement>(selector)!;
+  const idle=async()=>{
+    for(let n=0;n<40&&host.querySelector('[aria-busy=true]');++n)await tick();
+    assert.equal(host.querySelector('[aria-busy=true]'),null);
+  };
+  const click=async(selector:string)=>{get(selector).click();await idle();};
+  const type=(selector:string,value:string,event='input')=>{
+    const field=get(selector);
+    field.value=value;
+    field.dispatchEvent(new dom.window.Event(event,{bubbles:true}));
+  };
+  const press=(selector:string,key:string)=>{
+    const ev=new dom.window.KeyboardEvent('keydown',{key,cancelable:true,bubbles:true});
+    get(selector).dispatchEvent(ev);return ev.defaultPrevented;
+  };
+  return {host,doc,panel,count,get,click,type,idle,press,changed,opened,origin};
+}
+
+test('内嵌任务没有弹窗、焦点陷阱或自动聚焦，打开思源原文后保留列表',async t=>{
+  const f=fixture(t);
+  await f.idle();
+  assert.ok(f.host.querySelector('.hwb-inbox'));
+  assert.equal(f.doc.querySelector('dialog'),null);
+  assert.equal(f.doc.activeElement,f.origin);
+  assert.equal(f.get('[data-heading]').textContent,'任务');
+  assert.equal(f.get('[data-tab=all]').getAttribute('aria-pressed'),'true');
+  assert.equal(f.host.querySelectorAll('article').length,2);
+  assert.equal(f.count.listen,1);
+  f.get('[data-title]').focus();
+  assert.equal(f.press('[data-title]','Tab'),false);
+  assert.equal(f.press('[data-title]','Escape'),false);
+  await f.click('[data-to=open]');
+  assert.equal(f.opened.length,1);assert.equal(f.count.closed,0);
+  assert.equal(f.panel.canLeave(),true);
+  const detached=f.get('[data-tab=today]');
+  await f.panel.dispose();await f.panel.dispose();detached.click();
+  assert.equal(f.host.childElementCount,0);
+  assert.equal(f.count.listen,0);assert.equal(f.count.closed,1);
+  assert.notEqual(f.doc.activeElement,f.origin);
+});
+
+test('内嵌工作组任务保留筛选、分类和本地搜索，收集箱独立',async t=>{
+  const f=fixture(t,{group,view:'all',category:'写作',keyword:'书摘'});
+  await f.idle();
+  assert.equal(f.get('[data-query]').value,'书摘');
+  assert.equal(f.get('[data-search]').hidden,false);
+  assert.equal(f.get('[data-heading]').textContent,'读书 · 任务');
+  assert.equal(f.get('[data-results]').textContent?.includes('未分配的事项'),false);
+  assert.deepEqual(f.panel.snapshot(),{view:'all',category:'写作',keyword:'书摘'});
+  await f.click('[data-to=end-search]');await f.click('[data-tab=done]');
+  assert.equal(f.panel.snapshot().view,'done');
+  assert.equal(f.panel.snapshot().keyword,undefined);
+  assert.deepEqual(f.changed,[]);
+  const inbox=fixture(t,{view:'inbox'});
+  await inbox.idle();
+  assert.equal(inbox.get('[data-heading]').textContent,'收集箱');
+  assert.match(inbox.get('[data-results]').textContent!,/未分配/);
+  assert.doesNotMatch(inbox.get('[data-results]').textContent!,/书摘讨论/);
+  inbox.type('[data-title]','已归属精读');
+  await inbox.click('[data-to=assign]');
+  inbox.type('[data-add-work]',work,'change');
+  await inbox.click('.to-submit');
+  assert.deepEqual(inbox.changed,[]);assert.equal(inbox.panel.snapshot().view,'inbox');
+  assert.match(inbox.get('[data-todo-notice]').textContent!,/精读/);
+});
+
+test('静默回收与用户导航均不丢弃未提交标题、编辑和保存中的新任务',async t=>{
+  let release!:()=>void;
+  const f=fixture(t,{view:'all'},{write:new Promise<void>(resolve=>{release=resolve;})});
+  t.after(()=>release());
+  await f.idle();
+  f.type('[data-title]','待保存的标题');
+  assert.equal(f.panel.canLeave(true),false);assert.equal(f.get('[data-todo-notice]').textContent,'');
+  assert.equal(f.panel.canLeave(),false);assert.match(f.get('[data-todo-notice]').textContent!,/添加/);
+  assert.equal(f.get('[data-title]').value,'待保存的标题');
+  await f.click('[data-to=discard-draft]');
+  assert.equal(f.panel.canLeave(),true);assert.equal(f.get('[data-title]').value,'');
+  await f.click('[data-to=edit]');
+  assert.equal(f.panel.canLeave(),false);assert.match(f.get('[data-todo-notice]').textContent!,/保存或取消/);
+  await f.click('[data-to=cancel]');assert.equal(f.panel.canLeave(),true);
+  f.type('[data-title]','明天 保存后可离开');f.get('.to-submit').click();
+  await tick();
+  assert.equal(f.panel.canLeave(),false);assert.match(f.get('[data-todo-notice]').textContent!,/保存/);
+  release();await f.idle();assert.ok(f.count.saved>0);
+  assert.equal(f.panel.canLeave(),true);
+});
+
+test('AI 提取草稿和每日提醒未保存设置可在页内处理，无系统确认框',async t=>{
+  const f=fixture(t,{view:'all'});
+  await f.idle();
+  await f.click('[data-to=tools]');
+  f.type('.to-extract textarea','明天整理资料');
+  assert.equal(f.panel.canLeave(),false);
+  assert.equal(f.get('.to-extract textarea').value,'明天整理资料');
+  f.type('.to-extract textarea','');
+  assert.equal(f.panel.canLeave(),true);
+  await f.click('[data-to=daily]');
+  f.type('[data-daily-time]','10:20');
+  assert.equal(f.panel.canLeave(true),false);
+  await f.click('[data-daily-save]');
+  assert.equal(f.panel.canLeave(),true);
+});
+
+test('释放正在读取的内嵌任务会停止订阅，迟到的结果不能写回或抢焦点',async t=>{
+  let release!:()=>void;
+  const f=fixture(t,{view:'all'},{read:new Promise<void>(resolve=>{release=resolve;})});
+  await tick();
+  const allowed=f.panel.canLeave(true);
+  const closing=f.panel.dispose();
+  release();await closing;
+  assert.ok(allowed);assert.equal(f.host.childElementCount,0);assert.equal(f.count.listen,0);
+  assert.equal(f.count.queries,0);assert.equal(f.doc.activeElement,f.origin);
+});
+
+test('来源、重要、计划日期切换后恢复，移除的来源或失效的日期不扩大搜索范围',async t=>{
+  const day=dayOffset(11),filters={source:'document:'+rootId,important:true,day};
+  const f=fixture(t,{view:'later',filters});
+  await f.idle();
+  assert.equal(f.get('[data-origin]').value,filters.source);
+  assert.equal(f.get('[data-flag]').checked,true);
+  assert.equal(f.get('[data-to=day][aria-pressed=true]').dataset.date,day);
+  assert.deepEqual(f.panel.snapshot(),{view:'later',filters});
+  for(const invalid of [{source:'document:'+key(99)},{day:'2026-02-31'},{day:dayOffset(-1)},{source:''}]){
+    const expired=fixture(t,{view:'later',filters:invalid});
+    await expired.idle();
+    assert.equal(expired.count.queries,0);
+    assert.equal(expired.get('[data-filters]').hidden,false);
+    assert.equal(expired.host.querySelectorAll('[data-results] article').length,0);
+    await expired.click('[data-to=reset-filter]');await expired.click('[data-tab=all]');
+    assert.equal(expired.host.querySelectorAll('[data-results] article').length,2);
+  }
+});

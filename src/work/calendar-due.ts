@@ -1,0 +1,71 @@
+import {categoryNames} from '../category.ts';
+import {scopesOf,within} from '../todos/projection.ts';
+import {inWorkGroup,type WorkGroupScope,type NativeTodo} from '../todos/types.ts';
+import type {TodoService,TodoMeta} from '../todos/service.ts';
+
+type Source=Pick<TodoService,'read'|'kernel'>;
+export interface Due {kind:'task';day:string;id:string;title:string;time:string;endTime?:string;done:boolean;category?:string}
+
+// The home agenda and calendar start together. Share that one read only.
+// Never keep a copy of the task journal for the lifetime of the page.
+export function homeTodoSource(service:Source & Pick<TodoService,'toggle'>):typeof service {
+  let pending:ReturnType<Source['read']>|undefined;
+  return {
+    kernel:service.kernel,toggle:(task,group)=>service.toggle(task,group),
+    read(){
+      if(!pending){
+        pending=service.read();
+        queueMicrotask(()=>{pending=undefined;});
+      }
+      return pending;
+    },
+  };
+}
+
+// Always confirm the block still belongs to the collected document. Restrict
+// each kernel request to explicit, dated IDs and discard each batch in turn.
+export async function visitDue(service:Source,start:string,end:string,current:()=>boolean,visit:(task:NativeTodo,meta:TodoMeta)=>void,
+    onlyId?:string,category?:string,onCategories?:(names:string[])=>void,group?:WorkGroupScope){
+  if(!current())return;
+  const state=await service.read(),scopes=scopesOf(state);
+  const ids:string[]=[];
+  const load=async()=>{
+    const batch=ids.splice(0);
+    const tasks=await service.kernel.list({ids:batch,limit:batch.length});
+    if(!current())return;
+    for(const t of tasks){
+      const m=state.items[t.id];
+      if(!batch.includes(t.id)||!m?.due||m.rootId!==t.rootId||m.box!==t.box||(!m.manual&&!within(scopes,t)))continue;
+      visit(t,m);
+    }
+  };
+  if(!current())return;
+  onCategories?.(categoryNames(state.items,group));
+  function include(id:string){
+    const item=state.items[id],day=item.due?.slice(0,10);
+    if(day&&day>=start&&day<=end&&inWorkGroup(group,item.workId)&&(category===undefined||(item.category??'')===category)&&
+       (item.manual||within(scopes,item)))ids.push(id);
+  }
+  if(onlyId!==undefined){
+    if(Object.hasOwn(state.items,onlyId))include(onlyId);
+  }else for(const id in state.items){
+    include(id);
+    if(ids.length===128){await load();if(!current())return;}
+  }
+  if(ids.length&&current())await load();
+}
+
+export async function dueDays(service:Source,start:string,end:string,current:()=>boolean,group?:WorkGroupScope,category?:string){
+  const days=new Set<string>();
+  await visitDue(service,start,end,current,(_,m)=>days.add(m.due!.slice(0,10)),undefined,category,undefined,group);
+  return days;
+}
+
+export async function dueItems(service:Source,month:string,current:()=>boolean,group?:WorkGroupScope,category?:string){
+  const items:Due[]=[];
+  await visitDue(service,month+'-01',month+'-31',current,(t,m)=>items.push({
+    kind:'task',id:t.id,title:t.title,done:t.done,day:m.due!.slice(0,10),time:m.due!.slice(11),
+    ...m.endTime&&{endTime:m.endTime},...m.category&&{category:m.category}
+  }),undefined,category,undefined,group);
+  return items.sort((x,y)=>Number(x.done)-Number(y.done)||(x.time||'~').localeCompare(y.time||'~'));
+}

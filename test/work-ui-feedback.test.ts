@@ -150,21 +150,22 @@ test('多张工作区卡片的入口分别指向各自的工作区，返回后�
   }finally{f.close();}
 });
 
-test('Work 由用户选择并确认状态，已完成可重新开始；任务完成不自动结束 Work',async()=>{
+test('工作区直接变更状态，可撤销；任务完成不自动结束工作区',async()=>{
   const f=fixture();try{
     f.row.tasks.value=[{taskId:'done',lookup:{kind:'found',value:{id:'done',title:'已做完的待办',completed:true,documentId:null}}}] as any;
     await f.page.refresh();f.page.show({kind:'detail',workId:W,section:'settings'});
     assert.equal(f.record.status,'active');assert.deepEqual(f.changes,[]);
     const select=f.root.querySelector<HTMLSelectElement>('[data-work-next-status]');assert.ok(select);
+    f.setAllow(false);
     select.value='completed';select.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));await tick();
-    assert.deepEqual(f.changes,[],'选择状态本身不写入文档');
-    f.setAllow(false);f.root.querySelector<HTMLButtonElement>('[data-page-action="set-status"]')!.click();await tick();
-    assert.equal(f.record.status,'active');assert.deepEqual(f.changes,[]);
-    f.setAllow(true);f.root.querySelector<HTMLButtonElement>('[data-page-action="set-status"]')!.click();await tick();
+    assert.equal(f.record.status,'active');assert.equal(select.value,'active');assert.deepEqual(f.changes,[]);
+    f.setAllow(true);
+    select.value='completed';select.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));await tick();
     assert.deepEqual(f.changes,[{id:W,status:'completed',expected:'active'}]);
     assert.match(f.root.querySelector('[data-work-lifecycle]')!.textContent||'',/已完成/);
-    f.root.querySelector<HTMLSelectElement>('[data-work-next-status]')!.value='active';
-    f.root.querySelector<HTMLButtonElement>('[data-page-action="set-status"]')!.click();await tick();
+    f.button('[data-page-action="undo-status"]').click();await tick();
+    assert.equal(f.root.querySelector('[data-page-action="undo-status"]'),null);
+    assert.deepEqual(f.changes[1],{id:W,status:'active',expected:'completed'});
     assert.equal(f.record.status,'active');assert.equal(f.changes.length,2);
     assert.equal(f.row.chats.value.length,1);assert.equal(f.row.rooms.value.length,1);
   }finally{f.close();}

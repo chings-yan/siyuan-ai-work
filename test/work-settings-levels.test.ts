@@ -1,3 +1,4 @@
+import {answerNext} from './helpers/decision.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
@@ -63,4 +64,20 @@ test('EKKO unknown or malformed expiry stays unknown while service denial and ac
   const dom=new JSDOM('<body><button>设置</button></body>'),doc=dom.window.document;const view=new SettingsDialog(doc,{bridgeUrl:()=>'',bridgeStatus:()=>'',save:async()=>{},pairingUnknown:()=>true,checkEkko:async()=>({...account,state:'install_mismatch',authorization} as any)});view.open(doc.querySelector('button')!,'ekko');await tick();
   assert.match(doc.querySelector('[data-ekko-authorization]')!.textContent||'',/未提供有效期/);assert.doesNotMatch(doc.querySelector('[data-ekko-status]')!.textContent||'',/已核对连接/);assert.equal(doc.querySelector<HTMLButtonElement>('[data-settings-action="pair-ekko"]')!.disabled,true);assert.equal(doc.querySelector<HTMLElement>('[data-settings-action="ack-pairing"]')!.hidden,false);view.dispose();dom.window.close();
  }
+});
+
+test('EKKO pairing reopens only after reviewing the last attempt in the active settings dialog',async t=>{
+ const dom=new JSDOM('<body><button>设置</button></body>'),doc=dom.window.document;
+ let cleared=0;
+ const view=new SettingsDialog(doc,{bridgeUrl:()=>'',bridgeStatus:()=>'',save:async()=>{},
+  pairingUnknown:()=>true,clearPairingUnknown:()=>{cleared++;},checkEkko:async()=>null});
+ t.after(()=>{view.dispose();dom.window.close();});
+ view.open(doc.querySelector('button')!,'ekko');await tick();
+ const ack=doc.querySelector<HTMLButtonElement>('[data-settings-action="ack-pairing"]')!;
+ const pair=doc.querySelector<HTMLButtonElement>('[data-settings-action="pair-ekko"]')!;
+ const cancel=answerNext(doc,false);ack.click();assert.match(await cancel,/应用连接/);await tick();
+ assert.equal(cleared,0);assert.equal(pair.disabled,true);assert.equal(doc.activeElement,ack);
+ const confirm=answerNext(doc);ack.click();ack.click();await confirm;await tick();
+ assert.equal(cleared,1);assert.equal(pair.disabled,false);assert.equal(ack.hidden,true);
+ assert.equal(doc.activeElement,doc.querySelector('[data-ekko-setting="username"]'));
 });

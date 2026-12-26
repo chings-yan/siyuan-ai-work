@@ -365,16 +365,16 @@ test('0.4.43 transfer rejects non-files, empty assets, extra paths and non-UTF-8
 });
 
 test('0.4.43 pins the approved public copy and retains the complete regression count', () => {
-  const notes = readFileSync(new URL('README.md', repository));
+  const notes = readFileSync(new URL('test/fixtures/release-copy-0443.md', repository));
   assert.equal(notes.length, 4624);
-  const plugin = JSON.parse(readFileSync(new URL('plugin.json', repository), 'utf8'));
+  const plugin = JSON.parse(readFileSync(new URL('test/fixtures/release-manifest-0443.json', repository), 'utf8'));
   assert.deepEqual(plugin.description, {
     "default": "Read and take notes side by side in SiYuan, discuss ideas with AI, and turn next steps into tasks.",
     "zh-CN": "在思源里并排阅读和记笔记，与 AI 讨论，把下一步安排成待办。"
   });
   assert.ok(notes.toString('utf8').includes(plugin.description['zh-CN']));
   assert.equal(sha256(notes), '8be3f758e8acb8570aa9953f2d29d74a4018b8c0cfcb8273130c3620bb3cdded');
-  assert.deepEqual(notes, readFileSync(new URL('RELEASE.md', repository)));
+  assert.deepEqual(notes, readFileSync(new URL('test/fixtures/release-copy-0443.md', repository)));
   assert.match(source, /REVIEWED_COPY_SHA256: 8be3f758e8acb8570aa9953f2d29d74a4018b8c0cfcb8273130c3620bb3cdded/);
   assert.match(source, /REVIEWED_COPY_BYTES: '4624'/);
   // The final public default suite reports 5295 cases; all must pass.

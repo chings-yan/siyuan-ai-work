@@ -330,3 +330,35 @@ test('a slow directory check never flashes the archive page or closes search whi
   assert.deepEqual(h.binds,['ext-1']);
  }finally{release();}
 });
+test('a second reveal during a pending source check waits for the new pairing before listing sessions',async t=>{
+ const h=await lab(t);await h.start();await until(()=>!!h.el('[data-reader-ai-bind]'));
+ const original=h.ai.connectionCatalog.bind(h.ai);
+ let release!:()=>void;
+ const held=new Promise<void>(resolve=>{release=resolve;});
+ let checks=0,ready=false;
+ h.ai.connectionCatalog=async id=>{
+  const ticket=++checks;
+  const result=await original(id);
+  if(ticket===1){ready=true;await held;}
+  return result;
+ };
+ try{
+  h.el('[data-reader-ai-search]').value='旧资料';h.hide();h.scope.sourceId=T;h.reveal();
+  await until(()=>ready);
+  assert.equal(h.el('[data-reader-ai-search]').value,'');
+  h.hide();
+  h.f.config={bridgeUrl:'http://127.0.0.1:8782',capabilityToken:'replacement'};
+  h.reveal();
+  assert.equal(h.el('[data-reader-ai-bind]'),null);
+  release();
+  await until(()=>!h.el('[data-reader-ai-refresh]').disabled);
+  assert.equal(checks,2);
+  const choice=h.el('[data-reader-ai-connection]');
+  assert.equal(choice.value,'');assert.deepEqual(h.reads,[h.choice.id]);
+  choice.value=h.choice.id;choice.dispatchEvent(new h.dom.window.Event('change'));
+  await until(()=>!!h.el('[data-reader-ai-bind]'));
+  assert.equal(h.el('[data-reader-ai-search]').value,'');
+  assert.deepEqual(h.reads,[h.choice.id,h.choice.id]);
+  assert.deepEqual(h.binds,[]);
+ }finally{release();}
+});

@@ -1,3 +1,4 @@
+import {askDecision} from '../decision.ts';
 import {markPluginRoot} from '../plugin-identity.ts';
 import type { WorkCreator } from './create.ts';
 
@@ -36,7 +37,14 @@ export class WorkGoalForm {
     if(button.dataset.goalAction==='close'){this.dispose();return;}
     if(button.dataset.goalAction!=='submit'||draft.done||draft.error.startsWith('目标记录读取失败'))return;
     const goal=draft.goal.trim();if(!goal){draft.error='请填写要添加的目标';this.render();return;}
-    if(!draft.pending&&!window.confirm(`向 Work “${draft.title}”（${draft.workId}）添加目标：\n\n${goal}\n\n确认后将把目标写到主文档最上方；现有文档和关系保留。`))return;
+    if(!draft.pending){
+      draft.busy=true;
+      try{
+        const accepted=await askDecision(button,{title:'添加工作目标',accept:'添加目标',
+          message:`在「${draft.title}」（${draft.workId}）的主文档顶部添加以下目标，保留原有内容和关联。\n\n${goal}`});
+        if(!accepted||this.draft!==draft||!button.isConnected||draft.goal.trim()!==goal)return;
+      }finally{draft.busy=false;}
+    }
     draft.busy=true;draft.error='';draft.notice='';this.render();
     try{
       const result=await this.creator.addGoal(draft.workId,goal,true);

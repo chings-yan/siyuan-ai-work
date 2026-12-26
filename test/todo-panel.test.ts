@@ -527,3 +527,73 @@ test('AI 提取预览不会通知新增，确认保存后关闭才通知首页',
     assert.deepEqual(f.returns,save?[[true]]:[[]]);
   }
 });
+
+test('从日历添加时沿用选定日期，输入明确日期可覆盖，非法日期不写入',async t=>{
+  for(const [day,raw,expected] of [['2032-02-29','阅读','2032-02-29'],['2032-02-29','2032-03-01 阅读','2032-03-01'],['2031-02-29','阅读',undefined]] as const){
+    const f=fixture({compose:true,dueDay:day});t.after(()=>f.dom.window.close());await f.idle();
+    await f.add(raw,true);
+    assert.equal((await f.service.read()).items[f.rows[0].id]?.due,expected);
+    assert.equal(f.rows[0].title,'阅读');
+    assert.equal(f.counts().closed,1);
+  }
+});
+
+test('新建待办可直接安排时间，列表和编辑器保留时间段，全天和取消日期会一起清除时间',async t=>{
+  const f=fixture();t.after(()=>f.dom.window.close());await f.idle();
+  const field=(s:string)=>f.query(s) as HTMLInputElement;
+  f.input.value='2030-01-10 09:00 一起读书';
+  await f.click('[data-to=schedule]');
+  assert.equal(field('[data-add] [name=day]').value,'2030-01-10');
+  assert.equal(field('[data-add] [name=clock]').value,'09:00');
+  field('[data-add] [name=endTime]').value='10:30';
+  field('[data-destination]').value=box;
+  await f.click('.to-submit');
+  const item=async()=>(await f.service.read()).items[f.rows[0].id];
+  assert.equal(f.rows[0].title,'一起读书');
+  assert.equal((await item()).endTime,'10:30');
+  assert.match(f.query('time').textContent!,/09:00–10:30/);
+  assert.equal(f.el.querySelector('[data-add] [name=day]'),null);
+  await f.click('[data-to=edit]');
+  assert.equal(field('[data-edit] [name=endTime]').value,'10:30');
+  field('[name=day]').value='2030-01-11';
+  field('[name=endTime]').value='00:00';
+  await f.click('[data-edit] [type=submit]');
+  assert.equal((await item()).due,'2030-01-11T09:00');
+  assert.match(f.query('time').textContent!,/09:00–24:00/);
+  await f.click('[data-to=edit]');
+  assert.equal(field('[name=endTime]').value,'00:00');
+  await f.click('[data-to=due-clear]');
+  for(const fieldName of ['day','clock','endTime'])assert.equal(field('[name='+fieldName+']').value,'');
+  await f.click('[data-edit] [type=submit]');
+  assert.equal(await item(),undefined);
+  await f.panel.dispose();
+});
+
+test('快捷添加处理时间冲突，不会在报错时写入原生块或丢掉已选时间',async t=>{
+  const f=fixture({compose:true,dueDay:'2032-02-29'});t.after(()=>f.dom.window.close());await f.idle();
+  const field=(s:string)=>f.query(s) as HTMLInputElement;
+  await f.click('[data-to=schedule]');
+  assert.equal(field('[name=day]').value,'2032-02-29');
+  const clock=field('[name=clock]');
+  clock.value='13:30';
+  clock.dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));
+  field('[name=endTime]').value='13:00';
+  await f.add('会前讨论',true);
+  assert.equal(f.counts().writes,0);
+  assert.match(f.query('[data-todo-notice]').textContent!,/结束时间/);
+  assert.equal(f.input.value,'会前讨论');
+  field('[name=endTime]').value='14:30';
+  await f.click('.to-submit');
+  assert.deepEqual((await f.service.read()).items[f.rows[0].id],{rootId,box,due:'2032-02-29T13:30',endTime:'14:30'});
+  assert.equal(f.counts().closed,1);
+});
+
+test('时间选择可撤销，关闭后不提交隐藏时间和过期草稿',async t=>{
+  const f=fixture();t.after(()=>f.dom.window.close());await f.idle();
+  await f.click('[data-to=schedule]');
+  (f.query('[name=clock]') as HTMLInputElement).value='16:00';
+  await f.click('[data-to=schedule]');
+  await f.add('2031-04-02 交换意见',true);
+  assert.equal((await f.service.read()).items[f.rows[0].id].due,'2031-04-02');
+  await f.panel.dispose();
+});

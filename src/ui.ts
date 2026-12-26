@@ -176,6 +176,7 @@ export function chatShellContents(taskIntegration:boolean):string {
         <button type="button" class="sac-work-switch" data-action="work-picker" aria-label="选择工作区" aria-haspopup="dialog" aria-expanded="false"><span data-work-title>选择工作区</span><span aria-hidden="true">▾</span></button>
         <div class="sac-work-quick-menu" data-work-quick-menu role="dialog" aria-label="选择工作区" hidden></div>
       </div>
+      <button type="button" data-action="quick-todos" aria-label="查看任务" aria-haspopup="dialog" title="查看当前工作区任务，未选择工作区时查看全部">任务</button>
       <div data-dock-tools-anchor>
         <button type="button" data-action="dock-tools" aria-label="侧栏工具" aria-expanded="false">工具</button>
         <div class="sac-dock-tools-menu" data-dock-tools-menu role="group" aria-label="侧栏工具" hidden>

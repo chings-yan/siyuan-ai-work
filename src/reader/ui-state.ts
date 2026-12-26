@@ -29,7 +29,13 @@ export function readerGeometry(layout:ReaderLayout,tab:ReaderTool,width:number,c
   const toolsOpen=compact?compactToolsOpen:!layout.rightCollapsed;
   let rightWidth:number;
   if(compact){
-    rightWidth=Math.min(available,toolsOpen?Math.min(contentWidth*.36,300):60);
+    rightWidth=Math.min(available,60);
+    if(toolsOpen){
+      // Keep the source track identical to the folded layout. The tool gets
+      // the notes track, its separator and the full width of the rail.
+      const sourceWidth=(available-rightWidth)*clamp(layout.leftRatio,38,62)/100;
+      return {contentWidth,sourceWidth,notesWidth:0,rightWidth:contentWidth-dividerWidth-sourceWidth,dividerWidth,compact,toolsOpen};
+    }
   }else if(toolsOpen){
     const expanded=tab==='maps'&&layout.mapExpanded;
     const readingReserve=expanded?650:800;

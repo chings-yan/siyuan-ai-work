@@ -110,6 +110,8 @@ export class DailyPanel{
       <div role="status" tabindex="-1" aria-live="polite" data-daily-status></div>
       <small>仅本机，每天一次。思源运行时提醒，当天重开可补发。保存时已过提醒时间则从明天开始。无待办跳过，异常时在思源内提示。</small>
     </section>`;
+    const form=root.querySelector<HTMLElement>('.to-daily')!;
+    form.oninput=form.onchange=()=>{form.dataset.dailyChanged='';};
     const el=<E extends HTMLElement=HTMLElement>(name:string)=>root.querySelector<E>('[data-daily-'+name+']')!;
     const time=el<HTMLInputElement>('time'),channel=el<HTMLSelectElement>('channel'),kind=el<HTMLSelectElement>('kind');
     const consent=el<HTMLInputElement>('consent'),status=el('status'),save=el<HTMLButtonElement>('save');
@@ -172,6 +174,7 @@ export class DailyPanel{
       save.disabled=!approved;
     };
     const reset=()=>{
+      delete form.dataset.dailyChanged;
       const saved=daily.current(),active=saved.plan;
       el('state').textContent=active?'已开启 · 每天 '+active.time:'尚未开启';
       stop.hidden=!active;

@@ -5,7 +5,7 @@ import type {WorkService,WorkStatus} from './service.ts';
 import type {WorkStore} from './store.ts';
 
 export type AssociationDocument={id:string;title:string};
-export type AssociationWork={id:string;title:string;goal:string;status?:WorkStatus;relation:'root'|'child'|'reference'|'none';error?:string};
+export type AssociationWork={id:string;title:string;goal:string;group?:string;status?:WorkStatus;relation:'root'|'child'|'reference'|'none';error?:string};
 export type AssociatedTask={taskId:string;task:TaskLookup};
 type Options={
  currentDocumentId():string|null;isBusy():boolean;taskLinks:DocumentTaskLinks;

@@ -1,3 +1,4 @@
+import {answerNext} from './helpers/decision.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
@@ -455,11 +456,11 @@ test('人工核对后才可清除未决标识，原草稿清空且后续发送�
   composer.value = '结果未明';
   await f.ui.sendCurrent();
   const oldId = f.ui.unknownMessageId();
-  f.dom.window.confirm = () => false;
-  await f.ui.discardUnknownAfterReview();
+  const cancelled = answerNext(f.dom.window.document, false);
+  await f.ui.discardUnknownAfterReview(); await cancelled;
   assert.equal(f.ui.unknownMessageId(), oldId);
-  f.dom.window.confirm = () => true;
-  await f.ui.discardUnknownAfterReview();
+  const accepted = answerNext(f.dom.window.document, true);
+  await f.ui.discardUnknownAfterReview(); await accepted;
   assert.equal(f.ui.unknownMessageId(), undefined);
   assert.equal(composer.value, '');
   f.setSendResult('sent');
@@ -896,8 +897,8 @@ test('人工放弃未决后清空该轮资料和 Agent，下一条仅发送新�
   const agent = f.root.querySelector<HTMLInputElement>('[data-ekko-agent]')!;
   composer.value = '放弃的旧草稿'; source.checked = true; agent.checked = true;
   await f.ui.sendCurrent();
-  f.dom.window.confirm = () => true;
-  await f.ui.discardUnknownAfterReview();
+  const accepted = answerNext(f.dom.window.document, true);
+  await f.ui.discardUnknownAfterReview(); await accepted;
   assert.equal(composer.value, '');
   assert.equal(source.checked, false);
   assert.equal(agent.checked, false);
@@ -2513,10 +2514,10 @@ test('same-document recovery cannot replace frozen reply with edited original or
 for (const action of ['check-unknown', 'discard-unknown'] as const) test(`stale ${action} retains original pending until readonly room recovery`, async t => {
   const f = fixture(); t.after(() => f.ui.dispose()); let bridge = 'original'; f.options.getBridgeIdentity = () => bridge;
   await linked(f); roomInput(f, '原未决草稿'); f.setSendResult('unknown'); await f.ui.sendCurrent();
-  const id = f.ui.unknownMessageId(), pending = JSON.stringify([...f.pendingData]); let reads = 0, confirms = 0;
-  f.client.sendStatus = async () => { reads++; return { state: 'sent' }; }; f.dom.window.confirm = () => { confirms++; return true; };
+  const id = f.ui.unknownMessageId(), pending = JSON.stringify([...f.pendingData]); let reads = 0;
+  f.client.sendStatus = async () => { reads++; return { state: 'sent' }; };
   bridge = 'replacement'; f.root.querySelector<HTMLButtonElement>(`[data-ekko-action="${action}"]`)!.click(); await tick();
-  assert.equal(reads, 0); assert.equal(confirms, 0); assert.equal(f.ui.unknownMessageId(), id);
+  assert.equal(reads, 0); assert.equal(f.dom.window.document.querySelector('[data-decision]'), null); assert.equal(f.ui.unknownMessageId(), id);
   assert.equal(JSON.stringify([...f.pendingData]), pending); assert.equal(f.sent.length, 1);
   assert.match(f.root.querySelector('[data-ekko-composer-state]')?.textContent ?? '', /页面.*变化/);
 });
@@ -3051,4 +3052,27 @@ test('ordinary room answer workflow excludes user tool stranger streaming invali
 test('ordinary room answer workflow rejects changed room ownership and unavailable legacy capability', async()=>{
  const f=fixture();let current:(()=>boolean)|undefined;(f.options as any).onAnswerAction=async(_a:any,_s:any,guard:any)=>{current=guard;};f.history[room.id]=[{...message('answer-one','普通回答'),senderId:'agent-one',role:'assistant',isStreaming:false} as any];
  try{await linked(f);f.root.querySelector<HTMLButtonElement>('[data-ekko-action="adopt-answer"]')!.click();await tick();assert.equal(current?.(),true);f.setDocument(B);assert.equal(current?.(),false);assert.equal(f.sent.length,0);}finally{f.ui.dispose();f.dom.window.close();}
+});
+
+test('changing document during a discard decision never clears the previous pending message', async t => {
+  const f = fixture(); t.after(() => f.ui.dispose());
+  await linked(f); roomInput(f, '原未决草稿'); f.setSendResult('unknown'); await f.ui.sendCurrent();
+  const id = f.ui.unknownMessageId(), pending = JSON.stringify([...f.pendingData]);
+  const accepted = answerNext(f.dom.window.document);
+  const discard = f.ui.discardUnknownAfterReview(); f.setDocument(B);
+  await accepted; await discard;
+  assert.equal(f.ui.unknownMessageId(), id);
+  assert.equal(JSON.stringify([...f.pendingData]), pending);
+});
+
+test('discarding an unknown message preserves edits during pending-store cleanup', async t => {
+  const f = fixture(); t.after(() => f.ui.dispose());
+  await linked(f); roomInput(f, '原未决草稿'); f.setSendResult('unknown'); await f.ui.sendCurrent();
+  const store = f.options.pendingStore, clear = store.clear.bind(store);
+  store.clear = async (...args) => { await clear(...args); roomInput(f, '新草稿'); };
+  const accepted = answerNext(f.dom.window.document);
+  await f.ui.discardUnknownAfterReview(); await accepted;
+  assert.equal(f.ui.unknownMessageId(), undefined);
+  assert.equal(f.root.querySelector<HTMLTextAreaElement>('[data-ekko-composer]')!.value, '新草稿');
+  assert.equal(f.root.querySelector<HTMLElement>('[data-ekko-composer-state]')!.hidden, true);
 });

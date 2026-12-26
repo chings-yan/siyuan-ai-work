@@ -20,6 +20,8 @@ export const CSS = `
 .sac-dock-tabs{flex-wrap:wrap;padding:3px;background:var(--hwb-wash);border-radius:10px}
 .hwb-chat .sac-dock-tabs>button{flex:1 0 auto}
 .hwb-chat .sac-header .sac-work-switch{font-weight:600;font-size:14px;cursor:pointer}
+.hwb-chat .sac-header-primary [data-action=quick-todos]{font-size:13px;font-weight:550;color:var(--hwb-link);cursor:pointer}
+.hwb-chat .sac-header-primary [data-action=quick-todos]:hover{background:var(--hwb-soft)}
 .hwb-chat .sac-header-primary [data-action=dock-tools],.hwb-chat .sac-header .sac-icon-button{color:var(--hwb-label);cursor:pointer}
 .hwb-chat :is(.sac-dock-tabs,.sac-doc-sections,.sac-chat-routes) button:hover:enabled{color:var(--hwb-link)}
 .hwb-chat .sac-task-reader-link{align-self:flex-start;padding:3px 8px;color:var(--b3-theme-primary);font:inherit;font-size:12px;background:transparent;border:0;cursor:pointer}

@@ -1,3 +1,4 @@
+import {askDecision} from '../decision.ts';
 import {markPluginRoot} from '../plugin-identity.ts';
 import type { NativeTaskAdapter } from './native.ts';
 import type { NativeTaskReader, TaskList, TaskView } from './reader.ts';
@@ -78,8 +79,15 @@ export class TaskDialog {
   if(action==='prepare-next'){
    const state=this.options.native.getState();
    if(!['opened','unknown'].includes(state.kind))return;
-   if(!this.document.defaultView?.confirm('请先在任务插件核对并返回搜索已有任务。准备下一次不会证明上次未创建，也不会关闭原生表单。确认已核对，并准备另一次原生创建？'))return;
-   this.options.native.prepareNext();this.nativeTarget=undefined;this.render();return;
+   draft.busy=true;
+   try{
+    const accepted=await askDecision(button,{title:'准备再次创建任务',accept:'已核对，准备下一次',
+     message:'请先在任务插件中核对上次结果，或搜索已有任务，避免重复创建。继续不会关闭原生表单，也无法确认上次是否已保存。'});
+    if(!accepted||!this.current(draft)||this.options.native.getState()!==state)return;
+    if(!this.options.native.prepareNext())return;
+    this.nativeTarget=undefined;
+   }finally{draft.busy=false;}
+   this.render();return;
   }
   draft.busy=true;draft.error='';this.render();
   try {

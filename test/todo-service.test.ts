@@ -318,3 +318,94 @@ test('笔记关联和多窗口修改按字段合并，同一字段冲突不会�
   assert.equal((await service.read()).items[row.id].source,undefined);
   await assert.rejects(service.saveDraft({...row,title:'旧标题'},m,m,undefined),/变化/);
 });
+
+test('时间段保留在本地待办元数据中，非法时段会在创建原生块前被拒绝',async()=>{
+  const {service,calls,disk}=fixture();
+  const due='2028-02-29T17:15';
+  for(const fields of [{endTime:'18:00'},{due:due.slice(0,10),endTime:'18:00'},
+    ...['','5:00','17:14','17:15','18:60','24:01','18:00:00','2028-03-01T02:00'].map(endTime=>({due,endTime}))]){
+    await assert.rejects(service.add({title:'专注',notebook:box,fields}),/结束时间/);
+  }
+  assert.deepEqual(calls,[]);
+  assert.equal(disk.saves,0);
+  const {task}=await service.add({title:'专注',notebook:box,fields:{due,endTime:'24:00'}});
+  const current=(await service.read()).items[task.id];
+  assert.deepEqual(current,{rootId,box,due,endTime:'24:00'});
+  assert.deepEqual(calls,['inbox','create']);
+  const saved=await service.reschedule(task,current,{due:'2028-02-29'});
+  assert.deepEqual(saved.items[task.id],{rootId,box,due:'2028-02-29'});
+  const cleared=await service.reschedule(task,saved.items[task.id],{});
+  assert.equal(cleared.items[task.id],undefined);
+});
+
+test('日历只移动排期，保留单独收集授权、关联来源和其他窗口的修改',async()=>{
+  const row=task(17),due='2028-01-02T09:00',endTime='09:30';
+  const {service,calls}=fixture([row]);
+  const {state}=await service.bind(row.id);
+  const base=state.items[row.id];
+  await service.update(row,{workId,important:true},{source:id(34)});
+  const moved=await service.reschedule(row,base,{due,endTime});
+  assert.deepEqual(moved.items[row.id],{...base,source:id(34),workId,important:true,due,endTime});
+  const changed=await service.reschedule(row,moved.items[row.id],{due:'2028-01-04'});
+  assert.deepEqual(changed.items[row.id],{...base,source:id(34),workId,important:true,due:'2028-01-04'});
+  const removed=await service.reschedule(row,changed.items[row.id],{});
+  assert.deepEqual(removed.items[row.id],{...base,source:id(34),workId,important:true});
+  assert.deepEqual(calls,['get','get','get','get']);
+});
+
+test('日历和详情的开始及结束时间一起校验，拒绝交叉覆盖，其他字段可合并',async()=>{
+  const row=task(24),due='2028-02-01T08:00';
+  const {service,disk}=fixture([row]);
+  await service.setScope(scope,true);
+  const original=(await service.reschedule(row,undefined,{due,endTime:'09:00'})).items[row.id];
+  const newer=(await service.reschedule(row,original,{due,endTime:'10:00'})).items[row.id];
+  const saves=disk.saves;
+  await assert.rejects(service.saveDraft(row,original,{due:'2028-02-03T08:00',endTime:'09:00'}),/其他位置/);
+  await assert.rejects(service.reschedule(row,original,{due:'2028-01-28T09:00',endTime:'10:00'}),/其他位置/);
+  await assert.rejects(service.reschedule(row,newer,{due,endTime:'06:00'}),/结束时间/);
+  assert.equal(disk.saves,saves);
+  const flagged=await service.saveDraft(row,original,{due,important:true});
+  assert.deepEqual(flagged.items[row.id],{...newer,important:true});
+  const moved=await service.saveDraft(row,flagged.items[row.id],{...flagged.items[row.id],due:'2028-02-02T08:00'});
+  await assert.rejects(service.reschedule(row,flagged.items[row.id],{due,endTime:'11:00'}),/其他位置/);
+  const single=await service.saveDraft(row,moved.items[row.id],{...moved.items[row.id],endTime:undefined});
+  assert.deepEqual(single.items[row.id],{rootId,box,due:'2028-02-02T08:00',important:true});
+});
+
+test('已移动、删除、改写或不再收集的原生待办不可被旧日历排期',async()=>{
+  const row=task(45),other=id(99),due='2028-02-02T08:00';
+  const {service,disk}=fixture([row]);
+  await service.setScope(scope,true);
+  const base=(await service.update(row,{due})).items[row.id];
+  const saves=disk.saves;
+  const move={due:'2028-02-03T08:00',endTime:'08:15'};
+  for(const change of [{rootId:other},{box:other},{title:'已改名'},{done:true},{parentId:other},{updated:'20261220120000'},{id:other}]){
+    await assert.rejects(service.reschedule({...row,...change},base,move),/变化/);
+  }
+  await assert.rejects(service.reschedule(row,{...base,rootId:other},move),/变化/);
+  assert.equal(disk.saves,saves);
+  await service.setScope(scope,false);
+  await assert.rejects(service.reschedule(row,base,move),/移出收集范围/);
+  assert.equal(disk.saves,saves+1);
+  assert.equal((await service.read()).items[row.id].due,due);
+});
+
+test('同一排期并发拖动只写入一次，过期的撤销也不能回滚新时段',async()=>{
+  const row=task(100);
+  const {service,disk}=fixture([row]);
+  await service.setScope(scope,true);
+  const initial={due:'2028-02-29T08:30',endTime:'10:00'};
+  const base=(await service.update(row,initial)).items[row.id];
+  const saves=disk.saves;
+  const targets=[{due:'2028-02-29T08:30',endTime:'10:30'},{due:'2028-03-01T09:00',endTime:'10:30'}];
+  const outcomes=await Promise.allSettled(targets.map(next=>service.reschedule(row,base,next)));
+  assert.equal(outcomes.filter(item=>item.status==='fulfilled').length,1);
+  const winner=targets[outcomes.findIndex(item=>item.status==='fulfilled')];
+  const latest=(await service.read()).items[row.id];
+  assert.deepEqual(latest,{rootId,box,...winner});
+  await service.reschedule(row,latest,winner);
+  assert.equal(disk.saves,saves+1);
+  await service.reschedule(row,latest,{due:'2028-03-03'});
+  await assert.rejects(service.reschedule(row,latest,initial),/其他位置/);
+  assert.deepEqual((await service.read()).items[row.id],{rootId,box,due:'2028-03-03'});
+});

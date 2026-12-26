@@ -1,3 +1,4 @@
+import {askDecision} from '../decision.ts';
 import {pluginIdentity,markPluginRoot} from '../plugin-identity.ts';
 import {DesktopBridgeError,PRIVATE_DESKTOP_URL} from './desktop-bridge.ts';
 import {renderConnectionChoices} from '../ui.ts';
@@ -263,7 +264,7 @@ export class SettingsDialog {
     const messages:Record<string,string>={
       invalid_address:'Bridge 地址无效。请在「地址与配对」中填写本机 Bridge 地址。',
       health_unreachable:this.actions.autoConnectBridge?'本机连接组件尚未启动。点击「自动连接」，将为你准备并启动。':`本机连接组件未响应。请启动原有 Bridge。使用配套包时，在配套目录${bridgeCommand(this.doc,'start')}并保持窗口打开。`,
-      health_invalid:'此地址未找到思源 AI Work Bridge。请在「地址与配对」中核对地址。',
+      health_invalid:'此地址未找到思源连接组件。请在「地址与配对」中核对地址。',
       pairing_required:this.actions.autoConnectBridge?'已找到本机组件，点击「自动连接」完成配对。':'已找到本机 Bridge。请在下方粘贴配对凭证。',
       pairing_rejected:this.actions.autoConnectBridge?'配对不匹配，点击「自动连接」核对这台电脑的本机配对。':'Bridge 配对凭据被拒绝。请重新粘贴这台电脑的 Bridge 配对凭证。',
       pairing_conflict:'暂时无法连接这台电脑上的 Hermes',
@@ -507,7 +508,11 @@ export class SettingsDialog {
         try{connection=await this.actions.pairEkko(input);}catch(error){if((error as {pairingUnknown?:boolean})?.pairingUnknown!==false)this.pairingUnknown=true;throw error;}
         if(current()){this.pairingUnknown=false;this.showEkko(overlay,connection);this.showPairingState(overlay);overlay.querySelector<HTMLFormElement>('[data-settings-ekko-form]')!.hidden=true;overlay.querySelector<HTMLElement>('[data-settings-action="change-ekko"]')!.hidden=false;}
       }else if(action==='ack-pairing'){
-        if(this.doc.defaultView?.confirm('请先在 EKKO 的应用连接中核对上次配对结果。确认允许重新输入账号和密码配对？')){this.actions.clearPairingUnknown?.();this.pairingUnknown=false;this.showPairingState(overlay);}
+        if(!this.pairingUnknown||this.pane!=='ekko')return;
+        const accepted=await askDecision(overlay,{title:'重新配对 EKKO',accept:'已核对，允许重新配对',
+          message:'请先在 EKKO 的「应用连接」中核对上次配对结果。继续后可重新输入账号和密码进行配对。'});
+        if(!accepted||!current()||!overlay.isConnected||!this.pairingUnknown)return;
+        this.actions.clearPairingUnknown?.();this.pairingUnknown=false;this.showPairingState(overlay);
       }
     }catch(error){if(current()){
       if(['auto-connect','confirm-bridge','detect-bridge','check-bridge'].includes(action||'')){
@@ -525,6 +530,16 @@ export class SettingsDialog {
       errorLine.textContent=this.saveOutcome==='unknown'&&(action==='confirm-bridge')?'设置保存结果未确认；请先核对已保存设置，不要重复提交。':action==='check-ekko'?'EKKO 暂不可用，请核对原应用连接后重试。':action==='pair-ekko'?'EKKO 配对未完成，请核对账号、应用连接与上次配对结果后继续。':action==='save-location'?'默认位置未能保存，请核对后重试。':'连接操作未完成，请核对连接或已保存设置后重试。';errorLine.hidden=false;
       if(action==='auto-connect')errorLine.textContent=error instanceof DesktopBridgeError?error.message:this.saveUncertain?'连接设置保存结果未确认，请先检查已保存设置。':'本机组件准备后未能完成服务连接，请检查下方状态后重试。';
     }}
-    finally{if(this.overlay===overlay&&this.busyOwner===owner){const progress=overlay.querySelector<HTMLElement>('[data-auto-connect-status]');if(progress&&action==='auto-connect'){progress.hidden=true;progress.textContent='';}if(pendingLabel&&button.textContent===pendingLabel)button.textContent=idleLabel;this.busyOwner=undefined;this.busy=false;overlay.removeAttribute('aria-busy');this.syncControls(overlay);if(restoreCheckFocus)overlay.querySelector<HTMLElement>('[data-settings-action="detect-bridge"]')?.focus();}}
+    finally{if(this.overlay===overlay&&this.busyOwner===owner){
+      const progress=overlay.querySelector<HTMLElement>('[data-auto-connect-status]');
+      if(progress&&action==='auto-connect'){progress.hidden=true;progress.textContent='';}
+      if(pendingLabel&&button.textContent===pendingLabel)button.textContent=idleLabel;
+      this.busyOwner=undefined;this.busy=false;overlay.removeAttribute('aria-busy');this.syncControls(overlay);
+      if(restoreCheckFocus)overlay.querySelector<HTMLElement>('[data-settings-action="detect-bridge"]')?.focus();
+      if(action==='ack-pairing'&&current()&&overlay.isConnected){
+        const focus=button.hidden?overlay.querySelector<HTMLElement>('[data-settings-ekko-form]:not([hidden]) [data-ekko-setting="username"],[data-settings-action="change-ekko"]:not([hidden])'):button;
+        focus?.focus({preventScroll:true});
+      }
+    }}
   }
 }

@@ -1,3 +1,4 @@
+import type {ReaderOpening,ReaderWorkspace} from './contracts.ts';
 import type {ReaderTaskTarget} from './ai-tasks.ts';
 import {isReaderViewVisible,readerWorkActionButtons,ReaderWorkspaceView,waitForReaderSaves,type ReaderWorkspaceOptions} from './workspace.ts';
 import {ReaderWorkMaterials} from './work-materials.ts';
@@ -7,15 +8,23 @@ import type {RecentWorkReading,ReaderWorkReading,ReaderWorkReadingState} from '.
 import type {ReaderWorkspaceUi} from './ui-state.ts';
 import type {FocusPort} from '../work/focus-timer.ts';
 import type {ReaderChatMode} from './ai-panel.ts';
-interface Options extends Omit<ReaderWorkspaceOptions,'workspaceId'|'workContext'>,ReaderWorkActions {workOpened?:(name:string)=>void;sidebars?:import('./sidebar.ts').ReadingSidebars;openWorkTodos?:ReaderWorkActions['openWorkTasks'];workId:string;context:ReaderWorkContextPort;reading:ReaderWorkReading;openWork:(id:string)=>Promise<void>;pdfSources?:(ids:string[])=>Promise<ReadonlySet<string>>;focusTimer?:FocusPort}
+interface Options extends Omit<ReaderWorkspaceOptions,'workspaceId'|'workContext'>,ReaderWorkActions {workOpened?:(name:string)=>void;sidebars?:import('./sidebar.ts').ReadingSidebars;workId:string;context:ReaderWorkContextPort;reading:ReaderWorkReading;openWork:(id:string)=>Promise<void>;pdfSources?:(ids:string[])=>Promise<ReadonlySet<string>>;focusTimer?:FocusPort}
 const reason=(e:unknown)=>e instanceof Error?e.message:String(e);
+// A calendar entry carries a checked, existing workspace. Never let this
+// request fall through to prepare(), which may allocate a new binding.
+export interface HistoricalReading {
+ workspace:ReaderWorkspace;opening?:ReaderOpening;
+ state:ReaderWorkReadingState;pdf?:RecentWorkReading['pdf'];current:()=>boolean;
+}
 interface ExplicitSource {
+ history?:HistoricalReading;
  task?:ReaderTaskTarget;
  prefetch?:{existing:ReturnType<ReaderWorkReading['existing']>;scope?:Promise<ReaderWorkScope>};
  isRequested:()=>boolean;validateSource?:()=>Promise<void>;material?:'document'|'pdf';expectedReading?:RecentWorkReading}
 interface Selection {sourceId:string;explicit?:ExplicitSource;done:Promise<void>}
 export class ReaderWorkView {
  private disposed=false;private view?:ReaderWorkspaceView;private scope?:ReaderWorkScope;private state?:ReaderWorkReadingState;
+ private reportingPause?:object;
  private selection?:Selection;private started=false;private entry?:object;private restoration?:object;
  private returnAction?:ReaderReturnAction;
  private chatMode:ReaderChatMode='hermes';
@@ -29,7 +38,7 @@ export class ReaderWorkView {
  private workActions():ReaderWorkActions {
   const {openWorkChat,openWorkDetail,openWorkTasks,openWorkTodos,context}=this.options;
   // Work's own checklist is independent of the optional external task reader.
-  return {openWorkChat,openWorkDetail,openWorkTasks:openWorkTodos??(context.taskIntegration===false?undefined:openWorkTasks)};
+  return {openWorkChat,openWorkDetail,openWorkTodos,openWorkTasks:context.taskIntegration===false?undefined:openWorkTasks};
  }
  private get busy(){return !!this.selection;}
  resume(explicit=false):void{
@@ -60,15 +69,23 @@ export class ReaderWorkView {
    if(!this.staged)root.textContent='正在打开指定的阅读资料…';
   }
   try{
+   this.reportingPause=request.material?entry:undefined;
    await this.select(sourceId,request);
-   if(!this.disposed&&this.entry===entry&&request.isRequested())await this.showMaterial(sourceId,request.material,request.expectedReading?.pdf);
+   if(!this.disposed&&this.entry===entry&&request.isRequested()){
+    if(request.history)await this.view?.reopenMaterial(sourceId,request.material,request.history.pdf);
+    else await this.showMaterial(sourceId,request.material,request.expectedReading?.pdf);
+    if(this.entry===entry&&request.isRequested()){
+     this.reportingPause=undefined;
+     this.view?.reportReading(true);
+    }
+   }
   }
   catch(error){
    if(this.disposed||this.entry!==entry||!request.isRequested())return;
    const message='指定资料未能打开：'+reason(error)+'。请核对资料关联，或选择其他阅读资料。';
    if(this.view)this.view.status(message,true);else this.showContext(message);
    throw error;
-  }
+  }finally{if(this.reportingPause===entry)this.reportingPause=undefined;}
   if(request.task){
    if(!this.disposed&&this.entry===entry&&request.isRequested()&&this.state?.activeSourceId===sourceId)
     await this.view?.revealAiTask(request.task);
@@ -115,7 +132,7 @@ export class ReaderWorkView {
  private cancelSelection(){this.selection=undefined;this.staged?.dispose();this.staged=undefined;}
  private select(sourceId:string,explicit?:ExplicitSource):Promise<void>{
   if(this.disposed)return Promise.reject(Error('阅读页面已关闭'));
-  if(this.selection?.sourceId===sourceId){
+  if(this.selection?.sourceId===sourceId&&!this.selection.explicit?.history&&!explicit?.history){
    if(explicit)this.selection.explicit=explicit;
    return this.selection.done;
   }
@@ -140,8 +157,10 @@ export class ReaderWorkView {
   return request.done;
  }
  private async switchSource(sourceId:string,current:()=>boolean,validate:()=>Promise<void>,requested:()=>ExplicitSource|undefined){
-  const expected=requested()?.expectedReading;
-  if(this.view&&this.state?.activeSourceId===sourceId&&(!expected||this.state.bindings[sourceId]?.workspaceId===expected.workspaceId)){
+  const expected=requested()?.expectedReading,history=requested()?.history;
+  const bound=this.state?.bindings[sourceId];
+  if(this.view&&this.state?.activeSourceId===sourceId&&(!expected||bound?.workspaceId===expected.workspaceId)&&
+     (!history||bound?.workspaceId===history.workspace.workspaceId&&bound?.operationId===history.state.bindings[sourceId].operationId)){
    await this.options.context.assertSource(this.options.workId,sourceId);if(current())await validate();return;
   }
   const root=this.options.custom.element,stage=root.ownerDocument.createElement('div');let candidate:ReaderWorkspaceView|undefined,published=false;
@@ -150,13 +169,15 @@ export class ReaderWorkView {
   try{
    const {reading,workId,context}=this.options;
    const [{workspace,opening,state},scope]=await Promise.all([
-    reading.prepare(workId,sourceId,current,expected,requested()?.prefetch?.existing),
+    history?{workspace:history.workspace,state:history.state,opening:history.opening}:
+      reading.prepare(workId,sourceId,current,expected,requested()?.prefetch?.existing),
     requested()?.prefetch?.scope??context.loadSelection?.(workId,sourceId)??context.load(workId)
    ]);
    if(!current())return;
    if(scope.work.id!==this.options.workId||!scope.materials.some(m=>m.documentId===sourceId))throw Error('当前资料与工作区的正式关联已变化，请重新选择。');
    stage.style.cssText='position:absolute;inset:0;visibility:hidden;pointer-events:none;width:100%;height:100%';root.append(stage);
    candidate=new ReaderWorkspaceView({...this.options,opening,custom:editorOwner,workspaceId:workspace.workspaceId,initialMaterial:requested()?.material,
+    canReportReading:()=>!this.reportingPause,
     workContext:{workId:this.options.workId,sourceId,operationId:state.bindings[sourceId].operationId,title:scope.work.title,rightTab:state.rightTab,mapMode:state.mapMode,materials:scope.materials,
      loadMaterials:context.loadSelection?async()=>(await context.load(workId)).materials:undefined,
      toggleSidebar:this.sidebar?.toggle,chatMode:this.chatMode,onChatMode:mode=>{if(published)this.chatMode=mode;},

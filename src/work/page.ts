@@ -1,3 +1,9 @@
+import {workbenchName, workbenchSubtitle} from '../plugin-identity.ts';
+import {WorkScenes,isArea,isPanel,navigation,type WorkArea,type ScenePorts} from './work-scenes.ts';
+import type {WorkGroupScope} from '../todos/types.ts';
+import {byGroup,groupOf,groupsOf,groupScope,type GroupChoices} from './work-group.ts';
+import {chooseWorkGroup} from './work-group-dialog.ts';
+import {HomeCalendar,type HomeCalendarPort,type OpenCalendar} from './home-calendar.ts';
 import {HomeTodos, type HomeTodoPort} from './home-todos.ts';
 import { pageIcon, type PageIcon } from './page-icons.ts';
 export { WORK_PAGE_CSS } from './page-styles.ts';
@@ -18,7 +24,7 @@ import type {RecentWorkReading} from '../reader/work-reading.ts';
 import {isPdfFileName} from '../reader/pdf-attachment.ts';
 import {isEpubName} from '../reader/epub.ts';
 import {showMaterialMap} from './material-map.ts';
-import {focusDetail, focusSummary, WorkFocusPanel} from './focus-panel.ts';
+import {focusDetail, focusSummary, WorkFocusPanel, workspaceScreenSelector} from './focus-panel.ts';
 import type {FocusPort} from './focus-timer.ts';
 
 export type WorkPageContext = { documentId: string; title: string; focusBlockId: string | null };
@@ -32,6 +38,7 @@ type RelationAction = 'task-material' | 'material-task';
 type RelationOrigin = { action: RelationAction; workId: string; taskId: string; documentId: string; role: Relation['role'] };
 type PageFocus = { action:'link-list' } | { action: 'detail' | 'work-settings' | 'reading-materials'; workId: string } | RelationOrigin;
 export type WorkPageActions = {
+  calendar?:OpenCalendar;
   shortcuts?():void;
   todos?(workId?:string):void;
   resumeReading?(workId:string,reading:RecentWorkReading,current:()=>boolean):Promise<void>;
@@ -48,7 +55,8 @@ export type WorkPageActions = {
   openTaskDocument?(mode: 'collab' | 'read', workId: string, taskId: string, documentId: string, isCurrent: () => boolean, expectedCompleted?: boolean): Promise<void>;
   enter(workId: string): Promise<void>; resume(workId: string): Promise<void>;
   openDocument(workId: string, documentId: string, current?:()=>boolean): Promise<void>; task?(taskId: string): Promise<void>;
-  create(context: WorkPageContext | null, mode?: 'blank' | 'current'): Promise<void>;
+  create(context: WorkPageContext | null, mode?: 'blank' | 'current',groups?:GroupChoices): Promise<void>;
+  setGroup?(workId:string,group:string,expected:string|undefined,current:()=>boolean):Promise<void>;
   editTask?(workId:string,taskId:string,current:()=>boolean):Promise<string>;
   settings?():void;createTask?(workId?:string,context?:WorkPageContext|null,current?:()=>boolean):Promise<void>;linkTask?(workId:string,current?:()=>boolean):Promise<boolean|void>; linkDocument(workId: string, context: WorkPageContext, current?:()=>boolean): Promise<boolean | void>;
   addGoal?(workId: string, currentGoal: string): Promise<void>;
@@ -87,9 +95,15 @@ export function isWorkPageVisible(root:HTMLElement):boolean {
   return true;
 }
 export class WorkPage {
+  private area:WorkArea='home';
+  private readonly scenes?:WorkScenes;
+  private readonly areaScroll={home:0,works:0};
   private route: WorkPageRoute = {kind:'home'};
-  private history: {route: WorkPageRoute; query: string; status: WorkStatus | 'all'; limit: number; scroll: number; origin?: PageFocus}[] = [];
+  private history: {route: WorkPageRoute; area:WorkArea; query: string; group?:string; status: WorkStatus | 'all'; limit: number; scroll: number; origin?: PageFocus}[] = [];
   private query = '';
+  private group?:string;
+  private taskGroup?:WorkGroupScope;
+  private foldedGroups=new Set<string>();
   private status: WorkStatus | 'all' = 'all';
   private limit = workBatchSize;
   private returnScroll?: number;
@@ -103,6 +117,10 @@ export class WorkPage {
   private loading = false;
   private pending = false;
   private notice = '';
+  private statusFeedback?: {
+    node: HTMLElement; timer: ReturnType<typeof setTimeout>;
+    undo?: {button: HTMLButtonElement; id: string; before: WorkStatus; after: WorkStatus};
+  };
   private context: WorkPageContext | null;
   private taskQuery='';
   private taskTitles=new Map<string,string>();
@@ -136,13 +154,16 @@ export class WorkPage {
   private readonly pdfImports=new Set<string>();
   private epubPicker?:{route:WorkPageRoute;input:HTMLInputElement};
   private epubRetry?:{route:WorkPageRoute;file:File;navigationCopy:boolean};
+  private readonly homeCalendar?:HomeCalendar;
   private readonly homeTodos?:HomeTodos;
   private newWorkId?:string;
   private readonly focusPanel?: WorkFocusPanel;
   constructor(private readonly root: HTMLElement, private readonly options: {
     pluginName?:string;
+    scenes?:ScenePorts;
     taskIntegration?:boolean;
     homeTodos?:HomeTodoPort;
+    homeCalendar?:HomeCalendarPort;
     botRooms?:(workId:string,current:()=>boolean,signal:AbortSignal)=>HermesBotRoomPort;
     catalog: Pick<WorkCatalog,'load'> & Partial<Pick<WorkCatalog,'hasMaterialCatalog'>>; context: WorkPageContext | null; actions: WorkPageActions;
     taskReader?: Pick<NativeTaskReader,'search'> & Partial<Pick<NativeTaskReader,'getTask'|'listRecent'>>;
@@ -154,17 +175,28 @@ export class WorkPage {
     focusTimer?: FocusPort;
   }) {
     this.context = options.context;
+    if(options.scenes&&options.taskIntegration===false&&options.homeCalendar?.agenda&&options.homeTodos){
+      this.scenes=new WorkScenes(options.scenes,state=>this.homeCalendar?.adopt(state));
+    }
+    if(options.homeCalendar&&options.actions.calendar){
+      this.homeCalendar=new HomeCalendar(options.homeCalendar,(day,plan,intent)=>{
+        if(this.scenes&&plan&&(!intent||intent.kind==='browse')){
+          this.scenes.expandAgenda();
+          this.navigate('calendar');
+        }
+        else options.actions.calendar?.(day,plan,intent);
+      },
+        ()=>!this.disposed&&this.route.kind==='home'&&this.area==='home'&&isWorkPageVisible(this.root),{
+          root,preview:id=>this.homeTodos?.scheduleRow(id),
+          filterCategory:(category,defer)=>this.homeTodos?.setCategory(category,defer),
+          changed:()=>this.refreshHomeTodos(false,true)
+        });
+    }
     if(options.homeTodos && options.taskIntegration===false){
       this.homeTodos=new HomeTodos(root,options.homeTodos,
-        ()=>!this.disposed && this.route.kind==='home' && isWorkPageVisible(this.root),
+        ()=>!this.disposed && this.route.kind==='home' && this.area==='home' && isWorkPageVisible(this.root),
         id=>this.snapshot?.works.find(row=>row.id===id && row.record.value?.id===id)?.record.value?.title,
-        ()=>{
-          const names=new Map<string,string>();
-          for(const {id,record} of this.snapshot?.works||[]){
-            if(record.value?.id===id && isValidDocumentRootId(id))names.set(id,record.value.title);
-          }
-          return names;
-        });
+        ()=>this.workNames(),options.homeCalendar?.agenda?()=>this.homeCalendar?.refresh(true):undefined);
     }
     if (options.focusTimer) this.focusPanel = new WorkFocusPanel(root, options.focusTimer, () => isWorkPageVisible(root),
       id => this.snapshot?.works.find(row => row.id === id)?.record.value?.title);
@@ -173,6 +205,74 @@ export class WorkPage {
     root.addEventListener('change', this.filter);
     root.addEventListener('scroll',this.onPageScroll,true);
     this.render();
+  }
+  private workNames(){
+    const names=new Map<string,string>();
+    for(const {id,record} of this.snapshot?.works??[]){
+      if(record.value?.id===id&&isValidDocumentRootId(id))names.set(id,record.value.title);
+    }
+    return names;
+  }
+  private get panelArea(){return this.route.kind==='home'&&isPanel(this.area);}
+  private navigate(area:WorkArea){
+    if(!this.scenes||this.pending||this.disposed)return;
+    if(this.route.kind!=='home'){
+      this.show({kind:'home'},undefined,area);
+    }else if(area!==this.area){
+      if(!this.scenes.canLeave())return;
+      if(!isPanel(this.area))this.areaScroll[this.area]=this.root.firstElementChild?.scrollTop??0;
+      this.scenes.release();
+      this.area=area;
+      this.route={kind:'home'};
+      this.returnScroll=isPanel(area)?0:this.areaScroll[area];
+      this.returnFocus=undefined;this.notice='';
+      this.render();
+      if(area==='home')this.refreshHomeTodos();
+    }
+    const search=area==='works'?this.root.querySelector<HTMLElement>('[data-work-search]'):null;
+    (search??this.root.querySelector<HTMLElement>('.sac-nav-pages [aria-current]'))?.focus({preventScroll:true});
+  }
+  private nav(){
+    const actions=this.options.actions;
+    const tools=(actions.shortcuts?toolButton('shortcuts','shortcuts','快捷操作','aria-haspopup="dialog"'):'')+
+      (actions.settings?toolButton('settings','settings','全局设置','aria-haspopup="dialog"'):'');
+    return navigation(this.route.kind==='home'?this.area:'works',tools,
+      !!actions.setGroup&&this.route.kind==='home'&&this.area!=='inbox');
+  }
+  private renderScene(){
+    const scenes=this.scenes,area=this.area;
+    if(!scenes||!isPanel(area)||!this.homeCalendar)return;
+    if(scenes.mounted)return;
+    this.clearReadingQueue();
+    this.homeCalendar.unmount();this.homeTodos?.park();
+    delete this.root.dataset.modelChatWork;delete this.root.dataset.workTasksId;
+    this.root.innerHTML=`<div class="sac-work-page" data-scene="${area}"><div class="sac-desk" data-full>
+      ${this.nav()}<main data-scene-host tabindex="-1" aria-label="${area==='calendar'?'日历':area==='tasks'?'任务':'收集箱'}"></main></div></div>`;
+    const select=this.root.querySelector<HTMLSelectElement>('[data-work-group-filter]');
+    if(select)this.syncGroupFilter(select);
+    const host=this.root.querySelector<HTMLElement>('[data-scene-host]')!;
+    this.focusPanel?.paint();
+    if(!isWorkPageVisible(this.root))return;
+    if(this.loading&&this.group!==undefined&&area!=='inbox'){
+      host.textContent='正在读取分组…';return;
+    }
+    const scope=this.homeCalendar.cursor();
+    scenes.mount(area,host,{...scope,workNames:area==='calendar'?undefined:this.workNames()},next=>{
+      if(this.disposed||this.area===next)return;
+      this.area=next;
+      this.root.querySelector<HTMLElement>('[data-scene]')!.dataset.scene=next;
+      host.setAttribute('aria-label',next==='tasks'?'任务':'收集箱');
+      const nav=this.root.querySelector('.sac-work-nav')!;
+      nav.outerHTML=this.nav();
+      const filter=this.root.querySelector<HTMLSelectElement>('[data-work-group-filter]');
+      if(filter)this.syncGroupFilter(filter);
+    },()=>this.navigate('home'));
+  }
+  focusScene(area:WorkArea){
+    if(this.disposed||this.area!==area||!this.panelArea||!this.scenes?.mounted||!isWorkPageVisible(this.root))return false;
+    const host=this.root.querySelector<HTMLElement>('[data-scene-host]');
+    if(!host?.contains(this.root.ownerDocument.activeElement))host?.focus({preventScroll:true});
+    return true;
   }
   private get tasksEnabled(): boolean { return this.options.taskIntegration !== false; }
   private get defaultSection(): WorkPageSection { return this.tasksEnabled ? 'tasks' : 'documents'; }
@@ -184,8 +284,12 @@ export class WorkPage {
   }
   setContext(context: WorkPageContext | null): void { this.context = context; this.render(); }
   /** Returns true when the new route starts its own catalog refresh. */
-  show(route: WorkPageRoute, origin?: PageFocus): boolean {
+  show(route: WorkPageRoute, origin?: PageFocus,area:WorkArea='home'): boolean {
     if (this.disposed) return false;
+    if(this.scenes?.mounted){
+      if(!this.scenes.canLeave())return true;
+      this.scenes.release();
+    }
     // Old tabs and commands can still request the former full list. Only
     // document association needs a separate selection screen.
     if (route.kind === 'list' && route.mode !== 'link') route = {kind:'home'};
@@ -200,15 +304,23 @@ export class WorkPage {
     this.returnScroll = undefined;
     if (JSON.stringify(route) !== JSON.stringify(this.route)) {
       this.taskGeneration++;if(this.taskTimer)clearTimeout(this.taskTimer);this.taskLoading=false;this.taskQuery='';this.taskResult=null;
+      const home=this.history.find(entry=>entry.route.kind==='home');
+      if(this.scenes&&this.route.kind==='home'&&!isPanel(this.area)){
+        this.areaScroll[this.area]=this.parkedRows?.scrollTop??this.root.firstElementChild?.scrollTop??0;
+      }
       if (route.kind === 'home') this.history = [];
-      else this.history.push({route:{...this.route},query:this.query,status:this.status,origin,
+      else this.history.push({route:{...this.route},area:this.area,query:this.query,group:this.group,status:this.status,origin,
         limit:this.limit,scroll:this.parkedRows?.scrollTop ?? this.root.firstElementChild?.scrollTop ?? 0});
       if (route.kind !== 'detail') {
-        this.query = '';
-        this.status = 'all';
-        this.limit = workBatchSize;
+        const previous=route.kind==='home'&&this.scenes?home:undefined;
+        this.query=previous?.query??'';
+        this.group=route.kind==='home'?home?.group:undefined;
+        this.status=previous?.status??'all';
+        this.limit=previous?.limit??workBatchSize;
+        if(previous&&!isPanel(area))this.returnScroll=this.areaScroll[area];
       }
     }
+    if(route.kind==='home')this.area=area;
     this.route = {...route}; this.notice = '';
     this.requestedRowFocus = this.hasRequestedRow(route);
     return this.renderRoute();
@@ -223,14 +335,53 @@ export class WorkPage {
       void this.refresh();
       return true;
     }
-    const returning=this.route.kind==='home' && this.snapshot && !this.root.querySelector('[data-home-todos]');
+    const returning=this.route.kind==='home' && this.area==='home' && this.snapshot && !this.root.querySelector('[data-home-todos]');
     this.render();
     if(returning)this.refreshHomeTodos();
     return false;
   }
-  refreshHomeTodos(added=false):void {this.homeTodos?.refresh(added);}
+  private syncTaskGroup(){
+    const next=groupScope(this.snapshot?.works??[],this.group,this.taskGroup);
+    if(next===this.taskGroup)return false;
+    this.taskGroup=next;
+    this.homeTodos?.setGroup(next);
+    this.homeCalendar?.setGroup(next);
+    return true;
+  }
+  private selectGroup(name?:string){
+    if(this.group===name)return;
+    this.group=name;this.scenes?.forgetFilter();
+    this.newWorkId=undefined;
+    const control=this.root.querySelector<HTMLSelectElement>('[data-work-group-filter]');
+    if(control)this.syncGroupFilter(control);
+    if(this.syncTaskGroup())this.refreshHomeTodos(false,true);
+  }
+  refreshHomeTodos(added=false,tasksOnly=false,scheduledDay?:string):void {
+    if(this.panelArea){
+      if(this.scenes?.mounted&&this.scenes.canLeave(true)){
+        this.scenes.release();this.renderScene();
+      }
+      return;
+    }
+    this.homeTodos?.refresh(added);this.homeCalendar?.refresh(tasksOnly,scheduledDay);
+  }
+  calendarSelection(){
+    const home=this.homeCalendar;
+    if(!home||this.disposed)return;
+    if(!this.scenes||this.area==='home')return home.selection();
+    if(this.route.kind!=='home'||!isWorkPageVisible(this.root))return;
+    const state=this.scenes.state,cursor=home.cursor();
+    if(state&&'day' in state)return {...cursor,...state};
+    return state&&state.view!=='inbox'?{...cursor,category:state.category}:cursor;
+  }
+  restoreCalendar(day:string,category:string|undefined,changed:boolean,writing:boolean){
+    if(this.area==='works')this.homeCalendar?.adopt({day,category});
+    else this.homeCalendar?.restore(day,category,changed,writing);
+  }
+  refreshHomeCalendar():void {this.homeCalendar?.refresh();}
   createdWork(id:string):void {
     if(this.route.kind!=='home'||!isValidDocumentRootId(id))return;
+    this.foldedGroups.clear();
     this.newWorkId=id;this.query='';this.status='all';this.limit=workBatchSize;this.returnScroll=0;
   }
   async refresh(): Promise<void> {
@@ -244,7 +395,8 @@ export class WorkPage {
     this.recentReadings = new Map();
     this.homeResumes=undefined;
     this.loading = true; this.render();
-    this.refreshHomeTodos();
+    // Never start an unrestricted task read while restoring a selected group.
+    if(this.group===undefined&&!this.panelArea)this.refreshHomeTodos();
     try {
       const snapshot = await this.options.catalog.load(workId,this.route.kind==='detail'&&this.route.section==='documents');
       if (this.disposed || generation !== this.generation) return;
@@ -262,7 +414,15 @@ export class WorkPage {
     }
     if (this.disposed || generation !== this.generation) return;
     this.snapshotWorkId = workId;
+    const grouped=this.route.kind==='home'&&this.group!==undefined;
+    if(grouped){
+      const created=this.newWorkId&&this.snapshot.works.find(row=>row.id===this.newWorkId);
+      if(created && groupOf(created)!==this.group)this.group=undefined;
+      const changed=this.syncTaskGroup();
+      if(changed&&this.panelArea&&this.area!=='inbox'&&this.scenes?.canLeave(true))this.scenes.release();
+    }
     this.loading = false; this.render();
+    if(grouped&&!this.panelArea)this.refreshHomeTodos();
     if(this.tasksInvalidatedDuringLoad&&isWorkPageVisible(this.root)){
       this.tasksInvalidatedDuringLoad=false;
       await this.taskRefresh;
@@ -274,6 +434,11 @@ export class WorkPage {
   // time a book is open. Keep the validated snapshot and the live controls
   // around the list. Only park plain, reproducible rows on a hidden tab.
   releaseHiddenRows():void {
+    if((this.homeCalendar||this.statusFeedback)&&!isWorkPageVisible(this.root)){
+      this.homeCalendar?.park();
+      if(this.scenes?.canLeave(true))this.scenes.release();
+      this.clearStatusFeedback();
+    }
     if(this.disposed||this.loading||this.pending||this.parkedRows||this.botPanel||this.closeMaterialMap||
         this.pdfPicker||this.epubPicker||this.pdfImports.size||!this.snapshot||
         !this.root.closest('.fn__none,[hidden],[aria-hidden="true"]'))return;
@@ -304,6 +469,7 @@ export class WorkPage {
   }
   refreshReadingProgress(): void {
     if (this.disposed || !isWorkPageVisible(this.root)) return;
+    if(this.panelArea){this.renderScene();return;}
     this.restoreRows();
     this.refreshHomeTodos();
     void this.focusPanel?.refresh(true);
@@ -314,7 +480,7 @@ export class WorkPage {
   }
   private async refreshDocumentEntries():Promise<void>{
     const read=this.options.documentResumes,route=this.route,generation=this.recentReadings;
-    if(!read||!this.root.querySelector('[data-page-action="resume-document"]'))return;
+    if(!read||!this.root.querySelector('[data-page-action="resume-document"],[data-page-action="resume-chat"]'))return;
     const saved=await read().catch(()=>[]);
     if(this.disposed||route!==this.route||generation!==this.recentReadings||!this.snapshot||!isWorkPageVisible(this.root))return;
     const rows=new Map(this.snapshot.works.map(row=>[row.id,row]));
@@ -324,6 +490,11 @@ export class WorkPage {
       button.hidden=!doc;
       if(doc)button.dataset.documentId=doc.id;else delete button.dataset.documentId;
       button.textContent=doc?'继续文档协作《'+doc.title.value+'》':'';
+    }
+    for(const button of this.root.querySelectorAll<HTMLButtonElement>('[data-page-action="resume-chat"]')){
+      const row=rows.get(button.dataset.workId!),chat=row&&this.homeChat(row);
+      button.hidden=!chat;
+      button.title=chat?.title??'';
     }
   }
   private clearReadingQueue(): void {
@@ -510,6 +681,9 @@ export class WorkPage {
     }catch(error){close();this.updateNotice(error instanceof Error?error.message:'无法打开 Hermes 群聊');}
   }
   dispose(): void {
+    this.clearStatusFeedback();
+    this.scenes?.release();
+    this.homeCalendar?.unmount();this.homeCalendar?.setGroup(undefined);
     this.homeTodos?.dispose();
     this.focusPanel?.dispose();
     this.closeMaterialMap?.();
@@ -522,7 +696,7 @@ export class WorkPage {
     this.root.removeEventListener('click',this.click);this.root.removeEventListener('input',this.filter);this.root.removeEventListener('change',this.filter);
     this.root.removeEventListener('scroll',this.onPageScroll,true);
     this.parkedRows=undefined;this.snapshot=null;this.taskResult=null;
-    this.taskTitles.clear();this.history=[];
+    this.taskGroup=undefined;this.taskTitles.clear();this.history=[];this.foldedGroups.clear();
   }
   private filter = (event: Event): void => {
     const target = event.target as HTMLInputElement;
@@ -546,6 +720,24 @@ export class WorkPage {
       this.taskQuery=target.value;const generation=++this.taskGeneration;if(this.taskTimer)clearTimeout(this.taskTimer);
       this.taskResult=null;this.taskLoading=Boolean(target.value.trim());this.renderTaskResults();
       if(this.taskLoading)this.taskTimer=setTimeout(()=>void this.searchTasks(target.value.trim(),generation),150);return;
+    }
+    if(target.matches('select[data-work-group-filter]')){
+      if(event.type==='change'&&this.route.kind==='home'){
+        if(this.loading || this.pending || target!==(this.root.querySelector('[data-work-group-filter]'))){
+          target.value=this.group??'*';return;
+        }
+        if(this.panelArea){
+          if(!this.scenes?.canLeave()){target.value=this.group??'*';return;}
+          this.scenes.release();
+          this.selectGroup(target.value==='*'?undefined:target.value);
+          this.renderScene();
+          this.root.querySelector<HTMLElement>('[data-work-group-filter]')?.focus({preventScroll:true});
+          return;
+        }
+        this.selectGroup(target.value==='*'?undefined:target.value);
+        this.updateHomeResults();
+      }
+      return;
     }
     if (target.matches('[data-work-search]')) {
       if (this.query === target.value) return;
@@ -885,7 +1077,29 @@ export class WorkPage {
     if (!target || this.disposed || target.matches(':disabled')) return;
     const action = target.dataset.pageAction, id = target.dataset.workId || '';
     if (!this.tasksEnabled && action?.split('-').includes('task')) return;
-    if(this.route.kind==='home' && (action==='work-todos'||target.closest('[data-home-todos]')) && this.homeTodos?.handle(target))return;
+    if(action==='navigate'&&isArea(target.dataset.area)){
+      this.navigate(target.dataset.area);return;
+    }
+    if(action==='todos'&&this.scenes&&target.closest('[data-home-todos]')){
+      this.navigate('tasks');return;
+    }
+    if(action==='jump-works'&&this.route.kind==='home'){
+      const header=this.root.querySelector<HTMLElement>('.sac-home-main .sac-page-header');
+      header?.scrollIntoView?.({block:'start',inline:'nearest'});
+      header?.querySelector<HTMLElement>('[data-work-search],[data-page-action=create]')?.focus({preventScroll:true});
+      return;
+    }
+    if(action==='clear-todo-category'&&this.route.kind==='home'){
+      this.homeCalendar?.setCategory();
+      this.root.querySelector<HTMLElement>('[data-todo-view][aria-pressed=true]')?.focus({preventScroll:true});
+      return;
+    }
+    if(action==='todo-source'&&this.homeCalendar?.ignore(event as MouseEvent))return;
+    if(this.route.kind==='home' && (action==='work-todos'||action==='quick-todos'||target.closest('[data-home-todos]')) && this.homeTodos?.handle(target))return;
+    if(action==='calendar'){
+      this.options.actions.calendar?.();
+      return;
+    }
     if(action==='shortcuts'){this.options.actions.shortcuts?.();return;}
     if(action==='todos'){
       this.options.actions.todos?.(this.route.kind==='detail'?this.route.workId:undefined);
@@ -902,7 +1116,8 @@ export class WorkPage {
         }
       }
       const leaving=this.route;
-      const previous=this.history.pop();this.route=previous?.route||{kind:'home'};this.query=previous?.query||'';this.status=previous?.status||'all';
+      const previous=this.history.pop();this.route=previous?.route||{kind:'home'};this.query=previous?.query||'';this.group=previous?.group;this.status=previous?.status||'all';
+      this.area=previous?.area??'home';
       this.limit = previous?.limit ?? workBatchSize;
       this.returnScroll = this.route.kind === 'detail' ? undefined : previous?.scroll;
       this.returnFocus = undefined;
@@ -916,6 +1131,19 @@ export class WorkPage {
     }
     if (action === 'bot-rooms') { this.showBotRooms(id,target);return; }
     if (action === 'home') { this.show({kind:'home'});return; }
+    if(action==='toggle-group'&&this.route.kind==='home'){
+      const key=target.dataset.group;
+      if(key===undefined||this.query.trim()||this.group!==undefined||this.loading)return;
+      if(this.foldedGroups.has(key))this.foldedGroups.delete(key);else this.foldedGroups.add(key);
+      this.updateHomeResults(false);
+      Array.from(this.root.querySelectorAll<HTMLButtonElement>('[data-page-action=toggle-group]'))
+        .find(button=>button.dataset.group===key)?.focus({preventScroll:true});
+      return;
+    }
+    if(action==='work-group'&&this.route.kind==='home'){
+      this.chooseGroup(target,id);
+      return;
+    }
     if (action === 'home-filter' && this.route.kind === 'home') {
       const status = target.dataset.homeStatus as typeof this.status | undefined;
       if (!status || !Object.hasOwn(homeStatusLabels, status) || status === this.status) return;
@@ -930,6 +1158,8 @@ export class WorkPage {
     if (action === 'clear-filters' && this.route.kind === 'home') {
       this.status = 'all';
       this.query = '';
+      this.foldedGroups.clear();
+      this.selectGroup();
       const input = this.root.querySelector<HTMLInputElement>('[data-work-search]');
       if (input) input.value = '';
       this.updateHomeResults();
@@ -995,13 +1225,15 @@ export class WorkPage {
       return;
     }
     if (this.pending) return;
+    if (action === 'undo-status') { this.undoStatus(target); return; }
     if (action === 'set-status') {
       const route = this.route, work = this.snapshot?.works.find(row => row.id === id)?.record.value;
-      const next = target.dataset.nextStatus || target.closest('[data-work-lifecycle]')?.querySelector<HTMLSelectElement>('[data-work-next-status]')?.value;
+      const next = target.dataset.nextStatus;
       if (!work || work.id !== id || !next || !Object.hasOwn(statuses,next)) { this.updateNotice('请刷新后重新选择 Work 状态'); return; }
       const current = () => !this.disposed && this.route === route && route.kind === 'detail' && route.workId === id
-        && route.section === 'settings' && this.root.contains(target);
-      void this.changeWorkStatus(work, next as WorkStatus, current);
+        && route.section === 'settings' && target.closest<HTMLElement>('[data-workspace-settings]')?.dataset.workspaceSettings === id
+        && this.root.contains(target) && isWorkPageVisible(this.root);
+      void this.changeWorkStatus(work, next as WorkStatus, current, target);
       return;
     }
     if(action==='edit-task'){
@@ -1023,6 +1255,12 @@ export class WorkPage {
         await this.materialAction(action,target);
       }
       else if (action === 'enter') await actions.enter(id);
+      else if(action==='resume-chat'){
+        if(!this.scenes||this.route.kind!=='home'||this.area!=='home'||this.loading||
+           target.closest<HTMLElement>('[data-work-card]')?.dataset.workCard!==id||!isWorkPageVisible(target))return;
+        const row=this.snapshot?.works.find(work=>work.id===id),link=row&&this.homeChat(row);
+        if(link)await actions.openChat?.(id,link);
+      }
       else if(action==='resume-reading'||action==='resume-document'){
         const route=this.route,sourceId=target.dataset.documentId;
         const row=this.snapshot?.works.find(work=>work.id===id),reading=this.recentReadings.get(id);
@@ -1085,7 +1323,11 @@ export class WorkPage {
         if(task?.lookup.kind==='found'&&!task.lookup.value.documentId)throw Error('这项任务没有关联文档，无法打开');
         await actions.task?.(target.dataset.taskId!);
       }
-      else if (action === 'create'||action==='create-existing') await actions.create(this.context,action==='create-existing'?'current':'blank');
+      else if (action === 'create'||action==='create-existing') {
+        const mode=action==='create-existing'?'current':'blank';
+        if(this.options.actions.setGroup)await actions.create(this.context,mode,{names:groupsOf(this.snapshot?.works??[]),selected:this.group});
+        else await actions.create(this.context,mode);
+      }
       else if(action==='create-task'){const route=this.route;await actions.createTask?.(route.kind==='detail'?route.workId:undefined,this.context,()=>!this.disposed&&this.route===route);}
       else if(action==='link-task'){const route=this.route;const completed=await actions.linkTask?.(id,()=>!this.disposed&&this.route===route);if(completed!==false&&!this.disposed&&this.route===route)await this.refresh();}
       else if (action === 'add-goal') await actions.addGoal?.(id,this.snapshot?.works.find(row=>row.id===id)?.record.value?.goal||'');
@@ -1113,6 +1355,7 @@ export class WorkPage {
       && isWorkPageVisible(this.root);
   }
   private updateNotice(message:string):void {
+    this.clearStatusFeedback();
     this.notice=message;
     let notice=this.root.querySelector<HTMLElement>('[data-page-notice]');
     if(!message){notice?.remove();return;}
@@ -1124,18 +1367,67 @@ export class WorkPage {
   }
   private setPending(pending:boolean):void {
     this.pending=pending;
-    for (const field of this.root.querySelectorAll<HTMLSelectElement>('[data-quick-work-status]')) field.disabled = pending || this.loading;
+    for (const field of this.root.querySelectorAll<HTMLSelectElement|HTMLButtonElement>('[data-quick-work-status],[data-page-action=set-status]')) field.disabled = pending || this.loading;
     // The fieldset blocks a second gesture without revoking the selected button's own eligibility.
     for(const group of this.root.querySelectorAll<HTMLFieldSetElement>('fieldset.sac-task-document-actions'))group.disabled=pending;
+  }
+  private chooseGroup(trigger:HTMLButtonElement,id:string){
+    const write=this.options.actions.setGroup;
+    const snapshot=this.snapshot,route=this.route;
+    if(!write||!snapshot||this.pending||this.loading||!isValidDocumentRootId(id)||
+      trigger.closest<HTMLElement>('[data-work-card]')?.dataset.workCard!==id)return;
+    const row=snapshot.works.find(w=>w.id===id),work=row?.record.value;
+    if(!work||work.id!==id)return;
+    const expected=work.group;
+    const current=()=>!this.disposed&&this.route===route&&snapshot===this.snapshot&&!this.loading&&
+      this.root.contains(trigger)&&isWorkPageVisible(this.root)&&trigger.dataset.workId===id;
+    chooseWorkGroup(trigger,work.title,expected,groupsOf(snapshot.works),async next=>{
+      if(!current()||this.pending)throw Error('请刷新后再调整分组。');
+      this.setPending(true);
+      try{
+        await write(id,next,expected,current);
+        if(!current())return;
+        // Only a change to the active membership needs a new task projection.
+        // Never widen an emptied group silently to the whole workspace list.
+        for(const rows of [snapshot.works,snapshot.continueWorks]){
+          const target=rows.find(r=>r.id===id);
+          if(target?.record.value?.id===id)target.record={value:{...target.record.value,group:next||undefined}};
+        }
+        if(this.newWorkId===id)this.newWorkId=undefined;
+        this.foldedGroups.delete(next);
+        if(this.group!==undefined&&this.syncTaskGroup())this.refreshHomeTodos(false,true);
+        const selector=this.root.querySelector<HTMLSelectElement>('[data-work-group-filter]');
+        if(selector)this.syncGroupFilter(selector);
+        this.updateHomeResults(false);
+        const target=this.root.querySelector<HTMLElement>('[data-page-action=work-group][data-work-id="'+id+'"]');
+        const fallback=selector&&!selector.hidden?selector:this.root.querySelector<HTMLElement>('[data-work-search]');
+        this.updateNotice(target?'':'「'+work.title+'」'+(next?'已移至「'+next+'」':'已移出分组'));
+        return target??fallback;
+      }finally{this.setPending(false);}
+    });
+  }
+  private syncGroupFilter(select:HTMLSelectElement){
+    const names=groupsOf(this.snapshot?.works??[]);
+    if(this.foldedGroups.size&&!this.loading){
+      const seen=new Set([...names,'']);
+      for(const name of this.foldedGroups)if(!seen.has(name))this.foldedGroups.delete(name);
+    }
+    if(this.group&&!names.includes(this.group))names.push(this.group);
+    select.hidden=!names.length&&this.group===undefined;
+    select.disabled=this.loading;
+    select.toggleAttribute('data-selected',this.group!==undefined);
+    select.title='筛选工作区、日历和待办 · '+(this.group===undefined?'全部分组':this.group||'未分组');
+    select.innerHTML=select.hidden?'':['*',...names,''].map(key=>'<option value="'+esc(key)+'"'+
+      ((this.group??'*')===key?' selected':'')+'>'+(key==='*'?'全部分组':esc(key||'未分组'))+'</option>').join('');
   }
   private chooseQuickStatus(field: HTMLSelectElement): void {
     const route = this.route, id = field.dataset.workId, expected = field.dataset.currentStatus;
     const next = field.value;
     if (expected) field.value = expected;
     if (this.pending || field.disabled || !id || !expected || next === expected || !Object.hasOwn(statuses, next)) return;
-    const owner = field.closest<HTMLElement>('[data-work-card], [data-workspace-screen]');
+    const owner = field.closest<HTMLElement>('[data-work-card], [data-workspace-screen], [data-workspace-settings]');
     const current = () => !this.disposed && this.route === route && !this.loading && this.root.contains(field) && owner?.contains(field) === true
-      && field.dataset.workId === id && (owner?.dataset.workCard ?? owner?.dataset.workspaceScreen) === id
+      && field.dataset.workId === id && (owner?.dataset.workCard ?? owner?.dataset.workspaceScreen ?? owner?.dataset.workspaceSettings) === id
       && (route.kind !== 'detail' || route.workId === id) && (route.kind !== 'list' || route.mode !== 'link')
       && isWorkPageVisible(this.root);
     const work = this.snapshot?.works.find(row => row.id === id)?.record.value;
@@ -1143,28 +1435,105 @@ export class WorkPage {
     if (work.status !== expected) { this.updateNotice('工作状态已变化，请刷新后重新选择。'); return; }
     void this.changeWorkStatus(work, next as WorkStatus, current, field);
   }
-  private async changeWorkStatus(work: WorkRecord, next: WorkStatus, current: () => boolean, field?: HTMLSelectElement): Promise<void> {
-    const write = this.options.actions.setStatus;
-    if (!write || this.pending || !current() || next === work.status) return;
-    const route = this.route, doc = this.root.ownerDocument;
-    let restoreFocus = !!field && doc.activeElement === field;
+  private clearStatusFeedback(): void {
+    const feedback = this.statusFeedback;
+    if (!feedback) return;
+    this.statusFeedback = undefined;
+    clearTimeout(feedback.timer);
+    feedback.node.remove();
+  }
+  private showStatusFeedback(work: WorkRecord, before?: WorkStatus): void {
+    const host = this.root.querySelector(this.route.kind === 'home' ? '.sac-home-main' : '.sac-page-inner');
+    if (!host) return;
+    this.clearStatusFeedback();
+    const doc = this.root.ownerDocument, node = doc.createElement('p');
+    node.className = 'sac-page-notice sac-status-feedback';
+    node.dataset.pageNotice = '';
+    node.setAttribute('role','status');
+    node.setAttribute('aria-live','polite');
+    const message = doc.createElement('span');
+    message.textContent = work.title;
+    const action = doc.createElement('b');
+    action.textContent = (before ? '已改为' : '已恢复为')+statuses[work.status];
+    node.append(message,action);
+    const timer = setTimeout(() => this.clearStatusFeedback(), before ? 12000 : 3500);
+    this.statusFeedback = {node,timer};
+    if (before) {
+      const undo = doc.createElement('button');
+      undo.type = 'button';
+      undo.dataset.pageAction = 'undo-status';
+      undo.dataset.workId = work.id;
+      undo.textContent = '撤销';
+      undo.setAttribute('aria-label','撤销，将「'+work.title+'」恢复为'+statuses[before]);
+      node.append(undo);
+      this.statusFeedback.undo = {button:undo,id:work.id,before,after:work.status};
+    }
+    host.append(node);
+  }
+  private undoStatus(target: HTMLButtonElement): void {
+    const undo = this.statusFeedback?.undo;
+    if (!undo || undo.button !== target || target.dataset.workId !== undo.id || !this.root.contains(target)) return;
+    const work = this.snapshot?.works.find(row => row.id === undo.id)?.record.value;
+    if (!work || work.id !== undo.id || work.status !== undo.after) {
+      this.updateNotice('工作区状态已变化，请刷新后核对。');
+      return;
+    }
+    // The original row may have disappeared under the active filter.
+    // Consume this button now, then use the saved status as the write guard.
+    const route = this.route, generation = this.generation;
+    const current = () => !this.disposed && this.route === route && this.generation === generation
+      && !this.loading && isWorkPageVisible(this.root);
+    void this.changeWorkStatus(work, undo.before, current, target, true);
+  }
+  private async changeWorkStatus(work: WorkRecord, next: WorkStatus, current: () => boolean,
+    trigger: HTMLSelectElement | HTMLButtonElement, undo = false): Promise<void> {
+    const write = this.options.actions.setStatus, snapshot = this.snapshot;
+    const {id,status:before} = work;
+    if (!write || !snapshot || this.pending || this.loading || !current() || next === before ||
+        !isValidDocumentRootId(id) || !Object.hasOwn(statuses,before)) return;
+    const route = this.route, doc = this.root.ownerDocument, generation = this.generation;
+    // A new search can replace the card while the write is already committed.
+    // Keep updating the same catalog, never a replacement page or newer reload.
+    const samePage = () => !this.disposed && this.route === route && this.generation === generation &&
+      this.snapshot === snapshot && isWorkPageVisible(this.root);
+    const restoreFocus = doc.activeElement === trigger;
     let refreshed = false;
     this.updateNotice('');
     this.setPending(true);
+    if (trigger.tagName === 'SELECT') trigger.value = next;
     try {
-      if (await write(work.id, next, work.status, current) && current()) {
-        restoreFocus = restoreFocus && (doc.activeElement === field || doc.activeElement === doc.body);
-        this.notice = `“${work.title}”的工作状态已更新为“${statuses[next]}”`;
-        await this.refresh();
-        refreshed = true;
+      if (!await write(id, next, before, current) || !samePage()) return;
+      // Verify this workspace only. Keep the active calendar, reading state,
+      // task lists and material details in place.
+      const readback = await this.options.catalog.load(id,false);
+      if (!samePage()) return;
+      const saved = readback.works.find(row => row.id === id)?.record.value;
+      const row = snapshot.works.find(row => row.id === id);
+      if (readback.error || saved?.id !== id || saved.status !== next || row?.record.value?.id !== id) {
+        this.updateNotice('工作区状态未能核对，请刷新后查看。');
+        return;
       }
+      if (row.record.value.status !== next) row.record = {value:{...row.record.value,status:next}};
+      snapshot.continueWorks = snapshot.continueWorks.filter(item => item.id !== id);
+      if (next === 'active' && row.resume.value) {
+        snapshot.continueWorks.push(row);
+        snapshot.continueWorks.sort((a,b) => Date.parse(b.resume.value!.updatedAt)-Date.parse(a.resume.value!.updatedAt));
+      }
+      if (route.kind === 'home') this.updateHomeResults(false);
+      else this.render();
+      refreshed = true;
+      this.showStatusFeedback(saved, undo ? undefined : before);
     } catch (error) {
       if (current()) this.updateNotice(error instanceof Error ? error.message : String(error));
     } finally {
-      this.setPending(false);
-      if (restoreFocus && this.route === route && (refreshed || current()) && (doc.activeElement === field || doc.activeElement === doc.body)) {
-        const replacement = [...this.root.querySelectorAll<HTMLSelectElement>('[data-quick-work-status]')].find(el => el.dataset.workId === work.id);
-        (replacement || this.root.querySelector<HTMLElement>('[data-home-status][aria-pressed="true"], [data-work-status]'))?.focus({preventScroll:true});
+      if (!this.disposed) {
+        if (trigger.tagName === 'SELECT' && this.root.contains(trigger)) trigger.value = before;
+        this.setPending(false);
+      }
+      if (restoreFocus && this.route === route && (refreshed || current()) && (doc.activeElement === trigger || doc.activeElement === doc.body)) {
+        const replacement = this.root.querySelector<HTMLElement>('[data-quick-work-status][data-work-id="'+id+'"]');
+        (replacement?.closest('details:not([open])')?.querySelector('summary') || replacement ||
+          this.root.querySelector<HTMLElement>('[data-home-status][aria-pressed="true"], [data-work-status]'))?.focus({preventScroll:true});
       }
     }
   }
@@ -1200,7 +1569,10 @@ export class WorkPage {
     const work = row.record.value;
     if (!this.options.actions.setStatus || !work || work.id !== row.id || !isValidDocumentRootId(row.id)
         || !Object.hasOwn(statuses,work.status) || (this.route.kind === 'list' && this.route.mode === 'link')) return '';
-    return `<select data-quick-work-status data-work-id="${esc(row.id)}" data-current-status="${work.status}" aria-label="更改「${esc(work.title)}」的工作状态"${this.pending || this.loading ? ' disabled' : ''}>${statusOptions(work.status)}</select>`;
+    return this.statusSelect(work);
+  }
+  private statusSelect(work:WorkRecord, settings=false):string {
+    return `<select data-quick-work-status ${settings?'data-work-next-status ':''}data-work-id="${esc(work.id)}" data-current-status="${work.status}" aria-label="更改「${esc(work.title)}」的工作状态"${this.pending || this.loading ? ' disabled' : ''}>${statusOptions(work.status)}</select>`;
   }
   private homeMaterial(row:CatalogWork,id:string,reading=false):CatalogDocument|undefined {
     if(row.record.value?.id!==row.id||!isValidDocumentRootId(row.id)||!isValidDocumentRootId(id))return;
@@ -1211,6 +1583,15 @@ export class WorkPage {
     return row.record.value?.status==='active'&&saved?.workId===row.id&&Number.isFinite(Date.parse(saved.updatedAt))
       ?this.homeMaterial(row,saved.documentId):undefined;
   }
+  private homeChat(row:CatalogWork){
+    const saved=this.homeResumes?this.homeResumes.get(row.id):row.resume.value;
+    if(!saved?.chatId||!this.homeResumeDocument(row))return;
+    // A resume record has no connection id. Do not guess when different
+    // Hermes profiles have a chat with the same id.
+    const matches=row.chats.value?.filter(link=>link.workId===row.id&&link.chatId===saved.chatId);
+    const chat=matches?.length===1?matches[0]:undefined;
+    if(chat?.state==='ready'&&chat.connectionId&&chat.documentRootId===saved.documentId)return chat;
+  }
   private homeEntries(row:CatalogWork):string {
     if(this.route.kind!=='home'||row.record.value?.id!==row.id||!isValidDocumentRootId(row.id))return '';
     const attrs='data-work-id="'+esc(row.id)+'"';
@@ -1219,7 +1600,12 @@ export class WorkPage {
     const doc=this.homeResumeDocument(row);
     const collab=this.options.actions.resumeDocument&&row.record.value.status==='active'&&row.documents.value?.some(item=>item.sourceState==='verified'&&item.title.value?.trim())
       ?button('resume-document',doc?'继续文档协作《'+esc(doc.title.value!)+'》':'',attrs+(doc?' data-document-id="'+esc(doc.id)+'"':' hidden')):'';
-    return reading||collab?'<div class="sac-home-entries">'+reading+collab+'</div>':'';
+    let chat='';
+    if(this.scenes&&this.area==='home'&&this.options.actions.openChat&&row.chats.value?.length){
+      const link=this.homeChat(row);
+      chat=button('resume-chat','继续对话',attrs+(link?' title="'+esc(link.title)+'"':' hidden'));
+    }
+    return reading||collab||chat?'<div class="sac-home-entries">'+reading+collab+chat+'</div>':'';
   }
   private card(row: CatalogWork): string {
     const work = row.record.value, title = esc(work?.title || row.id), id = esc(row.id);
@@ -1239,7 +1625,9 @@ export class WorkPage {
       : button('detail', text+enterLabel, `class="sac-card-entry" data-work-id="${id}" aria-label="进入工作区 ${title}"${focusId ? ` aria-describedby="${focusId}"` : ''}`);
     const todoButton=this.homeTodos && this.route.kind==='home' && work?.id===row.id && isValidDocumentRootId(row.id)
       ?toolButton('work-todos','checklist','待办',`data-work-id="${id}" aria-haspopup="dialog" aria-label="查看工作区待办 · ${title}"`):'';
-    const controls=todoButton?`<div class="sac-work-row-tools">${todoButton}${control}</div>`:control;
+    const group=this.options.actions.setGroup&&this.route.kind==='home'&&work?.id===row.id&&isValidDocumentRootId(row.id)
+      ?button('work-group',esc(work.group||'分组'),`data-work-id="${id}" aria-haspopup="dialog" title="设置分组 · ${esc(work.group||'未分组')}" aria-label="调整「${title}」的分组，当前${esc(work.group||'未分组')}"`):'';
+    const controls=todoButton||group?`<div class="sac-work-row-tools">${group}${todoButton}${control}</div>`:control;
     return `<article data-work-card="${id}" aria-label="${title}"${controls ? ' class="sac-editable-work"' : ''}>${action}${controls}${this.homeEntries(row)}${row.record.error ? errorMarkup(row.record.error) : ''}</article>`;
   }
   private searchWorks(rows: CatalogWork[]): CatalogWork[] {
@@ -1247,7 +1635,7 @@ export class WorkPage {
     if (!query) return rows;
     return rows.filter(row=>{
       const work=row.record.value;
-      return !work || `${work.title} ${work.goal} ${work.status} ${statuses[work.status]}`.toLocaleLowerCase().includes(query);
+      return !work || `${work.title} ${work.goal} ${work.group??''} ${work.status} ${statuses[work.status]}`.toLocaleLowerCase().includes(query);
     });
   }
   private cards(): string {
@@ -1257,16 +1645,15 @@ export class WorkPage {
     return rows.map(row=>this.card(row)).join('')||`<p class="sac-page-empty">${this.snapshot?.error?'列表暂不可读取，请重试':this.query||this.status!=='all'?'没有符合条件的工作区':'还没有工作区，可新建工作区或使用已有文档'}</p>`;
   }
   private filters(): string {
-    return `<div class="sac-page-filters"><input data-work-search aria-label="搜索工作区名称或目标" placeholder="搜索名称、目标或状态" value="${esc(this.query)}"><select data-work-status aria-label="筛选工作区状态"><option value="all">全部状态</option>${Object.entries(statuses).map(([value,label])=>`<option value="${value}" ${value===this.status?'selected':''}>${label}</option>`).join('')}</select></div><div class="sac-page-grid" data-work-results>${this.cards()}</div>`;
+    return `<div class="sac-page-filters"><input data-work-search aria-label="搜索工作区名称或目标" placeholder="搜索名称、分组、目标或状态" value="${esc(this.query)}"><select data-work-status aria-label="筛选工作区状态"><option value="all">全部状态</option>${Object.entries(statuses).map(([value,label])=>`<option value="${value}" ${value===this.status?'selected':''}>${label}</option>`).join('')}</select></div><div class="sac-page-grid" data-work-results>${this.cards()}</div>`;
   }
   private lifecycle(work:WorkRecord):string {
     const id = `data-work-id="${esc(work.id)}"`;
     const start = work.status === 'active' ? '' : button('set-status', work.status === 'planned' ? '开始工作' : '恢复工作', `${id} data-next-status="active"`);
     const finish = work.status === 'completed' ? '' : button('set-status', '完成 Work', `${id} data-next-status="completed"`);
-    const choices = statusOptions(work.status);
     const controls = this.options.actions.setStatus ? `<div class="sac-page-actions">${start}${finish}</div>
       <details><summary>更改状态／结束工作</summary><p>达到预期结果后，手动标记“已完成”；不再推进时标记“已关闭”。${this.tasksEnabled ? '任务完成或 AI 回复结束不会自动结束 Work，' : ''}文档、资料与会话会继续保留。</p>
-      <div class="sac-page-actions"><label>改为 <select data-work-next-status aria-label="新的工作状态">${choices}</select></label>${button('set-status', '确认更改', id)}</div></details>` : '';
+      <div class="sac-page-actions"><label>改为 ${this.statusSelect(work,true)}</label></div></details>` : '';
     return `<section class="sac-work-lifecycle" data-work-lifecycle aria-label="工作状态"><h3>工作状态</h3><div><strong>${statuses[work.status]}</strong><span>${workStatusDescriptions[work.status]}</span></div>${controls}</section>`;
   }
   private sessionGroup(work:WorkRecord,kind:SessionChoice['kind'],choices:SessionChoice[],error?:string):string {
@@ -1406,7 +1793,7 @@ export class WorkPage {
     if (work.id !== row.id || !Object.hasOwn(statuses,work.status)) return `<h2>工作区</h2>${errorMarkup('工作区身份或状态暂不可核对，请刷新后再试。')}`;
     const model=this.options.actions.readingModel?button('reading-model','阅读模型',workId+' aria-haspopup="dialog"'):'';
     if (section === 'settings') {
-      return `<section data-workspace-settings><div class="sac-section-heading"><h2>工作区设置</h2>${model}${button('return-workspace','返回工作区',workId)}</div>
+      return `<section data-workspace-settings="${esc(id)}"><div class="sac-section-heading"><h2>工作区设置</h2>${model}${button('return-workspace','返回工作区',workId)}</div>
         <p>${esc(work.title)}</p><section aria-label="工作目标"><h3>工作目标</h3><p>${esc(work.goal || '尚未填写目标')}</p>
         ${this.options.actions.addGoal ? button('add-goal',work.goal ? '查看／核对目标' : '添加目标（可选）',workId) : ''}</section>${this.lifecycle(work)}</section>`;
     }
@@ -1441,12 +1828,24 @@ export class WorkPage {
   private homeWorks(): CatalogWork[] {
     const data = this.snapshot;
     if (!data) return [];
+    if(this.scenes&&this.area==='home'){
+      const latest=new Map<string,CatalogWork>();
+      const add=(row:CatalogWork)=>{
+        if(!row.record.value||this.group!==undefined&&groupOf(row)!==this.group)return;
+        if(row.id===this.newWorkId||row.record.value.status==='active')latest.set(row.id,row);
+      };
+      if(this.newWorkId){const item=data.works.find(row=>row.id===this.newWorkId);if(item)add(item);}
+      for(const rows of [data.continueWorks,data.works]){
+        for(const row of rows){if(latest.size===3)break;add(row);}
+      }
+      return [...latest.values()];
+    }
     const ordered = new Map<string, CatalogWork>();
     const created=this.newWorkId && data.works.find(row=>row.id===this.newWorkId);
     if(created)ordered.set(created.id,created);
     for (const row of data.continueWorks) ordered.set(row.id, row);
     for (const row of data.works) ordered.set(row.id, row);
-    return this.searchWorks([...ordered.values()]);
+    return byGroup(this.searchWorks([...ordered.values()]),this.group,this.newWorkId);
   }
   private workCounts(works: CatalogWork[]) {
     const counts = new Map<WorkStatus | 'all', number>([['all', works.length]]);
@@ -1465,8 +1864,8 @@ export class WorkPage {
     });
     return `<div class="sac-home-statuses" role="group" aria-label="按工作区状态筛选">${choices.join('')}</div>`;
   }
-  private updateHomeResults(): void {
-    this.limit = workBatchSize;
+  private updateHomeResults(reset=true): void {
+    if(reset)this.limit = workBatchSize;
     this.returnScroll = undefined;
     const works = this.homeWorks(), counts = this.workCounts(works);
     for (const choice of this.root.querySelectorAll<HTMLElement>('[data-home-status]')) {
@@ -1483,22 +1882,61 @@ export class WorkPage {
   private byStatus(works: CatalogWork[]): CatalogWork[] {
     return this.status === 'all' ? works : works.filter(row => row.record.value?.status === this.status);
   }
-  private moreWorks(total: number): string {
+  private moreWorks(total:number,folded=false): string {
     if (total <= this.limit) return '';
-    return `<div class="sac-more-results"><small>已显示 ${this.limit} / ${total} 个工作区</small>${button('show-more','显示更多'+pageIcon('down'))}</div>`;
+    return `<div class="sac-more-results"><small>已显示 ${this.limit} / ${total} ${folded?'项':'个工作区'}</small>${button('show-more','显示更多'+pageIcon('down'))}</div>`;
   }
-  private showMoreWorks(target: HTMLButtonElement): void {
+  private showMoreWorks(trigger: HTMLButtonElement): void {
     const grid = this.root.querySelector<HTMLElement>('.sac-home-cards');
-    const footer = target.closest('.sac-more-results');
+    const footer = trigger.closest('.sac-more-results');
     if (!grid || !footer || grid.nextElementSibling !== footer) return;
-    const matches = this.byStatus(this.homeWorks());
+    const matches = this.groupRows(this.byStatus(this.homeWorks()));
     const offset = this.limit;
     this.limit += workBatchSize;
-    grid.insertAdjacentHTML('beforeend', matches.slice(offset, this.limit).map(row => this.card(row)).join(''));
-    footer.outerHTML = this.moreWorks(matches.length);
+    grid.insertAdjacentHTML('beforeend',this.groupCards(matches,offset));
+    footer.outerHTML = this.moreWorks(matches.rows.length,matches.folded);
     this.focusPanel?.paint();
     this.scheduleReadingLabels();
-    grid.children[offset]?.querySelector<HTMLButtonElement>('[data-page-action="detail"]')?.focus({preventScroll:true});
+    const next=matches.rows[offset];
+    if(!next)return;
+    const target=Array.from(grid.querySelectorAll<HTMLButtonElement>('[data-page-action=detail]')).find(row=>row.dataset.workId===next.id)
+      ??Array.from(grid.querySelectorAll<HTMLButtonElement>('[data-page-action=toggle-group]')).find(row=>row.dataset.group===groupOf(next));
+    target?.focus({preventScroll:true});
+  }
+  private groupRows(rows:CatalogWork[]){
+    const counts=new Map<string,number>();
+    const headings=this.group===undefined&&rows.some(row=>groupOf(row));
+    const canFold=headings&&!this.query.trim();
+    let folded=false;
+    if(headings){
+      // A folded group takes one slot, regardless of how many works it holds.
+      // Never mount hidden cards or start their reading-progress checks.
+      rows=rows.filter(row=>{
+        const key=groupOf(row);
+        if(key===undefined)return true;
+        const count=counts.get(key)??0;
+        counts.set(key,count+1);
+        if(!canFold||!this.foldedGroups.has(key))return true;
+        folded=true;
+        return !count;
+      });
+    }
+    return {rows,counts,headings,canFold,folded};
+  }
+  private groupCards({rows,counts,headings,canFold}:ReturnType<WorkPage['groupRows']>,start=0){
+    let html='';
+    for(let index=start;index<Math.min(rows.length,this.limit);index++){
+      const row=rows[index],key=groupOf(row);
+      const folded=canFold&&key!==undefined&&this.foldedGroups.has(key);
+      if(headings&&(index===0||key!==groupOf(rows[index-1]))){
+        const title=key===undefined?'暂不可读取':esc(key||'未分组');
+        const heading=canFold&&key!==undefined?button('toggle-group',pageIcon(folded?'next':'down')+title+'<span>'+counts.get(key)+'</span>',
+          'data-group="'+esc(key)+'" aria-expanded="'+!folded+'"'):title;
+        html+='<h3 data-work-group-heading>'+heading+'</h3>';
+      }
+      if(!folded)html+=this.card(row);
+    }
+    return html;
   }
   private homeWorkResults(works: CatalogWork[]): string {
     if (!this.snapshot?.works.length && !works.length) {
@@ -1506,40 +1944,79 @@ export class WorkPage {
       if (!this.snapshot || this.loading) return '<p class="sac-page-empty">正在读取工作区列表…</p>';
       return `<div class="sac-first-use" data-first-use><p>还没有工作区。可新建工作区，也可选一篇已有文档作为工作区主文档。</p>${button('create-existing','使用已有文档')}</div>`;
     }
+    if(this.scenes&&this.area==='home'){
+      if(!works.length)return '<p class="sac-page-empty">暂无进行中的工作区。</p>';
+      return '<div class="sac-resume-list">'+works.map(row=>{
+        const title=esc(row.record.value!.title),id=esc(row.id),group=groupOf(row);
+        return `<article data-work-card="${id}">
+          ${button('detail',pageIcon('layers')+'<strong>'+title+'</strong>'+(group?'<span>'+esc(group)+'</span>':'')+pageIcon('next'),
+            'data-work-id="'+id+'" aria-label="进入工作区 '+title+'"')}
+          ${this.homeEntries(row)}
+        </article>`;
+      }).join('')+'</div>';
+    }
     const matches = this.byStatus(works);
     const unreadable = works.filter(row => !row.record.value).length;
     const warning = unreadable ? `<p class="sac-page-error" role="status">${unreadable} 个工作区的状态暂不可读取。${button('refresh', '重试读取')}</p>` : '';
     if (!matches.length) {
-      const empty = this.query.trim() ? '没有符合条件的工作区。' : `暂无「${homeStatusLabels[this.status]}」工作区。`;
+      const empty = this.query.trim() || this.group!==undefined ? '没有符合条件的工作区。' : `暂无「${homeStatusLabels[this.status]}」工作区。`;
       return warning || `<p class="sac-page-empty" role="status">${empty} ${button('clear-filters','清除筛选')}</p>`;
     }
-    const cards = matches.slice(0, this.limit).map(row => this.card(row)).join('');
-    return `${warning}<div class="sac-page-grid sac-home-cards">${cards}</div>${this.moreWorks(matches.length)}`;
+    const grouped=this.groupRows(matches),cards=this.groupCards(grouped);
+    return `${warning}<div class="sac-page-grid sac-home-cards">${cards}</div>${this.moreWorks(grouped.rows.length,grouped.folded)}`;
   }
   private tools(): string {
     const {shortcuts,todos,settings} = this.options.actions;
     const dialog = 'aria-haspopup="dialog"';
     return [
       todos && !(this.homeTodos&&this.route.kind==='home') ? toolButton('todos','todos',this.route.kind==='detail'?'工作区待办':'收集箱',dialog) : '',
+      this.options.actions.calendar && !(this.homeCalendar&&this.route.kind==='home') ? toolButton('calendar','planned','日历',dialog) : '',
       shortcuts ? toolButton('shortcuts','shortcuts','快捷操作',dialog) : '',
       settings ? toolButton('settings','settings','全局设置',dialog) : '',
     ].join('');
   }
   private home(feedback:string): string {
     const works = this.homeWorks();
-    const search = works.length || this.query ? `<label class="sac-work-search">${pageIcon('search')}<input type="search" data-work-search aria-label="搜索工作区名称、目标或状态" placeholder="搜索名称、目标或状态" value="${esc(this.query)}"></label>` : '';
+    const search = this.snapshot?.works.length || this.query ? `<label class="sac-work-search">${pageIcon('search')}<input type="search" data-work-search aria-label="搜索工作区名称、目标或状态" placeholder="搜索名称、分组、目标或状态" value="${esc(this.query)}"></label>` : '';
     const context = this.context && isValidDocumentRootId(this.context.documentId) ? this.context : null;
     const document = context ? `<section class="sac-home-document" aria-label="当前文档">
       ${pageIcon('document')}<div><span class="sac-home-eyebrow">当前文档</span><h3>${esc(context.title || '未命名文档')}</h3></div>
       <div class="sac-page-actions">${this.options.actions.startDocument ? button('start-document','打开当前文档协作') : ''}${this.snapshot?.works.length ? button('link-list','关联到工作区') : ''}</div></section>` : '';
+    if(this.scenes){
+      const home=this.area==='home';
+      const create=toolButton('create','create','新建工作区');
+      return `<main class="sac-home-main" aria-label="${home?'首页':'工作区'}">
+        ${home?'<section data-home-calendar aria-label="日历"></section>'+(this.homeTodos?.markup(true)??''):''}
+        <header class="sac-page-header">
+          <h2>${home?'继续工作':'工作区'}</h2>
+          ${home?'':search}
+          <div class="sac-page-actions">
+            ${toolButton('refresh','refresh','刷新')}
+            ${home?button('navigate','全部工作区'+pageIcon('next'),'data-area="works"'):''}
+            ${create}
+          </div>
+          ${this.focusPanel?focusSummary:''}
+        </header>
+        ${home?'':this.homeFilters(works)}
+        ${feedback}<div data-home-work-results>${this.homeWorkResults(works)}</div>${document}
+      </main>`;
+    }
     const tools = this.tools();
     return `<div class="sac-home-layout">
       <nav class="sac-home-rail" aria-label="工作台导航">
-        <strong aria-current="page">${pageIcon('layers')}Hermes Workbench</strong>
+        <strong aria-current="page">${pageIcon('layers')}<span class="sac-home-brand">${esc(workbenchName)}${workbenchSubtitle ? ` <small>${esc(workbenchSubtitle)}</small>` : ''}</span></strong>
+        <div class="sac-rail-controls">
+          ${this.homeTodos?`<div class="sac-rail-links">
+            ${toolButton('jump-works','layers','工作区')}
+            ${toolButton('quick-todos','checklist','任务','aria-haspopup="dialog"')}
+          </div>`:''}
+          ${this.options.actions.setGroup?'<select data-work-group-filter aria-label="选择分组，筛选工作区、日历和待办" hidden></select>':''}
+          ${tools ? `<div class="sac-rail-tools"><span class="sac-home-eyebrow">常用工具</span>${tools}</div>` : ''}
+        </div>
         <span class="sac-home-eyebrow">工作区状态</span>${this.homeFilters(works)}
-        ${tools ? `<div class="sac-rail-tools"><span class="sac-home-eyebrow">常用工具</span>${tools}</div>` : ''}
       </nav>
       <main class="sac-home-main" aria-label="工作列表">
+        ${this.homeCalendar?'<section data-home-calendar aria-label="日历"></section>':''}
         ${this.homeTodos?.markup()??''}
         <header class="sac-page-header">
           <h2>工作区</h2>
@@ -1575,7 +2052,7 @@ export class WorkPage {
     const active = this.root.ownerDocument.activeElement;
     const timer = active?.closest<HTMLElement>('section.sac-work-focus[data-focus-work]');
     if (!timer || timer.dataset.focusWork !== this.route.workId || !this.root.contains(timer)) return false;
-    const mainSelector = '.sac-work-page > .sac-page-inner > main[data-workspace-screen]';
+    const mainSelector=workspaceScreenSelector(!!this.scenes);
     const main = this.root.querySelector<HTMLElement>(':scope > ' + mainSelector);
     if (!main || timer.parentElement !== main || main.dataset.workspaceScreen !== this.route.workId) return false;
     const template = this.root.ownerDocument.createElement('template');
@@ -1600,6 +2077,7 @@ export class WorkPage {
   }
   private render(): void {
     if(this.disposed)return;
+    this.clearStatusFeedback();
     const sameList = this.route.kind !== 'detail' &&
       this.root.querySelector<HTMLElement>('[data-work-page]')?.dataset.workPage === this.route.kind;
     const scroll = this.returnScroll ?? (sameList ? this.parkedRows?.scrollTop ?? this.root.firstElementChild?.scrollTop : undefined);
@@ -1611,6 +2089,13 @@ export class WorkPage {
     const rowFocused = Boolean(selected && this.root.ownerDocument.activeElement === selected);
     const focusedFilter = this.root.querySelector<HTMLElement>('[data-home-status]:focus')?.dataset.homeStatus;
     const data=this.snapshot;
+    if(this.route.kind==='home'&&this.group!==this.taskGroup?.name)this.syncTaskGroup();
+    if(this.scenes&&this.panelArea){
+      this.renderScene();
+      const field=this.root.querySelector<HTMLSelectElement>('[data-work-group-filter]');
+      if(field)this.syncGroupFilter(field);
+      return;
+    }
     const modelWork=this.displayedFocusWork();
     if(modelWork){if(this.root.dataset.modelChatWork!==modelWork)this.root.dataset.modelChatWork=modelWork;}else if(this.root.dataset.modelChatWork)delete this.root.dataset.modelChatWork;
     const taskWork = this.route.kind === 'detail' && this.route.section === 'tasks' ? this.route.workId : undefined;
@@ -1628,17 +2113,24 @@ export class WorkPage {
     const header = this.route.kind === 'home' ? '' : `
       <header class="sac-page-header">
         <nav class="sac-breadcrumb" aria-label="工作台导航">
-          ${toolButton('back','back','返回')}${button('home','首页')}${pageIcon('next')}
+          ${toolButton('back','back','返回')}${this.scenes?'':button('home','首页')}${pageIcon('next')}
           <span aria-current="page">${this.route.kind==='detail'?'工作区':'关联文档'}</span>
         </nav>
-        <div class="sac-page-actions">${this.tools()}${toolButton('refresh','refresh','刷新')}</div>
+        <div class="sac-page-actions">${this.scenes?(this.route.kind==='detail'&&this.options.actions.todos?toolButton('todos','checklist','工作区待办','aria-haspopup="dialog"'):''):this.tools()}${toolButton('refresh','refresh','刷新')}</div>
       </header>${feedback}`;
-    const screen = `<div class="sac-work-page"><div class="sac-page-inner" data-work-page="${this.route.kind}">${header}${body}</div></div>`;
+    const content=`<div class="sac-page-inner" data-work-page="${this.route.kind}">${header}${body}</div>`;
+    const screen=this.scenes
+      ?`<div class="sac-work-page" data-scene="${this.route.kind==='home'?this.area:this.route.kind}"><div class="sac-desk">${this.nav()}${content}</div></div>`
+      :`<div class="sac-work-page">${content}</div>`;
     if (!this.renderAroundFocusedTimer(screen)) {
       const previous=this.root.firstElementChild;
       if((this.botPanel||this.pdfPicker||this.epubPicker)&&previous?.classList.contains('sac-work-page'))previous.outerHTML=screen;
       else this.root.innerHTML=screen;
     }
+    const groupFilter=this.root.querySelector<HTMLSelectElement>('[data-work-group-filter]');
+    if(groupFilter)this.syncGroupFilter(groupFilter);
+    if(this.scenes&&(this.route.kind!=='home'||this.area!=='home'))this.homeTodos?.park();
+    this.homeCalendar?.mount(this.root.querySelector('[data-home-calendar]'));
     this.focusPanel?.paint();
     this.syncPdfControls();
     this.syncEpubControls();

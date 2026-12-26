@@ -41,7 +41,7 @@ test('bundle registers a visible RightTop dock before async settings load', asyn
   try {
     const require = createRequire(import.meta.url);
     const mod = loadDesktopModule(new URL('../dist/index.js', import.meta.url), () => require('../dist/index.js'));
-    const instance: any = new mod.default({ app: {}, name: 'siyuan-ai-collab', displayName: 'Hermes Workbench', i18n: {} });
+    const instance: any = new mod.default({ app: {}, name: 'siyuan-ai-collab', displayName: '读 · 行 阅读与任务', i18n: {} });
     instance.onload();
     const injectedStyles = [...document.querySelectorAll('style')].map(style => style.textContent || '').join('\n');
     assert.match(injectedStyles, /\.sac-work(?:[:.{]|\s)/,
@@ -54,7 +54,7 @@ test('bundle registers a visible RightTop dock before async settings load', asyn
     assert.deepEqual(dock.options.config, {
       position: 'RightTop',
       size: { width: 360, height: 360 },
-      title: 'Hermes Workbench · 工作对话',
+      title: '读 · 行 · 工作对话',
       icon: 'iconSiyuanAICollab',
     });
     assert.equal(typeof dock.options.init, 'function');

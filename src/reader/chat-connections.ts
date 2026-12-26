@@ -48,6 +48,7 @@ export class ReaderChatConnections {
  private wasVisible=false;
  private disposed=false;
  private checking=false;
+ private recheck=false;
 
  constructor(private readonly options:Options) {
   const {root}=options;
@@ -75,7 +76,14 @@ export class ReaderChatConnections {
   const visible=this.visible();
   if(visible===this.wasVisible)return;
   this.wasVisible=visible;this.clearTimer();
-  if(visible){this.retries=0;void this.refresh();}
+  if(visible){
+   this.retries=0;
+   // A hidden panel can return with a different pairing before this read
+   // settles. Coalesce such returns into one fresh check, without ever
+   // enabling the previous connection or overlapping catalog requests.
+   if(this.checking)this.recheck=true;
+   else void this.refresh();
+  }
  };
  private clearTimer(){this.win.clearTimeout(this.timer);this.timer=undefined;}
  private notice(message:string){
@@ -124,13 +132,13 @@ export class ReaderChatConnections {
   let retryable=true;
   try{
    const catalog=await this.options.service.connectionCatalog(this.options.workId);
-   if(this.disposed)return;
+   if(this.disposed||this.recheck)return;
    this.apply(catalog);
    const pending=this.preferred?catalog.unavailable.filter(c=>c.id===this.preferred!.id):catalog.unavailable;
    retryable=pending.some(c=>c.kind!=='legacy-api'&&c.state==='offline'&&
     !['authorization','profile_mismatch','protocol','gateway_elevated','gateway_other_session'].includes(c.localIssue??''));
   }catch(error){
-   if(this.disposed)return;
+   if(this.disposed||this.recheck)return;
    // An empty startup pairing may become available when desktop setup
    // finishes. A rejected pairing needs an explicit or foreground check.
    retryable=!(error instanceof BridgeError)||[408,429,502,503,504].includes(error.status);
@@ -139,6 +147,10 @@ export class ReaderChatConnections {
    this.notice(readError(error));
   }finally{
    this.checking=false;
+   if(this.recheck){
+    this.recheck=false;
+    if(this.visible()){void this.refresh(reloadSessions);return;}
+   }
    if(!this.disposed){
     this.refreshButton.textContent=this.refreshLabel;this.refreshButton.disabled=false;this.select.disabled=!this.choices.length;
     this.options.changed(reloadSessions);

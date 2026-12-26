@@ -1,3 +1,4 @@
+import {askDecision} from '../decision.ts';
 import { MessageRenderer, markdownMarkup, escapeMessage } from '../message-renderer.ts';
 import { bindComposerResize, mentionQueryAtCursor, mentionKeyAction, clampMentionIndex, type MentionMatch } from '../ui.ts';
 import { assertRoomSendCurrent, prepareRoomSend, type RoomReply, type SelectedRoomAgent, type SelectedRoomSource } from './context.ts';
@@ -1128,26 +1129,45 @@ export class EkkoRoomUI {
     const active = this.active;
     if (!active) return;
     if (!this.allowRoomInteraction(true) || this.sending.has(this.currentKey())) { this.renderComposerState(); return; }
+    const anchor = this.panel.querySelector<HTMLButtonElement>('[data-ekko-action="discard-unknown"]');
+    if (!anchor) return;
+    this.saveVisibleDraft();
     const draft = this.draft();
     const id = draft.unknownId;
     if (!id) return;
-    const confirmed = this.root.ownerDocument.defaultView?.confirm('请先在 EKKO 房间核对这条消息。确认放弃本地未决标识并清空这条草稿？') ?? false;
-    if (!confirmed) return;
     const version = this.version;
+    const content = () => JSON.stringify([draft.text, draft.reply, draft.selectedSources, draft.selectedAgents]);
+    const checked = content();
     try {
+      if (!await askDecision(anchor, {title:'放弃未确认的消息？',accept:'放弃并清空',cancel:'保留草稿',danger:true,
+        message:'请先在 EKKO 房间核对这条消息。确认放弃本地未决标识并清空这条草稿？'})) return;
+      if (!this.stillCurrent(version,active) || !this.allowRoomInteraction(true) || this.sending.has(this.currentKey()) ||
+          this.draft() !== draft || draft.unknownId !== id || !this.panel.contains(anchor)) return;
+      this.saveVisibleDraft();
+      if (content() !== checked) { this.setStatus('草稿已变化，请重新核对。'); return; }
       await this.options.pendingStore.clear(active.link, id);
+      if (draft.unknownId !== id) return;
+      const visible = this.stillCurrent(version, active);
+      if (visible) this.saveVisibleDraft();
+      const unchanged = content() === checked;
       delete draft.unknownId;
-      draft.text = '';
-      draft.selectedSources = [];
-      draft.selectedAgents = [];
-      delete draft.reply; this.renderReply();
-      if (this.stillCurrent(version, active)) {
-        const textarea = this.panel.querySelector<HTMLTextAreaElement>('[data-ekko-composer]');
-        if (textarea) textarea.value = '';
-        this.panel.querySelectorAll<HTMLInputElement>('[data-ekko-source], [data-ekko-agent]').forEach(item => item.checked = false);
-        this.sourcePreview();
+      if (unchanged) {
+        draft.text = '';
+        draft.selectedSources = [];
+        draft.selectedAgents = [];
+        delete draft.reply;
+      }
+      if (visible) {
+        if (unchanged) {
+          this.renderReply();
+          const textarea = this.panel.querySelector<HTMLTextAreaElement>('[data-ekko-composer]');
+          if (textarea) textarea.value = '';
+          this.panel.querySelectorAll<HTMLInputElement>('[data-ekko-source], [data-ekko-agent]').forEach(item => item.checked = false);
+          this.sourcePreview();
+        }
         this.panel.querySelectorAll<HTMLButtonElement>('[data-ekko-unknown-control]').forEach(item => item.hidden = true);
-        this.setStatus('已解除本地未决阻止；EKKO 房间历史未删除，下一条会使用新消息 ID');
+        this.renderComposerState();
+        this.setStatus(unchanged?'已解除本地未决阻止，EKKO 房间历史未删除，下一条会使用新消息 ID':'已解除本地未决阻止，期间编辑的新草稿已保留。');
       }
     } catch (error) { if (this.stillCurrent(version, active) && !this.rejectIdentity(error)) this.setStatus(`未决标识仍保留：${errorText(error)}`); }
   }

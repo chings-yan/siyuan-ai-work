@@ -19,7 +19,7 @@ function fixture(t:TestContext){
   const counters={catalog:0,journal:0,writes:0};
   const tasks:NativeTodo[]=[8,7,6,5,4].map(n=>({id:id(n),title:'<b>任务</b> '+n,rootId:id(9),box:id(10),done:false,updated:'1'}));
   const state:TodoState={schema:1,inbox:{id:id(9),title:'收集箱',box:id(10)},scopes:[],items:{
-    [id(8)]:{workId:id(1),rootId:id(9),box:id(10),due:todayKey()+'T15:00'},
+    [id(8)]:{workId:id(1),rootId:id(9),box:id(10),due:todayKey()+'T15:00',endTime:'16:45'},
   }};
   const kernel={list:async(q:TodoQuery)=>{
     requests.push(q);return tasks.filter(task=>!task.done && (!q.cursor||task.id<q.cursor) && (!q.ids?.length||q.ids.includes(task.id))).slice(0,q.limit);
@@ -42,6 +42,7 @@ test('home previews scoped native todos once, keeps workspace filters separate a
   assert.deepEqual(f.rows(),[id(8),id(7),id(6)]);assert.equal(f.requests.length,1);
   assert.equal(f.requests[0].limit,4);assert.deepEqual(f.requests[0].scopes?.map(s=>s.id),[id(9)]);
   assert.equal(f.root.querySelector('[data-home-todo] b'),null);
+  assert.match(f.root.querySelector('time')!.textContent!,/15:00–16:45/);
   f.act('todo-source');assert.deepEqual(f.blocks,[id(8)]);
   f.act('work-todos');assert.equal(f.opened[0].workId,id(1));
   f.click('[data-home-status=completed]');assert.equal(f.root.querySelectorAll('[data-work-card]').length,0);

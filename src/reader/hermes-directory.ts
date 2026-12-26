@@ -55,7 +55,7 @@ export class ReaderSessionDirectory {
  sync(force=false){
   const {service,workId,sourceId}=this.options;
   // The previous selection can still be visible while Hermes rechecks the pairing.
-  if(this.resume&&this.options.checking()){this.view.wait(true);return;}
+  if(!this.choice&&this.options.checking()){this.view.wait(true);return;}
   const choice=this.options.selected();
   if(choice&&this.choice===choice&&(!force||this.binding))return;
   this.choice=choice;

@@ -1,3 +1,4 @@
+import {answerNext} from './helpers/decision.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
@@ -36,7 +37,9 @@ test('native entry opens once, keeps the frozen label across close/reopen and ne
  }finally{f.close();}
 });
 test('no document uses calendar and explicit return is required before another entry',async()=>{
- const f=await fixture(()=>{},false);try{f.click('open-native');await tick();assert.equal(f.native.getState().target?.documentId,null);assert.match(f.doc.querySelector('[data-task-dialog]')!.textContent||'',/没有.*文档|未选择.*文档/);f.click('refresh');await tick();assert.equal(f.native.getState().kind,'opened');f.dom.window.confirm=()=>true;f.click('prepare-next');await tick();assert.equal(f.native.getState().kind,'idle');assert.equal(f.opens(),1);f.click('open-native');await tick();assert.equal(f.opens(),2);}finally{f.close();}
+ const f=await fixture(()=>{},false);try{f.click('open-native');await tick();assert.equal(f.native.getState().target?.documentId,null);assert.match(f.doc.querySelector('[data-task-dialog]')!.textContent||'',/没有.*文档|未选择.*文档/);f.click('refresh');await tick();assert.equal(f.native.getState().kind,'opened');
+ const cancel=answerNext(f.doc,false);f.click('prepare-next');assert.match(await cancel,/核对.*重复创建/);await tick();assert.equal(f.native.getState().kind,'opened');
+ const confirm=answerNext(f.doc);f.click('prepare-next');f.click('prepare-next');await confirm;await tick();assert.equal(f.native.getState().kind,'idle');assert.equal(f.opens(),1);f.click('open-native');await tick();assert.equal(f.opens(),2);}finally{f.close();}
 });
 test('command result unknown survives refresh and modal replacement without reopening',async()=>{
  const f=await fixture(()=>{throw Error('fictional failure after invocation');});try{f.click('open-native');await tick();assert.equal(f.native.getState().kind,'unknown');f.click('refresh');await tick();f.click('close');await f.dialog.open({documentId:W,title:'冻结工作文档',workId:W,workTitle:'冻结 Work',isCurrent:()=>true});f.click('open-native');await tick();assert.equal(f.opens(),1);assert.match(f.doc.querySelector('[data-task-dialog]')!.textContent||'',/未知|先.*核对/);}finally{f.close();}
@@ -62,4 +65,13 @@ test('busy native opening traps focus and Escape cannot replace the dialog',asyn
 
 test('keyboard focus stays inside the task dialog after an asynchronous selection redraw',async()=>{
  const f=await fixture();try{const choose=f.doc.querySelector<HTMLButtonElement>('[data-task-dialog-select]')!;choose.focus();choose.click();await tick();const overlay=f.doc.querySelector<HTMLElement>('[data-task-dialog]')!;assert.equal(overlay.contains(f.doc.activeElement),true,'redrawing confirmation must retain modal keyboard ownership');const first=f.doc.querySelector<HTMLElement>('[data-task-dialog-action="close"]')!,last=f.doc.querySelector<HTMLElement>('[data-task-dialog-action="confirm-link"]')!;last.focus();last.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'Tab',bubbles:true}));assert.equal(f.doc.activeElement,first);}finally{f.close();}
+});
+
+test('a decision from a stale task target cannot reset the native creation lock',async()=>{
+ const f=await fixture();try{
+  f.click('open-native');await tick();
+  const confirm=answerNext(f.doc);f.click('prepare-next');f.setCurrent(false);
+  await confirm;await tick();
+  assert.equal(f.native.getState().kind,'opened');assert.equal(f.opens(),1);
+ }finally{f.close();}
 });

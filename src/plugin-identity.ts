@@ -3,11 +3,16 @@ import manifest from '../plugin.json';
 export const publicPluginName = 'siyuan-ai-collab';
 export const publicWorkIcon = 'iconSiyuanAICollab';
 
+// Keep the full marketplace title out of compact tabs and toolbar labels.
+export const workbenchName = manifest.displayName.default;
+const listing = manifest.displayName['zh-CN'] || workbenchName;
+export const workbenchSubtitle = listing.startsWith(workbenchName + ' ') ? listing.slice(workbenchName.length + 1) : '';
+
 /** SiYuan assigns Plugin.name from the installation directory before field initialization. */
 export function pluginIdentity(runtimeName?: string) {
   const name = runtimeName || manifest.name;
   const key = encodeURIComponent(name);
-  const label = manifest.displayName['zh-CN'] || manifest.displayName.default;
+  const label = manifest.name === publicPluginName ? workbenchName : listing;
   const displayName = name === manifest.name ? label : `${label} · ${name}`;
   const official = name === publicPluginName;
   // SiYuan stores the concatenated dock type and the Work tab's icon in its own layout.
@@ -16,6 +21,7 @@ export function pluginIdentity(runtimeName?: string) {
     name, key, displayName, dockType, dockId: name + dockType,
     iconId: official ? publicWorkIcon : 'icon-' + key, floatingPanelId: key + '-panel',
     dockTitle: displayName + ' · 工作对话', workTitle: displayName + ' · Work', readerTitle: displayName + ' · Reader',
+    todosToolbarId: key + '-todos-toolbar', todosIconId: 'icon-' + key + '-todos',
     workToolbarId: official ? undefined : key + '-work-toolbar', readerToolbarId: key + '-reader-toolbar', focusToolbarId: key + '-focus-toolbar', focusIconId: 'icon-' + key + '-pomodoro', readerCommand: key + '-open-reader',
   };
 }

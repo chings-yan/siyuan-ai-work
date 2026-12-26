@@ -1,0 +1,372 @@
+import {categoryFilter,categoryOptions} from '../category.ts';
+import type {WorkGroupScope} from '../todos/types.ts';
+import {UnconfirmedAppend} from '../todos/inbox-id.ts';
+import {dayOffset} from '../todos/date.ts';
+import {shiftPeriod} from './calendar-trends.ts';
+import {CalendarDrag} from './calendar-drag.ts';
+import {PlanEditor} from './calendar-plan-editor.ts';
+import {action,listView,planGrid,planTools,trayView} from './calendar-plan-view.ts';
+import {checkDay,clockRange,fieldsFor,fromMeta,rangeFor,readSchedule,readUnscheduled,selectTime,
+  type PlanIntent,type PlanView,type ScheduleService,type Scheduled,type ScheduleRow,type Slot} from './calendar-schedule.ts';
+
+interface PlanPort {
+  api:ScheduleService;
+  today:()=>string;
+  verifyGroupWork?(id:string,group:WorkGroupScope):Promise<boolean>;
+  selectView(view:PlanView):void;
+  close:()=>void;
+  changed:()=>void;
+  open:(id:string)=>Promise<void>;
+}
+type CategoryChange={category:string|undefined};
+type Undo={row:ScheduleRow;slot?:Slot;classification?:CategoryChange};
+const hint='点按或拖选空白时段新增，拖动待办改期，拉动上下边缘调整时间。';
+const before=(row:ScheduleRow)=>row.meta?.due?fromMeta(row.meta):undefined;
+export class CalendarPlan {
+  private view:PlanView;
+  category?:string;
+  private categories:string[]=[];
+  private readonly group?:WorkGroupScope;
+  private groups=new Map<string,Scheduled[]>();
+  private rows=new Map<string,ScheduleRow>();
+  private drag?:CalendarDrag;
+  private readonly quick:boolean;
+  private editor?:PlanEditor;
+  private undo?:Undo;
+  private tray=false;
+  private cursor?:string;
+  private next?:string;
+  private version=0;
+  private disposed=false;
+  private loading=false;
+  private saving=false;
+  private lastFocus?:HTMLElement;
+  get blocked(){return this.quick||this.saving||!!this.get('.plan-overlay');}
+  get currentView(){return this.view;}
+  canLeave(silent:boolean){
+    if(!this.saving&&!this.editor)return true;
+    if(!silent){
+      const msg=this.saving?'正在保存，请稍后再切换。':'请先保存或取消当前日程。';
+      // A navigation attempt must never unlock a pending write or replace
+      // a warning about an unconfirmed save.
+      if(this.editor){
+        const note=this.get('.plan-error');
+        if(!note.textContent)note.textContent=msg;
+        note.scrollIntoView?.({block:'nearest'});
+      }else this.status(msg);
+    }
+    return false;
+  }
+  addOnDay(){this.edit({day:this.day});}
+  constructor(private root:HTMLElement,public day:string,private port:PlanPort,intent?:PlanIntent){
+    const width=root.clientWidth||root.ownerDocument.defaultView?.innerWidth||1024;
+    this.view=intent?.kind==='day'?'day':intent?.view??(width<740?'day':'week');
+    this.category=intent?.category;
+    this.group=intent?.group;
+    this.quick=intent?.kind==='new'||intent?.kind==='edit';
+    root.onclick=e=>{e.stopPropagation();if(!this.drag?.ignore(e))this.click(e);};
+    root.onsubmit=e=>{e.preventDefault();void this.save();};
+    // Direct Home actions share the normal editor and write path, but never
+    // allocate a week board, tray or pointer listeners behind the form.
+    if(intent?.kind==='new'){this.edit(selectTime(day,540));return;}
+    if(intent?.kind==='edit'){void this.openTask(intent.id);return;}
+    root.innerHTML='<div class="plan-surface"><div class="plan-tools"></div><div class="plan-tray" hidden></div>'+
+      '<div class="plan-board"></div><div class="plan-bottom"><span role="status"></span>'+
+      action('undo','撤销')+action('refresh','刷新')+'</div></div>';
+    root.onchange=e=>{
+      const filter=e.target as HTMLSelectElement;
+      if(!filter.hasAttribute('data-plan-category'))return;
+      if(this.blocked||this.disposed){filter.value=this.category??'*';return;}
+      this.category=categoryFilter(filter.value);
+      this.cursor=this.next=undefined;
+      this.undo=undefined;
+      void this.load();
+    };
+    this.drag=new CalendarDrag(root,id=>this.rows.get(id),(slot,row)=>{
+      if(this.blocked||this.loading)return;
+      if(row)void this.change(row,slot);else this.edit(slot);
+    });
+    void this.load();
+  }
+  private async openTask(id:string){
+    this.root.innerHTML='<div class="plan-bottom"><span role="status">正在读取待办…</span>'+action('cancel','关闭')+'</div>';
+    this.loading=true;this.busy();
+    try{
+      const groups=await readSchedule(this.port.api,this.day,this.day,()=>!this.disposed,id,this.category,names=>{this.categories=names;},this.group);
+      if(this.disposed)return;
+      const row=groups.get(this.day)?.find(r=>r.task.id===id);
+      if(!row){
+        this.status(this.group?'这条待办不在本组当前日程中。关闭后将刷新主页。':'这条待办已不在当天的日程或当前分类中。关闭后将刷新主页。');
+        this.port.changed();
+        return;
+      }
+      this.root.replaceChildren();
+      this.edit(row.slot,row);
+    }catch{
+      if(!this.disposed)this.status('暂时无法读取待办，请关闭后重试。');
+    }finally{this.loading=false;this.busy();}
+  }
+  private get<T extends HTMLElement=HTMLElement>(selector:string){return this.root.querySelector<T>(selector)!;}
+  private status(text:string){
+    if(this.quick){
+      if(!this.editor)this.get('[role=status]').textContent=text;
+      return;
+    }
+    this.get('[role=status]').textContent=text|| (this.view==='month'?'点击空白处新增，拖动待办调整日期。':hint);
+    this.get('[data-plan=undo]').hidden=!this.undo;
+  }
+  private busy(){this.root.setAttribute('aria-busy',String(this.saving||this.loading));}
+  private async load(message='',focus?:Slot){
+    const version=++this.version;
+    const current=()=>!this.disposed&&version===this.version;
+    this.loading=true;this.busy();this.drag?.cancel();
+    const {view,day}=this;
+    const {start,end}=rangeFor(view,day);
+    const board=this.get('.plan-board'),tray=this.get('.plan-tray');
+    const revealMonth=view==='month'&&board.querySelector<HTMLElement>('[data-selected]')?.dataset.monthDay!==day;
+    const same=board.dataset.view===view&&board.dataset.category===(this.category??'*');
+    board.dataset.category=this.category??'*';
+    const top=same?board.scrollTop:0,left=same?board.scrollLeft:0;
+    board.dataset.view=view;
+    this.rows.clear();this.groups.clear();
+    const tools=this.get('.plan-tools');
+    const restoreFilter=tools.querySelector('[data-plan-category]')===this.root.ownerDocument.activeElement;
+    tools.innerHTML=planTools(view,day,this.tray);
+    const filter=this.get<HTMLSelectElement>('[data-plan-category]');
+    const showCategories=(names:string[])=>{
+      filter.hidden=!names.length&&this.category===undefined;
+      filter.toggleAttribute('data-filtered',this.category!==undefined);
+      if(!filter.hidden&&(!filter.length||names.length!==this.categories.length||names.some((name,i)=>name!==this.categories[i]))){
+        filter.innerHTML=categoryOptions(names,this.category);
+        filter.title=filter.selectedOptions[0].textContent??'';
+      }
+      this.categories=names;
+    };
+    showCategories(this.categories);
+    if(restoreFilter)filter.focus({preventScroll:true});
+    // Keep the existing board steady during a write readback. While busy its
+    // rows are not actionable and stale asynchronous loads are ignored.
+    if(!same)board.replaceChildren();
+    tray.replaceChildren();tray.hidden=!this.tray;
+    this.status('正在读取日程…');
+    try{
+      // A single snapshot supplies the board, category choices and optional
+      // unscheduled tray. Never hold it across interactions.
+      const state=this.port.api.read();
+      const source={kernel:this.port.api.kernel,read:()=>state};
+      const [groups,batch]=await Promise.all([
+        readSchedule(source,start,end,current,undefined,this.category,showCategories,this.group),
+        this.tray?readUnscheduled(source,current,this.cursor,this.category,this.group).catch(()=>undefined):undefined
+      ]);
+      if(!current())return;
+      this.groups=groups;
+      for(const list of groups.values())for(const item of list)this.rows.set(item.task.id,item);
+      if(batch){
+        const available=batch.rows.filter(r=>!this.rows.has(r.task.id));
+        for(const item of available)this.rows.set(item.task.id,item);
+        tray.innerHTML=trayView(available,batch.next,!!this.cursor);this.next=batch.next;
+      }else if(this.tray)tray.textContent='未能读取待安排的任务，请刷新。';
+      board.innerHTML=planGrid(view,day,this.port.today(),groups);
+      if(view==='month'){
+        // Reveal a date near the end of the month within this board only.
+        // Refreshing the same month must leave manual scrolling alone.
+        if(revealMonth){
+          const cell=board.querySelector<HTMLElement>('[data-selected]');
+          if(cell&&board.scrollHeight>board.clientHeight){
+            const header=board.querySelector<HTMLElement>('.plan-month>span')!.offsetHeight;
+            if(cell.offsetTop<board.scrollTop+header)board.scrollTop=cell.offsetTop-header;
+            else if(cell.offsetTop+cell.offsetHeight>board.scrollTop+board.clientHeight)
+              board.scrollTop=Math.min(cell.offsetTop-header,cell.offsetTop+cell.offsetHeight-board.clientHeight);
+          }
+        }else board.scrollTop=top;
+      }else{
+        const initial=focus?.start??groups.get(day)?.find(r=>r.slot.start!==undefined)?.slot.start??540;
+        const visibleHeight=board.clientHeight-(board.querySelector<HTMLElement>('.plan-sticky')?.offsetHeight??0);
+        const visible=focus?.start===undefined||
+          (focus.start/60*64>=top&&(focus.end??focus.start+15)/60*64<=top+visibleHeight);
+        board.scrollTop=same&&visible?top:Math.max(0,(initial/60-1.5)*64);
+        if(same)board.scrollLeft=left;
+        if(board.scrollWidth>board.clientWidth){
+          const el=board.querySelector<HTMLElement>('[data-slot="'+day+'"]');
+          if(el&&(!same||focus))board.scrollLeft=el.offsetLeft-(board.clientWidth-el.offsetWidth)/2;
+        }
+      }
+      this.status(message||(!groups.size&&this.category!==undefined?'当前分类在这段时间还没有日程。点空白处新增日程。':''));
+    }catch{
+      if(!current())return;
+      board.textContent='暂时无法读取日程。';
+      this.status((message?message+' · ':'')+'请刷新后重试。');
+    }finally{if(current()){this.loading=false;this.busy();}}
+  }
+  private overlay(){
+    this.lastFocus=this.root.ownerDocument.activeElement as HTMLElement;
+    const layer=this.root.ownerDocument.createElement('div');
+    layer.className='plan-overlay';
+    const panel=this.root.closest<HTMLElement>('.hwb-calendar')!;
+    layer.setAttribute('role','dialog');
+    if(!panel.hasAttribute('data-inline'))layer.setAttribute('aria-modal','true');
+    this.get('.plan-surface').inert=true;
+    panel.querySelector('header')!.inert=true;
+    this.root.append(layer);return layer;
+  }
+  private dismiss(){
+    if(this.quick){this.port.close();return;}
+    this.get('.plan-overlay')?.remove();
+    this.get('.plan-surface').inert=false;
+    this.root.closest('.hwb-calendar')!.querySelector('header')!.inert=false;
+    this.editor=undefined;
+    if(this.lastFocus?.isConnected)this.lastFocus.focus({preventScroll:true});
+    this.lastFocus=undefined;
+  }
+  private edit(slot:Slot,row?:ScheduleRow){
+    const layer=this.quick?this.root:this.overlay();
+    layer.setAttribute('aria-label',row?'编辑日程':'新增日程');
+    this.editor=new PlanEditor(layer,this.port.api,slot,row,this.category,this.categories,this.group);
+  }
+  private list(day:string){
+    const layer=this.overlay();
+    layer.setAttribute('aria-label','当日日程');
+    layer.innerHTML='<div class="plan-editor"><strong>'+day+'</strong><div class="plan-list">'+
+      listView(this.groups.get(day)??[])+'</div>'+action('cancel','关闭')+'</div>';
+    this.get('[data-plan=cancel]').focus();
+  }
+  private click(e:MouseEvent){
+    if(this.saving||this.disposed)return;
+    const target=e.target as HTMLElement;
+    const button=target.closest<HTMLElement>('button');
+    const {plan,planView,jump,event,list,quick}=button?.dataset??{};
+    if(plan==='cancel'){this.dismiss();return;}
+    if(this.editor){
+      const row=this.editor.row;
+      if(row){
+        if(plan==='unschedule')void this.change(row);
+        if(plan==='original')void this.write(async()=>{await this.port.open(row.task.id);return '';});
+        if(plan==='toggle')void this.write(async()=>{
+          if(this.group)await this.verifyOwner(row.meta?.workId);
+          await this.port.api.toggle(row.task,this.group);this.undo=undefined;this.port.changed();
+          return row.task.done?'已恢复待办':'已标记完成';
+        });
+      }
+      return;
+    }
+    if(event&&!this.loading){
+      const row=this.rows.get(event);
+      if(this.get('.plan-overlay'))this.dismiss();
+      if(row)this.edit(before(row)??{day:this.day},row);
+      return;
+    }
+    if(this.blocked)return;
+    if(planView==='week'||planView==='day'||planView==='month'){
+      if(planView===this.view)return;
+      this.view=planView;this.port.selectView(planView);void this.load();return;
+    }
+    if(plan==='prev'||plan==='next'||plan==='today'||jump){
+      const step=plan==='prev'?-1:1;
+      const next=jump??(plan==='today'?this.port.today():this.view==='day'?dayOffset(step,this.day):shiftPeriod(this.view,this.day,step));
+      if(!checkDay(next)||next<'1001-01-01'||next>'9998-12-31')return;
+      this.day=next;
+      if(jump){this.view='day';this.port.selectView('day');}
+      void this.load();return;
+    }
+    if(plan==='new'){this.edit(this.view==='month'?{day:this.day}:selectTime(this.day,540));return;}
+    if(plan==='refresh'){void this.load();return;}
+    if(plan==='backlog'||plan==='first'||plan==='more'){
+      if(plan==='backlog')this.tray=!this.tray;
+      this.cursor=plan==='more'?this.next:undefined;
+      void this.load();return;
+    }
+    if(this.loading)return;
+    if(plan==='undo'&&this.undo){void this.change(this.undo.row,this.undo.slot,true,this.undo.classification);return;}
+    if(list){this.list(list);return;}
+    const day=quick??target.dataset.monthDay??target.dataset.allday;
+    if(day){this.edit({day});return;}
+    const date=target.dataset.slot;
+    if(date){
+      const b=target.getBoundingClientRect();
+      this.edit(selectTime(date,b.height?(e.clientY-b.top)*1440/b.height:540));
+    }
+  }
+  // Revalidate only the workspace being written. The scope supplied by Home
+  // is a snapshot and may have been changed from another SiYuan window.
+  private async verifyOwner(workId?:string){
+    const group=this.group;
+    if(!group)return;
+    if(!workId||!group.works.has(workId)||!await this.port.verifyGroupWork?.(workId,group))
+      throw Error('工作区已移组或暂不可用，请回到首页刷新分组。');
+    if(this.disposed||!this.root.isConnected)throw Error('已关闭日历。');
+  }
+  private async save(){
+    const editor=this.editor;
+    if(!editor||this.saving)return;
+    const value=editor.value();if(!value)return;
+    const {slot,title,notebook,category,workId}=value;
+    if(editor.row)return this.change(editor.row,slot,false,category===editor.row.meta?.category?undefined:{category});
+    await this.write(async()=>{
+      if(this.group)await this.verifyOwner(workId);
+      const result=await this.port.api.add({title:title!,notebook,fields:{...fieldsFor(slot),...category&&{category},
+        ...this.group&&workId&&{workId}}});
+      this.undo=undefined;this.port.changed();
+      return result.warning?{warning:result.warning}:this.receipt(this.group?'已添加到所选工作区':'已添加到待办收集箱',category);
+    },slot);
+  }
+  private receipt(message:string,category?:string){
+    return this.category===undefined||this.category===(category??'')?message:message+' · 不在当前分类中';
+  }
+  private async change(row:ScheduleRow,slot?:Slot,undo=false,classification?:CategoryChange){
+    const fields={...fieldsFor(slot),...classification};
+    const rescheduled=fields.due!==row.meta?.due||fields.endTime!==row.meta?.endTime;
+    if(!rescheduled&&!classification){
+      if(this.editor)this.dismiss();return;
+    }
+    await this.write(async()=>{
+      if(this.group)await this.verifyOwner(row.meta?.workId);
+      const result=await this.port.api.reschedule(row.task,row.meta,fields,this.group);
+      const saved={task:row.task,meta:result.items[row.task.id]};
+      // Never undo a concurrent move when the user changed only the
+      // category. Likewise a drag or unschedule never writes a category.
+      this.undo=undo?undefined:{row:saved,slot:before(rescheduled?row:saved),
+        classification:classification?{category:row.meta?.category}:undefined};
+      this.port.changed();
+      const message=undo?'已撤销日程修改':!rescheduled?'已更新分类':slot?'已安排到 '+slot.day+' · '+clockRange(slot):'已移出日历，待办保留';
+      return this.receipt(message,saved.meta?.category);
+    },rescheduled?slot:undefined);
+  }
+  private async write(run:()=>Promise<string|{warning:string}>,slot?:Slot){
+    if(this.saving||this.disposed)return;
+    this.saving=true;this.busy();this.drag?.cancel();
+    this.editor?.setSaving(true);this.status('正在保存…');
+    try{
+      const result=await run();
+      if(this.disposed)return;
+      if(slot)this.day=slot.day;
+      if(this.quick){
+        if(typeof result==='string')this.port.close();
+        else this.editor!.error(result.warning,true);
+        return;
+      }
+      if(this.editor)this.dismiss();
+      this.saving=false;
+      await this.load(typeof result==='string'?result:result.warning,slot);
+    }catch(err){
+      if(this.disposed)return;
+      const uncertain=err instanceof UnconfirmedAppend;
+      const text=uncertain?err.message:err instanceof Error&&/^(请|该|原待办|无法|已|待办|收集箱|工作区)/.test(err.message)?
+        err.message:'操作未完成，请刷新核对。';
+      this.status(text);
+      if(this.editor)this.editor.error(text,uncertain);
+      else await this.load(text);
+    }finally{this.saving=false;this.busy();}
+  }
+  escape(){
+    if(this.drag?.cancel()||this.saving)return true;
+    if(this.get('.plan-overlay')){this.dismiss();return true;}
+    return false;
+  }
+  dispose(){
+    this.disposed=true;this.version++;
+    this.drag?.dispose();this.rows.clear();this.groups.clear();
+    this.root.onclick=this.root.onsubmit=this.root.onchange=null;this.categories=[];
+    this.editor=undefined;this.lastFocus=undefined;this.undo=undefined;
+    this.root.replaceChildren();
+  }
+}

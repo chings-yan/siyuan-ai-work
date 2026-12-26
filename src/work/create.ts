@@ -1,3 +1,4 @@
+import {groupName} from './work-group.ts';
 import { isValidDocumentRootId } from '../core.ts';
 import type { NativeTaskReader, TaskView } from '../task/reader.ts';
 import { WorkService, WorkGoalError, type WorkRecord } from './service.ts';
@@ -8,7 +9,7 @@ export type Notebook = { id: string; name: string };
 export type ExistingDocument = { id: string; title: string; notebookId: string };
 export type CreateContext = { documentId: string; title: string; focusBlockId?: string | null };
 export type TaskSelection = Pick<TaskView, 'id' | 'title' | 'documentId' | 'projectId'>;
-export type CreateInput = { mode: 'blank' | 'current'; title: string; goal: string; notebookId: string; documentId: string | null; taskId: string | null; taskSelection?: TaskSelection; template?: WorkTemplateSnapshot };
+export type CreateInput = { group?:string; mode: 'blank' | 'current'; title: string; goal: string; notebookId: string; documentId: string | null; taskId: string | null; taskSelection?: TaskSelection; template?: WorkTemplateSnapshot };
 export type CreationHost = {
   listNotebooks(): Promise<Notebook[]>;
   getDocumentNotebook(id: string): Promise<string>;
@@ -24,6 +25,10 @@ export type CreateResult = { kind: 'complete' | 'pending' | 'partial'; operation
 export type GoalResult = { kind: 'complete' | 'pending'; operationId: string; work: WorkRecord | null; message: string };
 type GoalIntent = { version: 1; goal: string; attempted: boolean };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+function createdMessage(text:string,work:WorkRecord,requested?:string):string{
+  if(!requested||requested===work.group)return text;
+  return text+'。所选分组未能确认，已保留文档现有属性，请在首页核对分组。';
+}
 const prefix = 'work-create:';
 const goalPrefix = 'work-goal:';
 const validTaskSelection = (value: unknown): value is TaskSelection => {
@@ -166,6 +171,7 @@ export class WorkCreator {
       (value.templateVerified === true && (!i.template || !value.documentId)) ||
       !(i.taskSelection === undefined || (validTaskSelection(i.taskSelection) && i.taskSelection.id === i.taskId)) ||
       (i.mode === 'current' && value.documentId !== i.documentId)) throw new Error('创建恢复记录格式错误，请人工核对');
+    if(i.group!==undefined && groupName(i.group)!==i.group)throw Error('创建记录中的分组名称无法核对。');
     if (i.template !== undefined) {
       assertWorkTemplateSnapshot(i.template);
       if (i.mode !== 'blank' || (value.workReady && value.templateVerified !== true)) throw new Error('创建恢复记录中的模板状态无法核验');
@@ -183,6 +189,7 @@ export class WorkCreator {
     if (!this.taskIntegration && (input.taskId || input.taskSelection)) throw new Error('任务接入已暂停');
     const captured = { ...input, taskSelection:input.taskSelection === undefined ? undefined : {...input.taskSelection}, template:input.template === undefined ? undefined : {...input.template} };
     return this.exclusive(async () => {
+      if(captured.group!==undefined)captured.group=groupName(captured.group)||undefined;
       if (captured.template !== undefined) {
         assertWorkTemplateSnapshot(captured.template);
         if (captured.mode !== 'blank') throw new Error('模板仅用于新建工作文档，不会写入现有文档');
@@ -206,6 +213,7 @@ export class WorkCreator {
         // A known invalid existing Work is a preflight failure, not an unknown native write.
         try {
           const existing=await this.service.readWork(captured.documentId);
+          if(existing&&captured.group&&existing.group!==captured.group)throw Error('文档已是工作区，请在首页修改它的分组。');
           if(existing&&!existing.goal&&captured.goal.trim())throw new Error('这篇文档已是无目标 Work；请在 Work 管理页明确添加目标，本次不会改写');
         }
         catch(error) { if(error instanceof WorkGoalError)throw new Error('所选文档已有重复的工作目标标记。请打开文档核对，或选择其他文档；本次未建立 Work');throw error; }
@@ -235,7 +243,7 @@ export class WorkCreator {
       if (!this.taskIntegration && intent.workReady && intent.input.taskId && intent.documentId) {
         const work = await this.service.readWork(intent.documentId);
         if (!work) throw new Error('已建立的 Work 标记暂时无法核对');
-        return {kind:'complete',operationId:id,work,message:'Work 已建立'};
+        return {kind:'complete',operationId:id,work,message:createdMessage('Work 已建立',work,intent.input.group)};
       }
       // Persist before continuing any partial operation, including association-only retries.
       try { await this.save(id,intent); } catch(error) { return {kind:intent.workReady?'partial':'pending',operationId:id,work:null,message:`恢复记录保存失败，未继续：${message(error)}`}; }
@@ -351,13 +359,13 @@ export class WorkCreator {
           const existing=await this.service.readWork(intent.documentId);
           if(existing&&!existing.goal)throw new Error('旧记录仍有上次填写的目标；请明确选择“补写目标”或“无需目标，继续 Work”');
         }
-        work = await this.service.createFromDocument({documentId:intent.documentId,goal:intent.input.goal,approved:true});
+        work = await this.service.createFromDocument({documentId:intent.documentId,goal:intent.input.goal,...intent.input.group&&{group:intent.input.group},approved:true});
         intent.workReady = true;
         await this.save(id,intent);
       }
       if (!this.taskIntegration && intent.input.taskId) {
         // The Work is usable. Keep the original link intent for a version with task integration.
-        return {kind:'complete',operationId:id,work,message:'Work 已建立'};
+        return {kind:'complete',operationId:id,work,message:createdMessage('Work 已建立',work,intent.input.group)};
       }
       let retainedTask = false;
       if (intent.input.taskId) {
@@ -391,7 +399,8 @@ export class WorkCreator {
       }
       await this.store.clearPending(id);
       this.volatile.delete(id);
-      return {kind:'complete',operationId:id,work,message:!this.taskIntegration?'Work 已建立':retainedTask?'Work 已建立，原任务关联已保留':intent.input.taskId?'Work 已建立，任务已关联':'Work 已建立，未关联任务'};
+      const text=!this.taskIntegration?'Work 已建立':retainedTask?'Work 已建立，原任务关联已保留':intent.input.taskId?'Work 已建立，任务已关联':'Work 已建立，未关联任务';
+      return {kind:'complete',operationId:id,work,message:createdMessage(text,work,intent.input.group)};
     } catch(error) {
       if(markerReadFailed)return {kind:'partial',operationId:id,work:null,message:`Work 标记无法核对，任务未关联：${message(error)}。待核对记录已保留；请核对文档后再处理任务`};
       if (intent.repairAttempted && !work) return {kind:intent.workReady?'partial':'pending',operationId:id,work:null,message:`上次修复结果仍待核对：${message(error)}。不会再次写入目标；请核对原文档`};

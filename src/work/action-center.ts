@@ -50,7 +50,7 @@ const jobSymbol:Record<CenterTask['state'],SymbolStyle>={
   running:['activity'],queued:['clock','muted'],pending:['notice'],paused:['pause','schedule'],done:['check','success'],error:['notice']
 };
 const shortcutSymbol:Record<string,SymbolStyle>={
-  '待办收集箱':['inbox'],'今日待办':['check','schedule'],'待办计划':['calendar','schedule'],'工作区待办':['check'],
+  '日历':['calendar'],'待办收集箱':['inbox'],'今日待办':['check','schedule'],'未来待办':['check','schedule'],'工作区待办':['check'],
   '选中文字添加待办':['add'],'工作区首页':['workspace'],'切换工作区':['folder'],'专注计时':['clock','schedule'],
   '打开协作侧栏':['sidebar','info'],'关联已有会话':['link','info'],'连接设置':['settings','muted'],'AI 任务':['activity','info']
 };

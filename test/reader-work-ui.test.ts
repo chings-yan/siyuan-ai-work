@@ -17,7 +17,7 @@ import {projectFocus,WorkFocusTimer} from '../src/work/focus-timer.ts';
 import type {CatalogWork} from '../src/work/catalog.ts';
 const W='20261119000000-work001',V='20261119000000-work002',A='20261119000000-source1',B='20261119000000-source2',X='20261119000000-extern1';
 const tick=async()=>{for(let i=0;i<24;i++)await new Promise<void>(resolve=>setImmediate(resolve));};
-function fixture(ai?:ReaderFeatureOptions['ai'],workActions:ReaderWorkActions & Pick<ReaderFeatureOptions,'taskLabels'|'sidebars'|'openWorkTodos'|'pdfSources'|'focusTimer'|'openModelChat'|'readModelAnswer'>={},generationSettings=false,taskIntegration=true){
+function fixture(ai?:ReaderFeatureOptions['ai'],workActions:ReaderWorkActions & Pick<ReaderFeatureOptions,'onReadingActivity'|'taskLabels'|'sidebars'|'openWorkTodos'|'pdfSources'|'focusTimer'|'openModelChat'|'readModelAnswer'>={},generationSettings=false,taskIntegration=true){
  const dom=new JSDOM('<html><head></head><body></body></html>',{pretendToBeVisual:true}),data=new Map<string,unknown>(),native=new Map<string,ReaderWorkspace>(),operations=new Map<string,ReaderWorkspace>();
  const measure=dom.window.HTMLElement.prototype.getBoundingClientRect;
  dom.window.HTMLElement.prototype.getBoundingClientRect=function(){
@@ -1931,7 +1931,7 @@ test('Reader layout follows a Work across articles and restores independently fr
  for(const key of ['reader-v1-layout','reader-v1-view','reader-v1-note-view'])assert.equal(h.data.has(key),false);
 });
 
-test('native Work todos use one menu entry and save pending notes without restoring external task controls',async t=>{
+test('native Work todos sit beside the workspace and save pending notes without restoring external task controls',async t=>{
  const calls:string[]=[];
  const h=fixture(undefined,{
    openWorkTodos:async(id,current)=>{assert.ok(current());calls.push('todos '+id);},
@@ -1941,15 +1941,19 @@ test('native Work todos use one menu entry and save pending notes without restor
  reader.editors[1].flushPendingTransactions=async()=>{calls.push('save');};
  assert.equal(root.querySelectorAll('[data-reader-open-work-tasks]').length,1);
  assert.equal(root.querySelector('[data-reader-work-task-button]'),null);
- h.click(root,'.reader-toolbar-menu [data-reader-open-work-tasks]');await tick();
+ assert.equal(root.querySelector('.reader-toolbar-menu [data-reader-open-work-tasks]'),null);
+ const tasks=root.querySelector<HTMLButtonElement>('[data-reader-switch-workspace] + [data-reader-open-work-tasks]')!;
+ assert.equal(tasks.textContent,'任务');
+ assert.equal(tasks.getAttribute('aria-haspopup'),'dialog');
+ tasks.click();await tick();
  assert.deepEqual(calls,['save','todos '+V]);
  h.click(root,'[data-reader-select-source]');await tick();
  assert.equal(root.querySelector('[data-reader-work-task]'),null);
 });
 
-function sidebarFixture(t: TestContext, ai?: ReaderFeatureOptions['ai'], openModelChat?: ReaderFeatureOptions['openModelChat']) {
+function sidebarFixture(t: TestContext, ai?: ReaderFeatureOptions['ai'], openModelChat?: ReaderFeatureOptions['openModelChat'],openWorkTodos?:ReaderFeatureOptions['openWorkTodos']) {
   const sidebars = new ReadingSidebars();
-  const h = fixture(ai, {sidebars,openModelChat});
+  const h = fixture(ai, {sidebars,openModelChat,openWorkTodos});
   const doc = h.dom.window.document;
   const root = doc.createElement('section'), shell = doc.createElement('section');
   shell.innerHTML = '<header class="sac-header"></header><textarea>原文档的草稿</textarea>';
@@ -1965,6 +1969,30 @@ function sidebarFixture(t: TestContext, ai?: ReaderFeatureOptions['ai'], openMod
   t.after(()=>{sidebars.unmount(root);h.dispose();});
   return {...h, root, shell, select, toggle, mount, sidebars};
 }
+
+test('独立阅读侧栏的任务沿用当前工作区，切换工作区后旧请求不打开，两个入口共用保存锁',async t=>{
+  const opened:string[]=[];
+  const h=sidebarFixture(t,undefined,undefined,async(id,current)=>{assert.ok(current());opened.push(id);});
+  const first=await h.openReading(W,A),second=await h.openReading(V,B);
+  const entry='.reader-dock-header [data-sidebar-work] + [data-sidebar-todos]';
+  h.mount(first.element);
+  const old=h.root.querySelector<HTMLButtonElement>(entry)!;
+  assert.equal(old.textContent,'任务');
+  let release!:()=>void;
+  first.editors[1].flushPendingTransactions=()=>new Promise<void>(resolve=>{release=resolve;});
+  old.click();await tick();
+  h.select(second.element);release();old.click();await tick();
+  assert.deepEqual(opened,[]);
+  let saves=0;
+  second.editors[1].flushPendingTransactions=async()=>{saves++;};
+  h.click(h.root,entry);h.click(second.element,'[data-reader-open-work-tasks]');await tick();
+  assert.deepEqual(opened,[V]);assert.equal(saves,1);
+  h.toggle(false);h.toggle(true);
+  assert.equal(h.root.querySelectorAll(entry).length,1);
+  second.editors[1].flushPendingTransactions=async()=>{throw Error('未保存的阅读笔记');};
+  h.click(h.root,entry);await tick();
+  assert.deepEqual(opened,[V]);assert.match(second.element.querySelector('[data-reader-status]')!.textContent!,/未保存的阅读笔记/);
+});
 
 test('shared sidebar moves a live Hermes run with its draft, session, material scope and single request', async t=>{
   const ai=await aiFixture();
@@ -2234,4 +2262,115 @@ test('restored question checks the original reader binding and request without c
  h.scopes.get(W)!.materials.push({documentId:A,title:'原资料',taskIds:[],kind:'child'});
  await h.feature.openAiTask(task.id);await tick();
  assert.equal(h.opens.length,1);assert.equal(h.native.size,docs.size);assert.equal(ai.calls.length,1);
+});
+
+type Activity = Parameters<NonNullable<ReaderFeatureOptions['onReadingActivity']>>[0];
+test('reading activity belongs to a visible, published editor root and rolls over on interaction without polling',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:new Date(2026,11,24,23,59).getTime()});
+ const events:Activity[]=[],roots:HTMLElement[]=[];
+ const h=fixture(undefined,{onReadingActivity:(entry,root)=>{events.push(entry);roots.push(root);throw Error('日志不可用');}});
+ t.after(h.dispose);
+ await h.feature.openWorkSource(W,A);
+ const reader=h.active(W),node=reader.element.querySelector<HTMLElement>('[data-reader-workspace]')!;
+ assert.deepEqual(events,[{kind:'reading',sourceId:A,workspaceId:node.dataset.readerWorkspace,workId:W,title:'内部 A',material:'document'}]);
+ assert.equal(roots[0],node);assert.ok(node.querySelector('[data-reader-notes-editor]'));
+ const interact=()=>node.dispatchEvent(new h.dom.window.Event('pointerdown',{bubbles:true}));
+ interact();interact();await tick();assert.equal(events.length,1);
+ t.mock.timers.tick(120000);
+ node.style.width='75%';await tick();assert.equal(events.length,1,'time and layout alone do not imply reading');
+ reader.element.hidden=true;interact();await tick();assert.equal(events.length,1);
+ reader.element.hidden=false;await tick();
+ interact();interact();assert.equal(events.length,2);
+ await assert.rejects(h.feature.openWorkSource(W,B,undefined,async()=>{throw Error('未能核验');}));
+ assert.equal(events.length,2,'a staged editor was never selected');
+ await h.feature.openWorkSource(W,B);
+ assert.deepEqual(events.map(e=>e.sourceId),[A,A,B]);assert.notEqual(roots[2],node);
+ t.mock.timers.tick(86400000);interact();assert.equal(events.length,3);
+ const other=h.restore({workspaceId:events[0].workspaceId});other.element.hidden=true;
+ await tick();assert.equal(events.length,3);
+ other.element.hidden=false;await tick();
+ assert.equal(events.length,4);assert.equal(roots[3],other.element);assert.equal(events[3].workId,undefined);
+});
+test('the reading calendar can open a prior article while latest-reading shortcuts stay pinned to the last source',async t=>{
+ const events:Activity[]=[];
+ const h=fixture(undefined,{onReadingActivity:e=>{events.push(e);}});t.after(h.dispose);
+ await h.feature.openWorkSource(W,A);
+ const first=events[0],latest=await h.feature.recentReading(W,()=> '内部 A');
+ assert.ok(first);assert.ok(latest);
+ await h.feature.openWorkSource(W,B);
+ await assert.rejects(h.feature.resumeReading(W,latest,()=>true));
+ let openedSnapshot=0;
+ h.library.openSnapshot=async(id,operation,source)=>{
+   ++openedSnapshot;
+   const workspace=await h.library.loadWorkspace(id,operation,source);
+   return {workspace,note:{documentId:workspace.notesDocumentId,title:'阅读笔记',defaultTitle:'阅读笔记',linked:false},noPdf:true};
+ };
+ h.library.createWorkspace=async()=>assert.fail('history must never create a reader binding');
+ await h.feature.reopenReadingActivity(first,()=>false);
+ assert.equal(h.active(W).editors.length,2);assert.equal(events.length,2);
+ await h.feature.reopenReadingActivity(first,()=>true);
+ assert.deepEqual(events.map(e=>e.sourceId),[A,B,A]);assert.equal(openedSnapshot,1);
+ assert.equal((await h.feature.recentReading(W,()=> '资料'))?.sourceId,A);
+ const before=h.opens.length,key='reader-work-v1-'+W;
+ const state=structuredClone(h.data.get(key)) as {bindings:Record<string,{workspaceId:string|null}>};
+ state.bindings[B].workspaceId=null;h.data.set(key,state);
+ await assert.rejects(h.feature.reopenReadingActivity(events[1],()=>true));
+ await assert.rejects(h.feature.reopenReadingActivity({...first,workId:V},()=>true));
+ await assert.rejects(h.feature.reopenReadingActivity({...first,sourceId:B},()=>true));
+ await assert.rejects(h.feature.reopenReadingActivity({...first,workId:undefined,sourceId:B},()=>true));
+ h.scopes.get(W)!.materials=h.scopes.get(W)!.materials.filter(row=>row.documentId!==A);
+ await assert.rejects(h.feature.reopenReadingActivity(first,()=>true));
+ assert.equal(h.opens.length,before);assert.equal(h.native.size,2);assert.equal(events.length,3);
+});
+test('reading history checks PDF identity and switches to the recorded material',async t=>{
+ const events:Activity[]=[];
+ const h=fixture(undefined,{onReadingActivity:e=>{events.push(e);}});t.after(h.dispose);
+ h.library.readPdfAttachment=async id=>id===A?{sourceDocumentId:A,attachmentDocumentId:'20261201000000-attach1',fileName:'资料甲.pdf',assetPath:'assets/a.pdf'}:null;
+ await h.feature.openWorkSource(W,A,undefined,undefined,'pdf');await tick();
+ assert.equal(events.length,1);assert.equal(events[0].material,'pdf');assert.equal(events[0].title,'资料甲.pdf');
+ await h.feature.openWorkSource(W,A,undefined,undefined,'document');await tick();
+ assert.deepEqual(events.map(e=>e.material),['pdf','document']);
+ await h.feature.openWorkSource(W,B);h.close(h.active(W));
+ await h.feature.reopenReadingActivity(events[0],()=>true);await tick();
+ assert.equal(events.length,4);assert.equal(events.at(-1)?.material,'pdf');
+ h.library.readPdfAttachment=async()=>null;
+ const before=h.opens.length;
+ await assert.rejects(h.feature.reopenReadingActivity(events[0],()=>true));
+ assert.equal(h.opens.length,before);assert.equal(events.length,4);
+});
+
+test('calendar reopening cannot recreate a binding lost while the native tab is focusing',async t=>{
+ const events:Activity[]=[];
+ const h=fixture(undefined,{onReadingActivity:e=>{events.push(e);}});t.after(h.dispose);
+ await h.feature.openWorkSource(W,A);await h.feature.openWorkSource(W,B);
+ const reader=h.active(W),editors=reader.editors.slice(),focus=h.sdk.openTab;
+ const key='reader-work-v1-'+W;
+ let creations=0;
+ h.library.createWorkspace=async()=>{++creations;throw Error('不应新建笔记');};
+ h.sdk.openTab=async options=>{
+   const tab=await focus(options),state=structuredClone(h.data.get(key)) as {bindings:Record<string,unknown>};
+   delete state.bindings[A];h.data.set(key,state);
+   return tab;
+ };
+ await assert.rejects(h.feature.reopenReadingActivity(events[0],()=>true));
+ assert.equal(creations,0);assert.equal(h.native.size,2);
+ assert.equal((await h.feature.recentReading(W,()=> '乙'))?.sourceId,B);
+ assert.deepEqual(reader.editors,editors);
+ assert.deepEqual(events.map(e=>e.sourceId),[A,B]);
+});
+
+test('calendar opens an existing article without a Work and waits for its hidden editor before publishing',async t=>{
+ const events:Activity[]=[],roots:HTMLElement[]=[];
+ const h=fixture(undefined,{onReadingActivity:async(e,node)=>{events.push(e);roots.push(node);throw Error('记录被禁用');}});t.after(h.dispose);
+ const {workspaceId}=await h.library.createWorkspace(A,'独立阅读',crypto.randomUUID());
+ const entry:Activity={kind:'reading',sourceId:A,workspaceId,title:'原始标题',material:'document'};
+ const restored=h.restore({workspaceId});restored.element.hidden=true;
+ await h.feature.reopenReadingActivity(entry,()=>true);await tick();
+ assert.equal(events.length,0);assert.equal(h.native.size,1);
+ restored.element.hidden=false;await tick();assert.equal(events.length,1);
+ assert.equal(roots[0],restored.element);assert.deepEqual(events[0],{...entry,title:'内部 A'});
+ h.close(restored);await tick();
+ await h.feature.reopenReadingActivity(entry,()=>true);await tick();
+ assert.equal(events.length,2);assert.notEqual(roots[1],roots[0]);
+ assert.equal(h.data.has('reader-work-v1-'+W),false);
 });

@@ -1,3 +1,4 @@
+import {askDecision} from '../decision.ts';
 import type {StoragePort} from '../work/store.ts';
 import type {ReaderTreeNode} from './contracts.ts';
 import type {AnnotatableMap,WorkMapPort} from './work-map-types.ts';
@@ -76,9 +77,13 @@ export class MapAnnotationsPanel {
     this.text.onkeydown=e=>{if(e.isComposing||this.composing)return;if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();this.save();}else if(e.key==='Escape'){e.preventDefault();e.stopPropagation();this.closeEditor();}};
     this.editor.querySelector<HTMLButtonElement>('[data-map-note-save]')!.onclick=()=>this.save();
     this.editor.querySelector<HTMLButtonElement>('[data-map-note-close]')!.onclick=()=>this.closeEditor();
-    this.editor.querySelector<HTMLButtonElement>('[data-map-note-discard]')!.onclick=()=>{
-      if(this.busy||this.composing||!this.ui?.draft)return;
-      if(this.ui.draft.text&&!this.editor.ownerDocument.defaultView?.confirm('放弃这段尚未保存的草稿？已保存的笔记不会删除。'))return;
+    const discard=this.editor.querySelector<HTMLButtonElement>('[data-map-note-discard]')!;
+    discard.onclick=async()=>{
+      if(this.busy||this.composing||this.disposed||!this.ui?.draft||!this.editorOpen)return;
+      const draft=this.ui.draft,text=draft.text,revision=this.revision;
+      if(text&&!await askDecision(discard,{title:'放弃图上草稿？',message:'放弃这段尚未保存的草稿？已保存的笔记不会删除。',accept:'放弃草稿',cancel:'继续编辑',danger:true}))return;
+      if(this.disposed||this.busy||this.composing||this.revision!==revision||!this.editorOpen||this.editor.hidden||
+         this.ui?.draft!==draft||draft.text!==text||this.text.value!==text)return;
       this.ui.draft=null;this.editorOpen=false;this.writeUi();this.paint();
     };
   }

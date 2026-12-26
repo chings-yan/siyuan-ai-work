@@ -1,3 +1,4 @@
+import {answerNext} from './helpers/decision.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
@@ -163,5 +164,17 @@ test('a saved thought edit refreshes its projection and a failed mark never fabr
   assert.equal(h.element.querySelector<HTMLElement>('[data-map-note-deck]')!.hidden,true);assert.equal(h.data.has(deckKey),false);
   assert.match(h.element.querySelector('[data-map-note-status]')!.textContent!,/失败/);
   assert.equal(h.saves,1);
+ }finally{h.close();}
+});
+
+test('discarding an annotation requires approval for the unchanged draft',async()=>{
+ const h=fixture();
+ try{
+  await h.panel.show(map);h.click('[data-map-notes-view=notes]');h.editing.add!(map.tree);h.input('旧想法');
+  const editor=h.element.querySelector<HTMLElement>('.reader-annotation-editor')!;
+  const stale=answerNext(h.dom.window.document);h.click('[data-map-note-discard]');h.input('新想法');
+  await stale;await tick();assert.equal(editor.hidden,false);assert.equal(editor.querySelector('textarea')!.value,'新想法');
+  const accept=answerNext(h.dom.window.document);h.click('[data-map-note-discard]');await accept;await tick();
+  assert.equal(editor.hidden,true);
  }finally{h.close();}
 });

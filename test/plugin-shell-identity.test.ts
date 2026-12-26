@@ -77,14 +77,15 @@ test('SiYuan can address each Workbench dock, toolbar, menu and icon alongside a
   assert.equal(first.dockConfig.config.icon, 'iconSiyuanAICollab', '0.3.29 saved Work headers use this SVG');
   assert.notEqual(first.dockConfig.config.icon, other.dockConfig.config.icon);
   assert.match(first.svg, new RegExp('id="' + first.dockConfig.config.icon + '"'));
-  assert.equal(first.dockConfig.config.title, 'Hermes Workbench · 工作对话');
+  assert.equal(first.dockConfig.config.title, '读 · 行 · 工作对话');
   first.onLayoutReady();
   assert.deepEqual(first.bars.map((bar:any) => [bar.id, bar.title]), [
-    [undefined, 'Hermes Workbench · Work'],
-    ['siyuan-ai-collab-reader-toolbar', 'Hermes Workbench · Reader · 选择阅读工作区'],
+    [undefined, '读 · 行 · 工作区'],
+    ['siyuan-ai-collab-todos-toolbar', '读 · 行 · 任务'],
+    ['siyuan-ai-collab-reader-toolbar', '读 · 行 · Reader · 选择阅读工作区'],
     ['siyuan-ai-collab-focus-toolbar', '番茄钟'],
   ], 'retain SiYuan’s implicit Work toolbar slot zero and register Reader once');
-  assert.notEqual(first.bars[2].id, other.bars[2].id);
+  for(const i of [1,2,3])assert.notEqual(first.bars[i].id,other.bars[i].id);
   assert.equal(first.commands[0].langKey, 'siyuan-ai-collab-open-reader');
   assert.notEqual(other.commands[0].langKey, first.commands[0].langKey);
   first.showChatDock();
@@ -124,7 +125,7 @@ test('simultaneous settings panels have the owning package name and own their st
   const panels = Array.from(doc.querySelectorAll<HTMLElement>('.sac-settings-overlay'));
   assert.equal(panels.length, 2);
   assert.deepEqual(panels.map(el => el.dataset.hermesPlugin), [name,localTest]);
-  assert.match(panels[0].querySelector('h2')!.textContent!, /Hermes Workbench/);
+  assert.match(panels[0].querySelector('h2')!.textContent!, /读 · 行 设置/);
   assert.equal(dom.window.getComputedStyle(panels[0]).position, 'fixed');
   panels[0].querySelector<HTMLButtonElement>('[data-settings-action="close"]')!.click();
   assert.equal(panels[1].isConnected, true);
@@ -444,7 +445,7 @@ test('shipping Workbench opens documents and chat with the external task module 
   plugin.taskReader.getTask=async()=>{externalReads.push('external');return {kind:'missing'};};
   plugin.workService.readWork=async()=>({id:workA,title:'合成工作区',status:'active'});
   const updates:unknown[]=[];plugin.workService.setStatus=async(id:string,status:string)=>{updates.push([id,status]);};
-  dom.window.confirm=text=>{assert.doesNotMatch(text??'',/待办|任务/);return true;};
+  dom.window.confirm=()=>assert.fail('工作区状态不弹出系统确认');
   assert.equal(await work.options.actions.setStatus(workA,'completed','active',()=>true),true);
   assert.deepEqual(updates,[[workA,'completed']]);assert.deepEqual(externalReads,[]);
 });
@@ -553,4 +554,48 @@ test('only dual-access Work records are mirrored in SiYuan after a checked write
     assert.deepEqual((await plugin.workflowStorage.loadData(key)).items,['original']);
   }
   assert.equal(plugin.data.settings.theme,'same');
+});
+
+test('任务顶栏和侧栏直达内置任务，保留收集箱，会话与编辑中的草稿不变',async t=>{
+  const {load}=host(t),p=load(name);
+  p.onLayoutReady();
+  const toolbar=p.bars.filter((item:any)=>item.id===name+'-todos-toolbar');
+  assert.equal(toolbar.length,1);
+  assert.ok(p.svg.includes('id="'+toolbar[0].icon+'"'));
+  const dock=p.dockElement as HTMLElement;
+  const tasks=dock.querySelector<HTMLButtonElement>('.sac-header-primary [data-action=quick-todos]')!;
+  assert.ok(tasks);
+  assert.equal(tasks.closest('[hidden]'),null);
+  const opened:any[]=[];
+  p.openTodos=(s:any={})=>opened.push(s);
+  p.openWorkPage=()=>assert.fail('打开任务不应切换工作区');
+  toolbar[0].callback();tasks.click();
+  assert.deepEqual(opened,[{view:'all'},{view:'all'}]);
+  const input=useDraft(p,workA,'artist');
+  tasks.click();
+  assert.deepEqual(opened.pop(),{workId:workA});
+  assert.equal(p.activeThreadId,'artist');assert.equal(input.value,'阅读前的草稿');
+  dock.querySelector<HTMLButtonElement>('[data-action=todo-inbox]')!.click();
+  assert.deepEqual(opened.pop(),{});
+  const group={name:'组甲',works:new Map([[workA,'甲']])};
+  p.workTab.calendarSelection=()=>({planning:true,day:'2028-02-29',group,category:''});
+  toolbar[0].callback();
+  assert.deepEqual(opened.pop(),{view:'all',group,category:''});
+  p.toggleFloatingPanel();
+  p.floatingPanel.querySelector('[data-action=quick-todos]').click();
+  assert.deepEqual(opened.pop(),{workId:workA});
+  // Opening a Work detail tab does not change the chat or its draft.
+  dock.ownerDocument.body.insertAdjacentHTML('beforeend','<div data-type="wnd"><div class="layout-tab-bar"><span class="item--focus" data-id="work"></span></div><div class="layout-tab-container"><section data-id="work"></section></div></div>');
+  const panel=dock.ownerDocument.querySelector<HTMLElement>('section[data-id=work]')!;
+  tasks.click();
+  assert.deepEqual(opened.pop(),{view:'all',group,category:''});
+  p.workTab.calendarSelection=()=>undefined;
+  p.workTab.workIdForPanel=(el:HTMLElement)=>el===panel?workB:null;
+  tasks.click();
+  assert.deepEqual(opened.pop(),{workId:workB});
+  assert.equal(p.workController.currentWorkId,workA);
+  assert.equal(input.value,'阅读前的草稿');
+  panel.hidden=true;
+  tasks.click();
+  assert.deepEqual(opened.pop(),{workId:workA});
 });

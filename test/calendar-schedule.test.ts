@@ -1,0 +1,155 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  checkDay,clockRange,dayKeys,fieldsFor,fromMeta,minutes,moveTo,placeRows,rangeFor,
+  readSchedule,readUnscheduled,selectTime,stretch,timeString,type Scheduled,type ScheduleService,
+} from '../src/work/calendar-schedule.ts';
+import type {TodoState} from '../src/todos/service.ts';
+import type {NativeTodo,TodoQuery} from '../src/todos/types.ts';
+
+const day='2028-02-29',next='2028-03-01',current=()=>true;
+const origin={rootId:'doc',box:'box'};
+const task=(id:string):NativeTodo=>({...origin,id,title:id,done:false,updated:''});
+const event=(start?:number,end?:number):Scheduled=>({task:task(String(start)),slot:{day,start,end}});
+
+test('排期按本地自然日生成完整周，含闰日、跨年、夏令时切换和月历的前后邻日',()=>{
+  assert.ok(checkDay(day));
+  for(const invalid of ['2027-02-29','2028-04-31','2028-02-00','2028-02-29T00:00','2028-2-2'])assert.ok(!checkDay(invalid));
+  assert.deepEqual(rangeFor('day',day),{start:day,end:day});
+  assert.deepEqual(rangeFor('week','2024-12-31'),{start:'2024-12-30',end:'2025-01-05'});
+  assert.deepEqual(rangeFor('month',day),{start:'2028-01-31',end:'2028-03-05'});
+  const six=rangeFor('month','2025-03-09');
+  assert.deepEqual(six,{start:'2025-02-24',end:'2025-04-06'});
+  assert.equal(dayKeys(six.start,six.end).length,42);
+  assert.deepEqual(dayKeys('2025-03-08','2025-03-10'),['2025-03-08','2025-03-09','2025-03-10']);
+  assert.deepEqual(dayKeys('2025-11-01','2025-11-03'),['2025-11-01','2025-11-02','2025-11-03']);
+  assert.deepEqual(dayKeys(day,day),[day]);
+  assert.deepEqual(dayKeys(next,day),[]);
+});
+
+test('全天、旧版单一时间和起止时间可往返，24:00 作为当日结束且不移动日期',()=>{
+  for(const [due,endTime,label] of [
+    [day,undefined,'全天'],[day+'T00:00',undefined,'00:00'],[day+'T09:07',undefined,'09:07'],
+    [day+'T23:59','24:00','23:59–24:00'],[day+'T00:00','24:00','00:00–24:00'],
+  ] as const){
+    const slot=fromMeta({...origin,due,endTime});
+    assert.equal(clockRange(slot),label);
+    assert.deepEqual(fieldsFor(slot),{due,endTime});
+  }
+  assert.deepEqual(fieldsFor(undefined),{});
+  for(let m=0;m<=1440;m++)assert.equal(minutes(timeString(m)),m);
+});
+
+test('空白时段点按、正反向框选和跨界拖选都会生成同日有效区间',()=>{
+  assert.deepEqual(selectTime(day,551),{day,start:540,end:600});
+  assert.deepEqual(selectTime(day,540,630),{day,start:540,end:630});
+  assert.deepEqual(selectTime(day,630,540),{day,start:540,end:630});
+  assert.deepEqual(selectTime(day,540,541),{day,start:540,end:555});
+  assert.deepEqual(selectTime(day,-20,1500),{day,start:0,end:1440});
+  assert.deepEqual(selectTime(day,1439),{day,start:1425,end:1440});
+  assert.deepEqual(moveTo(undefined,day,546),{day,start:540,end:600});
+  assert.deepEqual(moveTo({day},next,1440),{day:next,start:1425,end:1440});
+});
+
+test('跨日平移保留非整刻分钟与原始时长，越界整体回推，单点旧任务不凭空增加时长',()=>{
+  const original={day,start:547,end:588};
+  assert.deepEqual(moveTo(original,next,547),{day:next,start:547,end:588});
+  assert.deepEqual(moveTo(original,next,562),{day:next,start:562,end:603});
+  assert.deepEqual(moveTo(original,next,-15),{day:next,start:0,end:41});
+  assert.deepEqual(moveTo(original,next,1440),{day:next,start:1399,end:1440});
+  assert.deepEqual(moveTo({day,start:0,end:1440},next,1200),{day:next,start:0,end:1440});
+  const point=moveTo({day,start:547},next,1440);
+  assert.equal(point.start,1439);
+  assert.equal(point.end,undefined);
+  assert.deepEqual(stretch(point,1430),{day:next,start:1439,end:1440});
+  assert.deepEqual(stretch(original,618),{day,start:547,end:615});
+  assert.deepEqual(stretch(original,2000),{day,start:547,end:1440});
+  assert.deepEqual(original,{day,start:547,end:588});
+});
+
+test('重叠任务按连通组分栏，边界相接复用空栏，后续独立任务恢复全宽',()=>{
+  const rows=[event(),event(480,600),event(510,540),event(520,560),event(540,650),event(625,680),event(680,750)];
+  const placements=placeRows(rows);
+  assert.deepEqual(placements.map(p=>p.lanes),[3,3,3,3,3,1]);
+  assert.equal(placements[1].lane,placements[3].lane);
+  for(const a of placements){
+    assert.ok(a.lane>=0&&a.lane<a.lanes);
+    for(const b of placements){
+      if(a!==b&&a.start<b.end&&b.start<a.end)assert.notEqual(a.lane,b.lane);
+    }
+  }
+});
+
+test('临近午夜的短任务、旧单点和同一时刻的任务都能独立点击，视觉最小高度不写回原始时间',()=>{
+  const rows=[event(1410,1425),event(1438,1439),event(1439),event(1439,1440)];
+  const placements=placeRows(rows);
+  assert.deepEqual(placements.map(p=>p.lanes),[4,4,4,4]);
+  assert.equal(new Set(placements.map(p=>p.lane)).size,4);
+  for(const p of placements)assert.ok(p.end<=1440&&p.end-p.start>=20);
+  assert.deepEqual(rows.map(r=>clockRange(r.slot)),['23:30–23:45','23:58–23:59','23:59','23:59–24:00']);
+});
+
+function fixture(list:(q:TodoQuery)=>NativeTodo[]){
+  const queries:TodoQuery[]=[];
+  const state:TodoState={schema:1,items:{},scopes:[{id:origin.rootId,kind:'document',title:'已选择的文档'}]};
+  const api={read:async()=>state,kernel:{list:async(q:TodoQuery)=>{queries.push(q);return list(q);}}} as ScheduleService;
+  return {api,state,queries};
+}
+
+test('跨月排期只按可见日期内的已收集 ID 核实，全天在前，按开始时间整理乱序返回值',async()=>{
+  const {api,state,queries}=fixture(q=>(q.ids??[]).map(id=>({
+    ...task(id),done:id==='closed',rootId:id==='moved'?'elsewhere':origin.rootId,
+  })).reverse());
+  state.items={
+    first:{...origin,due:'2028-01-31'},last:{...origin,due:'2028-03-05'},later:{...origin,due:'2028-03-06'},
+    all:{...origin,due:day},legacy:{...origin,due:day+'T08:30'},planned:{...origin,due:day+'T09:07',endTime:'10:12'},
+    closed:{...origin,due:day+'T09:07'},moved:{...origin,due:day},other:{...origin,rootId:'elsewhere',due:day},
+    unplanned:{...origin},
+  };
+  const {start,end}=rangeFor('month',day);
+  const groups=await readSchedule(api,start,end,current);
+  assert.equal(Number(queries.length),1);
+  assert.deepEqual(queries[0].ids,['first','last','all','legacy','planned','closed','moved']);
+  assert.equal(queries[0].scopes,undefined);
+  assert.deepEqual([...groups.keys()].sort(),[start,day,end]);
+  const rows=groups.get(day)!;
+  assert.deepEqual(rows.map(r=>r.task.id),['all','legacy','planned','closed']);
+  assert.deepEqual(rows.map(r=>clockRange(r.slot)),['全天','08:30','09:07–10:12','09:07']);
+  assert.deepEqual(rows[2].meta,state.items.planned);
+});
+
+test('待排期列表仅按需查询一页，整页已有日期仍保留继续查询的游标，排除已完成和已移动任务',async()=>{
+  const dated=Array.from({length:32},(_,i)=>task('dated'+i));
+  const {api,state,queries}=fixture(q=>q.cursor?
+    [task('new'),{...task('done'),done:true},task('moved'),task('withMeta')]:dated);
+  for(const t of dated)state.items[t.id]={...origin,due:'2028-07-02'};
+  state.items.moved={...origin,rootId:'old'};
+  state.items.withMeta={...origin,important:true};
+  await readSchedule(api,day,next,current);
+  assert.equal(Number(queries.length),0);
+  const first=await readUnscheduled(api,current);
+  assert.deepEqual(first,{rows:[],next:'dated31'});
+  assert.equal(Number(queries.length),1);
+  assert.equal(queries[0].limit,32);
+  assert.deepEqual(queries[0].scopes,state.scopes);
+  const second=await readUnscheduled(api,current,first?.next);
+  assert.equal(Number(queries.length),2);
+  assert.equal(queries[1].cursor,'dated31');
+  assert.deepEqual(second?.rows.map(r=>r.task.id),['new','withMeta']);
+  assert.deepEqual(second?.rows[1].meta,state.items.withMeta);
+  assert.equal(second?.next,undefined);
+});
+
+test('未设置收集范围不扫描文档，关掉待排期列表时忽略未完成的查询',async()=>{
+  const {api,state,queries}=fixture(()=>[task('manual')]);
+  state.scopes=[];
+  assert.deepEqual((await readUnscheduled(api,current))?.rows,[]);
+  assert.equal(Number(queries.length),0);
+  state.items.manual={...origin,manual:true};
+  assert.equal(await readUnscheduled(api,()=>false),undefined);
+  assert.equal(Number(queries.length),0);
+  assert.equal(await readUnscheduled(api,()=>!queries.length),undefined);
+  assert.equal(Number(queries.length),1);
+  assert.deepEqual(queries[0].ids,['manual']);
+  assert.deepEqual(queries[0].scopes,[]);
+});

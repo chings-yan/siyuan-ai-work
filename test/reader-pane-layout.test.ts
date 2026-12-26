@@ -33,7 +33,7 @@ async function open(width=1440){
   const step=async(which:string)=>{
     q('[data-reader-divider='+which+']').dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'ArrowRight'}));await tick();
   };
-  return {dom,doc,q,store,editors,menu,widths,tracks,swap,step,click,close(){view.dispose();dom.window.close();}};
+  return {dom,doc,q,store,editors,menu,widths,tracks,swap,step,click,view,close(){view.dispose();dom.window.close();}};
 }
 
 test('all six orders move native panes with their widths and keep the note selection and scroll',async()=>{
@@ -164,5 +164,106 @@ test('a padded reading tab uses the available grid width for compact mode and re
     assert.deepEqual(h.widths(),initial);
     assert.equal(right.dataset.readerToolState,'open');
     assert.deepEqual(h.editors,editors);
+  }finally{h.close();}
+});
+
+test('窄屏工具临时占用笔记栏，原文宽度、编辑器、草稿和自定义栏序在收起与放大后保持',async()=>{
+  const h=await open(720);
+  try{
+    const pane=h.q('.reader-notes'),source=h.q('.reader-source');
+    const tools=h.q('[data-reader-right]'),back=h.q('[data-reader-collapse]');
+    const editors=[...h.editors],body=h.editors[1].protyle.contentElement!;
+    body.scrollTop=128;
+    const initial=h.widths(),layout={...h.store.layout},order=h.store.order;
+    const draft=h.doc.createElement('textarea');
+    draft.value='暂不发送';tools.append(draft);
+    for(const tool of ['guide','ai','maps','materials']){
+      await h.click('[data-reader-tab='+tool+']');
+      assert.equal(h.widths().length,3);
+      assert.equal(h.widths()[0],initial[0]);
+      assert.ok(h.widths()[0]>=300&&h.widths()[2]>=300);
+      assert.equal(h.widths().reduce((a,b)=>a+b),720);
+      assert.equal(pane.inert,true);assert.ok(pane.contains(body));
+      assert.equal(h.q('[data-reader-divider=reading]').hidden,true);
+      assert.equal(h.q('[data-reader-divider=right]').getAttribute('aria-disabled'),'true');
+      assert.equal(back.textContent,'笔记');
+      await h.click('[data-reader-collapse]');
+      assert.deepEqual(h.widths(),initial);
+      assert.equal(pane.inert,false);assert.equal(body.scrollTop,128);
+    }
+    await h.swap(1);await h.swap(0);
+    await h.click('[data-reader-tab=ai]');
+    assert.equal(source.style.gridColumn,'3');
+    assert.equal(tools.style.gridColumn,'1');
+    assert.equal(pane.style.gridColumn,tools.style.gridColumn);
+    assert.equal(draft.value,'暂不发送');
+    draft.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+    assert.equal(pane.inert,false);
+    assert.equal(h.q('[data-reader-divider=reading]').hidden,false);
+    await h.swap(0);await h.swap(1);
+    assert.deepEqual(h.store.order,order);
+    assert.deepEqual(h.store.layout,layout);
+    assert.deepEqual(h.editors,editors);
+  }finally{h.close();}
+});
+
+test('窄屏临时工具不改变宽屏布局，不抢占中文输入，不吞掉展开后的笔记焦点',async()=>{
+  const h=await open(1200);
+  try{
+    const columns=h.q('[data-reader-columns]');
+    const initial=h.widths(),pane=h.q('.reader-notes'),tools=h.q('[data-reader-right]');
+    const editors=[...h.editors],body=h.editors[1].protyle.contentElement!;
+    let available=760;
+    Object.defineProperty(columns,'clientWidth',{get:()=>available});
+    await h.swap(0);
+    body.focus();
+    body.dispatchEvent(new h.dom.window.CompositionEvent('compositionstart',{bubbles:true}));
+    await h.click('[data-reader-tab=ai]');
+    await h.view.showQuestionPanel();
+    assert.equal(tools.dataset.readerToolState,'rail');
+    assert.equal(h.doc.activeElement,body);
+    body.dispatchEvent(new h.dom.window.CompositionEvent('compositionend',{bubbles:true}));
+    await h.click('[data-reader-tab=ai]');
+    assert.equal(pane.inert,true);
+    available=1200;
+    await h.swap(0);
+    assert.equal(pane.inert,false);assert.deepEqual(h.widths(),initial);
+    assert.deepEqual(h.editors,editors);
+  }finally{h.close();}
+});
+
+test('极窄窗口仅保留一栏正文与工具入口，切换不丢光标所在栏或保存临时尺寸',async()=>{
+  const h=await open(960);
+  try{
+    const columns=h.q('[data-reader-columns]'),source=h.q('.reader-source'),notes=h.q('.reader-notes');
+    const editors=[...h.editors],note=editors[1].protyle.contentElement!;
+    note.focus();note.scrollTop=94;
+    const saved={...h.store.layout};
+    let width=390;
+    Object.defineProperty(columns,'clientWidth',{get:()=>width});
+    await h.swap(0);
+    assert.deepEqual(h.widths(),[326,4,60]);
+    assert.equal(notes.inert,false);assert.equal(source.inert,true);
+    assert.equal(h.doc.activeElement,note);
+    assert.equal(h.q('[data-reader-side=notes]').getAttribute('aria-pressed'),'true');
+    await h.click('[data-reader-side=source]');
+    assert.equal(notes.inert,true);assert.equal(source.inert,false);
+    await h.click('[data-reader-tab=ai]');
+    assert.deepEqual(h.widths(),[390]);
+    assert.equal(source.inert,true);assert.equal(notes.inert,true);
+    assert.equal(h.q('[data-reader-collapse]').textContent,'原文');
+    await h.click('[data-reader-collapse]');
+    assert.equal(notes.inert,true);assert.equal(source.inert,false);
+    await h.click('[data-reader-side=notes]');
+    assert.equal(notes.inert,false);assert.equal(source.inert,true);
+    assert.equal(note.scrollTop,94);
+    await h.click('[data-reader-tab=guide]');
+    assert.equal(h.q('[data-reader-collapse]').textContent,'笔记');
+    await h.click('[data-reader-collapse]');
+    assert.equal(notes.inert,false);
+    width=1180;await h.swap(0);
+    assert.equal(h.widths().length,5);assert.equal(notes.inert,false);assert.equal(source.inert,false);
+    assert.equal(h.q('[data-reader-sides]').hidden,true);
+    assert.deepEqual(h.store.layout,saved);assert.deepEqual(h.editors,editors);
   }finally{h.close();}
 });

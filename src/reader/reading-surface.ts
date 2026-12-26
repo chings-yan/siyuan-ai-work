@@ -40,8 +40,18 @@ export const READING_SURFACE_CSS=String.raw`
 .hermes-reader .reader-toolbar [data-focus-choices] label:has(select) {font-size:0;gap:0;}
 .hermes-reader .reader-toolbar .sac-focus-compact select[data-focus-duration] {font-size:12px;}
 .hermes-reader .reader-toolbar-more {margin-inline-start:auto;}
+.hermes-reader .reader-toolbar > [data-reader-open-work-tasks],
+.hermes-reader .reader-dock-header [data-sidebar-todos] {
+  flex:none;border:0;background:transparent;color:var(--reading-tint);font-size:12px;
+  padding-inline:6px;white-space:nowrap;
+}
+.hermes-reader .reader-toolbar > .reader-workspace-switch:has(+ [data-reader-open-work-tasks]) {max-width:calc(49cqi - 58px);}
+@container reading-toolbar (max-width:960px) {
+  .hermes-reader .reader-workspace-switch:has(+ [data-reader-open-work-tasks]) .reader-eyebrow {display:none;}
+}
 @container reading-toolbar (min-width:841px) {
   .hermes-reader .reader-toolbar > .reader-workspace-switch {max-width:clamp(142px,100cqi - 736px,340px);}
+  .hermes-reader .reader-toolbar > .reader-workspace-switch:has(+ [data-reader-open-work-tasks]) {max-width:clamp(100px,100cqi - 778px,340px);}
 }
 .hermes-reader .reader-toolbar .reader-toolbar-more > summary {
   display:grid;place-items:center;padding:4px;min-width:30px;min-height:30px;
@@ -361,6 +371,23 @@ export const READING_SURFACE_CSS=String.raw`
 }
 .hermes-reader .reader-tabs [data-reader-collapse] {
   flex:none;width:25px;font:16px/1 system-ui;padding:0;color:var(--b3-theme-on-surface);
+}
+.hermes-reader [data-reader-columns] > .reader-column[inert] {visibility:hidden;}
+.hermes-reader .reader-right[data-reader-tool-state=rail] .reader-tabs {
+  flex-shrink:1;min-height:0;overflow:auto;overscroll-behavior:contain;
+}
+.hermes-reader [data-reader-sides] {
+  display:grid;gap:2px;padding-block-end:5px;border-bottom:1px solid var(--reading-edge);margin-block-end:3px;
+}
+.hermes-reader [data-reader-sides] button {
+  border:none;min-height:36px;font-size:12px;padding:3px 1px;color:var(--reading-secondary);
+}
+.hermes-reader [data-reader-sides] [aria-pressed=true] {
+  color:var(--reading-tint);background:var(--reading-soft);font-weight:600;
+}
+.hermes-reader [data-reader-companion] .reader-tabs [data-reader-collapse] {
+  width:auto;padding-inline:6px;font:500 12px/1.5 var(--reading-font);
+  color:var(--reading-tint);white-space:nowrap;
 }
 .hermes-reader .reader-right[data-reader-tool-state=open] .reader-tabs [data-reader-collapse]:hover,
 .hermes-reader .reader-dock-header button:hover {background:var(--reading-wash);color:var(--reading-tint);}

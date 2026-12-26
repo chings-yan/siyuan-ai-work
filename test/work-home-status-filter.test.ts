@@ -19,9 +19,10 @@ function home(t: TestContext, works: CatalogWork[], actions: Partial<WorkPageAct
   const root = dom.window.document.querySelector('main')!;
   const task = {id: 'global', title: '全局待办', completed: false, documentId: null, projectId: null, createdAt: ''};
   const snapshot: CatalogSnapshot = {works, continueWorks: [], recentTasks: {kind: 'found', value: [task]}};
+  const catalog = {load: async (workId?:string,_materials?:boolean):Promise<CatalogSnapshot> => workId
+    ? {...snapshot, works: snapshot.works.filter(row => row.id === workId), continueWorks: []} : snapshot};
   const page = new WorkPage(root, {
-    catalog: {load: async workId => workId
-      ? {...snapshot, works: snapshot.works.filter(row => row.id === workId), continueWorks: []} : snapshot},
+    catalog,
     context: {documentId: '20261130120000-ccccccc', title: '当前文档', focusBlockId: null},documentResumes,
     taskReader: {search: async () => ({kind: 'found', value: [task]})},
     actions: {
@@ -38,7 +39,7 @@ function home(t: TestContext, works: CatalogWork[], actions: Partial<WorkPageAct
   const action = (value: string) => button('[data-page-action="' + value + '"]');
   const cards = () => Array.from(root.querySelectorAll<HTMLElement>('[data-work-card]'), el => el.dataset.workCard);
   t.after(() => { page.dispose(); dom.window.close(); });
-  return {dom, root, page, snapshot, filter, action, cards, button};
+  return {dom, root, page, snapshot, catalog, filter, action, cards, button};
 }
 
 test('returning from a native document picks up its new collaboration position without replacing the focused home filter',async t=>{
@@ -68,7 +69,7 @@ function choose(f: ReturnType<typeof home>, field: HTMLSelectElement, status: Wo
   field.dispatchEvent(new f.dom.window.Event('change', {bubbles:true}));
 }
 
-test('快捷状态 · 工作区状态选择独立于整行入口，确认后按原筛选重算结果', async t => {
+test('快捷状态 · 工作区状态选择独立于整行入口，更新后按原筛选重算结果', async t => {
   const a = workspace(1,'active'), b = workspace(2,'paused'), records = [a,b];
   const writes: string[][] = [];
   const f = home(t, records, {setStatus: async (id,next,expected,current) => {
@@ -323,7 +324,7 @@ test('首页分别处理目录读取失败、状态未核实和真正的首次�
   assert.ok(f.root.querySelector('[data-first-use] [data-page-action="create-existing"]'));
 });
 
-test('用户可在工作区设置确认待进行，并从同一工作区明确开始工作', async t => {
+test('用户可在工作区设置直接改为待进行，并从同一工作区明确开始工作', async t => {
   const row = workspace(1, 'active'), record = row.record.value!;
   const changes: WorkStatus[] = [];
   const f = home(t, [row], {setStatus: async (id, status, expected, current) => {
@@ -335,8 +336,7 @@ test('用户可在工作区设置确认待进行，并从同一工作区明确�
   assert.ok([...select.options].some(option => option.value === 'planned' && option.text === '待进行'));
   select.closest('details')!.open = true; select.value = 'planned';
   select.dispatchEvent(new f.dom.window.Event('change', {bubbles: true}));
-  assert.deepEqual(changes, []);
-  f.button('[data-work-lifecycle] details [data-page-action="set-status"]').click();
+  assert.equal(f.root.querySelector('[data-work-lifecycle] details [data-page-action="set-status"]'),null);
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(changes, ['planned']);
   f.action('home').click();
@@ -351,4 +351,121 @@ test('用户可在工作区设置确认待进行，并从同一工作区明确�
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(f.filter('planned').getAttribute('aria-pressed'), 'true'); assert.deepEqual(f.cards(), []);
   assert.equal(f.dom.window.document.activeElement, f.filter('planned'));
+});
+
+test('工作区移出筛选后仍可撤销，只核验该工作区且保留主页控件',async t=>{
+  const row=workspace(1,'active'), other=workspace(2,'paused');
+  const writes:WorkStatus[][]=[];
+  const f=home(t,[row,other],{setStatus:async(id,next,expected,current)=>{
+    assert.equal(id,row.id);assert.ok(current());assert.equal(row.record.value!.status,expected);
+    writes.push([next,expected]);row.record.value!.status=next;return true;
+  }});
+  await f.page.refresh();
+  const reads=t.mock.method(f.catalog,'load');
+  const active=f.filter('active'), input=f.root.querySelector('[data-work-search]');
+  active.click();choose(f,quick(f,row.id),'completed');await settle();
+  assert.deepEqual(f.cards(),[]);assert.equal(f.filter('active'),active);
+  const undo=f.action('undo-status');
+  assert.match(undo.getAttribute('aria-label')!,/工作区 1.*进行中/);
+  assert.equal(undo.closest('[data-home-work-results]'),null);
+  f.filter('paused').click();assert.deepEqual(f.cards(),[other.id]);
+  undo.click();undo.click();await settle();
+  assert.deepEqual(writes,[['completed','active'],['active','completed']]);
+  assert.deepEqual(reads.mock.calls.map(call=>call.arguments),[[row.id,false],[row.id,false]]);
+  assert.equal(f.filter('active'),active);assert.equal(f.root.querySelector('[data-work-search]'),input);
+  assert.deepEqual(f.cards(),[other.id]);
+  active.click();assert.deepEqual(f.cards(),[row.id]);assert.equal(quick(f,row.id).value,'active');
+  assert.equal(f.root.querySelector('[data-page-action=undo-status]'),null);
+  assert.match(f.root.querySelector('[data-page-notice]')!.textContent!,/已恢复为进行中/);
+});
+
+test('新变更取代旧撤销，旧按钮或已变化的工作状态不能覆盖最新结果',async t=>{
+  const a=workspace(1,'active'),b=workspace(2,'paused');
+  let writes=0;
+  const f=home(t,[a,b],{setStatus:async(id,next,expected,current)=>{
+    assert.ok(current());writes++;const row=id===a.id?a:b;
+    assert.equal(row.record.value!.status,expected);
+    row.record.value!.status=next;return true;
+  }});
+  await f.page.refresh();
+  choose(f,quick(f,a.id),'completed');await settle();
+  const old=f.action('undo-status');
+  choose(f,quick(f,b.id),'closed');await settle();
+  const recent=f.action('undo-status');
+  assert.equal(old.isConnected,false);
+  f.root.append(old);old.click();old.remove();await settle();
+  assert.equal(writes,2);assert.equal(f.action('undo-status'),recent);
+  b.record.value!.status='planned';recent.click();await settle();
+  assert.equal(writes,2);assert.equal(b.record.value!.status,'planned');
+  assert.match(f.root.querySelector('[data-page-notice]')!.textContent!,/状态已变化/);
+  assert.equal(f.root.querySelector('[data-page-action=undo-status]'),null);
+});
+
+test('回读不符不能误报成功，过期或失败的撤销不重试',async t=>{
+  const row=workspace(1,'active');
+  let writes=0;
+  const f=home(t,[row],{setStatus:async(_id,next,expected,current)=>{
+    assert.ok(current());assert.equal(row.record.value!.status,expected);writes++;
+    if(writes===2)row.record.value!.status=next;
+    if(writes===3)throw Error('工作区已在另一处变更，请刷新');
+    return true;
+  }});
+  await f.page.refresh();
+  choose(f,quick(f,row.id),'completed');await settle();
+  assert.match(f.root.querySelector('[data-page-notice]')!.textContent!,/未能核对/);
+  assert.equal(quick(f,row.id).value,'active');
+  assert.equal(f.root.querySelector('[data-page-action=undo-status]'),null);
+  choose(f,quick(f,row.id),'completed');await settle();
+  f.action('undo-status').click();await settle();
+  assert.equal(writes,3);assert.equal(f.root.querySelector('[data-page-action=undo-status]'),null);
+  assert.match(f.root.querySelector('[data-page-notice]')!.textContent!,/另一处变更/);
+});
+
+test('刷新、换页、过期和销毁均释放工作状态提示',async t=>{
+  const row=workspace(1,'active');
+  const f=home(t,[row],{setStatus:async(_id,next)=>{
+    row.record.value!.status=next;return true;
+  }});
+  await f.page.refresh();
+  t.mock.timers.enable({apis:['setTimeout']});
+  const change=async(next:WorkStatus)=>{
+    choose(f,quick(f,row.id),next);await new Promise<void>(resolve=>setImmediate(resolve));
+    assert.ok(f.action('undo-status'));
+  };
+  const cleared=()=>assert.equal(f.root.querySelector('[data-page-notice]'),null);
+  await change('completed');await f.page.refresh();cleared();
+  await change('active');f.action('detail').click();cleared();
+  await change('planned');t.mock.timers.tick(12001);cleared();
+  await change('active');f.page.dispose();cleared();
+});
+
+for (const action of ['filter','refresh','leave','dispose'] as const)
+test('状态定向回读期间切换 '+action+'，仅同一页面可更新状态与撤销', async t=>{
+  const row=workspace(1,'active');
+  const f=home(t,[row],{setStatus:async()=>true});
+  await f.page.refresh();
+  let finish!:()=>void;
+  const original=f.catalog.load;
+  f.catalog.load=async(id,materials)=>{
+    if(!id)return original();
+    assert.equal(id,row.id);assert.equal(materials,false);
+    await new Promise<void>(resolve=>{finish=resolve;});
+    return {...f.snapshot,works:[workspace(1,'completed')]};
+  };
+  const field=quick(f,row.id);
+  choose(f,field,'completed');await settle();
+  assert.equal(field.disabled,true);assert.equal(field.value,'completed');
+  assert.equal(f.root.querySelector('[data-page-action=undo-status]'),null);
+  if(action==='filter')f.filter('completed').click();
+  else if(action==='refresh')await f.page.refresh();
+  else if(action==='leave')f.action('detail').click();
+  else f.page.dispose();
+  finish();await settle();
+  if(action==='filter'){
+    assert.deepEqual(f.cards(),[row.id]);assert.equal(quick(f,row.id).value,'completed');
+    assert.ok(f.action('undo-status'));
+  }else{
+    assert.equal(f.root.querySelector('[data-page-action=undo-status]'),null);
+    assert.equal(row.record.value!.status,'active');
+  }
 });

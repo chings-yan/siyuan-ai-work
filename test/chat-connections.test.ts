@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import Module from 'node:module';
 import { EkkoRoomUI } from '../src/ekko/ui.ts';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import {answerNext} from './helpers/decision.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request as httpRequest } from 'node:http';
@@ -394,7 +395,7 @@ test('new Chat accepted after Work switch remains saved to its original Work', a
   const responseReady=new Promise<void>(resolve=>{release=resolve;});
   plugin.connectionViews=[{id:'serve-local',kind:'serve',displayName:'Hermes 服务',state:'ready',profile:'default',installId:'install-1'}];
   plugin.workStore={getPins:async()=>[{documentId:ROOT,blockId:null,kind:'document'}],linkChat:async(value:any)=>saved.push(value),setPins:async(...args:any[])=>pins.push(args)};
-  dom.window.confirm=()=>true;
+  void answerNext(dom.window.document);
   const originalFetch=globalThis.fetch;
   globalThis.fetch=async(_url:any,init:any)=>{await responseReady;const body=JSON.parse(init.body);return Response.json({chat:{chatId:body.chat_id,connectionId:'serve-local',kind:'serve',profile:'default',documentRootId:ROOT,title:'新对话',state:'pending',storedSessionId:null,installId:'install-1'}});};
   try{const creating=plugin.startNewChat(root as HTMLElement);await tick();plugin.workController.currentWorkId='work-2';plugin.setStatus(root,'目的 Work 状态保持');release();await creating;}finally{globalThis.fetch=originalFetch;}
@@ -406,7 +407,7 @@ test('new Chat accepted after Work switch remains saved to its original Work', a
 
 test('failed pin carry does not hide an already saved pending Chat', async()=>{
   const {plugin,root,dom}=pluginHarness();const saved:any[]=[];
-  dom.window.confirm=()=>true;
+  void answerNext(dom.window.document);
   plugin.connectionViews=[{id:'serve-local',kind:'serve',displayName:'Hermes 服务',state:'ready',profile:'default',installId:'install-1'}];
   plugin.workStore={getPins:async()=>[{documentId:ROOT,blockId:null,kind:'document'}],linkChat:async(value:any)=>saved.push(value),setPins:async()=>{throw new Error('pin write failed');}};
   const originalFetch=globalThis.fetch;globalThis.fetch=async(_url:any,init:any)=>{const body=JSON.parse(init.body);return Response.json({chat:{chatId:body.chat_id,connectionId:'serve-local',kind:'serve',profile:'default',documentRootId:ROOT,title:'新对话',state:'pending',storedSessionId:null,installId:'install-1'}});};

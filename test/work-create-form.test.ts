@@ -1,3 +1,4 @@
+import {answerNext} from './helpers/decision.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
@@ -7,41 +8,42 @@ const doc='20260929120000-abcdef0',box='20260929120001-abcdef0';
 const tick=()=>new Promise(resolve=>setTimeout(resolve,10));
 
 test('blocked recovery opens its own document and explicitly keeps the record while offering a new form',async()=>{
-  const dom=new JSDOM('<body></body>');Object.assign(globalThis,{document:dom.window.document,window:dom.window});dom.window.confirm=()=>true;
+  const dom=new JSDOM('<body></body>');Object.assign(globalThis,{document:dom.window.document,window:dom.window});
   let aside='',opened='',submits=0;
   const recovery={id:'work-create:old',workId:doc,details:JSON.stringify({version:1,input:{mode:'current',documentId:doc,title:'旧文档'},documentId:doc,workReady:false})};
   const creator={prepare:async()=>({context:null,notebooks:[{id:box,name:'工作本'}],notebookId:box,locationError:''}),recentTasks:async()=>({kind:'found',value:[]}),pending:async()=>[recovery],setAsideExistingCreation:async(id:string,approved:boolean)=>{assert.equal(approved,true);aside=id;},submit:async()=>{submits++;}} as unknown as WorkCreator;
   const view=new (form.WorkCreateForm as any)(creator,async()=>{},()=>'',async(id:string)=>{opened=id;});await view.open(null);await tick();
   const open=dom.window.document.querySelector<HTMLButtonElement>('[data-create-action="open-pending"]');assert.ok(open);open.click();await tick();assert.equal(opened,doc);
-  const keep=dom.window.document.querySelector<HTMLButtonElement>('[data-create-action="set-aside"]');assert.ok(keep);keep.click();await tick();
+  const keep=dom.window.document.querySelector<HTMLButtonElement>('[data-create-action="set-aside"]');assert.ok(keep);
+  const accept=answerNext(dom.window.document);keep.click();assert.match(await accept,/旧文档.*保留/);await tick();
   assert.equal(aside,'work-create:old');assert.equal(submits,0);assert.ok(dom.window.document.querySelector('[data-create-action="submit"]'));assert.match(dom.window.document.body.textContent||'',/保留.*待核对|待核对.*保留/);view.dispose();dom.window.close();
 });
 
 test('old Work repair previews the saved Goal and requires an explicit confirmation',async()=>{
   const dom=new JSDOM('<body></body>');Object.assign(globalThis,{document:dom.window.document,window:dom.window});
-  let approve=false,confirmation='',calls=0;dom.window.confirm=(value:string)=>{confirmation=value;return approve;};
+  let calls=0;
   const recovery={id:'work-create:repair',workId:doc,details:JSON.stringify({version:1,input:{mode:'current',documentId:doc,title:'旧文档',goal:'恢复目标'},documentId:doc,workReady:false})};
   let pending=[recovery];const creator={prepare:async()=>({context:null,notebooks:[{id:box,name:'工作本'}],notebookId:box,locationError:''}),recentTasks:async()=>({kind:'found',value:[]}),pending:async()=>pending,repairExistingCreation:async(id:string,confirmed:boolean)=>{assert.equal(id,recovery.id);assert.equal(confirmed,true);calls++;pending=[];return {kind:'complete',operationId:id,message:'Work 已修复',work:{id:doc}};}} as unknown as WorkCreator;
   const view=new form.WorkCreateForm(creator,async()=>{});await view.open(null);await tick();
   assert.match(dom.window.document.body.textContent||'',/恢复目标/);
   const button=dom.window.document.querySelector<HTMLButtonElement>('[data-create-action="repair"]');assert.ok(button);
   assert.equal(dom.window.document.querySelector('[data-create-action="skip"]'),null);
-  button.click();assert.equal(calls,0);assert.match(confirmation,/恢复目标/);
-  approve=true;button.click();await tick();assert.equal(calls,1);assert.match(dom.window.document.body.textContent||'',/Work 已修复/);
+  const cancel=answerNext(dom.window.document,false);button.click();assert.match(await cancel,/恢复目标/);await tick();assert.equal(calls,0);
+  const confirm=answerNext(dom.window.document);button.click();button.click();await confirm;await tick();assert.equal(calls,1);assert.match(dom.window.document.body.textContent||'',/Work 已修复/);
   view.dispose();dom.window.close();
 });
 
 test('old pending Work offers an explicit no-Goal continuation and keeps repair separate',async()=>{
   const dom=new JSDOM('<body></body>');Object.assign(globalThis,{document:dom.window.document,window:dom.window});
-  let accepted=false,question='',continued=0;dom.window.confirm=(value:string)=>{question=value;return accepted;};
+  let continued=0;
   const recovery={id:'work-create:optional-goal',workId:doc,details:JSON.stringify({version:1,input:{mode:'current',documentId:doc,title:'旧文档',goal:'原先填写的目标',taskId:null},documentId:doc,workReady:false})};
   let pending=[recovery];const creator={prepare:async()=>({context:null,notebooks:[{id:box,name:'工作本'}],notebookId:box,locationError:''}),recentTasks:async()=>({kind:'found',value:[]}),pending:async()=>pending,continueWithoutGoal:async(id:string,approved:boolean)=>{assert.equal(id,recovery.id);assert.equal(approved,true);continued++;pending=[];return {kind:'complete',operationId:id,message:'无目标 Work 已建立',work:{id:doc}};}} as unknown as WorkCreator;
   const view=new form.WorkCreateForm(creator,async()=>{});await view.open(null);await tick();
   assert.ok(dom.window.document.querySelector('[data-create-action="repair"]'));
   assert.equal(dom.window.document.querySelector('[data-create-action="resume"]'),null);
   const button=dom.window.document.querySelector<HTMLButtonElement>('[data-create-action="without-goal"]');assert.ok(button);
-  button.click();assert.equal(continued,0);assert.match(question,/不写入|不补|不采用/);
-  accepted=true;button.click();await tick();assert.equal(continued,1);assert.match(dom.window.document.body.textContent||'',/无目标 Work 已建立/);
+  const cancel=answerNext(dom.window.document,false);button.click();assert.match(await cancel,/不写入|不补|不采用/);await tick();assert.equal(continued,0);
+  const confirm=answerNext(dom.window.document);button.click();await confirm;await tick();assert.equal(continued,1);assert.match(dom.window.document.body.textContent||'',/无目标 Work 已建立/);
   view.dispose();dom.window.close();
 });
 
@@ -63,6 +65,9 @@ test('after an unknown repair result, the form offers reconciliation without pro
   const view=new form.WorkCreateForm(creator,async()=>{});await view.open(null);await tick();
   assert.match(dom.window.document.querySelector('[data-create-action="repair"]')?.textContent||'',/核对.*修复/);
   assert.doesNotMatch(dom.window.document.body.textContent||'',/再次写入目标/);
+  const cancel=answerNext(dom.window.document,false);
+  dom.window.document.querySelector<HTMLButtonElement>('[data-create-action="repair"]')!.click();
+  assert.match(await cancel,/不会重复写入.*恢复目标/s);await tick();
   view.dispose();dom.window.close();
 });
 

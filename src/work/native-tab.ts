@@ -78,8 +78,18 @@ export class WorkNativeTab {
     this.page?.createdWork(id);
     this.refresh();
   }
-  refreshHomeTodos(added=false):void {
-    if(!this.disposed)this.page?.refreshHomeTodos(added);
+  focusScene(area:'tasks'|'calendar'|'inbox'){
+    return !this.disposed&&this.page?.focusScene?.(area);
+  }
+  calendarSelection(){if(!this.disposed)return this.page?.calendarSelection?.();}
+  restoreCalendar(day:string,category:string|undefined,changed:boolean,writing:boolean){
+    if(!this.disposed)this.page?.restoreCalendar?.(day,category,changed,writing);
+  }
+  refreshHomeCalendar():void {
+    if(!this.disposed)this.page?.refreshHomeCalendar?.();
+  }
+  refreshHomeTodos(added=false,tasksOnly=true,scheduledDay?:string):void {
+    if(!this.disposed)this.page?.refreshHomeTodos(added,tasksOnly,scheduledDay);
   }
   refresh(): void {
     if(this.disposed||!this.page)return;

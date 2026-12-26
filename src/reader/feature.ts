@@ -13,7 +13,7 @@ import type { StoragePort } from '../work/store.ts';
 import type { ReaderLibraryPort, ReaderWorkspace } from './contracts.ts';
 import { supportsReaderVersion } from './host.ts';
 import { ReaderUiStore } from './ui-state.ts';
-import { isReaderViewVisible, ReaderWorkspaceView, type ReaderEditor, type ReaderProtyleOptions } from './workspace.ts';
+import { isReaderViewVisible, ReaderWorkspaceView, type ReadingActivity,type ReaderEditor, type ReaderProtyleOptions } from './workspace.ts';
 import { READER_CSS } from './styles.ts';
 import { ReaderCreationRequests } from './creation-request.ts';
 import {ReaderSourcePicker} from './source-picker.ts';
@@ -25,7 +25,7 @@ import {pdfAssetUrl} from './pdf-attachment.ts';
 import {NativeReaderPdfOcr} from './pdf-ocr.ts';
 import {ReaderPdfTextService} from './pdf-text.ts';
 import {ReaderWorkHome} from './work-home.ts';
-import {ReaderWorkView} from './work-view.ts';
+import {ReaderWorkView,type HistoricalReading} from './work-view.ts';
 import {markPluginRoot,pluginIdentity,scopePluginStyles} from '../plugin-identity.ts';
 import type {ReaderReturnAction,ReaderWorkActions,ReaderWorkContextPort} from './work-context.ts';
 export type {ReaderReturnAction} from './work-context.ts';
@@ -41,7 +41,7 @@ import {ReaderAiContext,type ReaderAiContextPort} from './ai-context.ts';
 import type {ReaderModelChatOptions} from './ai-panel.ts';
 const finishPreviousUnload = Symbol.for('hermes-workbench.reader-unload.v1');
 export interface ReaderCustom {[finishPreviousUnload]?:()=>void;type:string;element:HTMLElement;data:{workspaceId:string|null;workId?:string};editors:ReaderEditor[];tab?:{updateTitle(title:string):void}}
-interface WorkSourceEntry {sourceId:string;task?:ReaderTaskTarget;returnAction?:ReaderReturnAction;validateSource?:()=>Promise<void>;material?:'document'|'pdf';expectedReading?:RecentWorkReading}
+interface WorkSourceEntry {sourceId:string;history?:HistoricalReading;task?:ReaderTaskTarget;returnAction?:ReaderReturnAction;validateSource?:()=>Promise<void>;material?:'document'|'pdf';expectedReading?:RecentWorkReading}
 interface TabMount {
   layout?:ReaderUiStore;
   ready?:Promise<void>;
@@ -49,11 +49,11 @@ interface TabMount {
   cancel?:()=>void;
 }
 export interface ReaderFeatureOptions extends ReaderWorkActions,ReaderModelChatOptions {
+  onReadingActivity?:(entry:ReadingActivity,element:HTMLElement)=>void;
   taskLabels?:TaskLabels;
   sidebars?:import('./sidebar.ts').ReadingSidebars;
   focusTimer?:FocusPort;
   openActions?:(view:'actions'|'tasks')=>void;
-  openWorkTodos?:ReaderWorkActions['openWorkTasks'];
   onModelProvidersChanged?:()=>void;
   ai?:Omit<ReaderAiOptions,'store'|'context'>&{context?:ReaderAiContextPort};
   plugin:Pick<Plugin,'name'|'app'|'models'|'addTab'|'addCommand'|'addTopBar'> & Partial<Pick<Plugin,'getOpenedTab'>>;
@@ -75,6 +75,7 @@ export class ReaderFeature {
   private readonly views=new Map<ReaderCustom,ReaderWorkspaceView|ReaderWorkView>();private readonly pending=new Map<ReaderCustom,TabMount>();
   private readonly pickerRenders=new Map<ReaderCustom,object>();private creating=false;private readonly sourcePickers=new Map<ReaderCustom,ReaderSourcePicker>();
   private readonly pickers=new Set<ReaderCustom>();private readonly opening=new Map<string,Promise<unknown>>();
+  private readonly articleEntries=new Map<string,object>();
   private readonly workEntries=new Map<string,{sourceId?:string}>();
   private disposed=false;private topbarAdded=false;
   private unloading?: Promise<void>;
@@ -317,10 +318,10 @@ export class ReaderFeature {
     if(!this.options.workContext)throw Error('Work 阅读入口尚不可用');
     if(this.disposed||this.unloading)return;
     const entry={sourceId:source?.sourceId};this.workEntries.set(workId,entry);
-    const current=()=>!this.disposed&&!this.unloading&&this.workEntries.get(workId)===entry;
+    const current=()=>!this.disposed&&!this.unloading&&this.workEntries.get(workId)===entry&&(source?.history?.current()??true);
     // Start only reads while SiYuan prepares a new tab. No creation or
     // activation can happen until the right native tab wins the race.
-    const prefetch=source&&this.options.library.openSnapshot&&this.workReading&&
+    const prefetch=source&&!source.history&&this.options.library.openSnapshot&&this.workReading&&
       ![...this.pending.keys()].some(c=>c.data?.workId===workId)
       ?{existing:this.workReading.existing(workId,source.sourceId,current,source.expectedReading),
         scope:this.options.workContext.loadSelection?.(workId,source.sourceId)}:undefined;
@@ -344,10 +345,10 @@ export class ReaderFeature {
           if(stillHere())await origin.open(stillHere);
         }};
         await view.openSource(source.sourceId,returnAction,{
-          prefetch,validateSource:source.validateSource,
+          prefetch,history:source.history,validateSource:source.validateSource,
           material:source.material,task:source.task,
           expectedReading:source.expectedReading,
-          isRequested:()=>!this.disposed&&!this.unloading&&this.workEntries.get(workId)?.sourceId===source.sourceId,
+          isRequested:source.history?current:()=>!this.disposed&&!this.unloading&&this.workEntries.get(workId)?.sourceId===source.sourceId,
         });
       }else view.resume(true);
     }finally{if(this.workEntries.get(workId)===entry)this.workEntries.delete(workId);}
@@ -372,6 +373,67 @@ export class ReaderFeature {
     if(pdf.sourceDocumentId!==sourceId)return null;
     const page=pdfPosition?.attachmentDocumentId===pdf.attachmentDocumentId?pdfPosition.page:undefined;
     return {...entry,title:pdf.fileName,pdf:{attachmentDocumentId:pdf.attachmentDocumentId,assetPath:pdf.assetPath,page}};
+  }
+  /** A calendar item points to a particular binding, not the Work's most recent source. */
+  async reopenReadingActivity(entry:ReadingActivity,current:()=>boolean):Promise<void>{
+    const live=()=>!this.disposed&&!this.unloading&&current();
+    if(!live())return;
+    const stale=()=>Error('原阅读记录或资料关联已变化，请在工作区重新选择。');
+    const {sourceId,workspaceId,workId,material}=entry;
+    if(entry.kind!=='reading'||!isValidDocumentRootId(sourceId)||!isValidDocumentRootId(workspaceId)||
+       workId!==undefined&&!isValidDocumentRootId(workId)||material!==undefined&&material!=='document'&&material!=='pdf')throw stale();
+    const {library,workContext}=this.options,reading=this.workReading;
+    const state=workId?await reading?.read(workId):undefined;
+    const binding=state?.bindings[sourceId];
+    if(!live())return;
+    if(workId&&(!workContext||binding?.workspaceId!==workspaceId))throw stale();
+    const [snapshot,source,attachment,saved]=await Promise.all([
+      binding&&library.openSnapshot
+        ?library.openSnapshot(workspaceId,binding.operationId,sourceId,this.store.positionIds(workspaceId))
+        :library.loadWorkspace(workspaceId,binding?.operationId,sourceId).then(workspace=>({workspace})),
+      workId&&workContext?(workContext.assertReviewSource??workContext.assertSource).call(workContext,workId,sourceId):undefined,
+      material?library.readPdfAttachment?.(sourceId):undefined,
+      material==='pdf'?this.store.savedWorkspace(workspaceId):undefined
+    ]);
+    if(!live())return;
+    const {workspace}=snapshot;
+    if(workspace?.workspaceId!==workspaceId||workspace.sourceDocumentId!==sourceId||workspace.state!=='ready'||
+       !isValidDocumentRootId(workspace.notesDocumentId)||workId&&source?.documentId!==sourceId||
+       material==='document'&&attachment?.primary)throw stale();
+    let pdf:RecentWorkReading['pdf'];
+    if(material==='pdf'){
+      if(!attachment||attachment.sourceDocumentId!==sourceId||!isValidDocumentRootId(attachment.attachmentDocumentId)||
+         saved?.activeResource.kind==='pdf'&&saved.activeResource.attachmentDocumentId!==attachment.attachmentDocumentId)throw stale();
+      pdfAssetUrl(attachment.assetPath);
+      pdf={attachmentDocumentId:attachment.attachmentDocumentId,assetPath:attachment.assetPath,
+        page:saved?.pdfPosition?.attachmentDocumentId===attachment.attachmentDocumentId?saved.pdfPosition.page:undefined};
+    }
+    if(workId&&state&&reading&&binding){
+      const validateSource=async()=>{
+        const latest=(await reading.read(workId)).bindings[sourceId];
+        if(!live()||latest?.workspaceId!==workspaceId||latest.operationId!==binding.operationId)throw stale();
+      };
+      await this.enterWork(workId,{sourceId,material,history:{...snapshot,state,pdf,current:live},validateSource});
+      return;
+    }
+    const ticket={};
+    this.articleEntries.set(workspaceId,ticket);
+    const requested=()=>live()&&this.articleEntries.get(workspaceId)===ticket;
+    try{
+      const tab=await this.focusTab(workspaceId,'Reader');
+      if(!requested())return;
+      const custom=tab?[...this.pending.keys()].find(c=>c.tab===tab&&c.data.workspaceId===workspaceId):undefined;
+      if(!custom)throw stale();
+      await this.pending.get(custom)?.ready;
+      if(!requested())return;
+      const view=this.views.get(custom);
+      if(!(view instanceof ReaderWorkspaceView))throw stale();
+      await view.reopenMaterial(sourceId,material,pdf);
+      if(requested()){
+        this.articleEntries.delete(workspaceId);
+        view.reportReading(true);
+      }
+    }finally{if(this.articleEntries.get(workspaceId)===ticket)this.articleEntries.delete(workspaceId);}
   }
   async resumeReading(workId:string,expected:RecentWorkReading,isCurrent:()=>boolean):Promise<void>{
     const context=this.options.workContext;
@@ -467,7 +529,7 @@ export class ReaderFeature {
     ticket.ready=this.options.library.version().then(version=>{if(!this.current(custom,ticket))return;if(!supportsReaderVersion(version))throw Error(`Reader 需要思源 3.8.10 或更新版本；当前 ${version}。Work、Dock 和 Bridge 可继续使用。`);if(typeof this.options.sdk.createProtyle!=='function')throw Error('宿主缺少原生 Protyle 能力，Reader 暂不可用。');
       if(custom.data?.workId!==undefined){
         const workId=custom.data.workId;if(!/^\d{14}-[a-z0-9]{7}$/.test(workId)||custom.data.workspaceId!==null||!this.options.workContext||!this.workReading)throw Error('Work 阅读页签身份无效或入口不可用');
-        const view=new ReaderWorkView({openActions:this.options.openActions,workOpened:name=>this.tasks.work(workId,name),sidebars:this.options.sidebars,articleWhole:this.articleWhole,pdfWhole:this.pdfWhole,pdfText:this.pdfText,openModelChat:this.options.openModelChat,readModelAnswer:this.options.readModelAnswer,articleContext:this.articleContext,focusTimer:this.options.focusTimer,studyStorage:this.options.storage,pluginName:this.options.plugin.name,openNativePdf:this.openNativePdf,pdfSources:this.options.pdfSources,openGenerationSettings:this.options.listGenerationWorks?(kind,source)=>{
+        const view=new ReaderWorkView({onReadingActivity:this.options.onReadingActivity,openActions:this.options.openActions,workOpened:name=>this.tasks.work(workId,name),sidebars:this.options.sidebars,articleWhole:this.articleWhole,pdfWhole:this.pdfWhole,pdfText:this.pdfText,openModelChat:this.options.openModelChat,readModelAnswer:this.options.readModelAnswer,articleContext:this.articleContext,focusTimer:this.options.focusTimer,studyStorage:this.options.storage,pluginName:this.options.plugin.name,openNativePdf:this.openNativePdf,pdfSources:this.options.pdfSources,openGenerationSettings:this.options.listGenerationWorks?(kind,source)=>{
           if(this.current(custom,ticket))this.openGenerationSettings(source,workId,kind);
         }:undefined,openWorkChat:this.options.openWorkChat,openWorkDetail:this.options.openWorkDetail,openWorkTasks:this.options.openWorkTasks,openWorkTodos:this.options.openWorkTodos,workMaps:this.workMaps,reviews:this.reviews,ai:this.ai,openConnectionSettings:this.options.openConnectionSettings,custom,workId,context:this.options.workContext,reading:this.workReading,library:this.options.library,store:this.tabLayout(ticket,'work',workId),createProtyle:this.options.sdk.createProtyle,openPicker:()=>{void this.open().catch(e=>this.notice(e));},createWorkspace:(id,title)=>this.createForSource(id,title),pendingCreation:id=>this.requests.pending(id),resumeCreation:(id,op)=>this.createForSource(id,'',op),openWorkspace:id=>this.openWorkspace(id),openWork:id=>this.openWork(id),onError:e=>this.notice(e),onTitle:title=>{if(this.current(custom,ticket))custom.tab?.updateTitle(title);}});this.views.set(custom,view);
         // A native open may initialize multiple restored splits. Only its returned tab receives the explicit entry.
@@ -477,7 +539,7 @@ export class ReaderFeature {
       }
       const workspaceId=custom.data?.workspaceId;if(workspaceId===null){this.pickers.add(custom);void this.renderPicker(custom,ticket);return;}
       if(typeof workspaceId!=='string'||!/^\d{14}-[a-z0-9]{7}$/.test(workspaceId))throw Error('Reader 恢复数据缺少有效 Workspace ID，已停止自动创建。');
-      const view=new ReaderWorkspaceView({openActions:this.options.openActions,pluginName:this.options.plugin.name,openNativePdf:this.openNativePdf,custom,workspaceId,library:this.options.library,store:this.tabLayout(ticket,'article',workspaceId),createProtyle:this.options.sdk.createProtyle,openPicker:()=>{void this.open().catch(error=>this.notice(error));},createWorkspace:(sourceId,title)=>this.createForSource(sourceId,title),pendingCreation:id=>this.requests.pending(id),resumeCreation:(id,op)=>this.createForSource(id,'',op),openWorkspace:id=>this.openWorkspace(id),onTitle:title=>{if(this.current(custom,ticket))custom.tab?.updateTitle(title);},onError:error=>this.notice(error)});this.views.set(custom,view);
+      const view=new ReaderWorkspaceView({onReadingActivity:this.options.onReadingActivity,canReportReading:()=>!this.articleEntries.has(workspaceId),openActions:this.options.openActions,pluginName:this.options.plugin.name,openNativePdf:this.openNativePdf,custom,workspaceId,library:this.options.library,store:this.tabLayout(ticket,'article',workspaceId),createProtyle:this.options.sdk.createProtyle,openPicker:()=>{void this.open().catch(error=>this.notice(error));},createWorkspace:(sourceId,title)=>this.createForSource(sourceId,title),pendingCreation:id=>this.requests.pending(id),resumeCreation:(id,op)=>this.createForSource(id,'',op),openWorkspace:id=>this.openWorkspace(id),onTitle:title=>{if(this.current(custom,ticket))custom.tab?.updateTitle(title);},onError:error=>this.notice(error)});this.views.set(custom,view);
     });
     void ticket.ready.catch(error=>{if(this.current(custom,ticket))this.error(custom.element,error);});
   }
@@ -571,7 +633,7 @@ export class ReaderFeature {
   dispose():void {
     this.tasks.dispose();this.articleWhole?.analysis.dispose();this.pdfWhole?.analysis.dispose();this.pdfText?.dispose();
     if(this.disposed)return;
-    this.disposed=true;
+    this.disposed=true;this.articleEntries.clear();
     this.pdfLifecycle?.dispose();const pdfDrain=this.pdfJobs?.dispose();this.pdfJobsPanel?.dispose();
     this.generationSettings?.dispose(false);
     for(const custom of this.pending.keys()){

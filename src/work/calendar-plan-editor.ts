@@ -1,0 +1,132 @@
+import {categoryInput,categoryName,categoryNames,categorySuggestions} from '../category.ts';
+import type {WorkGroupScope} from '../todos/types.ts';
+import {action,safe} from './calendar-plan-view.ts';
+import {checkDay,minutes,timeString,type ScheduleRow,type ScheduleService,type Slot} from './calendar-schedule.ts';
+
+function workspace(group:WorkGroupScope,row?:ScheduleRow){
+  const {works}=group,name=safe(group.name||'未分组');
+  if(row)return '<small class="plan-owner">'+name+' · '+safe(works.get(row.meta?.workId??'')||'工作区暂不可用')+'</small>';
+  const options=Array.from(works,([id,title])=>'<option value="'+safe(id)+'">'+safe(title)+'</option>').join('');
+  return '<label>工作区 · '+name+'<select name="work" aria-label="工作区" required>'+
+    (works.size===1?'':'<option value="">选择工作区</option>')+options+'</select></label>';
+}
+
+export class PlanEditor {
+  readonly form:HTMLFormElement;
+  private ready:boolean;
+  private previousStart?:number;
+  constructor(host:HTMLElement,api:ScheduleService,slot:Slot,readonly row?:ScheduleRow,
+      category?:string,names:readonly string[]=[],private readonly group?:WorkGroupScope){
+    const editing=!!row;
+    this.ready=editing;
+    this.previousStart=slot.start??540;
+    const form=this.form=host.ownerDocument.createElement('form');
+    form.className='plan-editor';
+    form.setAttribute('aria-label',editing?'编辑日程':'新增日程');
+    form.noValidate=true;
+    const start=timeString(this.previousStart);
+    const end=slot.start===undefined?'10:00':slot.end!==undefined&&slot.end<1440?timeString(slot.end):'';
+    form.innerHTML='<strong>'+(editing?'编辑日程':'新增日程')+'</strong>'+
+      (row?'<div class="plan-title">'+safe(row.task.title)+'</div>':'<input name="title" aria-label="待办内容" maxlength="500" placeholder="要做什么？" autocomplete="off" required>')+
+      '<div class="plan-pair"><label>日期<input type="date" name="date" value="'+slot.day+'" required></label>'+
+      '<label class="plan-check"><input name="allDay" type="checkbox" '+(slot.start===undefined?'checked':'')+'>全天</label></div>'+
+      '<div class="plan-times"><div class="plan-pair"><label>开始<input name="start" type="time" value="'+start+'"></label>'+
+      '<label>结束（可选）<input name="end" type="time" value="'+end+'"></label></div>'+
+      '<label class="plan-check"><input name="midnight" type="checkbox" '+(slot.end===1440?'checked':'')+'>至当日 24:00</label></div>'+
+      (group?workspace(group,row):'')+
+      '<label>分类'+categoryInput('category',row?row.meta?.category:category,names)+'</label>'+
+      (editing?'':'<div class="plan-book">正在读取收集箱…</div>')+
+      '<div class="plan-error" role="alert"></div>'+
+      (row?'<div class="plan-extras">'+action('original','打开原文')+action('toggle',row.task.done?'恢复待办':'标记完成')+(row.meta?.due?action('unschedule','移出日历'):'')+'</div>':'')+
+      '<div class="plan-submit">'+action('cancel','取消')+'<button type="submit" data-plan="save">'+(editing?'保存':'添加')+'</button></div>';
+    host.append(form);
+    form.onchange=e=>{
+      const key=(e.target as HTMLInputElement).name;
+      if(key==='end'&&this.field('end').value==='00:00'){
+        this.field('midnight').checked=true;this.field('end').value='';
+      }
+      if(key==='start'&&this.field('start').value){
+        const begin=minutes(this.field('start').value),finish=this.end();
+        if(finish!==undefined&&this.previousStart!==undefined&&finish>this.previousStart){
+          const next=Math.min(1440,begin+finish-this.previousStart);
+          this.field('midnight').checked=next===1440;
+          this.field('end').value=next===1440?'':timeString(next);
+        }
+        this.previousStart=begin;
+      }
+      this.sync();
+    };
+    this.sync();
+    this.field(row?'date':'title').focus();
+    if(!editing)void this.destination(api,!names.length);
+  }
+  private field(name:string){return this.form.elements.namedItem(name) as HTMLInputElement;}
+  private end(){
+    const val=this.field('end').value;
+    return this.field('midnight').checked?1440:val?minutes(val):undefined;
+  }
+  private sync(){
+    this.form.querySelector<HTMLElement>('.plan-times')!.hidden=this.field('allDay').checked;
+    this.field('end').disabled=this.field('midnight').checked;
+    this.setSaving(false);
+  }
+  setSaving(locked:boolean){
+    this.form.querySelector<HTMLButtonElement>('[data-plan=save]')!.disabled=locked||!this.ready;
+    this.form.inert=locked;
+  }
+  private async destination(api:ScheduleService,loadCategories:boolean){
+    const book=this.form.querySelector<HTMLElement>('.plan-book')!;
+    if(this.group&&!this.group.works.size){
+      book.textContent='本组没有可用工作区，请返回首页选择其他分组。';
+      return;
+    }
+    try{
+      const state=await api.read();
+      if(!this.form.isConnected)return;
+      // Quick add has no schedule board. Reuse the inbox read without
+      // replacing the input or discarding text typed while it was loading.
+      if(loadCategories)this.field('category').list!.innerHTML=categorySuggestions(categoryNames(state.items,this.group));
+      if(state.inbox||state.pendingInbox)book.textContent=this.group?'原文保存在收集箱文档，待办关联所选工作区。':'保存到待办收集箱';
+      else{
+        const books=await api.kernel.notebooks();
+        if(!this.form.isConnected)return;
+        if(!books.length){book.textContent='请先打开一个可写的思源笔记本。';return;}
+        book.innerHTML='<label>首次创建收集箱，选择笔记本<select name="notebook"><option value="">选择笔记本</option>'+
+          books.map(b=>'<option value="'+safe(b.id)+'">'+safe(b.title)+'</option>').join('')+'</select></label>';
+      }
+      this.ready=true;this.sync();
+    }catch{book.textContent='收集箱暂时无法读取，请关闭后重试。';}
+  }
+  error(text:string,uncertain=false){
+    if(uncertain)this.ready=false;
+    this.setSaving(false);
+    this.form.querySelector<HTMLElement>('.plan-error')!.textContent=text;
+  }
+  value(){
+    if(!this.ready)return;
+    const title=this.field('title')?.value.trim(),notebook=this.field('notebook')?.value;
+    if(!this.row&&!title){this.error('请填写待办内容。');this.field('title').focus();return;}
+    const workId=this.field('work')?.value;
+    if(this.group&&!this.row&&(!workId||!this.group.works.has(workId))){
+      this.error('请选择本组内的工作区。');this.field('work')?.focus();return;
+    }
+    if(notebook===''){this.error('请选择存放收集箱的笔记本。');return;}
+    const day=this.field('date').value;
+    if(!checkDay(day)){this.error('请填写有效日期。');return;}
+    const slot:Slot={day};
+    if(!this.field('allDay').checked){
+      const value=this.field('start').value;
+      if(!value){this.error('请选择开始时间，或改为全天。');return;}
+      slot.start=minutes(value);slot.end=this.end();
+      if(!this.field('midnight').checked&&this.field('end').validity.badInput){this.error('请检查结束时间。');return;}
+      if(slot.end!==undefined&&slot.end<=slot.start){this.error('结束时间应晚于开始时间。跨天任务请分段安排。');return;}
+    }
+    try{
+      const category=categoryName(this.field('category').value)||undefined;
+      return {title,notebook,slot,category,workId};
+    }catch(err){
+      this.error(err instanceof Error?err.message:'请检查分类。');
+      this.field('category').focus();
+    }
+  }
+}

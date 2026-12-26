@@ -1,3 +1,4 @@
+import {answerNext} from './helpers/decision.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
@@ -445,7 +446,7 @@ for(const stage of ['pins','handoff'])for(const destination of ['document','conn
    const load=f.p.loadData;f.p.loadData=async(key:string)=>{if(key==='work-formal-v2'&&new Error().stack?.includes('getPins')){reading=true;await delayed.promise;throw Error('synthetic pins read failure');}return load(key);};
   }else{
    f.draft('虚构准备');await f.p.send(f.root);assert.equal((await f.p.workStore.chatLink(f.p.activeThreadId)).state,'ready');
-   f.dom.window.confirm=()=>true;f.setQueued();f.delay.stream=delayed;
+   void answerNext(f.dom.window.document);f.setQueued();f.delay.stream=delayed;
   }
   const beforeCreates=f.calls.filter(x=>x.path==='/chats').length,beforeStreams=f.calls.filter(x=>x.path.endsWith('/chat/stream')).length;
   const creating=f.p.startNewChat(f.root);await until(()=>stage==='pins'?reading:f.calls.filter(x=>x.path.endsWith('/chat/stream')).length>beforeStreams);
@@ -463,8 +464,8 @@ for(const stage of ['pins','handoff'])test(`new preflight ${stage} late success 
   if(stage==='pins'){
    const load=f.p.loadData;f.p.loadData=async(key:string)=>{if(key==='work-formal-v2'&&new Error().stack?.includes('getPins')){reading=true;await delayed.promise;}return load(key);};
    f.dom.window.confirm=(text:string)=>{prompts.push(text);return false;};
-  }else{f.dom.window.confirm=()=>true;f.dom.window.prompt=(text:string)=>{prompts.push(text);return '';};f.delay.stream=delayed;}
-  const streams=f.calls.filter(x=>x.path.endsWith('/chat/stream')).length;const creating=f.p.startNewChat(f.root);await until(()=>stage==='pins'?reading:f.calls.filter(x=>x.path.endsWith('/chat/stream')).length>streams);await f.navigate(B);delayed.release();await creating;assert.deepEqual(prompts,[]);
+  }else{void answerNext(f.dom.window.document);f.dom.window.prompt=(text:string)=>{prompts.push(text);return '';};f.delay.stream=delayed;}
+  const streams=f.calls.filter(x=>x.path.endsWith('/chat/stream')).length;const creating=f.p.startNewChat(f.root);await until(()=>stage==='pins'?reading:f.calls.filter(x=>x.path.endsWith('/chat/stream')).length>streams);await f.navigate(B);delayed.release();await creating;assert.deepEqual(prompts,[]);assert.equal(f.dom.window.document.querySelector('[data-decision]'),null);
  }finally{delayed.release();f.close();}
 });
 
@@ -476,7 +477,7 @@ test('current-scene pins read failure remains visible and preserves its original
 });
 test('current-scene failed handoff remains visible while its requested new Chat is being created',async()=>{
  const f=await fixture();const creatingGate=gate();try{
-  await f.p.startNewChat(f.root);f.draft('虚构准备');await f.p.send(f.root);f.dom.window.confirm=()=>true;f.setQueued();f.delay.create=creatingGate;
+  await f.p.startNewChat(f.root);f.draft('虚构准备');await f.p.send(f.root);void answerNext(f.dom.window.document);f.setQueued();f.delay.create=creatingGate;
   const creating=f.p.startNewChat(f.root);await until(()=>f.calls.filter(x=>x.path==='/chats').length===2);assert.match(f.root.querySelector('[data-status]')?.textContent||'',/旧 Chat 暂不可用.*接力信息结果未确认/);creatingGate.release();await creating;
  }finally{creatingGate.release();f.close();}
 });
@@ -838,7 +839,7 @@ test('activity review regression: delayed activity open must not supersede a new
  const f=await fixture();let opening:Promise<unknown>|undefined;const hold=gate();try{
   await f.p.startNewChat(f.root);f.draft('original');await f.p.send(f.root);
   const row=f.p.replyActivities.list(f.p.connectionIdentity())[0];
-  await f.p.startNewChat(f.root);const second=f.p.activeThreadId;await f.p.startNewChat(f.root);const newer=f.p.activeThreadId;await f.p.selectChat(f.root,second);
+  void answerNext(f.dom.window.document,false);await f.p.startNewChat(f.root);const second=f.p.activeThreadId;await f.p.startNewChat(f.root);const newer=f.p.activeThreadId;await f.p.selectChat(f.root,second);
   const original=f.p.workStore.chatLink.bind(f.p.workStore);let held=false;
   f.p.workStore.chatLink=async(id:string)=>{const result=await original(id);if(!held){held=true;await hold.promise;}return result;};
   opening=f.p.openReplyActivity(f.root,row).catch((error:Error)=>error);
@@ -850,7 +851,7 @@ test('activity review regression: delayed activity open must not supersede a new
 test('activity review regression: activity open must refuse substituted local legacy source',async()=>{
  const f=await fixture();try{
   await f.p.startNewChat(f.root);f.draft('original');await f.p.send(f.root);
-  const row=f.p.replyActivities.list(f.p.connectionIdentity())[0];await f.p.startNewChat(f.root);
+  const row=f.p.replyActivities.list(f.p.connectionIdentity())[0];void answerNext(f.dom.window.document,false);await f.p.startNewChat(f.root);
   const formal=f.data.get('work-formal-v2').chats.find((link:any)=>link.chatId===row.target.link.chatId);const thread=f.p.threads.find((thread:any)=>thread.id===row.target.link.chatId);const source={adapter:'studio',connectionId:'studio-default',installId:null};Object.assign(formal,source);Object.assign(row.target.link,source);Object.assign(thread,source,{legacyBridgeUrl:f.p.bridgeUrl+'/substituted'});
   let reads=0;f.p.loadThreadMessages=async()=>{reads++;return true;};
   const outcome=await f.p.openReplyActivity(f.root,row).catch((error:Error)=>error);

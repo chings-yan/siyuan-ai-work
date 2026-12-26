@@ -1,4 +1,4 @@
-// Loaded only for the dialog. This overlay lives outside the host tab.
+// Shared by the independent dialog and the in-page task list.
 export const TODO_CSS=`
 .hwb-inbox{
   --paper:var(--b3-theme-background,Canvas);
@@ -55,6 +55,8 @@ export const TODO_CSS=`
 .hwb-inbox .to-symbol svg{width:16px;height:16px;stroke-width:1.9}
 .hwb-inbox .to-list{min-width:0;flex:1;display:flex;flex-direction:column;gap:12px;padding:0 var(--pad);overflow:auto}
 .hwb-inbox .to-list-heading{justify-content:space-between;color:color-mix(in srgb,var(--to-accent) 77%,var(--ink));font-size:27px;line-height:1.3;font-weight:500;font-variant-numeric:tabular-nums}
+.hwb-inbox [data-category-filter]{font:500 13px/1.4 var(--hwb-font,sans-serif);max-width:48%;margin-right:auto;color:var(--hint);padding:4px 7px;text-overflow:ellipsis}
+.hwb-inbox [data-category-filter].to-selected,.hwb-inbox [data-item-category]{color:var(--to-accent)}
 .hwb-inbox [data-view-title]{font:inherit;font-weight:700;letter-spacing:-.02em;margin:0;color:inherit}
 .hwb-inbox :is([data-add],[data-search])>.to-line{border:1px solid transparent;padding:4px 5px 4px 11px;border-radius:11px;flex-wrap:nowrap;background:var(--mist)}
 .hwb-inbox :is([data-add],[data-search])>.to-line:focus-within{border-color:color-mix(in srgb,var(--to-accent) 55%,transparent);box-shadow:0 0 0 2px color-mix(in srgb,var(--to-accent) 12%,transparent);background:var(--paper)}
@@ -68,8 +70,14 @@ export const TODO_CSS=`
 .hwb-inbox [data-preview] button{background:var(--mist);margin-right:6px;font-size:12px;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .hwb-inbox [data-assignment]{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;overflow-wrap:anywhere}
 .hwb-inbox [data-assign-controls]{display:flex;align-items:center;min-width:0;gap:5px;max-width:100%}
-.hwb-inbox [data-assign-controls] span{flex:none}
+.hwb-inbox [data-assign-controls] span{flex:none;max-width:8em;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
 .hwb-inbox [data-assign-controls] :is(select,button){flex-shrink:1;max-width:205px;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:4px 7px;color:var(--to-accent);background:var(--mist)}
+.hwb-inbox [data-add-category]{white-space:nowrap}
+.hwb-inbox input[name=category]{color:var(--ink);padding:4px 7px;width:11em}
+.hwb-inbox [data-to=schedule]{font-size:12px;padding:4px 7px;background:var(--mist)}
+.hwb-inbox [data-add-schedule]{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:8px;font-size:13px}
+.hwb-inbox :is([data-add-schedule],[data-edit]) label{white-space:nowrap}
+.hwb-inbox [data-midnight]{color:var(--hint)}
 .hwb-inbox [data-location] select{max-width:min(46%,160px);text-overflow:ellipsis;padding:4px 7px;color:var(--ink)}
 .hwb-inbox :is([data-results],[data-settings],[data-tools]){overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;flex:1 1 auto;min-height:100px;padding:3px}
 .hwb-inbox [data-results]{margin:-3px}
@@ -146,6 +154,8 @@ export const TODO_CSS=`
   .hwb-inbox .to-days small{font-size:10px}
   .hwb-inbox [data-to=tools] svg{display:none}
   .hwb-inbox [data-edit]{padding:8px}
+  .hwb-inbox :is([data-add-schedule],[data-edit]) label:has([name=day]){flex-basis:100%}
+  .hwb-inbox :is([data-add-schedule],[data-edit]) input[type=time]{padding-inline:3px}
 }
 @media(max-width:395px){
   .hwb-inbox [data-to=work]{order:-1;padding-inline:2px}
@@ -161,6 +171,7 @@ export const TODO_CSS=`
 }
 .hwb-inbox[data-compose]{width:min(490px,94vw);height:fit-content}
 .hwb-inbox[data-compose] header{padding:18px var(--pad) 10px}
+.hwb-inbox[data-compose] [data-add-group]{min-width:0;margin-left:6px;font-size:13px;color:var(--hint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hwb-inbox[data-compose] .to-list{padding:3px var(--pad) 16px;flex:auto}
 .hwb-inbox[data-compose] [data-assignment]{margin-top:12px;row-gap:10px}
 .hwb-inbox[data-compose] footer{justify-content:flex-end;gap:8px;padding:18px 0 0}
@@ -170,5 +181,77 @@ export const TODO_CSS=`
 @media(forced-colors:active){
   .hwb-inbox .to-symbol,.to-row [role=checkbox]{border:1px solid ButtonText}
   .hwb-inbox button[aria-pressed=true]{outline:2px solid Highlight}
+}
+`;
+
+// The host already owns the workbench navigation and page size. The task
+// filters become a single segmented row even on a wide desktop.
+export const INLINE_TODO_CSS=`
+.hwb-inbox[data-inline]{
+  container:task-panel / inline-size;
+  --pad:clamp(14px,3.6cqw,46px);
+  position:relative;inset:auto;min-width:0;min-height:0;width:100%;height:100%;max-width:1150px;max-height:none;
+  margin:0 auto;border:none;border-radius:0;box-shadow:none;overflow:auto;overscroll-behavior:contain
+}
+.hwb-inbox[data-inline]:not([data-compose]):has([data-main]:not([hidden])){background:var(--paper)}
+.hwb-inbox[data-inline] header{padding:25px var(--pad) 16px;gap:5px;flex-wrap:wrap}
+.hwb-inbox[data-inline] header [data-heading],
+.hwb-inbox[data-inline]:not([data-compose]):has([data-main]:not([hidden])) header strong{
+  width:auto;max-width:100%;padding:0;margin:0;line-height:1.4;font-size:clamp(21px,3.4cqw,27px);letter-spacing:-.025em
+}
+.hwb-inbox[data-inline] [data-view-count]{font-variant-numeric:tabular-nums;font-size:14px;color:var(--hint);margin-inline-start:5px}
+.hwb-inbox[data-inline] [data-main]{flex-direction:column;gap:0}
+.hwb-inbox[data-inline] .to-list{gap:13px;padding:3px var(--pad) 10px;scrollbar-width:thin}
+.hwb-inbox[data-inline] .to-list-heading{gap:8px;flex-wrap:wrap}
+.hwb-inbox[data-inline] .to-list-heading:not(:has(nav:not([hidden]),select:not([hidden]))){display:none}
+.hwb-inbox[data-inline] [data-main] nav{
+  flex:none;max-width:100%;flex-direction:row;gap:1px;background:var(--mist);border-radius:9px;border:0;
+  padding:3px;overflow:visible
+}
+.hwb-inbox[data-inline] [data-tab]{
+  border-radius:7px;flex:none;color:var(--hint);white-space:nowrap;font-size:13px;
+  padding:4px clamp(8px,1.4cqw,18px);line-height:1.55
+}
+.hwb-inbox[data-inline] [data-tab][aria-pressed=true]{
+  background:var(--paper);color:var(--ink);box-shadow:0 1px 4px var(--line)
+}
+.hwb-inbox[data-inline] .to-symbol{display:none}
+.hwb-inbox[data-inline] [data-category-filter]{margin:0 0 0 auto}
+.hwb-inbox[data-inline] [data-add]>.to-line{padding-block:6px}
+.hwb-inbox[data-inline] [data-assignment]{margin-top:9px}
+.hwb-inbox[data-inline] [data-todo-notice],
+.hwb-inbox[data-inline]:not([data-compose]):has([data-main]:not([hidden])) [data-todo-notice]{
+  padding:8px var(--pad) 12px;flex:none
+}
+.hwb-inbox[data-inline]:not([aria-busy=true]) [data-todo-notice]:empty{display:none}
+.hwb-inbox[data-inline] [data-results]{min-height:125px}
+.hwb-inbox[data-inline] [data-results] .to-empty{padding:clamp(22px,8vh,72px) 0}
+.hwb-inbox[data-inline] .to-row{min-height:51px}
+.hwb-inbox[data-inline] .to-row .to-task{font-size:15px}
+@container task-panel (max-width: 640px){
+  .hwb-inbox[data-inline] header{padding-block:14px 10px;gap:2px}
+  .hwb-inbox[data-inline] header button{padding-inline:6px;font-size:12px}
+  .hwb-inbox[data-inline] header .to-icon{width:28px;padding:0}
+  .hwb-inbox[data-inline] .to-list{gap:10px}
+  .hwb-inbox[data-inline] [data-assign-controls] :is(select,button){max-width:min(155px,60cqw)}
+  .hwb-inbox[data-inline] [data-category-filter]{max-width:min(150px,100%);margin-inline-start:0}
+  .hwb-inbox[data-inline] .to-row{gap:4px}
+  .hwb-inbox[data-inline] article .to-row{display:grid;grid-template-columns:25px minmax(0,1fr) auto auto;row-gap:0;padding:6px 0}
+  .hwb-inbox[data-inline] .to-row time{grid-area:2/2/3/-1;margin-inline-end:0}
+  .hwb-inbox[data-inline] article .to-row::after{left:29px}
+  .hwb-inbox[data-inline] .to-task{padding:4px 0}
+  .hwb-inbox[data-inline] [data-tools] svg{display:none}
+  .hwb-inbox[data-inline] [data-edit]{padding:8px}
+  .hwb-inbox[data-inline] :is([data-add-schedule],[data-edit]) label:has([name=day]){flex-basis:100%}
+  .hwb-inbox[data-inline] .to-days{gap:0}
+  .hwb-inbox[data-inline] .to-days small{font-size:10px}
+}
+@container task-panel (max-width: 470px){
+  .hwb-inbox[data-inline] header .to-spacer{flex:1 0 100%;height:0}
+  .hwb-inbox[data-inline] header [data-heading]{max-width:calc(100% - 50px)}
+  .hwb-inbox[data-inline] [data-to=tools] svg{display:none}
+  .hwb-inbox[data-inline] [data-to=reload]{margin-left:auto}
+  .hwb-inbox[data-inline] [data-tab]{padding:4px 8px}
+  .hwb-inbox[data-inline] [data-main] nav{flex-wrap:wrap}
 }
 `;

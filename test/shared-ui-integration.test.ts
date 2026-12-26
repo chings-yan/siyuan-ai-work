@@ -1,3 +1,4 @@
+import {answerNext} from './helpers/decision.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture,link,W,tick} from './shared-ui-fixture.ts';
@@ -41,7 +42,7 @@ test('shared late context snapshot cannot replace a newly selected document snap
 
 test('unknown new Chat activates a separate draft and preserves the original on return',async()=>{
  const f=await fixture();try{
-  const old=link('original-before-create');await f.p.workStore.linkChat(old);f.p.threads=[f.p.threadFromLink(old)];f.p.activeThreadId=old.chatId;f.p.activateDraft();f.p.loadThreadMessages=async()=>{};f.dom.window.confirm=()=>false;
+  const old=link('original-before-create');await f.p.workStore.linkChat(old);f.p.threads=[f.p.threadFromLink(old)];f.p.activeThreadId=old.chatId;f.p.activateDraft();f.p.loadThreadMessages=async()=>{};void answerNext(f.dom.window.document,false);
   const original=f.p.activeThreadId,oldText='fictional old draft before unknown create';
   f.input.value=oldText;
   let creates=0;
@@ -63,7 +64,7 @@ test('unknown new Chat activates a separate draft and preserves the original on 
 
 test('unstored new Chat activates its own draft while preserving pending identity evidence',async()=>{
  const f=await fixture();try{
-  const old=link('original-before-unstored');await f.p.workStore.linkChat(old);f.p.threads=[f.p.threadFromLink(old)];f.p.activeThreadId=old.chatId;f.p.activateDraft();f.p.loadThreadMessages=async()=>{};f.dom.window.confirm=()=>false;
+  const old=link('original-before-unstored');await f.p.workStore.linkChat(old);f.p.threads=[f.p.threadFromLink(old)];f.p.activeThreadId=old.chatId;f.p.activateDraft();f.p.loadThreadMessages=async()=>{};void answerNext(f.dom.window.document,false);
   f.input.value='fictional original before failed formal save';
   let creates=0;f.p.bridgeClient=(documentRootId:string)=>({createChat:async(chatId:string,connectionId:string,title:string)=>{creates++;return {chat:{chatId,connectionId,title,documentRootId,kind:'serve',profile:'default',installId:'fictional-install',storedSessionId:null,state:'pending'}};}});
   f.p.workStore.linkChat=async()=>{throw Error('fictional formal write failure');};

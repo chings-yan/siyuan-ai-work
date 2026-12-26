@@ -1,3 +1,4 @@
+import {askDecision} from '../decision.ts';
 import {mountHermesBotRooms} from '../work/hermes-bot-room-panel.ts';
 import type {BotRoomChoice} from '../work/hermes-bot-rooms.ts';
 import {ReaderSessionDirectory,type ReaderDirectoryPosition} from './hermes-directory.ts';
@@ -125,7 +126,7 @@ interface Options {
   memory?:import('../work/room-memory.ts').RoomMemoryScope;
   reading?:NonNullable<Parameters<typeof mountHermesBotRooms>[1]['reading']>;
   capture?:(text:string)=>void;
-  workTitle?:string;pluginName?:string;pdf?:ReaderPdfQuestionsOptions;isCurrentSource?:()=>boolean;adoptAnswer?:(answer:ReaderNoteAnswer,verify:()=>Promise<void>,current:()=>boolean)=>Promise<void>;element:HTMLElement;workId:string;service:ReaderAiService;source:()=>{id:string;title:string};beforeCapture?:()=>Promise<void>;confirm?:(text:string)=>boolean;isVisible?:()=>boolean;openConnectionSettings?:(source:HTMLElement)=>void}
+  workTitle?:string;pluginName?:string;pdf?:ReaderPdfQuestionsOptions;isCurrentSource?:()=>boolean;adoptAnswer?:(answer:ReaderNoteAnswer,verify:()=>Promise<void>,current:()=>boolean)=>Promise<void>;element:HTMLElement;workId:string;service:ReaderAiService;source:()=>{id:string;title:string};beforeCapture?:()=>Promise<void>;isVisible?:()=>boolean;openConnectionSettings?:(source:HTMLElement)=>void}
 /** A view only: switching materials disposes this DOM, never the Work-owned remote session. */
 export class ReaderAiPanel {
  private disposed=false;private generation=0;private selectedId:string|null=null;private renderedId:string|null=null;private loadedId:string|null=null;
@@ -169,10 +170,7 @@ export class ReaderAiPanel {
   this.q<HTMLSelectElement>('[data-reader-ai-chat]').onchange=()=>{const id=this.q<HTMLSelectElement>('[data-reader-ai-chat]').value;void this.action(async()=>{await this.flushDraft();this.selectedId=id;this.loadedId=null;if(this.state?.chats.find(c=>c.id===id)?.lifecycle==='active')await options.service.select(options.workId,id);});};
   this.q<HTMLButtonElement>('[data-reader-ai-archive]').onclick=()=>void this.changeLifecycle('archived');
   this.q<HTMLButtonElement>('[data-reader-ai-restore]').onclick=()=>void this.changeLifecycle('active');
-  this.q<HTMLButtonElement>('[data-reader-ai-delete]').onclick=()=>{
-   const message='仅从 Reader 本地删除此聊天。Hermes 远端历史和 Work 正式绑定仍然保留；笔记、附件和导图不会删除。继续删除？';
-   if((options.confirm??(text=>root.ownerDocument.defaultView!.confirm(text)))(message))void this.changeLifecycle('deleted-local');
-  };
+  this.q<HTMLButtonElement>('[data-reader-ai-delete]').onclick=()=>void this.changeLifecycle('deleted-local');
   this.q<HTMLButtonElement>('[data-reader-ai-recover]').onclick=()=>void this.action(async()=>{const c=this.current();if(!c)return;
    if(!c.run&&c.bindingState!=='creating'){if(!this.historyRead?.waiting)this.readHistory(c.id);return;}
    await options.service.recover(options.workId,c.id);this.historyRead=undefined;},true);
@@ -361,7 +359,27 @@ export class ReaderAiPanel {
    },current);
   });
  }
- private async changeLifecycle(next:'active'|'archived'|'deleted-local'){const id=this.selectedId;if(!id)return;await this.action(async()=>{await this.flushDraft();await this.options.service.lifecycle(this.options.workId,id,next);this.selectedId=next==='active'?id:null;this.viewMode='active';this.renderedId=null;this.loadedId=null;});}
+ private async changeLifecycle(next:'active'|'archived'|'deleted-local'){
+  const chat=this.current();
+  if(!chat||!this.live())return;
+  const {id,lifecycle}=chat,source=this.options.source().id,revision=this.editRevision;
+  const current=()=>this.live()&&this.options.source().id===source&&this.selectedId===id&&
+    this.current()?.lifecycle===lifecycle&&this.editRevision===revision&&!this.rooms&&!this.directory;
+  await this.action(async()=>{
+   // action() closes the overflow menu. Its summary remains visible while
+   // the user decides and remains a valid focus target on cancellation.
+   if(next==='deleted-local'&&!await askDecision(this.q('.reader-ai-session summary'),{
+    title:'从 Reader 删除会话？',accept:'从本地删除',danger:true,
+    message:'仅从 Reader 本地删除此聊天。Hermes 远端历史和工作区绑定仍会保留。笔记、附件和导图不会删除。'
+   }))return;
+   if(!current())return;
+   await this.flushDraft();
+   if(!current())return;
+   await this.options.service.lifecycle(this.options.workId,id,next);
+   if(this.disposed)return;
+   this.selectedId=next==='active'?id:null;this.viewMode='active';this.renderedId=null;this.loadedId=null;
+  });
+ }
  private historyLimit=historyPageSize;
  private prependOffset?:number;
  private historyRead?:{id:string;waiting:boolean;error?:string};

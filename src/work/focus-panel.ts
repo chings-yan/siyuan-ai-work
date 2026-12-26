@@ -1,6 +1,11 @@
 import {isValidDocumentRootId} from '../core.ts';
 import {FOCUS_MINUTES, REST_MINUTES, focusDurations, projectFocus, type FocusAction, type FocusPort, type FocusSnapshot} from './focus-timer.ts';
 
+// Both the original standalone work page and the shared navigation host use this timer.
+export function workspaceScreenSelector(withNavigation:boolean){
+  return '.sac-work-page > '+(withNavigation?'.sac-desk > ':'')+'.sac-page-inner > main[data-workspace-screen]';
+}
+
 const feedback = '<span data-focus-feedback role="status"></span><button type="button" data-focus-retry hidden>重试读取计时</button>';
 export const focusSummary = `<div class="sac-focus-summary"><span>所有工作区累计专注时长</span><strong data-focus-total tabindex="-1">读取中…</strong>${feedback}</div>`;
 
@@ -133,7 +138,8 @@ export class WorkFocusPanel {
 
   private surface(): {detail: HTMLElement | null; workId?: string} {
     // Reader and the toolbar supply a dedicated host and a Work ID from their route or chooser.
-    const screen = this.boundWorkId ? this.root : this.root.querySelector<HTMLElement>(':scope > .sac-work-page > .sac-page-inner > main[data-workspace-screen]');
+    const screen = this.boundWorkId ? this.root : this.root.querySelector<HTMLElement>(
+      ':scope > '+workspaceScreenSelector(!!this.root.firstElementChild?.hasAttribute('data-scene')));
     const workId = this.boundWorkId ? this.boundWorkId() : screen?.dataset.workspaceScreen;
     const detail = screen?.querySelector<HTMLElement>(':scope > section.sac-work-focus[data-focus-work]') ?? null;
     return {detail, workId: isValidDocumentRootId(workId) && detail?.dataset.focusWork === workId ? workId : undefined};

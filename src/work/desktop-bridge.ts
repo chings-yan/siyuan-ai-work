@@ -3,7 +3,7 @@ import {DEFAULT_BRIDGE_URL} from '../bridge.ts';
 const messages:Record<string,string>={
  unsupported:'请在思源桌面客户端中自动连接；浏览器端可在高级设置中连接已有组件。',
  runtime:'当前思源的桌面运行时过旧，请升级思源后自动连接；已有连接仍可使用。',
- package_missing:'安装包缺少自动连接组件，请安装完整的 Hermes Workbench 插件更新。',
+ package_missing:'安装包缺少自动连接组件，请重新安装完整的插件包。',
  custom_address:'当前使用自定义连接地址，请在高级设置中检查原连接。自动连接只管理本机默认地址。',
  port_occupied:'本机连接端口正被其他程序使用，未改动该程序。请关闭冲突程序后重试，或在高级设置中连接原组件。',
  pairing_file:'本机配对文件暂不可读取，已有配对已保留。请检查文件权限，或在高级设置中使用原配对。',

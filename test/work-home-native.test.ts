@@ -82,7 +82,7 @@ test('plugin registers native Home during onload; topbar and Work picker share t
   let PluginClass:any;try{PluginClass=loadDesktopModule(new URL('../dist/index.js', import.meta.url), () => require('../dist/index.js')).default;}finally{(Module as any)._load=originalLoad;}
   const manifest = JSON.parse(readFileSync(new URL('../plugin.json', import.meta.url), 'utf8'));
   const plugin:any=new PluginClass();plugin.name=manifest.name;plugin.app={};plugin.models={};plugin.addCommand=()=>{};
-  plugin.addIcons=()=>{};plugin.addTab=(options:any)=>{registration=options;};plugin.addDock=()=>({});plugin.addTopBar=(options:any)=>{if(options.title.endsWith(' · Work'))topbar=options;};plugin.loadData=async()=>undefined;plugin.eventBus={on:()=>{},off:()=>{}};
+  plugin.addIcons=()=>{};plugin.addTab=(options:any)=>{registration=options;};plugin.addDock=()=>({});plugin.addTopBar=(options:any)=>{if(options.title.endsWith(' · 工作区'))topbar=options;};plugin.loadData=async()=>undefined;plugin.eventBus={on:()=>{},off:()=>{}};
   plugin.workController.refreshFromEditor=async()=>{};
   plugin.currentEditor=()=>({protyle:{element:dom.window.document.querySelector('.protyle'),block:{rootID:'20260929120000-aaaaaaa'}}});
   plugin.onload();
@@ -91,7 +91,7 @@ test('plugin registers native Home during onload; topbar and Work picker share t
     assert.equal(opened.length,0,'startup must not open Home');
     plugin.workCatalog.load=async()=>({works:[],continueWorks:[],recentTasks:{kind:'found',value:[]}});
     plugin.onLayoutReady();
-    assert.equal(topbar.title, manifest.displayName['zh-CN']+' · Work');
+    assert.equal(topbar.title, manifest.displayName.default+' · 工作区');
     topbar.callback();await new Promise(resolve=>setTimeout(resolve,10));
     assert.equal(opened[0].custom.id,':hermes-work:v1:'+manifest.name);
     assert.deepEqual(opened[0].custom.data,{});
@@ -115,7 +115,7 @@ test('plugin registers native Home during onload; topbar and Work picker share t
     await plugin.openWorkPage({kind:'list'});
     assert.equal(opened[1].custom.id,opened[0].custom.id);assert.equal(mounts,2);
     assert.equal(dom.window.document.querySelector<HTMLTextAreaElement>('#draft')!.value,'保留草稿');
-    assert.deepEqual([...dom.window.document.querySelectorAll('#page [data-work-page=home] h2')].map(el=>el.textContent),['待办','工作区']);
+    assert.deepEqual([...dom.window.document.querySelectorAll('#page [data-work-page=home] h2')].map(el=>el.textContent),['日历','待办','继续工作']);
     assert.equal(dom.window.document.querySelector('#page [data-page-action=list],#page [data-page-action=filtered-list]'),null);
     assert.equal(plugin.currentDocumentId(),'20260929120000-aaaaaaa');
     const realController=plugin.workController;

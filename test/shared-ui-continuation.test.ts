@@ -1,3 +1,4 @@
+import {answerNext} from './helpers/decision.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {fixture,link,W,D,tick} from './shared-ui-fixture.ts';
@@ -9,14 +10,14 @@ test('Work 资料确认读取原生可编辑标题，分清资料文档与目标
   p.currentDocumentId=()=>source;p.currentEditor=()=>({protyle:{element:editor,block:{rootID:source}}});
   p.workService.readWork=async(id:string)=>({id,title:'虚构工作计划',goal:'',status:'active'});
   const writes:any[]=[];p.workService.linkExternalDocument=async(id:string,sourceId:string,approved:boolean,check:()=>void)=>{check();writes.push([id,sourceId,approved]);};
-  let confirmation='';dom.window.confirm=(message:string)=>{confirmation=message;return false;};
+  const confirmation=answerNext(dom.window.document,false);
   const chat=p.activeThreadId,input=root.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;input.value='虚构草稿';
   root.querySelector<HTMLButtonElement>('[data-action="work-picker"]')!.click();await tick();
   assert.match(root.querySelector('.sac-quick-context')!.textContent||'',/虚构访谈记录/);
   root.querySelector<HTMLButtonElement>(`[data-quick-action="link"][data-work-id="${W}"]`)!.click();await tick();
-  assert.match(confirmation,/关联当前文档为 Work 资料\n\n资料文档：虚构访谈记录\n目标 Work：虚构工作计划/);
+  assert.match(await confirmation,/关联当前文档为 Work 资料\n\n资料文档：虚构访谈记录\n目标 Work：虚构工作计划/);
   assert.deepEqual(writes,[]);
-  dom.window.confirm=()=>true;root.querySelector<HTMLButtonElement>(`[data-quick-action="link"][data-work-id="${W}"]`)!.click();await tick();
+  void answerNext(dom.window.document);root.querySelector<HTMLButtonElement>(`[data-quick-action="link"][data-work-id="${W}"]`)!.click();await tick();
   assert.deepEqual(writes,[[W,source,true]]);assert.equal(p.activeThreadId,chat);assert.equal(input.value,'虚构草稿');
  }finally{f.close();}
 });
@@ -24,7 +25,7 @@ test('Work 资料确认读取原生可编辑标题，分清资料文档与目标
 test('实际工作区选择器关闭后，原生关联在读取资料标题完成时取消写入',async()=>{
  const f=await fixture();try{
   const {p,root,dom}=f,source='20261009120000-ccccccc';p.currentDocumentId=()=>source;
-  dom.window.confirm=()=>true;let release!:()=>void,writes=0;
+  void answerNext(dom.window.document);let release!:()=>void,writes=0;
   const originalTitle=p.workHost.getDocumentTitle.bind(p.workHost);
   p.workHost.getDocumentTitle=async(id:string)=>{
    if(id!==source)return originalTitle(id);
@@ -53,6 +54,7 @@ for(const invalidation of ['closed-page','unloaded-plugin'] as const)test(`资�
   element.querySelector<HTMLButtonElement>(`[data-work-card="${W}"] [data-page-action="link"]`)!.click();await tick();assert.equal(typeof release,'function');
   if(invalidation==='closed-page')page.dispose();else p.disposed=true;
   release({id:W,title:'虚构工作计划',goal:'',status:'active'});await tick();
+  assert.equal(dom.window.document.querySelector('[data-decision]'),null);
   assert.equal(confirmed,0);assert.equal(writes,0);page.dispose();
  }finally{f.close();}
 });
@@ -80,6 +82,7 @@ test('captured document association · a changed list filter cancels the origina
     filter.value = ''; filter.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
     assert.ok(doc.querySelector(`[data-work-card="${W}"]`));
     finish(); await tick();
+    assert.equal(dom.window.document.querySelector('[data-decision]'),null);
     assert.equal(confirmations, 0, 'restoring the filter cannot revive a previous choice');
     assert.equal(writes, 0);
     assert.equal(doc.activeElement, filter);
@@ -97,7 +100,7 @@ test('captured document association · leaving workspace materials after confirm
     doc.querySelector<HTMLButtonElement>('[data-section="documents"]')!.click();
     let confirmations = 0, titleRequested = false;
     const writes: string[] = [];
-    dom.window.confirm = () => { confirmations++; return true; };
+    const approval=answerNext(doc);
     const originalTitle = p.workHost.getDocumentTitle.bind(p.workHost);
     p.workHost.getDocumentTitle = async (id: string) => {
       // A concurrent catalog refresh still needs the original Work title.
@@ -110,7 +113,7 @@ test('captured document association · leaving workspace materials after confirm
     let pending: Promise<void> | undefined;
     p.workService.linkExternalDocument = (...args: unknown[]) => pending = link(...args);
     doc.querySelector<HTMLButtonElement>('[data-page-action="link"]')!.click(); await tick();
-    assert.equal(confirmations, 1); assert.equal(titleRequested, true); assert.ok(pending);
+    assert.match(await approval,/访谈原文/); assert.equal(titleRequested, true); assert.ok(pending);
     doc.querySelector<HTMLButtonElement>('[data-section="sessions"]')!.click();
     finish(); await pending.catch(() => {}); await tick();
     assert.deepEqual(writes, []);
@@ -119,18 +122,15 @@ test('captured document association · leaving workspace materials after confirm
   } finally { finish(); f.close(); }
 });
 
-test('工作状态入口确认具体目标，取消、请求处理中和旧页面均不修改状态',async()=>{
+test('工作状态直接写入且不弹系统确认，请求处理中和旧页面均不修改状态',async()=>{
  const f=await fixture();try{
   const {p,root,dom}=f;const element=dom.window.document.createElement('main');dom.window.document.body.append(element);
   await p.workStore.linkChat(link('existing-chat'));
   const originalLinks=await p.workStore.listChats(W);
-  const page=p.mountWorkPage(element,null);let writes=0,confirmation='';let current=true;
+  const page=p.mountWorkPage(element,null);let writes=0;let current=true;
   p.workService.setStatus=async(id:string,status:string,approved:boolean,guard:any)=>{assert.equal(id,W);assert.equal(status,'completed');assert.equal(approved,true);assert.equal(guard.expectedStatus,'active');assert.equal(guard.isCurrent(),true);writes++;};
-  dom.window.confirm=(message:string)=>{confirmation=message;return false;};
-  assert.equal(await page.options.actions.setStatus(W,'completed','active',()=>current),false);assert.equal(writes,0);
-  assert.match(confirmation,/Work.*进行中.*已完成/);
-  assert.deepEqual(await p.workStore.listChats(W),originalLinks);
-  dom.window.confirm=()=>true;assert.equal(await page.options.actions.setStatus(W,'completed','active',()=>current),true);assert.equal(writes,1);
+  dom.window.confirm=()=>assert.fail('状态切换不应触发系统确认');
+  assert.equal(await page.options.actions.setStatus(W,'completed','active',()=>current),true);assert.equal(writes,1);
   assert.deepEqual(await p.workStore.listChats(W),originalLinks);
   p.abortController=new AbortController();await assert.rejects(page.options.actions.setStatus(W,'completed','active',()=>current),/回复|修改/);p.abortController=undefined;
   const read=p.workService.readWork;p.workService.readWork=async(id:string)=>{current=false;return read(id);};

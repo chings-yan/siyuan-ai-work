@@ -1,14 +1,15 @@
 import {todayKey} from '../todos/date.ts';
 import {projectTodos} from '../todos/projection.ts';
-import type {TodoService} from '../todos/service.ts';
-import type {NativeTodo, TodoSeed} from '../todos/types.ts';
+import type {TodoMeta,TodoService} from '../todos/service.ts';
+import type {NativeTodo, TodoSeed, VerifyGroupWork, WorkGroupScope} from '../todos/types.ts';
 import {pageIcon} from './page-icons.ts';
 
 const views = {all:'最近', today:'今天', inbox:'收集箱'};
 type View = keyof typeof views;
-type Preview = {task: NativeTodo; workId?:string; due?:string; important?:boolean};
+type Preview = {task: NativeTodo;meta?:TodoMeta};
 export interface HomeTodoPort {
   service:Pick<TodoService,'read'|'kernel'|'toggle'>;
+  verifyGroupWork?:VerifyGroupWork;
   open(seed:TodoSeed):void;
   openBlock(id:string):Promise<void>;
 }
@@ -20,28 +21,59 @@ const empty={all:'还没有待办。可以直接添加，稍后再分配工作�
 // retains a copy of the journal, or starts a query for each workspace.
 export class HomeTodos {
   private view:View='all';
+  private category?:string;
+  private group?:WorkGroupScope;
   private rows:Preview[]=[];
   private more=false;
   private loading=true;
   private failure=false;
   private status='';
-  private undo?:NativeTodo;
+  private undo?:{task:NativeTodo;workId?:string};
   private writing=false;
   private version=0;
   private reading=false;
+  private readGeneration=0;
   private disposed=false;
   constructor(private readonly root:HTMLElement, private readonly port:HomeTodoPort,
     private readonly visible:()=>boolean,private readonly name:(id:string)=>string|undefined,
-    private readonly names:()=>ReadonlyMap<string,string>) {}
+    private readonly names:()=>ReadonlyMap<string,string>,private readonly changed?:()=>void) {}
 
-  markup():string {
-    const tabs=Object.entries(views).map(([key,title])=>
+  setGroup(group?:WorkGroupScope){
+    if(this.group===group)return;
+    if(this.group?.name!==group?.name)this.category=undefined;
+    this.group=group;
+    if(group&&this.view==='inbox')this.view='all';
+    this.invalidateFilter();
+    this.rows=[];this.status='';this.undo=undefined;this.more=false;this.loading=true;
+  }
+  // Don't let an obsolete native query block a newly selected group. Ordinary
+  // refreshes within a filter still coalesce into a single follow-up read.
+  private invalidateFilter(){
+    this.version++;this.readGeneration++;this.reading=false;
+  }
+  setCategory(category?:string,defer=false){
+    if(this.category===category)return;
+    this.category=category;this.invalidateFilter();
+    this.rows=[];this.status='';this.undo=undefined;
+    if(!defer)this.refresh();
+  }
+  scheduleRow(id:string){
+    if(this.reading||this.writing||this.disposed||!this.visible())return;
+    return this.rows.find(row=>row.task.id===id);
+  }
+
+  park(){
+    this.invalidateFilter();this.rows=[];this.loading=true;this.failure=false;
+  }
+  markup(compact=false):string {
+    const tabs=Object.entries(views).filter(([key])=>!compact||key!=='inbox').map(([key,title])=>
       `<button type="button" data-page-action="todo-filter" data-todo-view="${key}" aria-pressed="${key===this.view}" title="${key==='all'?'最近创建的未完成待办':key==='today'?'今天到期及已逾期':'未分配工作区'}">${title}</button>`).join('');
     return `<section data-home-todos aria-label="待办">
       <div class="sac-todo-bar"><h2>待办</h2>
         <div class="sac-todo-views" role="group" aria-label="筛选待办">${tabs}</div>
+        <button data-page-action="clear-todo-category" type="button" title="清除日程与待办的分类筛选" ${this.category===undefined?'hidden':''}>${escape(this.category||'未分类')} ×</button>
         <div class="sac-page-actions">
-          <button type="button" data-page-action="todos" aria-haspopup="dialog">管理待办</button>
+          <button type="button" data-page-action="todos" ${compact?'':'aria-haspopup="dialog"'}>${compact?'查看全部':'管理待办'}</button>
           <button type="button" class="sac-tool-action" data-page-action="todo-add" aria-haspopup="dialog">${pageIcon('create')}新建待办</button>
         </div>
       </div>
@@ -53,18 +85,19 @@ export class HomeTodos {
     if(this.failure)return '<div role="status">待办暂时无法读取。<button type="button" data-page-action="todo-retry">重试</button></div>';
     if(this.loading && !this.rows.length)return '<div role="status">正在读取待办…</div>';
     const status=this.status?`<div role="status" class="sac-todo-status">${escape(this.status)}${this.undo?'<button type="button" data-page-action="todo-undo" '+(this.writing?'disabled':'')+'>撤销</button>':''}</div>`:'';
-    const message=this.more?'还有更多待办，请在「管理待办」中查看。':empty[this.view];
+    const message=this.more?'还有更多待办，请在「管理待办」中查看。':this.category!==undefined?'没有符合分类的待办。':this.group&&this.view==='all'?'本组没有未完成的待办。':empty[this.view];
     const today=todayKey();
-    const rows=this.rows.map(({task,workId,due,important})=>{
+    const rows=this.rows.map(({task,meta})=>{
+      const {workId,due,endTime,important,category}=meta??{};
       const title=escape(task.title),name=workId&&this.name(workId),date=due?.slice(0,10);
       const overdue=date && date<today;
       const day=date===today?'今天':date?.startsWith(today.slice(0,4))?date.slice(5):date;
-      const when=due?`<time datetime="${escape(due)}" ${overdue?'data-overdue':''}>${overdue?'逾期 ':''}${escape(day!)}${due.length>10?' '+escape(due.slice(11)):''}</time>`:'';
+      const when=due?`<time datetime="${escape(due)}" ${overdue?'data-overdue':''}>${overdue?'逾期 ':''}${escape(day!)}${due.length>10?' '+escape(due.slice(11))+(endTime?'–'+escape(endTime):''):''}</time>`:'';
       const owner=name?`<button type="button" data-page-action="work-todos" data-work-id="${escape(workId!)}" aria-haspopup="dialog" title="查看工作区待办 · ${escape(name)}">${pageIcon('layers')}<span>${escape(name)}</span></button>`
         :workId?'<span>工作区暂不可用</span>':'<span>收集箱</span>';
       return `<div data-home-todo="${escape(task.id)}">
         <button type="button" data-page-action="todo-toggle" aria-label="完成待办 ${title}" title="标为完成" ${this.writing?'disabled':''}><span></span></button>
-        <button type="button" data-page-action="todo-source" title="在思源打开 · ${title}">${important?'<span aria-label="重要">★</span> ':''}${title}</button>
+        <button type="button" data-page-action="todo-source" ${this.changed?'data-agenda-source="'+escape(task.id)+'"':''} title="在思源打开 · ${title}">${important?'<span aria-label="重要">★</span> ':''}${title}${category?'<span class="sac-todo-category">'+escape(category)+'</span>':''}</button>
         ${when}<div class="sac-todo-owner">${owner}</div>
       </div>`;
     }).join('');
@@ -79,6 +112,21 @@ export class HomeTodos {
     const id=active?.closest<HTMLElement>('[data-home-todo]')?.dataset.homeTodo;
     for(const button of this.root.querySelectorAll<HTMLElement>('[data-todo-view]'))
       button.setAttribute('aria-pressed',String(button.dataset.todoView===this.view));
+    const add=this.root.querySelector<HTMLButtonElement>('[data-home-todos] [data-page-action=todo-add]');
+    if(add){
+      add.disabled=this.group?.works.size===0;
+      add.title=add.disabled?'请先新建工作区或切换分组':'新建待办';
+    }
+    const inbox=this.root.querySelector<HTMLButtonElement>('[data-todo-view=inbox]');
+    if(inbox){
+      inbox.title=this.group?'打开独立收集箱，查看未分配工作区的待办':'未分配工作区';
+      if(this.group)inbox.setAttribute('aria-haspopup','dialog');else inbox.removeAttribute('aria-haspopup');
+    }
+    const chip=this.root.querySelector<HTMLButtonElement>('[data-page-action=clear-todo-category]');
+    if(chip){
+      chip.hidden=this.category===undefined;
+      chip.textContent=(this.category||'未分类')+' ×';
+    }
     area.innerHTML=this.results();
     if(focus){
       const match=Array.from(area.querySelectorAll<HTMLButtonElement>('button:enabled')).find(btn=>
@@ -99,24 +147,26 @@ export class HomeTodos {
   }
   private async read():Promise<void> {
     this.reading=true;
-    const ticket=this.version,view=this.view;
+    const ticket=this.version,view=this.view,generation=this.readGeneration;
+    const current=()=>ticket===this.version&&!this.disposed&&this.visible();
     try {
       const state=await this.port.service.read();
-      if(ticket!==this.version||!this.visible())return;
-      const page=await projectTodos(this.port.service.kernel,state,{view,limit:limit+1});
-      if(ticket!==this.version||!this.visible())return;
+      if(!current())return;
+      const page=await projectTodos(this.port.service.kernel,state,{view,limit:limit+1,category:this.category,group:this.group},current);
+      if(!current())return;
       this.rows=page.rows.slice(0,limit).map(task=>{
-        const {workId,due,important}=state.items[task.id]||{};
-        return {task,workId,due,important};
+        return {task,meta:state.items[task.id]};
       });
       this.more=Boolean(page.next || page.rows.length>limit);
     }catch{
       if(ticket===this.version){this.failure=true;this.rows=[];}
     }finally{
-      this.reading=false;
-      if(!this.disposed&&this.visible()){
-        if(ticket!==this.version)void this.read();
-        else {this.loading=false;this.paint();}
+      if(generation===this.readGeneration){
+        this.reading=false;
+        if(!this.disposed&&this.visible()){
+          if(ticket!==this.version)void this.read();
+          else {this.loading=false;this.paint();}
+        }
       }
     }
   }
@@ -126,43 +176,58 @@ export class HomeTodos {
     const action=target.dataset.pageAction;
     if(action==='work-todos'){
       const workId=target.dataset.workId;
-      if(workId && this.name(workId))this.port.open({workId,workNames:this.names()});
+      if(workId && this.name(workId))this.port.open({workId,workNames:this.names(),...target.closest('[data-home-todos]')&&this.category!==undefined&&{category:this.category}});
+      return true;
+    }
+    if(action==='quick-todos'){
+      this.port.open({view:'all',workNames:this.names(),group:this.group,category:this.category});
       return true;
     }
     if(!target.closest('[data-home-todos]'))return false;
     if(action==='todos'||action==='todo-add'){
-      this.port.open({view:this.view==='inbox'?undefined:this.view,compose:action==='todo-add',workNames:this.names()});
+      if(action==='todo-add'&&this.group?.works.size===0)return true;
+      this.port.open({view:this.view==='inbox'?undefined:this.view,compose:action==='todo-add',workNames:this.names(),...this.group&&{group:this.group},...this.category!==undefined&&{category:this.category}});
     }else if(action==='todo-filter'){
       const key=target.dataset.todoView;
+      // The inbox has no workspace owner. Keep the linked preview in place
+      // and open the global inbox explicitly, without changing the group.
+      if(key==='inbox'&&this.group){this.port.open({workNames:this.names()});return true;}
       if(key && Object.hasOwn(views,key) && this.view!==key){
         this.view=key as View;this.rows=[];this.refresh();
       }
     }else if(action==='todo-retry')this.refresh();
     else {
       const id=target.closest<HTMLElement>('[data-home-todo]')?.dataset.homeTodo;
-      const task=this.rows.find(row=>row.task.id===id)?.task;
+      const row=this.rows.find(row=>row.task.id===id);
+      const task=row?.task;
       if(action==='todo-source'&&task){
         void this.port.openBlock(task.id).catch(()=>{this.status='暂时无法打开原待办，请刷新后重试。';this.undo=undefined;this.paint();});
-      }else if(action==='todo-toggle'&&task)void this.toggle(task);
-      else if(action==='todo-undo'&&this.undo)void this.toggle(this.undo);
+      }else if(action==='todo-toggle'&&task)void this.toggle(task,row?.meta?.workId);
+      else if(action==='todo-undo'&&this.undo)void this.toggle(this.undo.task,this.undo.workId);
     }
     return true;
   }
-  private async toggle(task:NativeTodo) {
+  private async toggle(task:NativeTodo,workId?:string) {
     if(this.writing)return;
+    const category=this.category,group=this.group;
     this.writing=true;this.paint();
     try{
-      const updated=await this.port.service.toggle(task);
-      if(this.disposed)return;
-      this.undo=updated.done?updated:undefined;
+      if(group && this.port.verifyGroupWork){
+        if(!workId||!await this.port.verifyGroupWork(workId,group))throw Error();
+        if(this.disposed||group!==this.group||this.category!==category)return;
+      }
+      const updated=await this.port.service.toggle(task,group);
+      if(this.disposed||group!==this.group||this.category!==category)return;
+      this.undo=updated.done?{task:updated,workId}:undefined;
       this.status=updated.done?'已完成「'+updated.title+'」':'已恢复待办';
       this.rows=this.rows.filter(row=>row.task.id!==task.id);
     }catch{
-      this.undo=undefined;this.status='待办可能已变化，请核对原文。';
+      if(this.disposed||group!==this.group||this.category!==category)return;
+      this.undo=undefined;this.status=group?'待办或工作区可能已变化，请刷新后重试。':'待办可能已变化，请核对原文。';
     }finally{
       this.writing=false;
-      if(!this.disposed){this.paint();this.refresh();}
+      if(!this.disposed){this.paint();this.refresh();this.changed?.();}
     }
   }
-  dispose(){this.disposed=true;this.version++;this.rows=[];this.undo=undefined;}
+  dispose(){this.disposed=true;this.invalidateFilter();this.rows=[];this.undo=undefined;this.group=undefined;}
 }

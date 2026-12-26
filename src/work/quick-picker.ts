@@ -1,7 +1,7 @@
 import { bindDismissibleMenu } from './dismissible-menu.ts';
 import { documentLinkName, documentLinkConfirmation } from './document-link.ts';
 
-type QuickWork = { id: string; title: string; goal: string; status: string; error?: string; hasReadingProgress?: boolean };
+type QuickWork = { id: string; title: string; goal: string; group?:string; status: string; error?: string; hasReadingProgress?: boolean };
 type CurrentDocument = { id: string; title: string };
 type Intent = 'read' | 'tasks';
 type OpenWorkAction = (id: string, isCurrent: () => boolean) => Promise<void>;
@@ -19,7 +19,7 @@ type PickerOptions = {
   create(): Promise<void>;
   browse(): void;
   status(message: string): void;
-  confirm(message: string): boolean;
+  confirm(message: string): boolean|Promise<boolean>;
 };
 const esc = (value: string) => value.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -155,7 +155,7 @@ export class WorkQuickPicker {
     const currentWork = this.rows.find(row => row.id === this.workAtOpen && !row.error);
     const documentContext = !this.intent && this.captured ? `<p class="sac-quick-context">可关联的当前文档：${esc(documentLinkName(this.captured))}</p>` : '';
     const settings = currentWork && this.options.settings ? `<button type="button" data-quick-action="settings" data-work-id="${esc(currentWork.id)}">当前工作区设置</button>` : '';
-    body.innerHTML = `<label>查找工作区<input data-quick-search aria-label="查找工作区" placeholder="搜索名称或目标"></label>
+    body.innerHTML = `<label>查找工作区<input data-quick-search aria-label="查找工作区" placeholder="搜索名称、分组或目标"></label>
       ${documentContext}<div class="sac-quick-results">${this.results('')}</div>
       <p data-quick-status role="alert" hidden></p>
       ${this.intent ? '' : `<div class="sac-quick-footer">${settings}<button type="button" data-quick-action="create">新建工作区</button><button type="button" data-quick-action="browse">管理工作区</button></div>`}`;
@@ -164,9 +164,9 @@ export class WorkQuickPicker {
   private results(query: string): string {
     const needle = query.trim().toLocaleLowerCase();
     return this.rows.map((row, index) => {
-      if (!`${row.title} ${row.goal}`.toLocaleLowerCase().includes(needle)) return '';
+      if (!`${row.title} ${row.goal} ${row.group??''}`.toLocaleLowerCase().includes(needle)) return '';
       const id = esc(row.id), title = esc(row.title);
-      const summary = `<strong>${title}${this.workAtOpen === row.id && !row.error ? ' · 当前' : ''}</strong><small>${esc(row.goal || '未设置目标')}</small>`;
+      const summary = `<strong>${title}${this.workAtOpen === row.id && !row.error ? ' · 当前' : ''}</strong><small>${esc([row.group,row.goal].filter(Boolean).join(' · ')||'未设置目标')}</small>`;
       const progress = `<span data-quick-progress="${index}">${readingLabel(row)}</span>`;
       if (row.error) return `<div class="sac-quick-row">${summary}<small role="alert">${esc(row.error)}</small></div>`;
       if (this.intent) {
@@ -220,7 +220,8 @@ export class WorkQuickPicker {
       } else if (action === 'link') {
         const doc = this.captured;
         if (!doc || this.options.currentDocument()?.id !== doc.id) throw Error('当前文档已变化，请重新打开工作区列表关联');
-        if (!this.options.confirm(documentLinkConfirmation(doc, row))) return;
+        const answer=this.options.confirm(documentLinkConfirmation(doc, row));
+        if (!(typeof answer==='boolean'?answer:await answer)) return;
         if (!current() || !this.sameWork()) return;
         if (this.options.currentDocument()?.id !== doc.id) throw Error('当前文档已变化，请重新核对关联目标');
         const originalWork = this.workAtOpen;

@@ -1,3 +1,5 @@
+import {askDecision} from '../decision.ts';
+import {groupSuggestions,type GroupChoices} from './work-group.ts';
 import {markPluginRoot} from '../plugin-identity.ts';
 import {trapDialogKey} from './dialog-focus.ts';
 import { WorkCreator, type CreateContext, type CreateInput, type CreateResult, type ExistingDocument, type Notebook } from './create.ts';
@@ -12,7 +14,7 @@ const existingRecovery = (p:PendingOperation):{title:string;goal:string;workRead
   try { const v=JSON.parse(p.details);return v?.input?.mode==='current'&&typeof v.workReady==='boolean'&&v.documentId===p.workId?{title:typeof v.input.title==='string'?v.input.title:'',goal:typeof v.input.goal==='string'?v.input.goal:'',workReady:v.workReady,repairAttempted:v.repairAttempted===true}:null; } catch {return null;}
 };
 const pendingHasTask = (p:PendingOperation):boolean => {try {return Boolean(JSON.parse(p.details)?.input?.taskId);}catch{return false;}};
-type Draft = { context: CreateContext | null; input: CreateInput; notebooks: Notebook[]; blankNotebookId: string; contextNotebookId: string; selectedDocument: ExistingDocument | null; query: string; results: ExistingDocument[]; searchGeneration: number; searching: boolean; searchError: string; tasks: TaskView[]; taskQuery:string; taskResults:TaskView[]; selectedTask:TaskView|null; taskSearchGeneration:number; taskSearching:boolean; taskSearchError:string; pending: PendingOperation[]; deferred:Set<string>; taskError: string; locationError: string; error: string; notice:string; loadFailed: boolean; loading: boolean; busy: boolean; result: CreateResult | null };
+type Draft = { groups?:GroupChoices; context: CreateContext | null; input: CreateInput; notebooks: Notebook[]; blankNotebookId: string; contextNotebookId: string; selectedDocument: ExistingDocument | null; query: string; results: ExistingDocument[]; searchGeneration: number; searching: boolean; searchError: string; tasks: TaskView[]; taskQuery:string; taskResults:TaskView[]; selectedTask:TaskView|null; taskSearchGeneration:number; taskSearching:boolean; taskSearchError:string; pending: PendingOperation[]; deferred:Set<string>; taskError: string; locationError: string; error: string; notice:string; loadFailed: boolean; loading: boolean; busy: boolean; result: CreateResult | null };
 
 /** Shared form for Home and the current-document side action. Nothing automatically navigates after a write. */
 export class WorkCreateForm {
@@ -27,10 +29,10 @@ export class WorkCreateForm {
   private taskSearchTimer?:ReturnType<typeof setTimeout>;
   constructor(private readonly creator: WorkCreator, private readonly enter: (id: string) => Promise<void>, private readonly defaultNotebookId: () => string | Promise<string> = () => '', private readonly openDocument?:(id:string)=>Promise<void>,private readonly pluginName?:string, private readonly onCreated?:(id:string)=>void) {}
   private get taskIntegration(): boolean { return this.creator.taskIntegration !== false; }
-  async open(context: CreateContext | null, initialMode: CreateInput['mode'] = 'blank'): Promise<void> {
+  async open(context: CreateContext | null, initialMode: CreateInput['mode'] = 'blank',groups?:GroupChoices): Promise<void> {
     if (this.element) { this.element.querySelector<HTMLElement>('button')?.focus(); return; }
     const frozen = context ? { ...context } : null;
-    const draft: Draft = {context:frozen,input:{mode:initialMode,documentId:null,title:'',goal:'',notebookId:'',taskId:null},notebooks:[],blankNotebookId:'',contextNotebookId:'',selectedDocument:null,query:'',results:[],searchGeneration:0,searching:false,searchError:'',tasks:[],taskQuery:'',taskResults:[],selectedTask:null,taskSearchGeneration:0,taskSearching:false,taskSearchError:'',pending:[],deferred:new Set(),taskError:'正在读取最近未完成任务，可跳过',locationError:'',error:'',notice:'',loadFailed:false,loading:true,busy:false,result:null};
+    const draft: Draft = {context:frozen,groups,input:{...groups?.selected&&{group:groups.selected},mode:initialMode,documentId:null,title:'',goal:'',notebookId:'',taskId:null},notebooks:[],blankNotebookId:'',contextNotebookId:'',selectedDocument:null,query:'',results:[],searchGeneration:0,searching:false,searchError:'',tasks:[],taskQuery:'',taskResults:[],selectedTask:null,taskSearchGeneration:0,taskSearching:false,taskSearchError:'',pending:[],deferred:new Set(),taskError:'正在读取最近未完成任务，可跳过',locationError:'',error:'',notice:'',loadFailed:false,loading:true,busy:false,result:null};
     this.returnFocus=document.activeElement as HTMLElement;this.optionalGoal=false;this.optionalTask=false;
     this.draft=draft;
     this.element=document.createElement('div');markPluginRoot(this.element,this.pluginName);this.element.className='sac-create-overlay';
@@ -85,6 +87,7 @@ export class WorkCreateForm {
       const title=this.element?.querySelector('[data-create-title]');
       if(title)title.textContent=target.value.trim()||'未命名工作区';
     }
+    else if(target.name==='group'){draft.input.group=target.value;}
     else if(target.name==='goal'){
       draft.input.goal=target.value;
       const goal=this.element?.querySelector('[data-create-goal-summary]');
@@ -161,7 +164,7 @@ export class WorkCreateForm {
     const action=button.dataset.createAction;
     if (!this.taskIntegration && (action==='choose-task'||action==='skip')) return;
     if(action==='close'){if(!draft.loading)this.dispose();return;}
-    if(action==='reload'){const captured=draft.context,mode=draft.input.mode;this.dispose();await this.open(captured,mode);return;}
+    if(action==='reload'){const captured=draft.context,mode=draft.input.mode;this.dispose();await this.open(captured,mode,draft.groups);return;}
     if(action==='captured'){this.chooseCaptured(draft);this.render();return;}
     if(action==='choose-task'){const task=draft.taskResults.find(t=>t.id===button.dataset.taskId);if(task){draft.selectedTask={...task};draft.input.taskId=task.id;this.renderTaskSelect();}return;}
     if(action==='choose-document'){
@@ -169,26 +172,36 @@ export class WorkCreateForm {
       if(!selected)return;
       this.selectDocument(draft,selected);this.render();return;
     }
-    if(action==='set-aside'&&!window.confirm('保留这条待核对记录，并另建其他 Work？原文档、已有关联和创建记录均保留，原文档仍需核对。'))return;
-    if(action==='repair'){
-      const pending=draft.pending.find(p=>p.id===button.dataset.operation),existing=pending&&existingRecovery(pending);
-      if(!pending?.workId||!existing?.goal.trim()){draft.error='旧创建记录没有可核对的目标，请人工核对文档';this.render();return;}
-      const prompt=existing.repairAttempted
-        ? `核对这篇 Work：${existing.title||pending.workId}\n\n上次修复写入的结果尚未确认。本次不会再次补写目标；若读回一致，将继续原创建的剩余关联。\n\n旧记录目标：${existing.goal}\n\n确认核对？`
-        : `修复这篇 Work：${existing.title||pending.workId}\n\n将旧记录中的目标写到该文档最上方，保留原有内容和关系。\n\n目标：${existing.goal}\n\n确认写入并继续原创建？`;
-      if(!window.confirm(prompt))return;
-    }
-    if(action==='without-goal'){
-      const pending=draft.pending.find(p=>p.id===button.dataset.operation),existing=pending&&existingRecovery(pending);
-      if(!existing?.goal.trim()||existing.repairAttempted){draft.error='上次目标写入仍需核对，不能直接跳过';this.render();return;}
-      if(!window.confirm(`继续使用这篇 Work：${existing.title||pending?.workId}\n\n不补写、不采用旧创建记录中的目标：“${existing.goal}”。文档原有内容和关系保留，之后可在 Work 管理页单独添加目标。\n\n确认无目标继续？`))return;
+    const operation=button.dataset.operation||'';
+    if(action==='set-aside'||action==='repair'||action==='without-goal'){
+      const pending=draft.pending.find(p=>p.id===operation),existing=pending&&existingRecovery(pending);
+      if(!pending||!existing)return;
+      const target=existing.title||pending.workId||'上次选中的文档';
+      let decision;
+      if(action==='set-aside'){
+        decision={title:'保留记录，另建工作区',accept:'保留并另建',
+          message:`「${target}」的文档、关联和创建记录都会保留。之后仍需回来核对这条记录。`};
+      }else if(action==='repair'){
+        if(!pending.workId||!existing.goal.trim()){draft.error='旧创建记录没有可核对的目标，请人工核对文档';this.render();return;}
+        decision=existing.repairAttempted
+          ? {title:'核对上次修复',accept:'核对并继续',message:`检查「${target}」是否已写入以下目标。不会重复写入，核对一致后将继续完成剩余关联。\n\n${existing.goal}`}
+          : {title:'补写工作目标',accept:'写入并继续',message:`把以下目标添加到「${target}」的文档顶部，再继续完成剩余关联。原文和已有关系都会保留。\n\n${existing.goal}`};
+      }else{
+        if(!existing.goal.trim()||existing.repairAttempted){draft.error='上次目标写入仍需核对，不能直接跳过';this.render();return;}
+        decision={title:'跳过工作目标',accept:'跳过并继续',
+          message:`继续创建「${target}」，不写入以下目标。原文和已有关系都会保留，之后可在工作区中添加目标。\n\n${existing.goal}`};
+      }
+      draft.busy=true;
+      try{
+        if(!await askDecision(button,decision)||this.draft!==draft||!button.isConnected)return;
+      }finally{draft.busy=false;}
     }
     draft.busy=true;draft.error='';this.render();
     try {
       if(action==='open-pending'){const p=draft.pending.find(p=>p.id===button.dataset.operation);if(p?.workId&&this.openDocument)await this.openDocument(p.workId);return;}
-      if(action==='set-aside'){const id=button.dataset.operation||'';await this.creator.setAsideExistingCreation(id,true);if(this.draft!==draft)return;draft.pending=await this.creator.pending();draft.deferred.add(id);draft.result=null;draft.notice='上一条创建记录仍保留待核对。可以选择其他文档或新建工作文档；原文档不能重复提交。';return;}
+      if(action==='set-aside'){await this.creator.setAsideExistingCreation(operation,true);if(this.draft!==draft)return;draft.pending=await this.creator.pending();draft.deferred.add(operation);draft.result=null;draft.notice='上一条创建记录仍保留待核对。可以选择其他文档或新建工作文档；原文档不能重复提交。';return;}
       if(action==='enter'&&draft.result?.work){await this.enter(draft.result.work.id);if(this.draft===draft)this.dispose();return;}
-      const result=action==='submit'?await this.creator.submit({...draft.input,taskSelection:draft.selectedTask?{id:draft.selectedTask.id,title:draft.selectedTask.title,documentId:draft.selectedTask.documentId??null,projectId:draft.selectedTask.projectId??null}:undefined}):action==='repair'?await this.creator.repairExistingCreation(button.dataset.operation||'',true):action==='without-goal'?await this.creator.continueWithoutGoal(button.dataset.operation||'',true):await this.creator.resume(button.dataset.operation||'',action==='skip');
+      const result=action==='submit'?await this.creator.submit({...draft.input,taskSelection:draft.selectedTask?{id:draft.selectedTask.id,title:draft.selectedTask.title,documentId:draft.selectedTask.documentId??null,projectId:draft.selectedTask.projectId??null}:undefined}):action==='repair'?await this.creator.repairExistingCreation(operation,true):action==='without-goal'?await this.creator.continueWithoutGoal(operation,true):await this.creator.resume(operation,action==='skip');
       if(this.draft!==draft)return;
       draft.result=result;
       if(result.work && this.onCreated && !this.notified.has(result.work.id)){
@@ -267,6 +280,8 @@ export class WorkCreateForm {
     const taskFields=this.taskIntegration?`<label>最近未完成任务 · 可选<select name="task">${this.taskOptionsMarkup(d)}</select></label><label>搜索其他未完成任务<input name="taskSearch" value="${esc(d.taskQuery)}" placeholder="搜索任务标题或备注" maxlength="100"></label><div class="sac-create-results" data-create-task-results>${this.taskResultsMarkup(d)}</div><p data-create-task-availability>${d.taskError?`最近任务暂不可用：${esc(d.taskError)}。仍可搜索或不关联任务。`:''}</p>`:'';
     const fields=!d.result&&d.pending.every(p=>d.deferred.has(p.id))?`<fieldset ${disabled}>
       ${this.documentFields(d)}
+      <label>分组（可选）<input name="group" list="sac-create-groups" autocomplete="off" maxlength="24" value="${esc(d.input.group??'')}" placeholder="选择或输入分组">
+      <datalist id="sac-create-groups">${Array.from(new Set([...(d.groups?.names??[]),...groupSuggestions]),g=>'<option value="'+esc(g)+'"></option>').join('')}</datalist></label>
       ${d.deferred.size?'<p>请新建工作文档或明确选择其他文档，原问题文档仍需核对。</p>':''}
       <details class="sac-create-optional" data-create-optional="goal" ${this.optionalGoal?'open':''}>
         <summary>工作目标（可选）</summary>

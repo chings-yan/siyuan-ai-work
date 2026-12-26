@@ -1,3 +1,4 @@
+import {answerNext} from './helpers/decision.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
@@ -251,4 +252,41 @@ test('paused task integration restores Work and documents without reading tasks 
   await assert.rejects(f.controller.assertTaskDocument(B,'legacy-task',B),/暂/);
   assert.equal(reads,0);assert.deepEqual(await f.store.listTasks(B),[{workId:B,taskId:'legacy-task',connectionId:'siyuan-native-local'}]);
  }finally{f.close();}
+});
+
+test('linking a document only commits the confirmed target once and keeps later navigation',async t=>{
+ const f=await fixture();t.after(f.close);
+ const page=f.dom.window.document,tick=()=>new Promise(resolve=>setTimeout(resolve,0));
+ f.setEditor(CHILD);await f.controller.refreshDocument(CHILD);await tick();
+ const link=()=>f.root.querySelector<HTMLButtonElement>('[data-work-action="link"]')!.click();
+ const gate=deferred<void>(),writes:string[][]=[];
+ f.service.linkExternalDocument=async(work:string,id:string,confirmed:boolean,checkCurrent:()=>void)=>{
+   checkCurrent();assert.equal(confirmed,true);writes.push([work,id]);await gate.promise;
+ };
+ const cancel=answerNext(page,false);link();assert.match(await cancel,/外部资料/);await tick();
+ assert.deepEqual(writes,[]);
+ const stale=answerNext(page);link();f.setEditor(B);await stale;await tick();
+ assert.deepEqual(writes,[]);
+ f.setEditor(CHILD);
+ const accept=answerNext(page);link();link();await accept;await tick();
+ assert.deepEqual(writes,[[A,CHILD]]);
+ await f.controller.enterWork(B);gate.resolve();await tick();
+ assert.equal(f.controller.currentDocumentId,B);assert.equal(f.controller.currentWorkId,B);
+});
+
+test('unpinning waits for an in-app decision and keeps references if the conversation changes',async t=>{
+ const f=await fixture();t.after(f.close);
+ const page=f.dom.window.document,tick=()=>new Promise(resolve=>setTimeout(resolve,0));
+ const pin={documentId:CHILD,kind:'document' as const,blockId:null};
+ const retained={...pin,documentId:A};
+ const writes:unknown[]=[];
+ f.store.getPins=async()=>[pin,retained];
+ f.store.setPins=async(chat,pins)=>{writes.push([chat,pins]);};
+ f.controller.noteChat();await tick();
+ const unpin=()=>f.root.querySelector<HTMLButtonElement>('[data-work-action="unpin"]')!.click();
+ const cancel=answerNext(page,false);unpin();assert.match(await cancel,/固定列表/);await tick();
+ const stale=answerNext(page);unpin();f.setChat('chat-b');await stale;await tick();
+ assert.deepEqual(writes,[]);
+ f.setChat('chat-a');const accept=answerNext(page);unpin();unpin();await accept;await tick();
+ assert.deepEqual(writes,[['chat-a',[retained]]]);
 });

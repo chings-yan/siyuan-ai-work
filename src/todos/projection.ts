@@ -1,9 +1,11 @@
 import {todayKey} from './date.ts';
 import type {TodoState} from './service.ts';
-import type {NativeTodo, TodoKernel, TodoScope} from './types.ts';
+import {inWorkGroup,type WorkGroupScope,type NativeTodo,type TodoKernel,type TodoScope} from './types.ts';
 
 export type TodoView = 'inbox' | 'today' | 'later' | 'all' | 'done';
-export interface TodoFilter {source?:string; important?:boolean; day?:string}
+// Missing filter includes all categories. The empty string includes native
+// tasks with no local metadata at all, so it must also query selected scopes.
+export interface TodoFilter {group?:WorkGroupScope; source?:string; important?:boolean; day?:string; category?:string}
 export interface TodoPage {rows:NativeTodo[]; next?:string}
 export interface TodoRequest extends TodoFilter {
   view:TodoView;
@@ -25,8 +27,8 @@ export const sourceKey=(scope:TodoScope)=>scope.kind+':'+scope.id;
 
 // This is a view over the latest explicitly collected sources. Never turn a
 // stale filter into a broader query and never let it grant a new scope.
-export async function projectTodos(kernel:TodoKernel,state:TodoState,request:TodoRequest):Promise<TodoPage>{
-  const {view,workId,cursor,search,source,important,day}=request;
+export async function projectTodos(kernel:TodoKernel,state:TodoState,request:TodoRequest,current?:()=>boolean):Promise<TodoPage>{
+  const {view,workId,cursor,search,source,important,day,category,group}=request;
   const size=request.limit??PAGE;
   if(!Number.isSafeInteger(size)||size<1||size>PAGE)throw Error("无效的待办页大小");
   const manual=!source || source==='manual';
@@ -36,11 +38,15 @@ export async function projectTodos(kernel:TodoKernel,state:TodoState,request:Tod
   const done=view==='done';
   if(!manual && !scopes.length)return {rows};
   const accepts=(task:NativeTodo)=>manual && items[task.id]?.manual || within(scopes,task);
-  if(workId || important || day || view==='today' || view==='later'){
+  const byDue=workId || important || day || view==='today' || view==='later';
+  if(byDue || category || group){
     const today=todayKey();
     const ids:string[]=[];
-    const compare=(a:string,b:string)=>(items[a].due||'~').localeCompare(items[b].due||'~')
-      || Number(!!items[b].important)-Number(!!items[a].important) || b.localeCompare(a);
+    // Applying a category alone must preserve the order of the recent list.
+    const compare=(a:string,b:string)=>byDue
+      ? (items[a].due||'~').localeCompare(items[b].due||'~')
+        || Number(!!items[b].important)-Number(!!items[a].important) || b.localeCompare(a)
+      : b.localeCompare(a);
     const after=cursor && Object.hasOwn(items,cursor) ? cursor : undefined;
     // Keep only the next three batches plus one lookahead. Even a large
     // journal doesn't require a sorted copy of all eligible IDs per page.
@@ -48,7 +54,8 @@ export async function projectTodos(kernel:TodoKernel,state:TodoState,request:Tod
     const trim=()=>{ids.sort(compare);if(ids.length>cap)ids.length=cap;};
     for(const id in items){
       const m=items[id],date=m.due?.slice(0,10);
-      if((workId && m.workId!==workId) || (view==='inbox' && m.workId) ||
+      if(!inWorkGroup(group,m.workId) || (workId && m.workId!==workId) || (view==='inbox' && m.workId) ||
+          (category!==undefined && (m.category??'')!==category) ||
           (important && !m.important) || (day && date!==day) ||
           (view==='today' && (!date || date>today)) || (view==='later' && (!date || date<=today)) ||
           (!(manual && m.manual) && !within(scopes,m)) || (after && compare(id,after)<=0)) continue;
@@ -60,10 +67,12 @@ export async function projectTodos(kernel:TodoKernel,state:TodoState,request:Tod
     for(let i=0;i<BATCHES && end<ids.length && rows.length<size;i++){
       const batch=ids.slice(end,end+size-rows.length);
       const found=await kernel.list({ids:batch,limit:batch.length,done,search});
+      if(current&&!current())return {rows:[]};
       const byId=new Map(found.map(t=>[t.id,t]));
       for(const id of batch){
         const task=byId.get(id);
-        if(task && accepts(task))rows.push(task);
+        // A moved native block must never inherit its old workspace in a group.
+        if(task && accepts(task) && (!group || (items[id].rootId===task.rootId && items[id].box===task.box)))rows.push(task);
       }
       end+=batch.length;
     }
@@ -77,7 +86,9 @@ export async function projectTodos(kernel:TodoKernel,state:TodoState,request:Tod
   for(let i=0;i<BATCHES && rows.length<size;i++){
     const limit=size-rows.length;
     const batch=await kernel.list({ids,scopes,cursor:next,limit,done,search});
-    for(const t of batch)if(accepts(t) && (view!=='inbox' || !items[t.id]?.workId))rows.push(t);
+    if(current&&!current())return {rows:[]};
+    for(const t of batch)if(accepts(t) && (view!=='inbox' || !items[t.id]?.workId)
+      && (category===undefined || !items[t.id]?.category))rows.push(t);
     next=batch.length===limit ? batch.at(-1)?.id : undefined;
     if(!next)break;
   }

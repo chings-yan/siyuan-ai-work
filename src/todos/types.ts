@@ -11,4 +11,15 @@ export interface TodoKernel {
   create(parentId:string,title:string,box?:string,expectedRoot?:string):Promise<NativeTodo>;
   toggle(task:NativeTodo,done:boolean,strict?:boolean):Promise<NativeTodo>;
 }
-export interface TodoSeed { draft?:string; aiText?:string; view?:'today'|'later'|'all'; compose?:boolean; workNames?:ReadonlyMap<string,string>; workId?:string; documentId?:string; blockId?:string; text?:string; bind?:boolean }
+// A snapshot of verified members of one selected workspace group. An empty
+// map means no matches, never "all". No metadata is copied into task records.
+export interface WorkGroupScope {
+  readonly name:string;
+  readonly works:ReadonlyMap<string,string>;
+}
+export type VerifyGroupWork=(id:string,group:WorkGroupScope)=>Promise<boolean>;
+export function inWorkGroup(group:WorkGroupScope|undefined,workId?:string):boolean {
+  return !group || (!!workId && group.works.has(workId));
+}
+export interface TodoFilters { source?:string; important?:boolean; day?:string }
+export interface TodoSeed { filters?:TodoFilters; group?:WorkGroupScope; category?:string; dueDay?:string; draft?:string; aiText?:string; view?:'inbox'|'today'|'later'|'all'|'done'; keyword?:string; compose?:boolean; workNames?:ReadonlyMap<string,string>; workId?:string; documentId?:string; blockId?:string; text?:string; bind?:boolean }

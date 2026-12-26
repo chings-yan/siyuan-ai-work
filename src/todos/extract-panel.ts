@@ -1,10 +1,13 @@
 import {isValidDocumentRootId} from '../core.ts';
 import type {AiChoice,TodoAssistant} from './assistant.ts';
+import {categoryInput,categoryName,categoryNames} from '../category.ts';
 import {todayKey} from './date.ts';
 import {UnconfirmedAppend} from './inbox-id.ts';
 import type {TodoService} from './service.ts';
+import type {WorkGroupScope} from './types.ts';
 
-type Options={signal:AbortSignal;draft:string;source?:string;workId?:string;onBusy:(writing:boolean)=>void;onSaved:(count:number)=>void};
+type Options={signal:AbortSignal;draft:string;category?:string;source?:string;workId?:string;
+  group?:WorkGroupScope;verifyWork?:(id:string,group:WorkGroupScope)=>Promise<void>;onBusy:(writing:boolean)=>void;onSaved:(count:number,category?:string)=>void};
 type Suggestion=Awaited<ReturnType<TodoAssistant['extract']>>[number];
 type Input=Parameters<TodoService['add']>[0];
 const message=(error:unknown)=>error instanceof Error?error.message:'暂时无法完成操作，请稍后重试。';
@@ -25,6 +28,7 @@ export const EXTRACT_CSS=`
 .hwb-inbox .to-extract [data-entry] .to-line+.to-line{padding-left:24px}
 .hwb-inbox .to-extract [data-entry]:disabled input{opacity:.65}
 .hwb-inbox .to-extract [data-dest]{padding:8px 0}
+.hwb-inbox .to-extract [data-batch-work]{max-width:15em;text-overflow:ellipsis}
 `;
 
 /** Only the explicit extraction action may send text. Only checked rows are
@@ -57,6 +61,8 @@ export class ExtractPanel {
       <div data-candidates></div>
       <div data-dest class="to-line">
         <span>收集箱</span><select data-notebook class="to-spacer" aria-label="存放收集箱的笔记本" hidden></select>
+        <label hidden>归属 <select data-batch-work aria-label="所选待办的工作区"></select></label>
+        <label data-batch-category></label>
         <label hidden><input type="checkbox" data-work>关联当前工作区</label>
         <label hidden><input type="checkbox" data-source>保留来源链接</label>
       </div>
@@ -144,7 +150,7 @@ export class ExtractPanel {
       if(!rows.length){this.notice('没有找到明确的待办，请补充要做的事。');return;}
       const list=this.get('[data-candidates]');
       list.replaceChildren(...rows.map((r,i)=>this.row(r,i+1)));list.scrollTop=0;
-      this.get('[data-work]').parentElement!.hidden=!isValidDocumentRootId(this.opts.workId);
+      this.get('[data-work]').parentElement!.hidden=!!this.opts.group||!isValidDocumentRootId(this.opts.workId);
       this.get('[data-source]').parentElement!.hidden=!isValidDocumentRootId(this.opts.source);
       this.get('[data-input]').hidden=true;
       this.get('[data-confirm]').hidden=false;
@@ -170,6 +176,18 @@ export class ExtractPanel {
     try{
       const state=await this.api.read();
       if(signal.aborted)return;
+      const {group,workId}=this.opts;
+      const owner=this.get<HTMLSelectElement>('[data-batch-work]');
+      if(group&&!owner.childElementCount){
+        const placeholder=this.option(group.works.size?'请选择工作区':'本组暂无工作区','');
+        placeholder.disabled=true;
+        owner.append(placeholder);
+        for(const [id,name] of group.works)if(isValidDocumentRootId(id))owner.append(this.option(name,id));
+        owner.value=workId&&group.works.has(workId)?workId:owner.options.length===2?owner.options[1].value:'';
+        owner.parentElement!.hidden=false;
+      }
+      const category=this.get('[data-batch-category]');
+      if(!category.childElementCount)category.innerHTML='所选分类 '+categoryInput('category',this.opts.category,categoryNames(state.items,group));
       if(!state.inbox){
         const books=await this.api.kernel.notebooks();
         if(signal.aborted)return;
@@ -209,7 +227,7 @@ export class ExtractPanel {
     const available=this.available(),n=available.filter(input=>input.checked).length;
     const all=this.get('[data-all]'),save=this.get('[data-save]'),book=this.get('[data-notebook]');
     all.disabled=!available.length;all.checked=!!n&&n===available.length;all.indeterminate=!!n&&!all.checked;
-    save.disabled=!n||(!book.hidden&&!book.value);
+    save.disabled=!n||(!book.hidden&&!book.value)||!!(this.opts.group&&!this.opts.group.works.has(this.get('[data-batch-work]').value));
     save.textContent=n?'确认添加 '+n+' 项':'确认添加';
   }
   private input(row:HTMLElement):Input{
@@ -220,8 +238,10 @@ export class ExtractPanel {
     if(!day.validity.valid||!time.validity.valid||(!day.value&&time.value)||day.value.length>10)throw Error('请核对日期。设置时间时也需要选择日期。');
     const due=day.value+(time.value?'T'+time.value:'');
     const book=this.get('[data-notebook]');
+    const workId=this.opts.group?this.get('[data-batch-work]').value:this.get('[data-work]').checked?this.opts.workId:undefined;
+    if(this.opts.group&&(!isValidDocumentRootId(workId)||!this.opts.group.works.has(workId)))throw Error('请选择本组的工作区。');
     return {title,notebook:book.hidden?undefined:book.value,source:this.get('[data-source]').checked?this.opts.source:undefined,
-      fields:{important:field('important').checked,due:due||undefined,workId:this.get('[data-work]').checked?this.opts.workId:undefined}};
+      fields:{category:categoryName(this.get('[name=category]').value)||undefined,important:field('important').checked,due:due||undefined,workId}};
   }
   private async save(){
     const confirm=this.get('[data-confirm]'),{signal}=this.opts;
@@ -243,6 +263,13 @@ export class ExtractPanel {
         if(signal.aborted)return;
         const row=chosen[i];
         try{
+          // Resolve the chosen workspace immediately before each append.
+          // Previously acknowledged rows must never be repeated after a move.
+          if(this.opts.group){
+            if(!this.opts.verifyWork||!input.fields.workId)throw Error('请重新选择工作区。');
+            await this.opts.verifyWork(input.fields.workId,this.opts.group);
+            if(signal.aborted)return;
+          }
           const result=await this.api.add(input);
           if(signal.aborted)return;
           this.saved++;row.disabled=true;
@@ -264,7 +291,7 @@ export class ExtractPanel {
         this.selection();
         resume(this.available()[0]);
         // A partially successful batch must also refresh the parent list.
-        if(this.saved>before)this.opts.onSaved(this.saved-before);
+        if(this.saved>before)this.opts.onSaved(this.saved-before,batch[0].fields.category);
       }
     }
   }

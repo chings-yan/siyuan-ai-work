@@ -1,3 +1,4 @@
+import {askDecision} from '../decision.ts';
 import { isValidDocumentRootId } from '../core.ts';
 import { foregroundNativeEditorPanel } from '../editor-context.ts';
 import { decideNavigation, resolveCandidates } from './navigation.ts';
@@ -52,6 +53,7 @@ export class WorkController {
   private readonly recentTaskMenuVersions = new Map<HTMLElement, number>();
   private readonly recentTaskSearchTimers = new Map<HTMLElement,ReturnType<typeof setTimeout>>();
   private createDraft: CreateDraft | null = null;
+  private changingReference = false;
   private resolveMessage = '';
   private choiceWorkIds: string[] = [];
   private saveTimer?: ReturnType<typeof setTimeout>;
@@ -121,7 +123,7 @@ export class WorkController {
     if (!header) return;
     if(!root.querySelector('.sac-work')) {
     if(root.querySelector('[data-work-title]')) root.querySelector('[data-composer]')!.insertAdjacentHTML('beforebegin','<section class="sac-work sac-work-compact" data-chat-only aria-label="本轮资料"><div data-work-panel></div></section>');
-    else header.insertAdjacentHTML('afterend', '<section class="sac-work" aria-label="AI Work"><div data-work-panel></div></section>');
+    else header.insertAdjacentHTML('afterend', '<section class="sac-work" aria-label="工作区"><div data-work-panel></div></section>');
     }
     this.roots.add(root);
     const contextTarget=root.querySelector<HTMLElement>('.sac-work')!;
@@ -723,6 +725,41 @@ export class WorkController {
     if(this.disposed||!this.roots.has(root)||menu.hidden||this.recentTaskMenuVersions.get(root)!==version)return;
     const results=menu.querySelector<HTMLElement>('[data-recent-task-results]');if(results)results.innerHTML=`<small class="sac-task-menu-result-label">${query?'搜索结果（最多 30 条）':'最近未完成任务 · 最多 5 条'}</small>${result.kind==='found'?result.value.map(task=>`<article class="sac-task-menu-row" data-task-id="${esc(task.id)}"><strong>${esc(task.title)}</strong><small>${task.documentId?`文档：${esc(titles.get(task.documentId)||'名称暂未读到')}`:'没有关联文档'}</small>${task.documentId?`<button type="button" data-work-action="task" data-task-id="${esc(task.id)}">打开关联文档</button>`:''}</article>`).join('')||'<small>暂无匹配的未完成任务</small>':`<small role="status">任务暂不可读取：${esc(result.reason)}</small>`}`;
   }
+  private async changeReference(root:HTMLElement,action:'link'|'unpin',pinId?:string):Promise<void>{
+    if(this.changingReference)return;
+    const owner=this.listeners.get(root),workId=this.workId,sequence=this.navigationSequence;
+    const current=()=>!!owner&&!this.disposed&&root.isConnected&&this.listeners.get(root)===owner&&
+      sequence===this.navigationSequence&&workId===this.workId;
+    if(!current())return;
+    this.changingReference=true;
+    try{
+      if(action==='link'){
+        const documentId=this.documentId;
+        if(!workId||!documentId||workId===documentId||documentId!==this.options.currentDocumentId())return;
+        const check=()=>{
+          if(!current()||documentId!==this.documentId||documentId!==this.options.currentDocumentId())
+            throw Error('工作区或文档已变化，请重新关联。');
+        };
+        if(!await askDecision(root,{title:'关联当前文档',accept:'关联文档',
+          message:'将当前文档作为外部资料关联到当前工作区。原文档的位置和内容都会保留。'}))return;
+        check();
+        await this.options.service.linkExternalDocument(workId,documentId,true,check);
+        if(current()&&documentId===this.options.currentDocumentId())await this.refreshDocument(documentId);
+        return;
+      }
+      const chatId=this.options.currentChatId(),connection=this.options.currentConnection?.();
+      if(!chatId||!pinId)return;
+      const sameChat=()=>current()&&this.options.currentChatId()===chatId&&this.options.currentConnection?.()===connection;
+      if(!await askDecision(root,{title:'取消固定资料',accept:'取消固定',cancel:'保留固定',
+        message:'此资料将从当前对话的固定列表中移除。已发送的内容仍可能保留在对话历史中。'}))return;
+      if(!sameChat())return;
+      const pins=await this.options.store.getPins(chatId);
+      if(!sameChat())throw Error('工作区、会话或连接已变化，请重新移除资料。');
+      if(pins.some(x=>x.documentId===pinId))
+        await this.options.store.setPins(chatId,pins.filter(x=>x.documentId!==pinId));
+      if(sameChat())void this.renderAll();
+    }finally{this.changingReference=false;}
+  }
   private async onClick(root: HTMLElement, event: MouseEvent): Promise<void> {
     const button = (event.target as Element).closest<HTMLButtonElement>('button[data-work-action]');
     if (!button) return;
@@ -776,11 +813,8 @@ export class WorkController {
       if (action === 'confirm-create') { await this.createFromDraft(root); return; }
       if (action === 'resume') { await this.resumeWork(button.dataset.workId || this.workId || ''); return; }
       if (action === 'select') { await this.enterWork(button.dataset.workId || ''); return; }
-      if (action === 'link') {
-        if (!this.workId || !this.documentId || this.workId === this.documentId) return;
-        if (!window.confirm('将当前文档作为外部资料正式关联到当前 Work？')) return;
-        await this.options.service.linkExternalDocument(this.workId, this.documentId, true);
-        await this.refreshDocument(this.documentId); return;
+      if (action === 'link'||action === 'unpin') {
+        await this.changeReference(root,action,button.dataset.documentId);return;
       }
       if (action === 'link-chat') { await this.options.onLinkCurrentChat(); this.renderAll(); return; }
       if (action === 'task') { this.closeRecentTaskMenu(root); await this.enterTask(button.dataset.taskId || ''); return; }
@@ -794,15 +828,6 @@ export class WorkController {
         await this.options.store.setPins(chatId, next);
         if(this.disposed||!this.roots.has(root)||this.workId!==workId||this.options.currentChatId()!==chatId||this.options.currentConnection?.()!==connection)return;
         this.options.status('资料已固定到当前 Chat；固定待用不代表每轮自动发送。');
-        this.renderAll(); return;
-      }
-      if (action === 'unpin') {
-        const chatId = this.options.currentChatId(); if (!chatId) return;
-        const workId=this.workId,connection=this.options.currentConnection?.(),documentId=button.dataset.documentId;
-        if (!window.confirm('停止后续主动取用该资料？旧 Chat 历史仍可能保留已发送内容。')) return;
-        const pins=await this.options.store.getPins(chatId);
-        if(this.disposed||!this.roots.has(root)||this.workId!==workId||this.options.currentChatId()!==chatId||this.options.currentConnection?.()!==connection)throw new Error('Work、Chat 或连接已变化，请重新移除资料');
-        await this.options.store.setPins(chatId, pins.filter(x => x.documentId !== documentId));
         this.renderAll(); return;
       }
     } catch (error) { this.options.status(error instanceof Error ? error.message : String(error)); }

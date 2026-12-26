@@ -55,6 +55,9 @@ for (const route of [{kind:'home'}, {kind:'list'}, {kind:'list',mode:'enter'}] a
     await f.page.refresh();
     f.page.show(route);
     assert.equal(f.root.querySelector('[data-work-page="home"] h2')?.textContent, '工作区');
+    const brand = f.root.querySelector('.sac-home-rail [aria-current="page"] .sac-home-brand');
+    assert.equal(brand?.firstChild?.textContent?.trim(), '读 · 行');
+    assert.equal(brand?.querySelector('small')?.textContent, '阅读与任务');
     assert.equal(f.root.querySelectorAll('[data-work-search]').length, 1);
     assert.equal(f.root.querySelector('[data-work-status], [data-page-action="list"], [data-page-action="filtered-list"]'), null);
     const cards = [...f.root.querySelectorAll<HTMLElement>('[data-work-card]')];

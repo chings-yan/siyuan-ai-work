@@ -1,0 +1,82 @@
+import type {TodoFilters,TodoSeed,WorkGroupScope} from '../todos/types.ts';
+import type {TodoView} from '../todos/projection.ts';
+import type {PlanView} from './calendar-schedule.ts';
+import {pageIcon,type PageIcon} from './page-icons.ts';
+
+export type WorkArea='home'|'calendar'|'tasks'|'inbox'|'works';
+type TaskArea='tasks'|'inbox';
+type DateState={day:string;view?:PlanView;category?:string;planning:boolean};
+type TaskState={view:TodoView;category?:string;keyword?:string;filters?:TodoFilters};
+interface Mounted<T> {
+  canLeave(silent?:boolean):boolean;
+  snapshot():T;
+  dispose():void|Promise<void>;
+}
+export interface ScenePorts {
+  calendar(host:HTMLElement,state:DateState,group:WorkGroupScope|undefined,closed:()=>void):Mounted<DateState>;
+  tasks(host:HTMLElement,seed:TodoSeed,section:(area:TaskArea)=>void,closed:()=>void):Mounted<TaskState>;
+}
+const links:[WorkArea,PageIcon,string][]=[
+  ['home','home','首页'],['calendar','planned','日历'],['tasks','checklist','任务'],
+  ['inbox','todos','收集箱'],['works','layers','工作区']
+];
+export function navigation(area:WorkArea,tools:string,filter:boolean){
+  const entries=links.map(([id,icon,name])=>
+    `<button type="button" data-page-action="navigate" data-area="${id}" ${area===id?'aria-current="page"':''}>${pageIcon(icon)}<span>${name}</span></button>`).join('');
+  return `<nav class="sac-work-nav" aria-label="工作台主导航">
+    <div class="sac-nav-pages">${entries}</div>
+    ${filter?'<select data-work-group-filter aria-label="选择分组，筛选工作区、日历和待办" hidden></select>':''}
+    <div class="sac-nav-actions">${tools}</div>
+  </nav>`;
+}
+export function isArea(value?:string):value is WorkArea{return links.some(([key])=>key===value);}
+export function isPanel(value:WorkArea):value is 'calendar'|TaskArea{
+  return value==='calendar'||value==='tasks'||value==='inbox';
+}
+
+// The owner keeps only small view preferences across mounts, never a second
+// list, storage subscription, schedule board or copy of a task journal.
+export class WorkScenes {
+  private live?:{panel:Mounted<DateState|TaskState>;token:object};
+  private tasks?:TaskState;
+  private inbox?:TaskState;
+  private lastCalendar?:DateState;
+  constructor(private ports:ScenePorts,private readonly changed:(state:{day?:string;category?:string;view?:PlanView})=>void){}
+  get mounted(){return !!this.live;}
+  get state(){return this.live?.panel.snapshot();}
+  canLeave(silent=false){return this.live?.panel.canLeave(silent)??true;}
+  forgetFilter(){this.tasks=undefined;}
+  expandAgenda(){this.lastCalendar=undefined;}
+  mount(area:'calendar'|TaskArea,host:HTMLElement,scope:DateState&{group?:WorkGroupScope;workNames?:ReadonlyMap<string,string>},section:(area:TaskArea)=>void,closed:()=>void){
+    if(this.live)return;
+    const token={};
+    const current=()=>this.live?.token===token;
+    const close=()=>{if(current()){this.release(false);closed();}};
+    if(area==='calendar'){
+      const previous=this.lastCalendar;
+      const state={day:scope.day,category:scope.category,planning:previous?.planning??true,
+        view:previous?.view==='day'&&previous.day===scope.day?'day' as const:scope.view??'week' as const};
+      this.live={panel:this.ports.calendar(host,state,scope.group,close),token};
+    }else{
+      const saved=area==='inbox'?this.inbox:this.tasks;
+      const seed:TodoSeed={
+        keyword:saved?.keyword,filters:saved?.filters,workNames:scope.workNames,
+        ...(area==='inbox'?{view:'inbox',category:saved?.category}
+          :{view:this.tasks?.view??'all',category:scope.category,group:scope.group})
+      };
+      this.live={panel:this.ports.tasks(host,seed,next=>{if(current())section(next);},close),token};
+    }
+  }
+  release(dispose=true){
+    const live=this.live;
+    if(!live)return;
+    this.live=undefined;
+    const state=live.panel.snapshot();
+    if('day' in state){
+      this.lastCalendar=state;
+      this.changed(state);
+    }else if(state.view==='inbox')this.inbox=state;
+    else {this.tasks=state;this.changed({category:state.category});}
+    if(dispose)void live.panel.dispose();
+  }
+}

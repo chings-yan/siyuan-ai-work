@@ -80,7 +80,7 @@ Desktop、Studio 与 CLI 可以复用同一个核心；是否共享会话取决�
 
 需准备共享后端时，在 `scripts/hermes-serve.env.example` 显式配置已有 Hermes 的可执行文件、固定回环端口和私有授权路径。先运行 `node scripts/hermes-serve-launcher.mjs --setup` 准备 Serve 凭证，再运行 `node scripts/hermes-serve-launcher.mjs` 保持服务；授权路径与 Bridge 的 `SIYUAN_HERMES_SERVE_TOKEN_FILE` 应指向同一文件。Serve 凭证和 Bridge 配对凭证必须分别核对。
 
-Serve 启动器只在健康和身份核对通过后保持自己启动的进程；明确配置拒绝或未就绪就退出时停止并提示，不反复重启。在 AI Work 的 Hermes 设置中检测；多个服务可用时明确选择“Hermes 服务”或“Hermes Studio 服务”。列出会话和读取历史不会提交测试问题或自动关联。已确认目标仅用于之后的新建与关联；已有 Studio Chat 继续使用 Studio 来源，旧会话服务仅供明确关联。来源不明或旧 v1 关系保留待核对，不按名称猜测、不覆盖原数据。
+Serve 启动器只在健康和身份核对通过后保持自己启动的进程；明确配置拒绝或未就绪就退出时停止并提示，不反复重启。在「读 · 行」的「Hermes 连接」中检测；多个服务可用时明确选择“Hermes 服务”或“Hermes Studio 服务”。列出会话和读取历史不会提交测试问题或自动关联。已确认目标仅用于之后的新建与关联；已有 Studio Chat 继续使用 Studio 来源，旧会话服务仅供明确关联。来源不明或旧 v1 关系保留待核对，不按名称猜测、不覆盖原数据。
 
 只读历史每页 500 行，带明确 profile 和认证头；完整读回才成功。锚点、会话身份或 profile 不符时停止，不删除旧证据。普通回环文字会话已做源级核对；启用额外身份门禁或需要 Desktop 的澄清、权限批准、sudo 等交互，须单独核验，不能把文字模拟测试称为所有能力兼容。
 

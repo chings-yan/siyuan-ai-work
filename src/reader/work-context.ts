@@ -17,6 +17,7 @@ export interface ReaderWorkActions {
  openWorkChat?(workId:string,isCurrent:()=>boolean):Promise<void>;
  openWorkDetail?(workId:string,isCurrent:()=>boolean):Promise<void>;
  openWorkTasks?(workId:string,isCurrent:()=>boolean):Promise<void>;
+ openWorkTodos?(workId:string,isCurrent:()=>boolean):Promise<void>;
 }
 export interface ReaderWorkContextPort {
  readonly taskIntegration?:boolean;

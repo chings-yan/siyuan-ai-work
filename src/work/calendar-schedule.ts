@@ -1,0 +1,116 @@
+import type {TodoService,TodoMeta} from '../todos/service.ts';
+import type {NativeTodo,WorkGroupScope} from '../todos/types.ts';
+import {dayOffset,todayKey} from '../todos/date.ts';
+import {projectTodos} from '../todos/projection.ts';
+import {periodBounds} from './calendar-trends.ts';
+import {visitDue} from './calendar-due.ts';
+
+export type ScheduleService=Pick<TodoService,'read'|'kernel'|'reschedule'|'add'|'toggle'>;
+export type PlanView='day'|'week'|'month';
+type ReadPort=Pick<ScheduleService,'read'|'kernel'>;
+export type PlanIntent=({kind:'new'}|{kind:'edit';id:string}|{kind:'day'}|{kind:'browse'})&{view?:PlanView;category?:string;group?:WorkGroupScope};
+export interface ScheduleRow {task:NativeTodo; meta?:TodoMeta}
+export interface Slot {day:string;start?:number;end?:number}
+export interface Scheduled extends ScheduleRow {slot:Slot}
+export interface Placement {row:Scheduled;start:number;end:number;lane:number;lanes:number}
+export const timeString=(minutes:number)=>String(Math.floor(minutes/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');
+export const minutes=(s:string)=>Number(s.slice(0,2))*60+Number(s.slice(3,5));
+export const clockRange=({start,end}:Slot)=>start===undefined?'全天':timeString(start)+(end!==undefined?'–'+timeString(end):'');
+export const fieldsFor=(slot?:Slot)=>slot?{
+  due:slot.day+(slot.start===undefined?'':'T'+timeString(slot.start)),
+  endTime:slot.end===undefined?undefined:timeString(slot.end),
+}:{};
+export const fromMeta=(m:TodoMeta):Slot=>({
+  day:m.due!.slice(0,10),
+  start:m.due!.length>10?minutes(m.due!.slice(11)):undefined,
+  end:m.endTime?minutes(m.endTime):undefined
+});
+export const checkDay=(day:string)=>/^[1-9]\d{3}-\d\d-\d\d$/.test(day)&&todayKey(new Date(day+'T12:00'))===day;
+export function rangeFor(view:PlanView,day:string){
+  if(view==='day')return {start:day,end:day};
+  const {start,end}=periodBounds(view,day);
+  if(view==='week')return {start,end};
+  // Month cells include adjacent days for cross-month drops.
+  return {start:periodBounds('week',start).start,end:periodBounds('week',end).end};
+}
+export function dayKeys(start:string,end:string){
+  const days:string[]=[];
+  for(let day=start;day<=end&&days.length<42;day=dayOffset(1,day)){
+    days.push(day);
+    if(day===end)break;
+  }
+  return days;
+}
+
+// Keep the original minute when dragging horizontally, and the real duration
+// when moving near midnight. A legacy due time alone stays a point in time.
+export const snap=(v:number)=>Math.round(v/15)*15;
+const clamp=(v:number,min:number,max:number)=>Math.min(max,Math.max(min,v));
+export function moveTo(slot:Slot|undefined,day:string,minute:number):Slot{
+  if(slot?.start===undefined){
+    const start=clamp(snap(minute),0,1425);
+    return {day,start,end:Math.min(1440,start+60)};
+  }
+  const duration=slot.end===undefined?undefined:slot.end-slot.start;
+  const start=clamp(slot.start+snap(minute-slot.start),0,1440-(duration??1));
+  return {day,start,end:duration===undefined?undefined:start+duration};
+}
+export function stretch(slot:Slot,minute:number):Slot{
+  if(slot.start===undefined)return slot;
+  return {...slot,end:clamp(snap(minute),Math.min(1440,slot.start+1),1440)};
+}
+export function selectTime(day:string,begin:number,finish?:number):Slot{
+  const a=clamp(Math.floor(begin/15)*15,0,1425);
+  if(finish===undefined)return {day,start:a,end:Math.min(1440,a+60)};
+  const b=clamp(snap(finish),0,1440);
+  return {day,start:Math.min(a,b),end:Math.max(a,b,a===b?a+15:0)};
+}
+
+// Interval partitioning, with a separate width per connected group. A short
+// event needs a minimum clickable height; the stored times never change.
+export function placeRows(rows:Scheduled[]):Placement[]{
+  const result:Placement[]=[];
+  const ends:number[]=[];
+  let first=0,latest=-1;
+  const finish=()=>{for(let i=first;i<result.length;i++)result[i].lanes=ends.length;};
+  for(const row of rows){
+    const {start,end}=row.slot;
+    if(start===undefined)continue;
+    const top=Math.min(1420,start);
+    if(top>=latest){finish();first=result.length;ends.length=0;}
+    const bottom=Math.min(1440,Math.max(top+20,end??start+30));
+    let lane=ends.findIndex(v=>v<=top);
+    if(lane<0)lane=ends.length;
+    ends[lane]=bottom;latest=Math.max(latest,bottom);
+    result.push({row,start:top,end:bottom,lane,lanes:1});
+  }
+  finish();
+  return result;
+}
+
+export async function readSchedule(api:ReadPort,start:string,end:string,current:()=>boolean,
+    onlyId?:string,category?:string,onCategories?:(names:string[])=>void,group?:WorkGroupScope){
+  const groups=new Map<string,Scheduled[]>();
+  await visitDue(api,start,end,current,(task,meta)=>{
+    const slot=fromMeta(meta),group=groups.get(slot.day)??[];
+    group.push({task,meta,slot});groups.set(slot.day,group);
+  },onlyId,category,onCategories,group);
+  for(const rows of groups.values())rows.sort((a,b)=>(a.slot.start??-1)-(b.slot.start??-1)||Number(a.task.done)-Number(b.task.done));
+  return groups;
+}
+
+// Only enumerate the selected collection when the user asks for the tray.
+// Advance one bounded page at a time, even if all its tasks were already dated.
+export async function readUnscheduled(api:ReadPort,current:()=>boolean,cursor?:string,category?:string,group?:WorkGroupScope){
+  if(!current())return;
+  const state=await api.read();
+  if(!current())return;
+  const page=await projectTodos(api.kernel,state,{view:'all',cursor,limit:32,category,group},current);
+  if(!current())return;
+  const rows:ScheduleRow[]=[];
+  for(const task of page.rows){
+    const meta=state.items[task.id];
+    if(!meta?.due&&!task.done&&(!meta||(meta.rootId===task.rootId&&meta.box===task.box)))rows.push({task,meta});
+  }
+  return {rows,next:page.next};
+}

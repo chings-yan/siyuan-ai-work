@@ -1,3 +1,4 @@
+import {answerNext} from './helpers/decision.ts';
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {setImmediate, setTimeout} from 'node:timers/promises';
@@ -208,9 +209,24 @@ test('inserting a saved observation only fills the map draft, unsaved typing can
   desk.open();await setImmediate();click('记下想法');
   const thought=host.querySelector('textarea')!;
   thought.value='未完成';thought.dispatchEvent(new dom.window.Event('input'));
-  dom.window.confirm=()=>false;
-  click('×');assert.ok(thought.isConnected);
-  dom.window.confirm=()=>true;click('×');assert.equal(thought.isConnected,false);
+  const cancel=answerNext(dom.window.document,false);
+  click('×');await cancel;await setImmediate();assert.ok(thought.isConnected);
+  const stale=answerNext(dom.window.document);
+  click('‹ 返回');thought.value='又写了一句';thought.dispatchEvent(new dom.window.Event('input'));
+  await stale;await setImmediate();assert.ok(thought.isConnected);assert.equal(thought.value,'又写了一句');
+  const accept=answerNext(dom.window.document);
+  click('×');await accept;await setImmediate();assert.equal(thought.isConnected,false);
+});
+test('removing a reading memory needs an explicit in-app decision',async t=>{
+  const {desk,dom,click}=deskFixture(t);
+  await desk.memory.save(seed,false,false);desk.open();await setImmediate();click(seed.thought);click('更多');
+  const remove=[...dom.window.document.querySelectorAll('button')].find(b=>b.textContent==='移除')!;
+  remove.focus();
+  const cancel=answerNext(dom.window.document,false);click('移除');await cancel;await setImmediate();
+  assert.equal(dom.window.document.activeElement,remove);
+  assert.equal((await desk.memory.list()).length,1);
+  const accept=answerNext(dom.window.document);click('移除');assert.match(await accept,/原笔记、导图和会话会保留/);await setImmediate();
+  assert.equal((await desk.memory.list()).length,0);
 });
 test('comparing two books keeps both origins and saving a new judgment does not mutate either original',async t=>{
   const {desk,host,click}=deskFixture(t);

@@ -1,3 +1,4 @@
+import {askDecision} from '../decision.ts';
 import {trapDialogKey} from '../work/dialog-focus.ts';
 import {journalId} from '../work/local-journal.ts';
 import {roomScopeKey} from '../work/room-store.ts';
@@ -97,9 +98,17 @@ export class ReadingDesk {
     let busy=false,attempt=0,rows:ReadingItem[]=[],recent:Discussion[]=[];
     let delay:ReturnType<typeof setTimeout>|undefined;
     let roomController:AbortController|undefined,stopStatus:(()=>void)|undefined;
-    let dirty=false;
-    const discard=()=>!dirty||d.defaultView?.confirm('放弃这次还没保存的修改？');
-    const finish=()=>{if(busy||!discard())return;this.close();if(origin?.isConnected)origin.focus({preventScroll:true});};
+    let edits=0;
+    const abandon=(next:()=>void)=>{
+      if(busy||!live())return;
+      if(!edits){next();return;}
+      const ticket=attempt,revision=edits;
+      busy=true;
+      void askDecision(shell,{title:'放弃修改？',message:'放弃这次还没保存的修改？',accept:'放弃修改',cancel:'继续编辑',danger:true})
+        .then(ok=>{if(ok&&live()&&panel.isConnected&&ticket===attempt&&revision===edits)next();})
+        .catch(fail).finally(()=>{busy=false;});
+    };
+    const finish=()=>abandon(()=>{this.close();if(origin?.isConnected)origin.focus({preventScroll:true});});
     this.leave=()=>{clearTimeout(delay);stopStatus?.();roomController?.abort();};
     const fail=(e:unknown)=>{if(live())notice.textContent=e instanceof Error?e.message:'读取失败，请重新打开。';};
     const btn=(text:string,action:()=>void|Promise<void>,cls='')=>{
@@ -107,10 +116,16 @@ export class ReadingDesk {
       b.onclick=()=>{
         if(!live()||busy||!panel.contains(b))return;
         try{
+          const doc=b.ownerDocument,wasFocused=doc.activeElement===b;
           const result=action();
           if(result){
             busy=true;b.disabled=true;
-            void result.catch(fail).finally(()=>{busy=false;b.disabled=false;});
+            void result.catch(fail).finally(()=>{
+              busy=false;b.disabled=false;
+              // A modal cannot return focus to a button disabled during its async action.
+              if(wasFocused&&live()&&panel.contains(b)&&b.isConnected&&doc.activeElement===doc.body)
+                b.focus({preventScroll:true});
+            });
           }
         }catch(e){fail(e);}
       };return b;
@@ -130,7 +145,7 @@ export class ReadingDesk {
     const info=(r:ReadingSeed)=>[r.kind,r.title,r.section,r.by].filter(Boolean).join('  ·  ');
     let editing=false;
     const reset=(tab='')=>{
-      attempt++;clearTimeout(delay);stopStatus?.();stopStatus=undefined;dirty=false;editing=tab==='编辑';
+      attempt++;clearTimeout(delay);stopStatus?.();stopStatus=undefined;edits=0;editing=tab==='编辑';
       search.disabled=editing;
       nav.hidden=editing;
       nav.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===tab)));
@@ -163,7 +178,7 @@ export class ReadingDesk {
         const holder=el('label',label,'reading-field');x.value=val;x.maxLength=limit;x.setAttribute('aria-label',label);
         holder.append(x);body.append(holder);
       };
-      body.append(actionBar(btn('‹ 返回',()=>{if(discard())home();}),tip(info(item))));
+      body.append(actionBar(btn('‹ 返回',()=>abandon(home)),tip(info(item))));
       field('主题',topic,item.topic,160);
       topic.placeholder='例如 决策成本';
       field('回忆问题',question,item.question,640);
@@ -179,7 +194,7 @@ export class ReadingDesk {
       };
       const personal=check('用我的判断带读 · 仅在本工作区本地匹配');
       const review=check('加入间隔复习');
-      for(const field of [topic,question,quote,thought,personal,review])field.oninput=()=>{dirty=true;};
+      for(const field of [topic,question,quote,thought,personal,review])field.oninput=()=>{edits++;};
       const save=btn('保存',async()=>{
         const own=thought.value.trim();
         if(!topic.value.trim())throw Error('请填写主题。');
@@ -268,7 +283,9 @@ export class ReadingDesk {
       if(o.rooms&&item.book===place.book)secondary.append(btn('群聊讨论…',()=>discuss(item)));
       secondary.append(btn('对照…',()=>compare(item)));
       const remove=btn('移除',async()=>{
-        if(!d.defaultView?.confirm('仅从回顾移除这条记录及其复习计划？原笔记、导图和会话会保留。'))return;
+        const ticket=attempt;
+        if(!await askDecision(secondary,{title:'从阅读回顾移除？',message:'仅从回顾移除这条记录及其复习计划。原笔记、导图和会话会保留。',accept:'移除',danger:true}))return;
+        if(!live()||ticket!==attempt||!panel.contains(secondary)||!o.allowed().has(item.book))return;
         await update(item,'remove');if(live())home();
       });
       secondary.append(remove);secondary.hidden=true;
