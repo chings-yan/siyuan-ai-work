@@ -1,6 +1,7 @@
 import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import Module,{createRequire} from 'node:module';
+import {loadDesktopModule} from './helpers/desktop-entry.ts';
 import {JSDOM} from 'jsdom';
 import {CalendarPanel} from '../src/work/calendar-panel.ts';
 import type {PlanIntent} from '../src/work/calendar-schedule.ts';
@@ -79,7 +80,11 @@ test('快捷操作的「日历」使用首页月份和分组，关闭后只回�
     (Module as any)._load=function(req:string,...args:any[]){
       return req==='siyuan'?{Plugin:class{},getAllEditor:()=>[]}:original.call(this,req,...args);
     };
-    try{plugin=new (createRequire(import.meta.url)('../dist/index.js').default)();}finally{(Module as any)._load=original;}
+    try{
+      const entry=new URL('../dist/index.js',import.meta.url);
+      const module=loadDesktopModule(entry,()=>createRequire(import.meta.url)('../dist/index.js'));
+      plugin=new module.default();
+    }finally{(Module as any)._load=original;}
     const results:unknown[][]=[];
     plugin.name='test';plugin.calendarUsage=f.api.usage;plugin.calendarHistory=f.api.history;plugin.todoService=f.api.todos;
     plugin.workTab={calendarSelection:()=>({...monthly,day,planning:true}),restoreCalendar:(...args:unknown[])=>results.push(args)};
