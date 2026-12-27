@@ -39,12 +39,20 @@ function checked(plan:DailyPlan):DailyPlan{
 const clock=(now:Date)=>String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');
 const trimTitle=(s:string)=>Array.from(s.replace(/[\s\x00-\x1f\x7f]+/g,' ').trim()).slice(0,90).join('');
 const unavailable=()=>Error('本机提醒设置不可用，请检查思源桌面存储。');
+const noDueTasks='没有到期或逾期的任务。',changedTasks='任务已变化，未转发。';
+// Keep the original dispatch receipt intact. Only display known legacy system messages differently.
+function displayStatus(status?:string,day?:string){
+  const prefix=day && status?.startsWith(day+' · ')?day+' · ':'';
+  if(status===prefix+'没有到期或逾期的待办。')return prefix+noDueTasks;
+  if(status===prefix+'待办已变化，未转发。')return prefix+changedTasks;
+  return status;
+}
 const list=(items:Item[],more:boolean,today:string)=>{
   const lines=items.map((item,i)=>{
     const d=item.due.slice(0,10),time=item.due.slice(11);
     return (i+1)+'. '+(item.important?'★ ':'')+(d<today?'逾期 '+d:'今天')+(time?' '+time:'')+'  '+item.title;
   });
-  return ['待办提醒 · '+today,...lines,...(more?['还有其他记录，请在「今天」里查看。']:[])].join('\n');
+  return ['任务提醒 · '+today,...lines,...(more?['还有其他记录，请在「今天」里查看。']:[])].join('\n');
 };
 
 // Only schedule a single next wake-up. The local record never contains task
@@ -69,7 +77,7 @@ export class TodoDaily {
   current():{plan?:DailyPlan;status?:string}{
     try{
       const record=this.read();
-      return record?.plan?{plan:record.plan,status:record.status}:{};
+      return record?.plan?{plan:record.plan,status:displayStatus(record.status,record.day)}:{};
     }catch{return {status:'本机设置无法核对，提醒已暂停，请重新设置。'};}
   }
   private write(record:RecordState){
@@ -123,7 +131,7 @@ export class TodoDaily {
   }
   async preview(){
     const {items,more}=await this.collect();
-    return items.length?list(items,more,todayKey(this.now())):more?'尚未找到到期待办，请在「今天」里继续查看。':'今天没有到期或逾期的待办。';
+    return items.length?list(items,more,todayKey(this.now())):more?'尚未找到到期任务，请在「今天」里继续查看。':'今天'+noDueTasks;
   }
   async check(){
     if(this.disposed || this.request)return;
@@ -153,8 +161,8 @@ export class TodoDaily {
         const batch=await this.collect();
         if(!live())return;
         if(!batch.items.length){
-          if(batch.more)this.o.local('请在「今天」里继续查看到期事项。');
-          finish(batch.more?'已达到单次读取上限。':'没有到期或逾期的待办。');return;
+          if(batch.more)this.o.local('请在「今天」里继续查看到期任务。');
+          finish(batch.more?'已达到单次读取上限。':noDueTasks);return;
         }
         let text=list(batch.items,batch.more,day),fallback=false;
         if(plan.model){
@@ -165,12 +173,12 @@ export class TodoDaily {
           const current=await this.collect();
           if(!live())return;
           if(JSON.stringify(batch)!==JSON.stringify(current)){
-            this.o.local('待办范围或内容有变化，请在「今天」里查看最新安排。');
-            finish('待办已变化，未转发。');return;
+            this.o.local('任务范围或内容有变化，请在「今天」里查看最新安排。');
+            finish(changedTasks);return;
           }
           if(brief)text='今日简报 · '+day+'\n'+brief+'\n\n'+text;
         }
-        if(plan.channel!=='hermes' || fallback)this.o.local((fallback?'AI 暂不可用，以下为本地待办。\n':'')+text);
+        if(plan.channel!=='hermes' || fallback)this.o.local((fallback?'AI 暂不可用，以下为本地任务。\n':'')+text);
         if(plan.target && !fallback && live()){
           try{await this.o.send(plan.target,text,ctrl.signal);}
           catch(error){
@@ -182,7 +190,7 @@ export class TodoDaily {
         }
         finish(fallback?'AI 暂不可用，仅在本机提醒。':'已提醒。');
       }catch{
-        if(live())this.o.local('待办读取未完成，请打开「今天」核对。');
+        if(live())this.o.local('任务读取未完成，请打开「今天」核对。');
         finish('提醒未完成，请手动核对。');
       }
     }catch{/* No durable claim, no automatic send. */}

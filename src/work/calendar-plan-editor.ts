@@ -1,3 +1,4 @@
+import {taskDestination,taskLabels} from '../todos/labels.ts';
 import {categoryInput,categoryName,categoryNames,categorySuggestions} from '../category.ts';
 import {isValidDocumentRootId as validId} from '../core.ts';
 import type {WorkGroupScope} from '../todos/types.ts';
@@ -25,14 +26,14 @@ export class PlanEditor {
     this.previousStart=slot.start??540;
     const form=this.form=host.ownerDocument.createElement('form');
     form.className='plan-editor';
-    form.setAttribute('aria-label',editing?'编辑日程':'新建任务');
+    form.setAttribute('aria-label',editing?taskLabels.edit:taskLabels.create);
     form.noValidate=true;
     const start=timeString(this.previousStart);
     const end=slot.start===undefined?'10:00':slot.end!==undefined&&slot.end<1440?timeString(slot.end):'';
-    form.innerHTML='<strong>'+(editing?'编辑日程':'新建任务')+'</strong>'+
+    form.innerHTML='<strong>'+(editing?taskLabels.edit:taskLabels.create)+'</strong>'+
       '<div class="plan-pair">'+
-      (row?'<div class="plan-title"><small>任务名称</small>'+safe(row.task.title)+'</div>':
-        '<label>任务名称<input name="title" maxlength="500" placeholder="要做什么？" autocomplete="off" required></label>')+
+      (row?'<div class="plan-title"><small>'+taskLabels.name+'</small>'+safe(row.task.title)+'</div>':
+        '<label>'+taskLabels.name+'<input name="title" maxlength="500" placeholder="要做什么？" autocomplete="off" required></label>')+
       '<label class="plan-check plan-star"><input name="important" type="checkbox" '+(row?.meta?.important?'checked':'')+'>重要</label></div>'+
       '<div class="plan-pair"><label>日期<input type="date" name="date" value="'+slot.day+'" required></label>'+
       '<label class="plan-check"><input name="allDay" type="checkbox" '+(slot.start===undefined?'checked':'')+'>全天</label></div>'+
@@ -41,12 +42,12 @@ export class PlanEditor {
       '<label class="plan-check"><input name="midnight" type="checkbox" '+(slot.end===1440?'checked':'')+'>至当日 24:00</label></div>'+
       '<div class="plan-pair">'+(group?workspace(group,row):row?
         '<small class="plan-owner" data-plan-owner>归属 · '+(row.meta?.workId?'工作区':'收集箱')+'</small>':works?
-        '<label>归属'+action('assign','收集箱（未分配） ▾','选择工作区')+'</label>':'')+
+        '<label>归属'+action('assign',taskLabels.unassigned+' ▾','选择工作区')+'</label>':'')+
       '<label>分类'+categoryInput('category',row?row.meta?.category:category,names)+'</label></div>'+
       '<label>备注<textarea name="note" maxlength="500" rows="2" placeholder="选填，仅显示在工作台">'+safe(row?.meta?.note||'')+'</textarea></label>'+
       (editing?'':'<div class="plan-book">正在读取收集箱…</div>')+
       '<div class="plan-error" role="alert"></div>'+
-      (row?'<div class="plan-extras">'+action('original','打开原文')+action('toggle',row.task.done?'恢复待办':'标记完成')+(row.meta?.due?action('unschedule','移出日历'):'')+'</div>':'')+
+      (row?'<div class="plan-extras">'+action('original','打开原文')+action('toggle',row.task.done?taskLabels.reopen:taskLabels.complete)+(row.meta?.due?action('unschedule','移出日历'):'')+'</div>':'')+
       '<div class="plan-submit">'+action('cancel','取消')+'<button type="submit" data-plan="save">'+(editing?'保存':'添加')+'</button></div>';
     host.append(form);
     form.onchange=e=>{
@@ -106,7 +107,7 @@ export class PlanEditor {
       if(!options.length){this.error('没有可用工作区，可直接添加到收集箱。');return;}
       const select=this.form.ownerDocument.createElement('select');
       select.name='work';
-      select.innerHTML='<option value="">收集箱（未分配）</option>'+
+      select.innerHTML='<option value="">'+taskLabels.unassigned+'</option>'+
         options.map(w=>'<option value="'+w.id+'">'+safe(w.title)+'</option>').join('');
       button.replaceWith(select);
       this.form.querySelector('.plan-error')!.textContent='';
@@ -132,7 +133,7 @@ export class PlanEditor {
       // Quick add has no schedule board. Reuse the inbox read without
       // replacing the input or discarding text typed while it was loading.
       if(loadCategories)this.field('category').list!.innerHTML=categorySuggestions(categoryNames(state.items,this.group));
-      if(state.inbox||state.pendingInbox)book.textContent='原文保存在「'+(state.inbox?.title||'待办收集箱')+'」';
+      if(state.inbox||state.pendingInbox)book.textContent=taskDestination((state.inbox||state.pendingInbox!).title);
       else{
         const books=await api.kernel.notebooks();
         if(!this.form.isConnected)return;

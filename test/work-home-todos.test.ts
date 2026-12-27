@@ -1,6 +1,7 @@
 import {test, type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
+import {HomeTodos} from '../src/work/home-todos.ts';
 import {WorkPage} from '../src/work/page.ts';
 import type {CatalogWork} from '../src/work/catalog.ts';
 import {todayKey} from '../src/todos/date.ts';
@@ -35,7 +36,7 @@ function fixture(t:TestContext){
   const act=(name:string)=>click('[data-page-action="'+name+'"]');
   const rows=()=>[...root.querySelectorAll<HTMLElement>('[data-home-todo]')].map(el=>el.dataset.homeTodo);
   t.after(()=>{page.dispose();dom.window.close();});
-  return {dom,root,opened,blocks,requests,counters,state,page,works,service,click,act,rows};
+  return {dom,root,opened,blocks,requests,counters,state,page,works,service,click,act,rows,tasks};
 }
 test('home previews scoped native todos once, keeps workspace filters separate and opens the matching destination',async t=>{
   const f=fixture(t);await f.page.refresh();await tick();
@@ -64,6 +65,18 @@ test('marking a native todo done and undoing changes only the task, repeated cli
   f.act('todo-undo');await tick();assert.equal(f.rows()[0],id(8));
   assert.equal(f.works[0].record.value?.status,'active');assert.equal(f.counters.catalog,1);
 });
+test('普通刷新保留有效的完成撤销，其他入口恢复后撤下旧提示，不额外读取任务',async t=>{
+  const f=fixture(t);await f.page.refresh();await tick();
+  f.act('todo-toggle');await tick();
+  f.page.refreshHomeTodos();await tick();
+  assert.ok(f.root.querySelector('[data-page-action=todo-undo]'));
+  await f.service.toggle(f.tasks[0]);
+  const count=f.requests.length;
+  f.page.refreshHomeTodos();await tick();
+  assert.equal(f.requests.length,count+1);
+  assert.equal(f.rows()[0],id(8));
+  assert.equal(f.root.querySelector('.sac-todo-status,[data-page-action=todo-undo]'),null);
+});
 test('no background reads, empty scope never queries SiYuan, latest request wins and a detached page stays silent',async t=>{
   const f=fixture(t);f.root.hidden=true;await f.page.refresh();assert.equal(f.counters.journal,0);
   f.root.hidden=false;f.state.inbox=undefined;f.page.refreshReadingProgress();await tick();
@@ -91,4 +104,26 @@ test('native changes made in work detail refresh the home preview on back withou
   f.act('back');await tick();
   assert.equal(f.root.querySelector<HTMLButtonElement>('[data-home-todo] [data-page-action="work-todos"]')?.dataset.workId,id(2));
   assert.equal(f.counters.catalog,1);
+});
+
+test('首页一批记录都已完成时，提示指向实际可用的「查看全部」，不要求寻找旧入口',async t=>{
+  const f=fixture(t);
+  // The first three batches can be entirely filtered out by the native kernel.
+  for(let i=0;i<13;i++)f.state.items[id(100+i)]={rootId:id(9),box:id(10),due:todayKey()};
+  f.service.kernel.list=async()=>[];
+  for(const compact of [true,false]){
+    const host=f.dom.window.document.createElement('main');
+    const opened:TodoSeed[]=[];
+    const preview=new HomeTodos(host,{service:f.service,open:seed=>opened.push(seed),openBlock:noop},()=>true,()=>undefined,()=>new Map());
+    t.after(()=>preview.dispose());
+    host.innerHTML=preview.markup(compact);
+    preview.handle(host.querySelector<HTMLButtonElement>('[data-todo-view=today]')!);
+    await tick();
+    const all=host.querySelector<HTMLButtonElement>('[data-page-action=todos]')!;
+    assert.equal(all.textContent,'查看全部');
+    assert.ok(host.querySelector('.sac-todo-empty')?.textContent?.includes('「'+all.textContent+'」'));
+    assert.doesNotMatch(host.textContent!,/管理待办/);
+    preview.handle(all);
+    assert.equal(opened[0]?.view,'today');
+  }
 });

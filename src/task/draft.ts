@@ -56,7 +56,7 @@ export function prepareTaskDrafts(input: TaskDraftInput): TaskDraftSet {
     const todo = /^ {0,3}[-+*] \[ \][ \t]+(\S.*)$/.exec(line);
     if (todo) {
       items.push({ key: `draft-${items.length + 1}`, title: todo[1].trim(), description: '' });
-      if (items.length > TASK_DRAFT_ITEM_LIMIT) throw new Error(`待办超过 ${TASK_DRAFT_ITEM_LIMIT} 项，请明确选择较小的范围。`);
+      if (items.length > TASK_DRAFT_ITEM_LIMIT) throw new Error(`任务超过 ${TASK_DRAFT_ITEM_LIMIT} 项，请明确选择较小的范围。`);
     } else if (!firstProse && line.trim() && !/^ {0,3}[-+*] \[[xX ]\](?:\s|$)/.test(line)) {
       firstProse = line.trim().replace(/^#{1,6}\s+/, '');
     }

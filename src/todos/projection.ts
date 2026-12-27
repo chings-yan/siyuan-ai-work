@@ -30,14 +30,19 @@ export const sourceKey=(scope:TodoScope)=>scope.kind+':'+scope.id;
 export async function projectTodos(kernel:TodoKernel,state:TodoState,request:TodoRequest,current?:()=>boolean):Promise<TodoPage>{
   const {view,workId,cursor,search,source,important,day,category,group}=request;
   const size=request.limit??PAGE;
-  if(!Number.isSafeInteger(size)||size<1||size>PAGE)throw Error("无效的待办页大小");
+  if(!Number.isSafeInteger(size)||size<1||size>PAGE)throw Error("无效的任务页大小");
   const manual=!source || source==='manual';
   const scopes=scopesOf(state).filter(s=>!source || sourceKey(s)===source);
   const {items}=state;
   const rows:NativeTodo[]=[];
   const done=view==='done';
   if(!manual && !scopes.length)return {rows};
-  const accepts=(task:NativeTodo)=>manual && items[task.id]?.manual || within(scopes,task);
+  const accepts=(task:NativeTodo)=>{
+    const meta=items[task.id];
+    // Match the calendar even for manually collected blocks and moves within one notebook.
+    if(meta && (meta.rootId!==task.rootId || meta.box!==task.box))return false;
+    return manual && meta?.manual || within(scopes,task);
+  };
   const byDue=workId || important || day || view==='today' || view==='later';
   if(byDue || category || group){
     const today=todayKey();
@@ -71,8 +76,7 @@ export async function projectTodos(kernel:TodoKernel,state:TodoState,request:Tod
       const byId=new Map(found.map(t=>[t.id,t]));
       for(const id of batch){
         const task=byId.get(id);
-        // A moved native block must never inherit its old workspace in a group.
-        if(task && accepts(task) && (!group || (items[id].rootId===task.rootId && items[id].box===task.box)))rows.push(task);
+        if(task && accepts(task))rows.push(task);
       }
       end+=batch.length;
     }

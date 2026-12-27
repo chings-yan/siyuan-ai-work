@@ -67,7 +67,7 @@ export class ReaderWorkReading {
    const state=await this.read(workId),binding=state.bindings[sourceId];
    if(!current())throw Error('阅读页面已关闭或发生变化');
    if(expected&&(expected.workId!==workId||expected.sourceId!==sourceId||state.activeSourceId!==sourceId||
-      binding?.workspaceId!==expected.workspaceId||binding?.operationId!==expected.operationId))throw Error('上次阅读记录已变化，请返回首页刷新。');
+      binding?.workspaceId!==expected.workspaceId||binding?.operationId!==expected.operationId))throw Error('阅读记录已更新，请重新打开书架，选择要读的资料。');
    if(binding?.workspaceId){
     const opening=await library.openSnapshot(binding.workspaceId,binding.operationId,sourceId,this.options.positions?.(binding.workspaceId));
     const {workspace}=opening;
@@ -104,7 +104,7 @@ export class ReaderWorkReading {
   const source=await verifySource();
   const state=await this.read(workId);check();let binding=state.bindings[sourceId];
   if(expected&&(expected.workId!==workId||expected.sourceId!==sourceId||state.activeSourceId!==sourceId||
-     binding?.workspaceId!==expected.workspaceId||binding?.operationId!==expected.operationId))throw Error('上次阅读记录已变化，请返回首页刷新。');
+     binding?.workspaceId!==expected.workspaceId||binding?.operationId!==expected.operationId))throw Error('阅读记录已更新，请重新打开书架，选择要读的资料。');
   if(!binding){binding={operationId:crypto.randomUUID(),workspaceId:null};state.bindings[sourceId]=binding;await this.save(state);check();}
   const workspace=binding.workspaceId?await this.options.library.loadWorkspace(binding.workspaceId,binding.operationId):await this.options.library.createWorkspace(sourceId,source.title+' · 阅读',binding.operationId,{remember:false});
   if(workspace.sourceDocumentId!==sourceId||binding.workspaceId&&workspace.workspaceId!==binding.workspaceId||!id(workspace.workspaceId)||!id(workspace.notesDocumentId))throw Error('阅读记录与资料归属不一致，未绑定');

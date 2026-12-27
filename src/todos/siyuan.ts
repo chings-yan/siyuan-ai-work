@@ -1,6 +1,6 @@
 import { isValidDocumentRootId as isId } from '../core.ts';
 import { inboxId, UnconfirmedAppend } from './inbox-id.ts';
-import type { NativeTodo, TodoKernel, TodoQuery, TodoRef } from './types.ts';
+import { inboxDocumentTitle, isInboxReservationTitle, type NativeTodo, type TodoKernel, type TodoQuery, type TodoRef } from './types.ts';
 
 type Row = Record<string, unknown>;
 const isRow = (value: unknown): value is Row => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -23,11 +23,11 @@ const taskSelect = `select b.id,b.root_id,b.box,b.updated,substr(b.fcontent,1,51
 
 function nativeTodo(row: Row): NativeTodo {
   const marker = /^[-+*] \[([^\]])\]$/.exec(text(row.marker));
-  if (!marker) throw Error('思源待办标记无法识别，请打开原文核对');
+  if (!marker) throw Error('思源任务标记无法识别，请打开原文核对');
   // Match SiYuan's checkbox click semantics, including the in-progress marker.
   return {
     id:id(row.id), rootId:id(row.root_id), box:id(row.box), updated:text(row.updated),
-    title:text(row.title).trim() || '无标题待办', marker:marker[1], done:marker[1] !== ' ' && marker[1] !== '/',
+    title:text(row.title).trim() || '无标题任务', marker:marker[1], done:marker[1] !== ' ' && marker[1] !== '/',
     ...(row.todo_parent === '' ? {} : {parentId:id(row.todo_parent)}),
   };
 }
@@ -70,10 +70,11 @@ export class SiyuanTodoKernel implements TodoKernel {
     return doc ? {id:id(doc.id), box:id(doc.box), title:text(doc.content)} : null;
   }
 
-  async createInbox(notebook: string, reservedId?:string): Promise<TodoRef> {
+  async createInbox(notebook: string, reservedId?:string, title:string=inboxDocumentTitle): Promise<TodoRef> {
     id(notebook);
+    if(!isInboxReservationTitle(title) || (!reservedId && title!==inboxDocumentTitle)) throw Error('请核对收集箱名称');
     // SiYuan 3.8.4 and 3.8.10 reject an existing .sy path. Never address a document by its title.
-    const docId = id(reservedId ?? inboxId()), title = '待办收集箱';
+    const docId = id(reservedId ?? inboxId());
     if (await this.post('/api/block/checkBlockExist', {id:docId}) !== false) {
       if(reservedId) {
         const existing=await this.document(docId);
@@ -95,7 +96,7 @@ export class SiyuanTodoKernel implements TodoKernel {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 256 ||
         !Array.isArray(ids) || !Array.isArray(scopes) || ids.length > 1024 || scopes.length > 64 ||
         (search !== undefined && (typeof search !== 'string' || search.length>120 || /[\x00-\x1f\x7f]/.test(search))) ||
-        (done !== undefined && typeof done !== 'boolean')) throw Error('待办查询参数无效');
+        (done !== undefined && typeof done !== 'boolean')) throw Error('任务查询参数无效');
     const filters: string[] = [];
     if (ids.length) filters.push(`b.id in (${ids.map(value => `'${id(value)}'`).join(',')})`);
     for (const scope of scopes) {
@@ -103,7 +104,7 @@ export class SiyuanTodoKernel implements TodoKernel {
       else if (scope.kind === 'document') {
         const box = scope.box === undefined ? '' : ` and b.box='${id(scope.box)}'`;
         filters.push(`(b.root_id='${id(scope.id)}'${box})`);
-      } else throw Error('无效的待办来源');
+      } else throw Error('无效的任务来源');
     }
     const before = cursor === undefined ? '' : ` and b.id<'${id(cursor)}'`;
     if (!filters.length) return [];
@@ -119,7 +120,7 @@ export class SiyuanTodoKernel implements TodoKernel {
       const included = ids.includes(task.id) || scopes.some(s => s.kind === 'notebook'
         ? s.id === task.box : s.id === task.rootId && (!s.box || s.box === task.box));
       if (!included || (done !== undefined && task.done !== done) || (previous && task.id >= previous)) {
-        throw Error('待办范围或顺序异常，请刷新核对');
+        throw Error('任务范围或顺序异常，请刷新核对');
       }
       previous = task.id;
     }
@@ -141,14 +142,14 @@ export class SiyuanTodoKernel implements TodoKernel {
   async create(parentId: string, title: string, box?: string, expectedRoot?:string): Promise<NativeTodo> {
     title = title.replace(/\u200b/g, '').trim();
     if (!title || [...title].length > 500 || /[\x00-\x1f\x7f\u2028\u2029]/.test(title)) {
-      throw Error('请填写不超过 500 字的单行待办');
+      throw Error('请填写单行任务名称，最多 500 字');
     }
     if (box !== undefined) id(box);
     const [parent] = await this.rows(`select id,root_id,box,type from blocks where id='${id(parentId)}'
       and (type='d' or (type='i' and subtype='t'))`, 1);
     if (!parent || parent.id !== parentId || !isId(parent.root_id) || !isId(parent.box) ||
         (expectedRoot !== undefined && (parent.root_id !== expectedRoot || parent.type !== (parentId===expectedRoot?'d':'i'))) ||
-        (box !== undefined && parent.box !== box)) throw Error('待办位置已变更或不可用，请重新选择');
+        (box !== undefined && parent.box !== box)) throw Error('任务位置已变更或不可用，请重新选择');
     // Escape all ASCII punctuation, including SiYuan block refs, tags and inline attributes.
     const plain = title.replace(/[!-/:-@\[-`{-~]/g, '\\$&');
     try {
@@ -167,22 +168,22 @@ export class SiyuanTodoKernel implements TodoKernel {
   }
 
   async toggle(task: NativeTodo, done: boolean, strict=false): Promise<NativeTodo> {
-    if (typeof done !== 'boolean') throw Error('无效的待办状态');
+    if (typeof done !== 'boolean') throw Error('无效的任务状态');
     const read = async () => {
       const [current] = await this.list({ids:[task.id], limit:1});
       if (!current || current.rootId !== task.rootId || current.box !== task.box || current.title !== task.title) {
-        throw Error('原待办已变化，请刷新核对');
+        throw Error('原任务已变化，请刷新核对');
       }
       return current;
     };
     const current = await read();
     if(strict && (task.updated!==current.updated || task.done!==current.done || task.marker!==current.marker ||
-        task.parentId!==current.parentId))throw Error('原待办已变化，请刷新后再操作。');
+        task.parentId!==current.parentId))throw Error('原任务已变化，请刷新后再操作。');
     if (current.done === done) return current;
     await this.post('/api/block/updateTaskListItemMarker', {id:task.id, marker:done ? 'X' : ' '});
     await this.post('/api/sqlite/flushTransaction');
     const saved = await read();
-    if (saved.done !== done) throw Error('待办状态未确认，请先检查原文');
+    if (saved.done !== done) throw Error('任务状态未确认，请先检查原文');
     return saved;
   }
 }

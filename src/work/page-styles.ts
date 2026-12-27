@@ -1,3 +1,4 @@
+import {shelfStyles} from './shelf-view.ts';
 import {periodStyles} from './work-period-fields.ts';
 import {sceneStyles} from "./work-scenes-styles.ts";
 import {homeCalendarStyles} from "./home-calendar-styles.ts";
@@ -438,6 +439,7 @@ ${periodStyles}
 }
 ${homeCalendarStyles}
 ${sceneStyles}
+${shelfStyles}
 @media(forced-colors:active){
   .sac-home-rail [aria-pressed=true],.sac-page-tabs [aria-current]{outline:1px solid Highlight}
   .sac-card-entry::before,.sac-card-summary::before{background:CanvasText}

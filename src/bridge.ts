@@ -451,7 +451,7 @@ export class HermesBridgeClient {
           throw new BridgeError('当前本机 Bridge 尚无模型对话接口，请更新配套 Bridge。',404,'model_chat_unsupported');
         if(error.code==='auth_failed'||error.code==='unauthorized'||error.code==='origin_denied')throw new BridgeError('本机 Bridge 配对未通过，请核对已保存的连接。',error.status,'auth_failed');
         if(Object.hasOwn(safeNewError,error.code??''))throw new BridgeError(safeNewError[error.code!],error.status,error.code);
-        if(error.status===401||error.status===403)throw new BridgeError('请在连接设置中核对本机 Bridge 配对。',error.status,'auth_failed');
+        if(error.status===401||error.status===403)throw new BridgeError('请在「全局设置 → Hermes 连接」中核对本机 Bridge 配对。',error.status,'auth_failed');
       }
       throw new BridgeError('未收到本机 Bridge 的完整答复，请核对连接。',503,'model_chat_unavailable');
     }

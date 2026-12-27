@@ -170,6 +170,7 @@ test('actual bundle stale startup settings rejection preserves a later explicit 
         f.p.addDock = () => ({});
         f.p.eventBus = { on: () => { } };
         f.p.onload();
+        assert.ok(f.p.readerFeature, '阅读入口应能正常初始化');
         f.p.bridgeUrl = 'http://127.0.0.1:8799';
         f.p.bridgeToken = 'fictional-new-explicit-token';
         f.p.selectedConnectionId = 'studio-default';
@@ -205,6 +206,7 @@ for (const kind of ['disk', 'malformed'] as const)
             f.p.connectionViews = [serve];
             f.p.updateConnectionUI(true);
             f.p.onload();
+            assert.ok(f.p.readerFeature, '阅读入口应能正常初始化');
             await new Promise(r => setTimeout(r, 10));
             assert.equal(f.p.connectionOk, false);
             assert.equal(f.p.connectionViews[0].state, 'offline');

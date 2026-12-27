@@ -10,7 +10,7 @@ import type {NativeTodo,TodoKernel,TodoQuery} from '../src/todos/types.ts';
 const today='2028-03-01',next='2028-03-02',leap='2028-02-29';
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const noop=async()=>{};
-function fixture(t:TestContext){
+function fixture(t:TestContext,withScenes=false){
   const dom=new JSDOM('<main></main>',{pretendToBeVisual:true});
   const doc=dom.window.document;
   const root=doc.querySelector('main')!;
@@ -40,6 +40,10 @@ function fixture(t:TestContext){
     return data;
   }};
   const page=new WorkPage(root,{taskIntegration:false,context:null,
+    scenes:withScenes?{
+      tasks:(_host,seed)=>({snapshot:()=>({view:seed.view??'all'}),canLeave:()=>true,dispose(){}}),
+      calendar:(_host,state)=>({snapshot:()=>state,canLeave:()=>true,dispose(){}}),
+    }:undefined,
     homeCalendar:{agenda,history:{month:async()=>{counts.history++;return [];}},
       now:()=>new Date(today+'T13:00'),dueDays:(a,b,current)=>dueDays(api,a,b,current)},
     homeTodos:{service:api,open:noop,openBlock:noop},
@@ -63,7 +67,7 @@ function fixture(t:TestContext){
     assert.equal(root.querySelector('.plan-ghost,[data-drop],[data-dragging]'),null);
   }
   t.after(()=>{page.dispose();dom.window.close();});
-  return {page,root,doc,dom,counts,data,opens,el,click,column,writes,drag,kernel,
+  return {page,root,doc,dom,counts,data,opens,el,click,column,writes,drag,kernel,api,agenda,tasks,
     pause(pending:Promise<void>){wait=pending;},failRead:()=>{failRead=true;},failWrite:()=>{failWrite=true;},async show(){await page.refresh();await tick();}};
 }
 test('首页直接展示当周，和待办共用一次设置读取。空白、新增、编辑及完整日历均带上所选日期',async t=>{
@@ -151,6 +155,43 @@ test('待办完成和恢复同时更新排期，故障可恢复且不显示内�
   assert.ok(f.el('[data-agenda-action=retry]'));
 });
 
+test('首页完成、任务页恢复、日历改期后返回，无旧完成提示或跨页面撤销，日历与任务仅共读一次',async t=>{
+  const f=fixture(t,true);await f.show();
+  await f.click('[data-home-todo=a] [data-page-action=todo-toggle]');
+  assert.ok(f.el('[data-page-action=todo-undo]'));
+  await f.drag('[data-event=b]',next);
+  assert.ok(f.el('[data-agenda-action=undo]'));
+  await f.click('[data-area=tasks]');
+  await f.api.toggle(f.tasks[0]);
+  await f.click('[data-area=calendar]');
+  await f.agenda.reschedule(f.tasks[0],f.data.items.a,{due:next});
+  const journal=f.counts.journal,queries=f.counts.queries.length;
+  await f.click('[data-area=home]');
+  assert.equal(f.counts.journal,journal+1);
+  assert.equal(f.counts.queries.length,queries+2);
+  assert.equal(f.el('[data-home-todo=a] time').getAttribute('datetime'),next);
+  assert.ok(f.el(f.column(next)+' [data-event=a]:not([data-finished])'));
+  assert.equal(f.root.querySelector('.sac-todo-status,[data-page-action=todo-undo],[data-agenda-action=undo]'),null);
+  assert.equal(f.el('.ha-note').textContent,'');
+});
+
+test('离开首页后收到旧完成回执，不将撤销带回新页面',async t=>{
+  const f=fixture(t,true);await f.show();
+  let release!:()=>void;
+  const toggle=f.api.toggle;
+  f.api.toggle=async task=>{
+    const saved=await toggle(task);
+    await new Promise<void>(resolve=>{release=resolve;});
+    return saved;
+  };
+  await f.click('[data-home-todo=a] [data-page-action=todo-toggle]');
+  await f.click('[data-area=tasks]');
+  await f.click('[data-area=home]');
+  release();await tick();
+  assert.ok(f.el('[data-event=a][data-finished]'));
+  assert.equal(f.root.querySelector('.sac-todo-status,[data-page-action=todo-undo]'),null);
+});
+
 test('快速翻周后较早返回的内容不能覆盖新日期，隐藏后不继续加载',async t=>{
   const f=fixture(t);await f.show();
   const list=f.kernel.list;
@@ -170,7 +211,10 @@ test('同周再次编辑后不提供旧撤销，慢速改期回执不会带到�
   await f.drag('[data-event=a]',next);
   assert.ok(f.el('[data-agenda-action=undo]'));
   f.data.items.a={...f.data.items.a,due:today+'T08:20'};
-  f.page.refreshHomeTodos(false,true,today);await tick();
+  f.page.refreshHomeTodos(false,true,today);
+  assert.equal(f.root.querySelector('[data-agenda-action=undo]'),null);
+  assert.equal(f.el('.ha-note').textContent,'');
+  await tick();
   assert.equal(f.root.querySelector('[data-agenda-action=undo]'),null);
   assert.equal(f.el('.ha-note').textContent,'');
   let release!:()=>void;

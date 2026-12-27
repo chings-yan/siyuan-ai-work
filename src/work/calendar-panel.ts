@@ -1,3 +1,4 @@
+import {taskLabels} from '../todos/labels.ts';
 import {markPluginRoot,scopePluginStyles} from '../plugin-identity.ts';
 import {todayKey} from '../todos/date.ts';
 import {dueItems,type Due} from './calendar-due.ts';
@@ -26,7 +27,7 @@ interface CalendarPort {
   addTask(day:string,category?:string):void;
   closed(day:string,changed:boolean,category?:string,tasksDirty?:boolean):void;
 }
-const labels={reading:'阅读',document:'文档',task:'待办'};
+const labels={reading:'阅读',document:'文档',task:taskLabels.tasks};
 const kinds=['reading','document','task'] as const;
 const weekdays='一二三四五六日';
 const escape=(s:string)=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]!);
@@ -88,7 +89,7 @@ export class CalendarPanel {
         <label><input type="checkbox" data-record>记录阅读和文档使用情况</label>
         <p>只记标题、标识、时间和输入字数，不保存正文。失焦或 90 秒无操作后暂停。按上屏文字计数，粘贴和删除不计。</p>
         ${button('clear','清除本月记录','清除当前显示月份的使用记录')}
-        <span data-check hidden>仅清除本月记录，保留笔记和待办。${button('cancel','取消','取消清除')}${button('confirm','确认清除','确认清除')}</span>
+        <span data-check hidden>仅清除本月记录，保留笔记和任务。${button('cancel','取消','取消清除')}${button('confirm','确认清除','确认清除')}</span>
       </div>
       <div data-schedule hidden></div>
       <div class="cal-body">
@@ -100,7 +101,7 @@ export class CalendarPanel {
           <div class="cal-legend" role="group" aria-label="显示记录类型">${kinds.map(k=>`<button data-filter="${k}" type="button" aria-pressed="true">${badge(k)}${labels[k]}</button>`).join('')}</div>
         </section>
         <section class="cal-agenda" aria-label="当日活动">
-          <div class="cal-head"><strong data-day></strong>${button('add',pageIcon('create')+'新建任务','为所选日期新建任务')}</div>
+          <div class="cal-head"><strong data-day></strong>${button('add',pageIcon('create')+taskLabels.create,'为选中日期'+taskLabels.create)}</div>
           <div data-stats></div>${group?'<div data-task-group></div>':''}<div data-items></div>
         </section>
       </div><footer><span role="status"></span>${button('retry','重试','重新读取日历')}</footer>`;
@@ -175,7 +176,7 @@ export class CalendarPanel {
       this.get('[data-items]').replaceChildren();this.get('.cal-grid').replaceChildren();
       if(intent?.kind==='new'||intent?.kind==='edit'){
         this.el.setAttribute('data-quick-plan','');
-        this.el.setAttribute('aria-label',intent.kind==='new'?'新建任务':'编辑日程');
+        this.el.setAttribute('aria-label',intent.kind==='new'?taskLabels.create:taskLabels.edit);
         this.get('header').hidden=true;
       }
       if(!this.el.querySelector('style[data-plan-css]')){
@@ -203,7 +204,7 @@ export class CalendarPanel {
     if(!this.port.host)this.focus();
   }
   private status(text=''){
-    this.get('footer [role=status]').textContent=text||this.error||(!this.port.usage.enabled?'记录已暂停，历史与待办仍可查看。':'');
+    this.get('footer [role=status]').textContent=text||this.error||(!this.port.usage.enabled?'记录已暂停，历史与任务仍可查看。':'');
     this.get('[data-cal=retry]').hidden=!this.error;
   }
   private async load(){
@@ -218,7 +219,7 @@ export class CalendarPanel {
     if(!current())return;
     const failed:string[]=[];
     for(const [index,res] of [activity,tasks].entries()){
-      if(res.status==='rejected'){failed.push(index===0?'使用记录':'待办');continue;}
+      if(res.status==='rejected'){failed.push(index===0?'使用记录':'任务');continue;}
       for(const row of res.value){
         const items=this.days.get(row.day)??[];
         items.push(row);this.days.set(row.day,items);
@@ -258,7 +259,7 @@ export class CalendarPanel {
     this.get('.cal-grid').innerHTML=html.join('');
     if(active)this.focus();
     const summary=this.enabled.size===1&&this.enabled.has('task')
-      ?'本月 '+visible.length+' 项待办 · 已完成 '+visible.filter(i=>i.kind==='task'&&i.done).length+' 项'
+      ?'本月 '+visible.length+' 项任务 · 已完成 '+visible.filter(i=>i.kind==='task'&&i.done).length+' 项'
       :'本月 '+activeDays+' 天 · '+total(visible);
     this.get('[data-summary]').textContent=this.loading?'读取中…':summary;
     const items=this.days.get(this.day)??[];
@@ -268,7 +269,7 @@ export class CalendarPanel {
     if(scope){
       const label=this.get('[data-task-group]');
       label.hidden=!this.enabled.has('task');
-      label.textContent='待办 · '+(scope.name||'未分组')+(this.category===undefined?'':' / '+(this.category||'未分类'));
+      label.textContent='任务 · '+(scope.name||'未分组')+(this.category===undefined?'':' / '+(this.category||'未分类'));
       label.title=label.textContent;
     }
     const list=this.get('[data-items]');

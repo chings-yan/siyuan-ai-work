@@ -1,3 +1,4 @@
+import {hermesConnectionLabel} from '../work/destinations.ts';
 import {ReadingThread,lensLabel} from './guide-thread.ts';
 import {RecallDeck,recallScope} from './chapter-recall.ts';
 import type {KnowledgeContext} from './knowledge-outline.ts';
@@ -55,7 +56,7 @@ export class ReaderStudyGuidePanel {
     // In the pair, put reading first. Keep task controls below the card.
     this.root.querySelector('header')!.after(this.root.querySelector('.reader-study-choice')!,this.q('read').parentElement!,this.q('card'));
   }
-  const connection=this.button('连接设置','connection',()=>options.openConnection?.(connection));
+  const connection=this.button(hermesConnectionLabel,'connection',()=>options.openConnection?.(connection));
   this.q('model').after(connection);connection.hidden=true;
   options.host.append(this.root);
   if(!this.root.hasAttribute('data-quiz-only')){

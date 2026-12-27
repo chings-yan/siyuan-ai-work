@@ -1,3 +1,4 @@
+import {taskLabels} from '../todos/labels.ts';
 import type {WorkGroupScope} from '../todos/types.ts';
 import {categoryOptions,categoryFilter} from '../category.ts';
 import {HomeAgenda,type AgendaService,type AgendaHost} from './home-agenda.ts';
@@ -165,7 +166,7 @@ export class HomeCalendar {
     if(!field)return;
     field.hidden=!names.length&&this.category===undefined;
     field.toggleAttribute('data-filtered',this.category!==undefined);
-    field.title=this.category===undefined?'筛选日程与待办':'日程与待办 · '+(this.category||'未分类');
+    field.title=this.category===undefined?'筛选日历和任务':'日历和任务 · '+(this.category||'未分类');
     if(field.hidden){field.replaceChildren();return;}
     if(field.options.length!==names.length+2||names.some((name,i)=>field.options[i+2].value!==name)){
       field.innerHTML=categoryOptions(names,this.category);
@@ -190,7 +191,7 @@ export class HomeCalendar {
       const add=el.querySelector<HTMLButtonElement>('[data-agenda-action=new]');
       if(add){
         add.disabled=this.group?.works.size===0;
-        add.title=add.disabled?'请先新建工作区或切换分组':'为选中日期新增日程';
+        add.title=add.disabled?'请先新建工作区或切换分组':'为选中日期'+taskLabels.create;
       }
       this.agenda??=new HomeAgenda(el,this.port.agenda,{...this.host,open:this.openPlan,visible:this.visible,
         select:selected=>{this.anchor=selected===this.today?undefined:selected;}});
@@ -248,14 +249,14 @@ export class HomeCalendar {
     const unit=period==='month'?'个月':periods[period];
     const date=`<div class="hc-date">${control('prev','上一'+unit,pageIcon('back'))}<b>${periodTitle(period,start,end,today)}</b>${control('next','下一'+unit,pageIcon('next'))}${reset}</div>`;
     const periodTabs=`<div class="hc-tabs ${planning?'hc-views':'hc-periods'}" role="group" aria-label="${planning?'日历视图':'统计周期'}">${tabs}</div>`;
-    const create=planning&&!this.collapsed?`<button type="button" data-agenda-action="new" aria-label="新增日程" aria-haspopup="dialog" title="为选中日期新增日程">${pageIcon('create')}新增日程</button>`:'';
+    const create=planning&&!this.collapsed?`<button type="button" data-agenda-action="new" aria-label="${taskLabels.create}" aria-haspopup="dialog" title="为选中日期${taskLabels.create}">${pageIcon('create')}${taskLabels.create}</button>`:'';
     el.dataset.view=planning?'plan':period;
     if(planning)el.dataset.interval=this.agendaView+start;else delete el.dataset.interval;
     el.dataset.selectedMetric=this.metric;
     el.toggleAttribute('data-folded',this.collapsed);
     el.innerHTML=`<div class="hc-head">
       <h2>日历</h2>${pause}${this.collapsed?'':periodTabs}
-      ${planning&&!this.collapsed?'<select data-agenda-category aria-label="筛选日程与待办分类" hidden></select>':''}
+      ${planning&&!this.collapsed?'<select data-agenda-category aria-label="筛选日历和任务分类" hidden></select>':''}
       ${this.collapsed?'':date}
       <div class="hc-actions">${heat}${create}${expand}${fold}</div></div>
       ${planning&&!this.collapsed?'<div data-agenda-body></div>':''}
@@ -277,7 +278,7 @@ export class HomeCalendar {
       b.setAttribute('aria-pressed',String(key===this.metric));
       b.querySelector('strong')!.textContent=trend&&!trend.failedMonths.length?text(key,trend.totals[key]):'—';
     }
-    const error=[trend?.failedMonths.length?'部分使用记录暂时无法读取':'',trend?.dueFailed?'待办暂时无法读取':''].filter(Boolean);
+    const error=[trend?.failedMonths.length?'部分使用记录暂时无法读取':'',trend?.dueFailed?'任务暂时无法读取':''].filter(Boolean);
     el.querySelector('.hc-status')!.innerHTML=error.length?error.join('，')+'。'+control('retry','重新读取统计','重试'):'';
   }
 
@@ -299,7 +300,7 @@ export class HomeCalendar {
       const numDay=Number(day.slice(8)),month=Number(day.slice(5,7));
       if(year&&day.endsWith('-07-01'))split=n;
       if(year&&numDay===1)labels.push('<span style="grid-column:'+ (Math.floor(i/7)+1)+'">'+month+'月</span>');
-      const title=monthDay(day)+' 周'+weekdays[i%7]+' · '+(failed?'使用记录暂不可读':summary(d))+(d?.due?' · 有待办':'');
+      const title=monthDay(day)+' 周'+weekdays[i%7]+' · '+(failed?'使用记录暂不可读':summary(d))+(d?.due?' · 有任务':'');
       const offset=n===0?' style="grid-'+(year?'row':'column')+'-start:'+(first+1)+'"':'';
       const dots=year?'':'<i aria-hidden="true">'+(d?.reading?'<i data-activity="reading"></i>':'')+(d?.document?'<i data-activity="document"></i>':'')+(d?.due?'<i data-activity="task"></i>':'')+'</i>';
       const level=failed?'missing':heatLevel(this.metric,d?.[this.metric]??0);

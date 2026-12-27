@@ -59,7 +59,7 @@ test('task block and its child paragraph collect the native item, never a nested
   t.after(() => h.dom.window.close());
   for (const block of [h.find('[data-type="NodeListItem"]'), h.find('[data-type="NodeParagraph"]')]) {
     const [item] = h.menu('click-blockicon', {blockElements:[block]});
-    assert.equal(item.label, '收集此待办');
+    assert.equal(item.label, '收集此任务');
     item.click();
     assert.deepEqual(h.opened.pop(), {documentId, blockId:taskId, bind:true});
   }
@@ -185,7 +185,7 @@ test('a caret in a checkbox offers collection, an explicit excerpt offers a sepa
   range.collapse(true);
   text.click();
   const [task] = h.menu('open-menu-content', {range, element});
-  assert.equal(task.label, '收集此待办');
+  assert.equal(task.label, '收集此任务');
   task.click();
   assert.deepEqual(h.opened, [{documentId, blockId, text:'电话'}, {documentId, blockId:taskId, bind:true}]);
 });

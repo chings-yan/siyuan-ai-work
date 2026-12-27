@@ -1,7 +1,10 @@
+import {taskLabels} from '../todos/labels.ts';
 import {workbenchName, workbenchSubtitle} from '../plugin-identity.ts';
-import { workPlanLabel, workPlanRoute } from './destinations.ts';
+import { globalSettingsLabel, hermesGroupLabel, manageHermesGroupsLabel, workListLabel, workPlanLabel, workPlanRoute } from './destinations.ts';
 import {periodLabel,type WorkPeriod} from './work-period.ts';
 import {editPeriod} from './work-period-fields.ts';
+import type {ShelfPort,ShelfState} from './shelf.ts';
+import {ShelfView,type ShelfCursor} from './shelf-view.ts';
 import {WorkScenes,isArea,isPanel,navigation,type WorkArea,type ScenePorts} from './work-scenes.ts';
 import type {WorkGroupScope} from '../todos/types.ts';
 import {byGroup,groupOf,groupsOf,groupScope,type GroupChoices} from './work-group.ts';
@@ -32,7 +35,7 @@ import type {FocusPort} from './focus-timer.ts';
 
 export type WorkPageContext = { documentId: string; title: string; focusBlockId: string | null };
 type WorkPageSection = 'overview' | 'documents' | 'tasks' | 'sessions' | 'settings';
-export type WorkPageRoute = { kind: 'home'; area?: 'works' } | { kind: 'list'; mode?: 'enter' | 'link' } | { kind: 'detail'; workId: string; section?: WorkPageSection; taskId?: string; documentId?: string };
+export type WorkPageRoute = { kind: 'home'; area?: 'works'|'shelf' } | { kind: 'list'; mode?: 'enter' | 'link' } | { kind: 'detail'; workId: string; section?: WorkPageSection; taskId?: string; documentId?: string };
 type LinkedTask = NonNullable<CatalogWork['tasks']['value']>[number];
 type TaskOwner = { row: CatalogWork; link: LinkedTask };
 type Relation = { task: TaskView; material: CatalogDocument; role: 'primary' | 'supplemental' };
@@ -102,7 +105,10 @@ export function isWorkPageVisible(root:HTMLElement):boolean {
 export class WorkPage {
   private area:WorkArea='home';
   private readonly scenes?:WorkScenes;
-  private readonly areaScroll={home:0,works:0};
+  private readonly areaScroll={home:0,works:0,shelf:0};
+  private shelf?:ShelfView;
+  private catalogDeferred=false;
+  private shelfCursor?:ShelfCursor;
   private route: WorkPageRoute = {kind:'home'};
   private history: {route: WorkPageRoute; area:WorkArea; query: string; group?:string; status: WorkStatus | 'all'; limit: number; scroll: number; origin?: PageFocus}[] = [];
   private query = '';
@@ -166,6 +172,7 @@ export class WorkPage {
   constructor(private readonly root: HTMLElement, private readonly options: {
     pluginName?:string;
     scenes?:ScenePorts;
+    shelf?:ShelfPort;
     taskIntegration?:boolean;
     homeTodos?:HomeTodoPort;
     homeCalendar?:HomeCalendarPort;
@@ -219,7 +226,44 @@ export class WorkPage {
     return names;
   }
   private get panelArea(){return this.route.kind==='home'&&isPanel(this.area);}
+  private releaseShelf(){
+    if(this.shelf&&this.root.querySelector('[data-shelf-view=full]'))this.shelfCursor=this.shelf.snapshot();
+    this.shelf?.dispose();
+    this.shelf=undefined;
+  }
+  private mountShelf(){
+    const host=this.root.querySelector<HTMLElement>('[data-reading-shelf]');
+    const port=this.options.shelf,snapshot=this.snapshot,route=this.route;
+    if(!host||!port||this.loading||(!snapshot&&!this.catalogDeferred)||!isWorkPageVisible(this.root))return;
+    this.releaseShelf();
+    const home=this.area==='home',session=port.start(snapshot,home);
+    const current=()=>!this.disposed&&this.shelf===view&&isWorkPageVisible(this.root);
+    const view:ShelfView=this.shelf=new ShelfView(host,home,{
+      setOnShelf:port.setOnShelf,choose:port.choose,all:()=>this.navigate('shelf'),works:()=>this.navigate('works'),
+      work:workId=>this.show({kind:'detail',workId}),
+      // Activating Reader hides this page before the native tab finishes opening.
+      open:entry=>port.open(entry,()=>!this.disposed&&this.route===route),
+      more:()=>void next(),refresh:()=>void this.refresh()
+    },home?undefined:this.shelfCursor);
+    let state:ShelfState={books:[],more:true,loading:false};
+    async function next(){
+      if(!current()||state.loading||!state.more)return;
+      state={...state,loading:true};
+      view.loading();
+      try{state=await session.next(current);}
+      catch{state={...state,loading:false,warning:'暂时无法读取书架，请重试。'};}
+      if(current())view.update(state);
+    }
+    void next();
+  }
+  // Explicit navigation opens the collection. Back and Reader resume restore the previous filter.
+  private enterShelf(){
+    if(this.shelfCursor?.mode!=='recent')return;
+    this.shelfCursor=undefined;
+    this.areaScroll.shelf=0;
+  }
   private navigate(area:WorkArea){
+    if(area==='shelf'&&!this.options.shelf)return;
     if(!this.scenes||this.pending||this.disposed)return;
     if(this.route.kind!=='home'){
       this.show({kind:'home'},undefined,area);
@@ -227,10 +271,12 @@ export class WorkPage {
       if(!this.scenes.canLeave())return;
       if(!isPanel(this.area))this.areaScroll[this.area]=this.root.firstElementChild?.scrollTop??0;
       this.scenes.release();
+      if(area==='shelf')this.enterShelf();
       this.area=area;
       this.route={kind:'home'};
       this.returnScroll=isPanel(area)?0:this.areaScroll[area];
       this.returnFocus=undefined;this.notice='';
+      if(this.catalogDeferred&&area!=='shelf'){void this.refresh();return;}
       this.render();
       if(area==='home')this.refreshHomeTodos();
     }
@@ -240,9 +286,9 @@ export class WorkPage {
   private nav(){
     const actions=this.options.actions;
     const tools=(actions.shortcuts?toolButton('shortcuts','shortcuts','快捷操作','aria-haspopup="dialog"'):'')+
-      (actions.settings?toolButton('settings','settings','全局设置','aria-haspopup="dialog"'):'');
+      (actions.settings?toolButton('settings','settings',globalSettingsLabel,'aria-haspopup="dialog"'):'');
     return navigation(this.route.kind==='home'?this.area:'works',tools,
-      !!actions.setGroup&&this.route.kind==='home'&&this.area!=='inbox');
+      !!actions.setGroup&&this.route.kind==='home'&&this.area!=='inbox'&&this.area!=='shelf',!!this.options.shelf);
   }
   private renderScene(){
     const scenes=this.scenes,area=this.area;
@@ -252,7 +298,7 @@ export class WorkPage {
     this.homeCalendar.unmount();this.homeTodos?.park();
     delete this.root.dataset.modelChatWork;delete this.root.dataset.workTasksId;
     this.root.innerHTML=`<div class="sac-work-page" data-scene="${area}"><div class="sac-desk" data-full>
-      ${this.nav()}<main data-scene-host tabindex="-1" aria-label="${area==='calendar'?'日历':area==='tasks'?'任务':'收集箱'}"></main></div></div>`;
+      ${this.nav()}<main data-scene-host tabindex="-1" aria-label="${area==='calendar'?'日历':area==='tasks'?taskLabels.tasks:taskLabels.inbox}"></main></div></div>`;
     const select=this.root.querySelector<HTMLSelectElement>('[data-work-group-filter]');
     if(select)this.syncGroupFilter(select);
     const host=this.root.querySelector<HTMLElement>('[data-scene-host]')!;
@@ -266,7 +312,7 @@ export class WorkPage {
       if(this.disposed||this.area===next)return;
       this.area=next;
       this.root.querySelector<HTMLElement>('[data-scene]')!.dataset.scene=next;
-      host.setAttribute('aria-label',next==='tasks'?'任务':'收集箱');
+      host.setAttribute('aria-label',next==='tasks'?taskLabels.tasks:taskLabels.inbox);
       const nav=this.root.querySelector('.sac-work-nav')!;
       nav.outerHTML=this.nav();
       const filter=this.root.querySelector<HTMLSelectElement>('[data-work-group-filter]');
@@ -296,9 +342,10 @@ export class WorkPage {
       this.scenes.release();
     }
     if (route.kind==='home' && route.area) {
-      if(this.scenes)area=route.area;
+      if(this.scenes)area=route.area==='shelf'&&!this.options.shelf?'home':route.area;
       route={kind:'home'};
     }
+    if(route.kind==='home'&&area==='shelf'&&this.area!=='shelf')this.enterShelf();
     // Old tabs and commands can still request the former full list. Only
     // document association needs a separate selection screen.
     if (route.kind === 'list' && route.mode !== 'link') route = {kind:'home'};
@@ -340,7 +387,7 @@ export class WorkPage {
     const needsNewSnapshot = this.snapshot && this.snapshotWorkId !== undefined && this.snapshotWorkId !== workId;
     const needsMaterials = this.snapshot && this.options.catalog.hasMaterialCatalog && this.route.kind==='detail' && this.route.section==='documents'
       && !this.snapshot?.works.find(row=>row.id===workId)?.materials;
-    if (changingRead || needsNewSnapshot || needsMaterials) {
+    if (this.catalogDeferred&&!this.onShelf || changingRead || needsNewSnapshot || needsMaterials) {
       void this.refresh();
       return true;
     }
@@ -366,6 +413,7 @@ export class WorkPage {
     if(this.syncTaskGroup())this.refreshHomeTodos(false,true);
   }
   refreshHomeTodos(added=false,tasksOnly=false,scheduledDay?:string):void {
+    if(this.route.kind==='home'&&this.area==='shelf')return;
     if(this.panelArea){
       if(this.scenes?.mounted&&this.scenes.canLeave(true)){
         this.scenes.release();this.renderScene();
@@ -384,7 +432,7 @@ export class WorkPage {
     return state&&state.view!=='inbox'?{...cursor,category:state.category}:cursor;
   }
   restoreCalendar(day:string,category:string|undefined,changed:boolean,writing:boolean){
-    if(this.area==='works')this.homeCalendar?.adopt({day,category});
+    if(this.area==='works'||this.area==='shelf')this.homeCalendar?.adopt({day,category});
     else this.homeCalendar?.restore(day,category,changed,writing);
   }
   refreshHomeCalendar():void {this.homeCalendar?.refresh();}
@@ -393,8 +441,18 @@ export class WorkPage {
     this.foldedGroups.clear();
     this.newWorkId=id;this.query='';this.status='all';this.limit=workBatchSize;this.returnScroll=0;
   }
+  private get onShelf(){return this.route.kind==='home'&&this.area==='shelf'&&!!this.options.shelf;}
   async refresh(): Promise<void> {
     if (this.disposed) return;
+    if(this.onShelf){
+      // Launching Reader from its toolbar must not enumerate Work materials,
+      // chats or tasks. Load the normal catalog when returning to those pages.
+      this.generation++;this.loading=false;this.loadingWorkId=undefined;
+      this.snapshot=null;this.snapshotWorkId=undefined;this.catalogDeferred=true;
+      this.recentReadings.clear();this.readingProgress.clear();this.homeResumes=undefined;
+      this.render();return;
+    }
+    this.catalogDeferred=false;
     const focus = this.focusPanel?.refresh();
     const generation = ++this.generation;
     const workId = this.route.kind === 'detail' ? this.route.workId : undefined;
@@ -443,7 +501,8 @@ export class WorkPage {
   // time a book is open. Keep the validated snapshot and the live controls
   // around the list. Only park plain, reproducible rows on a hidden tab.
   releaseHiddenRows():void {
-    if((this.homeCalendar||this.statusFeedback)&&!isWorkPageVisible(this.root)){
+    if((this.shelf||this.homeCalendar||this.statusFeedback)&&!isWorkPageVisible(this.root)){
+      this.releaseShelf();
       this.homeCalendar?.park();
       if(this.scenes?.canLeave(true))this.scenes.release();
       this.clearStatusFeedback();
@@ -480,6 +539,8 @@ export class WorkPage {
     if (this.disposed || !isWorkPageVisible(this.root)) return;
     if(this.panelArea){this.renderScene();return;}
     this.restoreRows();
+    this.mountShelf();
+    if(this.shelf&&this.area==='shelf')return;
     this.refreshHomeTodos();
     void this.focusPanel?.refresh(true);
     this.readingProgress = new Map();
@@ -690,6 +751,7 @@ export class WorkPage {
     }catch(error){close();this.updateNotice(error instanceof Error?error.message:'无法打开 Hermes 群聊');}
   }
   dispose(): void {
+    this.releaseShelf();
     this.clearStatusFeedback();
     this.scenes?.release();
     this.homeCalendar?.unmount();this.homeCalendar?.setGroup(undefined);
@@ -875,7 +937,7 @@ export class WorkPage {
       // Older native task adapters resolved the document on selection and omitted the field.
       if (!scoped && documentId === undefined && !task.completed && !this.options.actions.openTaskDocument)
         return button('task', '打开关联文档', `data-task-id="${id}"`);
-      const message = documentId ? '关联文档标识无效，请在任务插件中核对。' : supplemental ? '尚未指定主文档，可在任务插件中选择。' : '没有关联文档，可在任务插件中为这项待办选择文档。';
+      const message = documentId ? '关联文档标识无效，请在任务插件中核对。' : supplemental ? '尚未指定主文档，可在任务插件中选择。' : '没有关联文档，可在任务插件中为这项任务选择文档。';
       return `<small>${message}</small>` + supplemental;
     }
     const title = this.taskDocument(task, owner);
@@ -903,7 +965,7 @@ export class WorkPage {
     if(this.taskLoading)return '<p role="status">正在搜索未完成任务…</p>';
     const result=this.visibleTasks();
     if(!result)return '<p>正在读取任务…</p>';
-    if(result.kind==='unavailable'&&/未注册|未安装/.test(result.reason))return `<div class="sac-task-unavailable"><strong>可选接入任务</strong><p>安装或启用“任务笔记管理”后，可在这里选择待办。现在也可以先建立 Work。</p>${button('refresh','启用后重试')}</div>`;
+    if(result.kind==='unavailable'&&/未注册|未安装/.test(result.reason))return `<div class="sac-task-unavailable"><strong>关联已有任务</strong><p>安装或启用“任务笔记管理”后，可在这里选择任务。也可以先新建工作区。</p>${button('refresh','启用后重试')}</div>`;
     if(result.kind==='unavailable')return this.taskQuery.trim()?`<p class="sac-page-error" role="alert">${esc(result.reason)} ${button('retry-task','重试任务搜索')}</p>`:errorMarkup(result.reason);
     const skipped = result.unverifiedCount ? `<p role="status">有 ${result.unverifiedCount} 条任务记录无法核实，请在任务插件中核对。</p>` : '';
     if(!result.value.length)return skipped || '<p>暂无匹配的未完成任务。</p>';
@@ -1089,7 +1151,9 @@ export class WorkPage {
     if(action==='navigate'&&isArea(target.dataset.area)){
       this.navigate(target.dataset.area);return;
     }
-    if(action==='todos'&&this.scenes&&target.closest('[data-home-todos]')){
+    if(action==='todos'&&this.scenes&&this.homeTodos&&this.route.kind==='home'&&this.area==='home'&&target.closest('[data-home-todos]')){
+      if(this.pending)return;
+      this.scenes.showTaskList(this.homeTodos.listView);
       this.navigate('tasks');return;
     }
     if(action==='jump-works'&&this.route.kind==='home'){
@@ -1471,7 +1535,7 @@ export class WorkPage {
     select.hidden=!names.length&&this.group===undefined;
     select.disabled=this.loading;
     select.toggleAttribute('data-selected',this.group!==undefined);
-    select.title='筛选工作区、日历和待办 · '+(this.group===undefined?'全部分组':this.group||'未分组');
+    select.title='筛选工作区、日历和任务 · '+(this.group===undefined?'全部分组':this.group||'未分组');
     select.innerHTML=select.hidden?'':['*',...names,''].map(key=>'<option value="'+esc(key)+'"'+
       ((this.group??'*')===key?' selected':'')+'>'+(key==='*'?'全部分组':esc(key||'未分组'))+'</option>').join('');
   }
@@ -1652,7 +1716,7 @@ export class WorkPage {
   private homeEntries(row:CatalogWork):string {
     if(this.route.kind!=='home'||row.record.value?.id!==row.id||!isValidDocumentRootId(row.id))return '';
     const attrs='data-work-id="'+esc(row.id)+'"';
-    const reading=this.options.recentReading&&this.options.actions.resumeReading&&row.documents.value?.some(doc=>doc.sourceState==='verified'&&doc.readerEligible)
+    const reading=!(this.scenes&&this.options.shelf&&this.area==='home')&&this.options.recentReading&&this.options.actions.resumeReading&&row.documents.value?.some(doc=>doc.sourceState==='verified'&&doc.readerEligible)
       ?button('resume-reading','',attrs+' hidden'):'';
     const doc=this.homeResumeDocument(row);
     const collab=this.options.actions.resumeDocument&&row.record.value.status==='active'&&row.documents.value?.some(item=>item.sourceState==='verified'&&item.title.value?.trim())
@@ -1681,7 +1745,7 @@ export class WorkPage {
       ? `<div class="sac-card-summary">${text}</div>${this.context?.documentId === row.id ? '<small>当前文档不能作为自己的引用。</small>' : work && this.context ? button('link','关联当前文档作为资料',`data-work-id="${id}"`) : ''}`
       : button('detail', text+enterLabel, `class="sac-card-entry" data-work-id="${id}" aria-label="进入工作区 ${title}"${focusId ? ` aria-describedby="${focusId}"` : ''}`);
     const todoButton=this.homeTodos && this.route.kind==='home' && work?.id===row.id && isValidDocumentRootId(row.id)
-      ?toolButton('work-todos','checklist','任务',`data-work-id="${id}" aria-haspopup="dialog" aria-label="查看工作区任务 · ${title}"`):'';
+      ?toolButton('work-todos','checklist',taskLabels.tasks,`data-work-id="${id}" aria-haspopup="dialog" aria-label="查看工作区任务 · ${title}"`):'';
     const group=this.options.actions.setGroup&&this.route.kind==='home'&&work?.id===row.id&&isValidDocumentRootId(row.id)
       ?button('work-group',esc(work.group||'分组'),`data-work-id="${id}" aria-haspopup="dialog" title="设置分组 · ${esc(work.group||'未分组')}" aria-label="调整「${title}」的分组，当前${esc(work.group||'未分组')}"`):'';
     const controls=todoButton||group?`<div class="sac-work-row-tools">${group}${todoButton}${control}</div>`:control;
@@ -1745,7 +1809,7 @@ export class WorkPage {
     const relations = this.materialRelations(row,owners);
     const requestedOwner = requested ? owners.get(requested) : undefined;
     const missing = requested && requestedOwner?.row !== row
-      ? `<p role="status">${tasks.some(link => link.taskId === requested && link.connectionId === 'siyuan-native-local') ? '无法唯一核对这项待办的工作区归属，请刷新关联列表。' : '这项待办已不在当前工作区的正式关联中。'}</p>` : '';
+      ? `<p role="status">${tasks.some(link => link.taskId === requested && link.connectionId === 'siyuan-native-local') ? '无法唯一核对这项任务的工作区归属，请刷新关联列表。' : '这项任务已与当前工作区解除关联。'}</p>` : '';
     const items = tasks.map(link => {
       const check = link.lookup, id = esc(link.taskId), owner = owners.get(link.taskId);
       const formal = owner?.row === row && owner.link === link ? owner : undefined;
@@ -1767,7 +1831,7 @@ export class WorkPage {
       return `<article data-linked-task-id="${id}" tabindex="-1"${selected?' aria-current="true"':''}><div class="sac-task-heading"><strong>${esc(title)}</strong>${status}${edit}</div>${body}</article>`;
     }).join('');
     const supplementalWarning = row.supplementalTaskLinks?.error ? '<p role="status">补充资料关联暂不可核实。</p>' : '';
-    return missing + supplementalWarning + (items || '<p>这个工作区还没有关联待办。</p>');
+    return missing + supplementalWarning + (items || '<p>这个工作区还没有关联任务。</p>');
   }
   private materials(row: CatalogWork): string {
     if (!row.documents.value) return errorMarkup(row.documents.error);
@@ -1863,7 +1927,7 @@ export class WorkPage {
       button('section',label,`data-section="${key}" ${section === key ? 'aria-current="page"' : ''}`)).join('')+
       button('work-settings',workPlanLabel,workId+(planning?' aria-current="page"':''));
     const status=planning&&this.options.actions.setStatus?this.statusSelect(work,true):this.quickStatus(row)||statusTag(work);
-    const add=this.options.actions.addTodo?toolButton('add-todo','create','新建任务',workId+' aria-haspopup="dialog"'):'';
+    const add=this.options.actions.addTodo?toolButton('add-todo','create',taskLabels.create,workId+' aria-haspopup="dialog"'):'';
     const header = `<div class="sac-workspace-title"><div><h2>${esc(work.title)}</h2>
       ${planning?'':this.periodCaption(work)}${work.goal&&!planning ? `<p>${esc(work.goal)}</p>` : ''}</div>
       <div class="sac-page-actions">${status}${model}${add}</div></div>
@@ -1881,13 +1945,13 @@ export class WorkPage {
       const reading = this.options.actions.openReader
         ? `<section class="sac-reading-conversation" aria-label="阅读问答"><div><h3>阅读问答</h3><p>在阅读页提问。切换本工作区的资料后，可以继续这段对话。</p></div>${button('reading-materials','选择资料去阅读',workId)}</section>` : '';
       const botRooms=this.options.botRooms
-        ? `<section class="sac-session-group" data-session-kind="hermes-bots" aria-label="Hermes Bot 群聊"><div class="sac-section-heading"><h3>Hermes Bot 群聊</h3><div class="sac-page-actions">${button('bot-rooms','进入 Hermes 群聊',workId)}</div></div><p>与 Hermes Desktop 的 Bot 在群内讨论。</p></section>` : '';
+        ? `<section class="sac-session-group" data-session-kind="hermes-bots" aria-label="${hermesGroupLabel}"><div class="sac-section-heading"><h3>${hermesGroupLabel}</h3><div class="sac-page-actions">${button('bot-rooms',manageHermesGroupsLabel,workId)}</div></div><p>与 Hermes Desktop 的 Bot 在群内讨论。</p></section>` : '';
       content = this.sessionGroup(work,'hermes',choices,row.chats.error) + reading + this.sessionGroup(work,'ekko',choices,row.rooms.error) + botRooms;
     } else {
-      const actions = `${this.options.actions.linkTask ? button('link-task','关联已有任务',workId) : ''}${this.options.actions.createTask ? button('create-task','新建任务') : ''}`;
+      const actions = `${this.options.actions.linkTask ? button('link-task','关联已有任务',workId) : ''}${this.options.actions.createTask ? button('create-task',taskLabels.create) : ''}`;
       const browse = row.tasks.value?.length === 0 ? button('section','选择资料','data-section="documents"') : '';
-      content = `<section class="sac-workspace-tasks"><div class="sac-section-heading"><div><h3>工作区任务</h3><small data-task-progress="${esc(id)}">${this.progressLabel(row)}</small></div><div class="sac-page-actions">${actions}</div></div>
-        <div data-linked-tasks tabindex="-1" role="region" aria-label="工作区任务">${this.linkedTasks(row)}</div>${browse}</section>`;
+      content = `<section class="sac-workspace-tasks"><div class="sac-section-heading"><div><h3>${taskLabels.work}</h3><small data-task-progress="${esc(id)}">${this.progressLabel(row)}</small></div><div class="sac-page-actions">${actions}</div></div>
+        <div data-linked-tasks tabindex="-1" role="region" aria-label="${taskLabels.work}">${this.linkedTasks(row)}</div>${browse}</section>`;
     }
     return `<main data-workspace-screen="${esc(id)}" aria-label="${esc(work.title)} 工作区">${header}${content}${this.moreWorkActions(row)}</main>`;
   }
@@ -2035,13 +2099,15 @@ export class WorkPage {
     const {shortcuts,todos,settings} = this.options.actions;
     const dialog = 'aria-haspopup="dialog"';
     return [
-      todos && !(this.homeTodos&&this.route.kind==='home') ? toolButton('todos','todos',this.route.kind==='detail'?'工作区任务':'收集箱',dialog) : '',
+      todos && !(this.homeTodos&&this.route.kind==='home') ? toolButton('todos','todos',this.route.kind==='detail'?taskLabels.work:taskLabels.inbox,dialog) : '',
       this.options.actions.calendar && !(this.homeCalendar&&this.route.kind==='home') ? toolButton('calendar','planned','日历',dialog) : '',
       shortcuts ? toolButton('shortcuts','shortcuts','快捷操作',dialog) : '',
-      settings ? toolButton('settings','settings','全局设置',dialog) : '',
+      settings ? toolButton('settings','settings',globalSettingsLabel,dialog) : '',
     ].join('');
   }
   private home(feedback:string): string {
+    const shelf=this.options.shelf?'<section data-reading-shelf aria-label="阅读书架"></section>':'';
+    if(this.scenes&&this.area==='shelf')return `<main class="sac-home-main" aria-label="书架">${feedback}${shelf}</main>`;
     const works = this.homeWorks();
     const search = this.snapshot?.works.length || this.query ? `<label class="sac-work-search">${pageIcon('search')}<input type="search" data-work-search aria-label="搜索工作区名称、目标或状态" placeholder="搜索名称、分组、目标或状态" value="${esc(this.query)}"></label>` : '';
     const context = this.context && isValidDocumentRootId(this.context.documentId) ? this.context : null;
@@ -2052,13 +2118,13 @@ export class WorkPage {
       const home=this.area==='home';
       const create=toolButton('create','create','新建工作区');
       return `<main class="sac-home-main" aria-label="${home?'首页':'工作区'}">
-        ${home?'<section data-home-calendar aria-label="日历"></section>'+(this.homeTodos?.markup(true)??''):''}
+        ${home?shelf+'<section data-home-calendar aria-label="日历"></section>'+(this.homeTodos?.markup(true)??''):''}
         <header class="sac-page-header">
           <h2>${home?'继续工作':'工作区'}</h2>
           ${home?'':search}
           <div class="sac-page-actions">
             ${toolButton('refresh','refresh','刷新')}
-            ${home?button('navigate','全部工作区'+pageIcon('next'),'data-area="works"'):''}
+            ${home?button('navigate',workListLabel+pageIcon('next'),'data-area="works"'):''}
             ${create}
           </div>
           ${this.focusPanel?focusSummary:''}
@@ -2076,12 +2142,12 @@ export class WorkPage {
             ${toolButton('jump-works','layers','工作区')}
             ${toolButton('quick-todos','checklist','任务','aria-haspopup="dialog"')}
           </div>`:''}
-          ${this.options.actions.setGroup?'<select data-work-group-filter aria-label="选择分组，筛选工作区、日历和待办" hidden></select>':''}
+          ${this.options.actions.setGroup?'<select data-work-group-filter aria-label="选择分组，筛选工作区、日历和任务" hidden></select>':''}
           ${tools ? `<div class="sac-rail-tools"><span class="sac-home-eyebrow">常用工具</span>${tools}</div>` : ''}
         </div>
         <span class="sac-home-eyebrow">工作区状态</span>${this.homeFilters(works)}
       </nav>
-      <main class="sac-home-main" aria-label="工作列表">
+      <main class="sac-home-main" aria-label="${workListLabel}">
         ${this.homeCalendar?'<section data-home-calendar aria-label="日历"></section>':''}
         ${this.homeTodos?.markup()??''}
         <header class="sac-page-header">
@@ -2097,8 +2163,8 @@ export class WorkPage {
   }
   private homeTasks(): string {
     const search = this.options.taskReader ? `<label>搜索任务<input data-page-task-search placeholder="搜索任务标题或备注" maxlength="100" value="${esc(this.taskQuery)}"></label>` : '';
-    return `<aside class="sac-home-aside"><section class="sac-task-panel" aria-label="待办任务"><div class="sac-section-heading"><h3>全部未完成待办</h3>
-      ${this.options.actions.createTask ? button('create-task','新建任务') : ''}</div><p class="sac-task-source">来自任务笔记管理</p>${search}
+    return `<aside class="sac-home-aside"><section class="sac-task-panel" aria-label="${taskLabels.tasks}"><div class="sac-section-heading"><h3>全部未完成任务</h3>
+      ${this.options.actions.createTask ? button('create-task',taskLabels.create) : ''}</div><p class="sac-task-source">来自任务笔记管理</p>${search}
       <div data-page-task-results tabindex="-1" role="region" aria-label="未完成任务结果">${this.taskMarkup()}</div></section></aside>`;
   }
   private hasRequestedRow(route: WorkPageRoute): boolean {
@@ -2143,6 +2209,7 @@ export class WorkPage {
   }
   private render(): void {
     if(this.disposed)return;
+    this.releaseShelf();
     this.clearStatusFeedback();
     const sameList = this.route.kind !== 'detail' &&
       this.root.querySelector<HTMLElement>('[data-work-page]')?.dataset.workPage === this.route.kind;
@@ -2155,7 +2222,7 @@ export class WorkPage {
     const rowFocused = Boolean(selected && this.root.ownerDocument.activeElement === selected);
     const focusedFilter = this.root.querySelector<HTMLElement>('[data-home-status]:focus')?.dataset.homeStatus;
     const data=this.snapshot;
-    if(this.route.kind==='home'&&this.group!==this.taskGroup?.name)this.syncTaskGroup();
+    if(!this.onShelf&&this.route.kind==='home'&&this.group!==this.taskGroup?.name)this.syncTaskGroup();
     if(this.scenes&&this.panelArea){
       this.renderScene();
       const field=this.root.querySelector<HTMLSelectElement>('[data-work-group-filter]');
@@ -2182,7 +2249,7 @@ export class WorkPage {
           ${toolButton('back','back','返回')}${this.scenes?'':button('home','首页')}${pageIcon('next')}
           <span aria-current="page">${this.route.kind==='detail'?'工作区':'关联文档'}</span>
         </nav>
-        <div class="sac-page-actions">${this.scenes?(this.route.kind==='detail'&&this.options.actions.todos?toolButton('todos','checklist','工作区任务','aria-haspopup="dialog"'):''):this.tools()}${toolButton('refresh','refresh','刷新')}</div>
+        <div class="sac-page-actions">${this.scenes?(this.route.kind==='detail'&&this.options.actions.todos?toolButton('todos','checklist',taskLabels.work,'aria-haspopup="dialog"'):''):this.tools()}${toolButton('refresh','refresh','刷新')}</div>
       </header>${feedback}`;
     const content=`<div class="sac-page-inner" data-work-page="${this.route.kind}">${header}${body}</div>`;
     const screen=this.scenes
@@ -2198,6 +2265,7 @@ export class WorkPage {
     if(groupFilter)this.syncGroupFilter(groupFilter);
     if(this.scenes&&(this.route.kind!=='home'||this.area!=='home'))this.homeTodos?.park();
     this.homeCalendar?.mount(this.root.querySelector('[data-home-calendar]'));
+    this.mountShelf();
     this.focusPanel?.paint();
     this.syncPdfControls();
     this.syncEpubControls();

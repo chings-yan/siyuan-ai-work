@@ -10,7 +10,22 @@ type Client = {
   saveReaderApiProviders(input:ReaderApiProviderChange): Promise<{data:ReaderApiProviders}>;
   discoverReaderModels(input:ReaderModelsQuery,signal?:AbortSignal): Promise<{data:ReaderDiscoveredModels}>;
 };
-const changed = () => Error('配对或设置已变化，请重新读取模型 API 设置后再保存');
+const changed = () => new BridgeError('设置已变化，请重新读取服务商。',409,'reader_api_conflict');
+
+/** These failures invalidate the editor's whole snapshot. A provider rejecting
+ * its own API key is a different, correctable error (reader_api_models_auth). */
+export function providerAccessIssue(error:unknown):string|undefined {
+  if(!(error instanceof BridgeError))return;
+  // Older Bridges use 403 for an unknown provider route. They still allow
+  // manually entered models when only the directory route is missing.
+  if(error.code==='reader_api_unsupported'||error.code==='reader_api_models_auth')return;
+  if(error.code==='reader_api_pairing_changed')return '本机配对已变化，请重新读取服务商。';
+  if(error.code==='invalid_bridge_url')return '本机地址无效，请在「Hermes 连接」中核对后重新读取。';
+  if(error.code==='reader_api_conflict'||error.status===409)return '服务商设置已变化，请重新读取后再编辑。';
+  if(error.code==='reader_bridge_unpaired')return '请先在「全局设置 → Hermes 连接」中配对本机 Bridge，再重新读取服务商。';
+  if(error.code==='auth_failed'||error.status===401||error.status===403)
+    return '本机 Bridge 拒绝了配对凭证。请在「全局设置 → Hermes 连接」中核对后重新读取。';
+}
 
 /** A revision belongs to the Bridge that issued it. Another Bridge may have the same number. */
 export class ReaderModelApiSettingsSession {
@@ -27,13 +42,20 @@ export class ReaderModelApiSettingsSession {
   private pairing(): Pairing {
     if (this.lifetime.signal.aborted) throw Error('阅读模型设置已关闭');
     const {bridgeUrl,capabilityToken}=this.config();
-    if (!capabilityToken) throw new BridgeError('请先在 Hermes 连接设置中配对本机 Bridge，再配置模型 API',401,'reader_bridge_unpaired');
+    if (!capabilityToken) throw new BridgeError('请先在「全局设置 → Hermes 连接」中配对本机 Bridge，再配置模型 API',401,'reader_bridge_unpaired');
     return {bridgeUrl:checkedBridgeUrl(bridgeUrl),capabilityToken};
   }
 
   private check(pairing:Pairing,ticket:number) {
-    const current=this.pairing();
-    if (this.readTicket!==ticket || current.bridgeUrl!==pairing.bridgeUrl || current.capabilityToken!==pairing.capabilityToken) throw changed();
+    if(this.readTicket!==ticket)throw changed();
+    try{
+      const current=this.pairing();
+      if(current.bridgeUrl!==pairing.bridgeUrl || current.capabilityToken!==pairing.capabilityToken)
+        throw new BridgeError('本机配对已变化',409,'reader_api_pairing_changed');
+    }catch(error){
+      if(this.loaded?.pairing===pairing)this.loaded=undefined;
+      throw error;
+    }
   }
 
   private request(pairing:Pairing) {
@@ -56,16 +78,23 @@ export class ReaderModelApiSettingsSession {
     this.check(loaded.pairing,ticket);
     ++this.discoveryTicket;
     this.loaded=undefined;
+    // A write already left the editor. A later change of Bridge cannot tell
+    // us whether the original Bridge accepted it.
+    const verifyReply=()=>{
+      try{this.check(loaded.pairing,ticket);}
+      catch{throw Error('保存结果尚未确认');}
+    };
+    let data:ReaderApiProviders;
     try {
-      const {data}=await this.request(loaded.pairing).saveReaderApiProviders(input);
-      this.check(loaded.pairing,ticket);
-      this.loaded={pairing:loaded.pairing,revision:data.revision};
-      return data;
+      ({data}=await this.request(loaded.pairing).saveReaderApiProviders(input));
     } catch (error) {
-      this.check(loaded.pairing,ticket);
+      verifyReply();
       if (error instanceof BridgeError && error.status===400) this.loaded=loaded;
       throw error;
     }
+    verifyReply();
+    this.loaded={pairing:loaded.pairing,revision:data.revision};
+    return data;
   }
 
   async discover(input:ReaderModelsQuery,signal?:AbortSignal):Promise<ReaderDiscoveredModels> {
@@ -83,7 +112,7 @@ export class ReaderModelApiSettingsSession {
       ({data}=await this.request(loaded.pairing).discoverReaderModels(input,signal));
     }catch(error){
       check();
-      if(error instanceof BridgeError&&error.code==='reader_api_conflict')this.loaded=undefined;
+      if(providerAccessIssue(error))this.loaded=undefined;
       throw error;
     }
     check();

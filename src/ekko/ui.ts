@@ -439,7 +439,7 @@ export class EkkoRoomUI {
   }
 
   async pair(input: { baseUrl: string; username: string; password: string }): Promise<void> {
-    if(!(this.options.isCurrent?.() ?? true)){this.setStatus('页面或连接已切换，请重新打开连接设置');return;}
+    if(!(this.options.isCurrent?.() ?? true)){this.setStatus('页面或连接已切换，请重新打开「EKKO 连接」');return;}
     const version = this.version;
     try {
       const result = await this.options.client().pair(input);
@@ -1445,7 +1445,7 @@ export class EkkoRoomUI {
       const actions = item.presentation === 'reply' ? '<div class="sac-ekko-message-actions"><button type="button" class="sac-copy-reply" data-copy-reply>复制</button>' +
         (reply ? '<button type="button" data-ekko-action="reply">引用回复</button>' : '') +
         (answer ? '<button type="button" data-ekko-action="adopt-answer">采纳</button>' : '') +
-        (answer && this.options.taskIntegration !== false ? '<button type="button" data-ekko-action="draft-answer">待办草稿</button>' : '') + '</div>' : '';
+        (answer && this.options.taskIntegration !== false ? '<button type="button" data-ekko-action="draft-answer">任务草稿</button>' : '') + '</div>' : '';
       return '<article class="sac-ekko-message">'+meta+body+(item.acknowledged ? '<div class="sac-ekko-receipt-status" role="status">已发送，等待历史同步</div>' : '')+actions+'</article>';
     });}
     const agents=active.agents;

@@ -169,7 +169,7 @@ test('工作区选择器按行提供阅读或续读，显式关联、新建与�
   const f=navigationPicker();try{
     f.selector.click();await tick();assert.equal(f.menu.querySelector('h2')?.textContent,'选择工作区');
     assert.equal(f.menu.getAttribute('aria-label'),'选择工作区');
-    assert.equal(f.button('browse')?.textContent,'管理工作区');
+    assert.equal(f.button('browse')?.textContent,'工作区列表');
     assert.equal(f.button('read',workA)?.textContent,'继续阅读');assert.equal(f.button('read',workB)?.textContent,'阅读资料');
     assert.equal(f.button('read',missingWork),null);assert.equal(f.button('enter',missingWork),null);
     assert.equal(f.button('settings',workA)?.textContent,'目标与计划');assert.equal(f.button('settings',workB),null);
@@ -185,7 +185,7 @@ test('待办请求重试后，直接按选中的工作区查看待办，不进�
   let attempt=0;const f=navigationPicker({load:async()=>{if(++attempt===1)throw Error('暂不可读');return quickRows;}});try{
     f.setWork(null);assert.equal(typeof f.picker.openFor,'function');await f.picker.openFor('tasks');
     assert.match(f.menu.querySelector('[role="alert"]')?.textContent||'',/暂不可读/);f.button('retry')!.click();await tick();
-    assert.match(f.menu.querySelector('h2')?.textContent||'',/选择工作区.*待办/);
+    assert.match(f.menu.querySelector('h2')?.textContent||'',/选择工作区.*任务/);
     assert.equal(f.button('read',workA),null);assert.equal(f.button('link',workA),null);assert.equal(f.button('enter',workA),null);
     assert.equal(f.button('tasks',missingWork),null);f.button('tasks',workB)!.click();await tick();
     assert.deepEqual(f.calls,['tasks '+workB]);assert.equal(f.menu.hidden,true);assert.equal(f.messages.textContent,'原会话历史');

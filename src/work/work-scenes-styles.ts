@@ -69,12 +69,16 @@ export const sceneStyles=`
   .sac-desk .sac-page-header .sac-page-actions button{padding-inline:5px}
 }
 @container work-page (max-width:472px){
-  .sac-work-nav .sac-nav-pages{width:100%;display:grid;grid-template-columns:repeat(5,minmax(0,1fr))}
+  .sac-work-nav .sac-nav-pages{width:100%;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
   .sac-work-nav .sac-nav-pages button{padding-inline:0}
   .sac-work-nav .sac-nav-actions button{padding-inline:5px}
   .sac-work-page[data-scene=inbox] .sac-work-nav::before{content:"不受分组筛选影响";order:1;color:var(--hwb-label);font-size:12px;padding-inline-start:5px}
   .sac-work-nav .sac-nav-actions{order:2}
   .sac-desk .sac-page-header [data-area=works] svg{display:none}
+}
+@container work-page (max-width:305px){
+  .sac-work-nav .sac-nav-pages{grid-auto-flow:row;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px 3px}
+  .sac-work-nav .sac-nav-pages button{min-height:29px}
 }
 @media(forced-colors:active){.sac-work-nav [aria-current],.sac-desk .sac-home-statuses [aria-pressed=true]{outline:1px solid Highlight}}
 `;

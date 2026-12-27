@@ -549,7 +549,7 @@ test('工作区资料先列本地原文再列引用，指定资料只传所点�
   } finally { f.close(); }
 });
 
-test('返回指定工作区待办时定位原任务，可从其他分类恢复，另一个任务不会代替已解除的关联', async () => {
+test('返回工作区任务时定位原任务，可从其他分类恢复，另一个任务不会代替已解除的关联', async () => {
   const row = work(B, '乙'); row.tasks.value!.push(nativeLink(B, 'first', B), nativeLink(B, 'other', B));
   const f = fixture([row], { openTaskDocument: async () => {} });
   try {
@@ -564,7 +564,7 @@ test('返回指定工作区待办时定位原任务，可从其他分类恢复�
     row.tasks.value!.pop(); await f.page.refresh();
     f.page.show({ kind: 'detail', workId: B, section: 'tasks', taskId: 'other' });
     assert.equal(f.dom.window.document.activeElement, f.root.querySelector('[data-linked-tasks]'));
-    assert.match(f.root.querySelector('[data-linked-tasks]')!.textContent!, /已不在.*关联/);
+    assert.match(f.root.querySelector('[data-linked-tasks]')!.textContent!, /这项任务已与当前工作区解除关联。/);
   } finally { f.close(); }
 });
 

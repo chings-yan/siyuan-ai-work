@@ -1,4 +1,5 @@
-import {markPluginRoot} from '../plugin-identity.ts';
+import {hermesConnectionLabel} from '../work/destinations.ts';
+import {mountModelDialog} from './generation-settings-styles.ts';
 import {trapDialogKey} from '../work/dialog-focus.ts';
 import type {ReaderApiProvider} from '../bridge.ts';
 import {ReaderProviderEditor, type ReaderModelProvidersPort} from './provider-editor.ts';
@@ -139,7 +140,7 @@ const dialog=`<section class="reader-generation-dialog" role="dialog" aria-modal
         <div class="reader-generation-help" data-reader-generation-help hidden></div>
         <div class="reader-generation-footer">
           <div><button type="button" data-reader-generation-refresh>刷新</button>
-            <button type="button" data-reader-generation-connection>Hermes 连接设置</button></div>
+            <button type="button" data-reader-generation-connection>${hermesConnectionLabel}</button></div>
           <button type="submit" class="reader-generation-primary" data-reader-generation-save disabled>使用此模型</button>
           <button type="button" class="reader-generation-primary" data-reader-generation-done hidden>完成</button>
         </div>
@@ -150,6 +151,7 @@ const dialog=`<section class="reader-generation-dialog" role="dialog" aria-modal
 
 export class ReaderGenerationSettings {
   private readonly root:HTMLElement;
+  private readonly unmount:()=>void;
   private readonly editor:ReaderProviderEditor;
   private readonly pending=new Map<string,Promise<void>>();
   private readonly unconfirmed=new Map<string,WorkMapChoice>();
@@ -178,9 +180,9 @@ export class ReaderGenerationSettings {
 
   constructor(private readonly options:ReaderGenerationSettingsOptions){
     const doc=options.source.ownerDocument;
-    this.root=doc.createElement('div');this.root.className='reader-generation-overlay';this.root.dataset.readerGenerationSettings='';
-    markPluginRoot(this.root,options.pluginName);this.root.innerHTML=dialog;
-    (options.host??doc.body).append(this.root);
+    this.root=doc.createElement('div');this.root.dataset.readerGenerationSettings='';
+    this.root.innerHTML=dialog;
+    this.unmount=mountModelDialog(this.root,options.pluginName,options.host);
     const manager=this.root.querySelector<HTMLElement>('[data-reader-provider-manager]')!;
     this.editor=new ReaderProviderEditor(manager,options.modelProviders,()=>this.active(),()=>this.render(),()=>{
       if(this.work)void this.load(this.work);
@@ -228,7 +230,7 @@ export class ReaderGenerationSettings {
       if(!this.home()||this.field('hermes-actions').hidden)return;
       if(!help.hidden){this.hideHelp();return;}
       help.innerHTML=`<p>Hermes 聊天和 EKKO 房间分别检查会话连接。这里列出 Bridge 已核验、可用于导图和题卡的 Agent 或模型。</p>
-        <p><strong>Studio 或 Serve</strong>　打开「Hermes 连接设置」，核对本机 Bridge 配对和 Hermes 服务。返回后选择目录中的模型或 Agent。</p>
+        <p><strong>Studio 或 Serve</strong>　打开「${hermesConnectionLabel}」，核对本机 Bridge 配对和 Hermes 服务。返回后选择目录中的模型或 Agent。</p>
         <p><strong>专用阅读 Agent</strong>　在启动 Bridge 的环境设置本机阅读服务地址（HERMES_READER_A2A_URL）和 Agent 名单（HERMES_READER_A2A_AGENTS）。服务要求认证时，还需设置对应的 HERMES_READER_A2A_TOKEN。重启 Bridge 后点「刷新」。</p>`;
       help.hidden=false;this.button('hermes-help').setAttribute('aria-expanded','true');
     };
@@ -543,7 +545,7 @@ export class ReaderGenerationSettings {
       void this.editor.reload();
     };
     try{this.options.openConnectionSettings(button,back);}
-    catch{back();if(this.active())this.field('work-status').textContent='未能打开连接设置。';}
+    catch{back();if(this.active())this.field('work-status').textContent='未能打开「Hermes 连接」。';}
   }
   focus(){
     if(!this.active())return;
@@ -557,7 +559,7 @@ export class ReaderGenerationSettings {
     this.disposed=true;this.connection=undefined;this.root.ownerDocument.removeEventListener('keydown',this.bodyKey,true);
     this.root.ownerDocument.defaultView?.removeEventListener('blur',this.onBlur);
     this.root.ownerDocument.defaultView?.removeEventListener('focus',this.onFocus);
-    this.editor.suspend();this.root.remove();this.work=undefined;
+    this.editor.suspend();this.unmount();this.work=undefined;
     if(restoreFocus&&this.options.source.isConnected)this.options.source.focus();
     this.options.onClose?.();
   }

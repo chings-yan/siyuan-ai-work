@@ -117,7 +117,7 @@ export class WorkMapService implements WorkMapPort {
   private async work(id:string){if(this.lifetime.signal.aborted)throw Error('Reader 导图已关闭');if(!isValidDocumentRootId(id))throw Error('Work 标识无效');await this.options.checkWork(id);}
   private async session():Promise<Session>{
     const config=catalogConfig(this.options.config());
-    if(!config.capabilityToken)throw new BridgeError('请先在 Hermes 助手连接设置中配对 Bridge',401,'reader_bridge_unpaired');
+    if(!config.capabilityToken)throw new BridgeError('请先在「全局设置 → Hermes 连接」中配对 Bridge',401,'reader_bridge_unpaired');
     return {config,pairing:await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken)};
   }
   private assertSession(s:Session){

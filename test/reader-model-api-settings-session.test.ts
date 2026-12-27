@@ -118,3 +118,30 @@ test('a discovery revision conflict requires reloading before the draft can be s
   await assert.rejects(f.session.save(input));
   assert.deepEqual(f.writes,[]);
 });
+
+test('a rejected or changed Bridge pairing requires a new read, even if the old pairing returns',async()=>{
+  for(const reason of ['changed','denied','unpaired']){
+    const f=fixture();await f.session.read();
+    if(reason==='changed')f.setConfig({...local,bridgeUrl:'http://127.0.0.1:8783'});
+    if(reason==='denied')f.setDiscover(async()=>{throw new BridgeError('private',403,'auth_failed');});
+    if(reason==='unpaired')f.setConfig({...local,capabilityToken:''});
+    await assert.rejects(f.session.discover(query),{code:reason==='changed'?'reader_api_pairing_changed':
+      reason==='denied'?'auth_failed':'reader_bridge_unpaired'});
+    f.setConfig({...local});await assert.rejects(f.session.save(input));assert.deepEqual(f.writes,[]);
+    await f.session.read();await f.session.save(input);assert.equal(f.writes.length,1);
+    f.session.close();
+  }
+});
+
+test('a pairing change after sending a write leaves the outcome unconfirmed',async()=>{
+  let config={...local};
+  const session=new ReaderModelApiSettingsSession(()=>config,()=>({
+    readerApiProviders:async()=>({data:initial}),
+    saveReaderApiProviders:async()=>{config={...local,bridgeUrl:'http://127.0.0.1:8783'};return {data:initial};},
+    discoverReaderModels:async()=>({data:{models:[],truncated:false}}),
+  }));
+  await session.read();
+  await assert.rejects(session.save(input),e=>e instanceof Error&&!(e instanceof BridgeError));
+  await assert.rejects(session.save(input));
+  session.close();
+});

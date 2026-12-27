@@ -2,6 +2,7 @@ import {askDecision} from '../decision.ts';
 import { isValidDocumentRootId } from '../core.ts';
 import { foregroundNativeEditorPanel } from '../editor-context.ts';
 import { decideNavigation, resolveCandidates } from './navigation.ts';
+import { workStatusLabels } from './status-ui.ts';
 import { WorkService } from './service.ts';
 import { SiYuanWorkHost } from './siyuan-host.ts';
 import { WorkStore, type TaskLink } from './store.ts';
@@ -374,7 +375,7 @@ export class WorkController {
     if (checked.value.completed) throw new Error('推荐任务已完成；请选择其他任务或不关联任务');
     for (const id of await this.options.store.listWorks()) {
       if (id !== workId && (await this.options.store.listTasks(id)).some(link => link.taskId === taskId && link.connectionId === 'siyuan-native-local')) {
-        throw new Error('此任务已有其他 Work，未改动当前文档');
+        throw new Error('此任务已关联其他工作区，当前文档未改动');
       }
     }
     return { ...checked.value };
@@ -384,7 +385,7 @@ export class WorkController {
     this.requireTaskIntegration();
     const expected = Object.freeze({ ...selected });
     const checkCurrent = () => {
-      if (this.disposed || !isCurrent()) throw new Error('页面或 Work 已变化，请重新核对任务');
+      if (this.disposed || !isCurrent()) throw new Error('页面或工作区已变化，请重新核对任务');
       if (this.options.isBusy() || this.options.hasPendingWrite() || this.isTransitioning) throw new Error('生成、导航或待处理修改期间不能关联任务');
     };
     checkCurrent();
@@ -416,7 +417,7 @@ export class WorkController {
     if (!draft || draft.submitting) return;
     draft.goal = root.querySelector<HTMLTextAreaElement>('[data-work-goal]')?.value ?? draft.goal;
     draft.taskId = this.taskIntegration ? root.querySelector<HTMLSelectElement>('[data-work-task]')?.value || '' : '';
-    if (this.options.currentDocumentId() !== draft.documentId) throw new Error('当前文档已变化，请重新选择 Work 文档');
+    if (this.options.currentDocumentId() !== draft.documentId) throw new Error('当前文档已变化，请重新选择工作区主文档');
     if (draft.taskId && !draft.suggestions.some(task => task.id === draft.taskId)) throw new Error('所选任务不在最近推荐中，请重新选择');
     draft.submitting = true;
     this.renderAll();
@@ -440,7 +441,7 @@ export class WorkController {
           this.queueResume(true);
         }
       }
-      this.options.status(this.options.currentDocumentId() !== draft.documentId ? 'Work 已在原文档建立；当前浏览位置保持不变' : !this.taskIntegration ? 'Work 已建立' : draft.taskId ? 'Work 已建立，推荐任务已关联' : 'Work 已建立，未关联任务；可稍后选择');
+      this.options.status(this.options.currentDocumentId() !== draft.documentId ? '已用原文档新建工作区，当前阅读位置不变' : !this.taskIntegration ? '已新建工作区' : draft.taskId ? '已新建工作区并关联所选任务' : '已新建工作区，可稍后关联任务');
       this.renderAll();
     } catch (error) {
       if (!workCreated) {
@@ -451,7 +452,7 @@ export class WorkController {
       this.createDraft = null;
       this.renderAll();
       const message = error instanceof Error ? error.message : String(error);
-      throw new Error(draft.taskId ? `Work 已建立，但任务未关联：${message}` : `Work 已建立，但界面恢复失败：${message}`);
+      throw new Error(draft.taskId ? `已新建工作区，但任务未关联：${message}` : `已新建工作区，但界面恢复失败：${message}`);
     }
   }
   async beginCreate(documentId = this.options.currentDocumentId()): Promise<void> {
@@ -478,7 +479,7 @@ export class WorkController {
   private async nativeTaskOwner(taskId: string): Promise<string | null> {
     const links = await (this.options.readTaskLinks?.() ?? this.options.store.listAllTasksReadOnly());
     const native = links.filter(link => link.taskId === taskId && link.connectionId === 'siyuan-native-local');
-    if (native.length > 1) throw new Error('任务有多个正式关联，请先核对 Work 归属');
+    if (native.length > 1) throw new Error('任务关联了多个工作区，请先核对所属工作区');
     return native[0]?.workId ?? null;
   }
 
@@ -493,7 +494,7 @@ export class WorkController {
     const checkOwner = async () => {
       const owner = await this.nativeTaskOwner(taskId);
       check();
-      if (owner !== workId) throw new Error('任务与此 Work 的正式关联已变化，请刷新核对');
+      if (owner !== workId) throw new Error('任务与此工作区的关联已变化，请刷新后核对');
     };
     check(); await checkOwner();
     const [work, path, checked] = await Promise.all([
@@ -588,8 +589,8 @@ export class WorkController {
         const checked = await this.options.taskReader.getTask(taskId);
         this.checkNavigation(sequence);
         if (checked.kind === 'unavailable') throw new Error(`任务状态未知：${checked.reason}`);
-        if (checked.kind === 'missing') throw new Error('任务已不存在；未改动当前 Work 或 Chat');
-        if (checked.value.completed) { if (this.currentTaskId === taskId) { this.currentTaskId = null; this.currentTaskTitle = null; this.currentTaskIssue = ''; this.queueResume(true); } throw new Error('任务已完成，当前 Work 保持不变'); }
+        if (checked.kind === 'missing') throw new Error('任务已不存在，当前工作区和对话未改动');
+        if (checked.value.completed) { if (this.currentTaskId === taskId) { this.currentTaskId = null; this.currentTaskTitle = null; this.currentTaskIssue = ''; this.queueResume(true); } throw new Error('任务已完成，当前工作区保持不变'); }
         if (!checked.value.documentId) throw new Error('任务没有关联文档；请先在任务插件中关联文档，本次未跳转');
         const linkedDocument = await this.options.host.getDocumentPath(checked.value.documentId) ? checked.value.documentId : null;
         this.checkNavigation(sequence);
@@ -599,16 +600,16 @@ export class WorkController {
         if (!owner) {
           await this.openTaskDocumentOnly(linkedDocument,sequence);
           this.currentTaskId = null; this.currentTaskTitle = null; this.currentTaskIssue = ''; this.queueResume(true);
-          this.options.status('任务未关联 Work；已打开任务文档，未建立任务关系。请在 Work 管理中明确选择任务关联');
+          this.options.status('已打开任务文档。任务未关联工作区，可在工作区中选择「关联已有任务」。');
           this.renderAll(); return;
         }
         let workIssue = '';
-        try { if (!(await this.options.service.readWork(owner))) workIssue = 'Work 标记不存在'; }
+        try { if (!(await this.options.service.readWork(owner))) workIssue = '找不到工作区标记'; }
         catch (error) { workIssue = error instanceof Error ? error.message : String(error); }
         this.checkNavigation(sequence);
         if (workIssue) {
           await this.openTaskDocumentOnly(linkedDocument,sequence);
-          this.options.status(`已打开任务文档；关联的 Work 标记损坏或暂不可读取：${workIssue}。本次未进入 Work，也未更改任务关系`);
+          this.options.status(`已打开任务文档，但无法读取关联的工作区信息：${workIssue}。未切换工作区，任务关联保持不变`);
           this.renderAll(); return;
         }
         this.checkNavigation(sequence);
@@ -700,7 +701,7 @@ export class WorkController {
     menu.hidden=!menu.hidden;
     button.setAttribute('aria-expanded',String(!menu.hidden));
     if(menu.hidden)return;
-    menu.innerHTML=`<header class="sac-task-menu-header"><div><strong>任务</strong><small>来自任务笔记管理</small></div><button type="button" data-work-action="close-tasks" aria-label="关闭任务菜单">×</button></header><label>查找未完成任务<input data-recent-task-search placeholder="搜索任务标题或备注" maxlength="100"></label><div data-recent-task-results><small role="status">正在读取最近任务…</small></div><footer class="sac-task-menu-footer">${this.workId&&this.options.onOpenPage?'<button type="button" data-work-action="manage-tasks">管理此 Work 的任务</button>':''}${this.options.onCreateTask||this.workId&&this.options.onLinkTask?`<details class="sac-task-menu-actions"><summary>${this.workId&&this.options.onLinkTask?'新建或关联任务':'新建任务'}</summary><div>${this.options.onCreateTask?'<button type="button" data-work-action="create-task">在任务插件中新建</button>':''}${this.workId&&this.options.onLinkTask?'<button type="button" data-work-action="link-task">关联已有任务</button>':''}</div></details>`:''}</footer>`;
+    menu.innerHTML=`<header class="sac-task-menu-header"><div><strong>任务</strong><small>来自任务笔记管理</small></div><button type="button" data-work-action="close-tasks" aria-label="关闭任务菜单">×</button></header><label>查找未完成任务<input data-recent-task-search placeholder="搜索任务标题或备注" maxlength="100"></label><div data-recent-task-results><small role="status">正在读取最近任务…</small></div><footer class="sac-task-menu-footer">${this.workId&&this.options.onOpenPage?'<button type="button" data-work-action="manage-tasks">管理工作区任务</button>':''}${this.options.onCreateTask||this.workId&&this.options.onLinkTask?`<details class="sac-task-menu-actions"><summary>${this.workId&&this.options.onLinkTask?'新建或关联任务':'新建任务'}</summary><div>${this.options.onCreateTask?'<button type="button" data-work-action="create-task">在任务插件中新建</button>':''}${this.workId&&this.options.onLinkTask?'<button type="button" data-work-action="link-task">关联已有任务</button>':''}</div></details>`:''}</footer>`;
     this.fitRecentTaskMenu(root);
     menu.querySelector<HTMLInputElement>('[data-recent-task-search]')?.focus();
     await this.loadTaskMenu(root,'',version);
@@ -754,7 +755,7 @@ export class WorkController {
         message:'此资料将从当前对话的固定列表中移除。已发送的内容仍可能保留在对话历史中。'}))return;
       if(!sameChat())return;
       const pins=await this.options.store.getPins(chatId);
-      if(!sameChat())throw Error('工作区、会话或连接已变化，请重新移除资料。');
+      if(!sameChat())throw Error('工作区、对话或连接已变化，请重新移除资料。');
       if(pins.some(x=>x.documentId===pinId))
         await this.options.store.setPins(chatId,pins.filter(x=>x.documentId!==pinId));
       if(sameChat())void this.renderAll();
@@ -882,20 +883,20 @@ export class WorkController {
           <details><summary>当前对话已固定的资料 (${pins.length}) · 不会自动发送</summary>${pins.map(x=>`<div>${esc(titles.find(t=>t[0]===x.documentId)?.[1]||x.documentId)} <button type="button" data-work-action="unpin" data-document-id="${esc(x.documentId)}">移除</button></div>`).join('')}<small>移除不会清除已发送的历史内容。</small></details></details>`;
         continue;
       }
-      panel.innerHTML = `<div class="sac-work-bar"><button type="button" data-work-action="home">工作区首页</button><strong>当前工作</strong>${work ? `<button type="button" data-work-action="resume">继续上次工作</button>` : ''}</div>
-        <div class="sac-work-current" aria-label="当前 ${this.taskIntegration?'Work、任务与对话':'Work 与对话'}">
-           <div class="sac-work-current-row" data-work-current><span class="sac-work-kind">Work</span><div><strong>${esc(work?.title || '未选择 Work')}</strong><small>以思源文档保存资料与可选目标</small></div></div>
-          ${this.taskIntegration ? `<div class="sac-work-current-row" data-task-current><span class="sac-work-kind">任务 · 可选</span><div><strong title="${esc(this.currentTaskId || '')}">${esc(this.currentTaskId ? this.currentTaskTitle || '已关联任务（名称待核对）' : '未关联任务')}</strong><small>${esc(this.currentTaskId ? this.currentTaskIssue ? `任务状态暂不可核对：${this.currentTaskIssue}` : '任务是待办；不决定 Work 是否可用' : '可从最近未完成任务选择，也可以一直跳过')}</small></div></div>` : ''}
-          <div class="sac-work-current-row" data-chat-current><span class="sac-work-kind">对话</span><div><strong>${esc(chat ? chat.linked ? chat.title : '尚未关联正式对话' : '未选择对话')}</strong><small>${esc(chat?.linked ? '对话记录关联此 Work；在上方切换' : '在上方新建或关联已有对话')}</small></div></div>
+      panel.innerHTML = `<div class="sac-work-bar"><button type="button" data-work-action="home">工作台首页</button><strong>当前工作区</strong>${work ? `<button type="button" data-work-action="resume">继续上次工作</button>` : ''}</div>
+        <div class="sac-work-current" aria-label="当前工作区${this.taskIntegration?'、任务':''}与对话">
+           <div class="sac-work-current-row" data-work-current><span class="sac-work-kind">工作区</span><div><strong>${esc(work?.title || '未选择工作区')}</strong><small>资料和目标保存在思源文档中</small></div></div>
+          ${this.taskIntegration ? `<div class="sac-work-current-row" data-task-current><span class="sac-work-kind">任务 · 可选</span><div><strong title="${esc(this.currentTaskId || '')}">${esc(this.currentTaskId ? this.currentTaskTitle || '已关联任务（名称待核对）' : '未关联任务')}</strong><small>${esc(this.currentTaskId ? this.currentTaskIssue ? `任务状态暂不可核对：${this.currentTaskIssue}` : '即使没有任务，也能使用工作区' : '可从最近未完成任务选择，也可以一直跳过')}</small></div></div>` : ''}
+          <div class="sac-work-current-row" data-chat-current><span class="sac-work-kind">对话</span><div><strong>${esc(chat ? chat.linked ? chat.title : '尚未关联对话' : '未选择对话')}</strong><small>${esc(chat?.linked ? '对话已关联此工作区，可在上方切换' : '在上方新建或关联已有对话')}</small></div></div>
         </div>
-        <small>${esc(this.resolveMessage || (work ? `目标：${work.goal || '未填写'} · ${work.status}` : '打开文档可建立 Work'))}</small>
+        <small>${esc(this.resolveMessage || (work ? `目标：${work.goal || '未填写'} · ${workStatusLabels[work.status]}` : '打开思源文档即可新建工作区'))}</small>
         ${choices.length ? `<div class="sac-work-actions">${choices.map(x => `<button type="button" data-work-action="select" data-work-id="${esc(x.id)}">${esc(x.title)}</button>`).join('')}</div>` : ''}
-        <div class="sac-work-actions">${draft ? '' : '<button type="button" data-work-action="create">将当前文档设为 Work</button>'}${work && this.documentId !== work.id ? '<button type="button" data-work-action="link">关联当前文档</button>' : ''}${work ? '<button type="button" data-work-action="link-chat">将当前对话关联到 Work</button>' : ''}</div>
-         ${draft ? `<div class="sac-work-create"><strong>建立 Work</strong><small>当前文档：${esc(draftTitle)}。${this.taskIntegration?'目标和任务都可选。':'可填写工作目标。'}</small><label>目标（可选）<textarea data-work-goal ${draft.submitting ? 'disabled' : ''}>${esc(draft.goal)}</textarea></label>${this.taskIntegration ? `<label>任务可选（最近推荐）<select data-work-task ${draft.submitting ? 'disabled' : ''}><option value="">不关联任务，稍后再选</option>${draft.suggestions.map(task => `<option value="${esc(task.id)}" ${draft.taskId === task.id ? 'selected' : ''}>${esc(task.title)}</option>`).join('')}</select></label><small>${draft.loading ? '正在读取最近未完成任务…' : draft.taskError ? `最近任务暂不能可靠推荐：${esc(draft.taskError)}；仍可不关联任务建立 Work` : draft.suggestions.length ? '只推荐最近未完成任务；已完成任务仍在原任务列表；不会创建或修改任务' : '暂无未完成任务；可不关联任务建立 Work'}</small>` : ''}<div class="sac-work-actions"><button type="button" data-work-action="confirm-create" ${draft.submitting ? 'disabled' : ''}>建立 Work</button><button type="button" data-work-action="cancel-create" ${draft.submitting ? 'disabled' : ''}>取消</button></div></div>` : ''}
-        <div class="sac-work-context"><span>本次上下文（模型预算未知）</span><label><input type="radio" data-context-mode name="work-context-${esc(root.id || 'dock')}" value="document" ${this.contextMode === 'document' ? 'checked' : ''}>当前文档全文</label><label><input type="radio" data-context-mode name="work-context-${esc(root.id || 'dock')}" value="selection" ${this.contextMode === 'selection' ? 'checked' : ''}>当前选区</label><label><input type="radio" data-context-mode name="work-context-${esc(root.id || 'dock')}" value="none" ${this.contextMode === 'none' ? 'checked' : ''}>仅对话</label></div>
-        ${docs.length ? `<details><summary>Work 资料（逐篇勾选本次发送）</summary>${titles.map(([id, title]) => `<label><input type="checkbox" data-work-doc value="${esc(id)}" ${this.selectedDocuments.has(id) ? 'checked' : ''}>${esc(title)}</label>`).join('')}<button type="button" data-work-action="pin">固定所选到 Chat</button></details>` : ''}
-        ${pins.length ? `<details><summary>Chat 固定待用资料 (${pins.length})</summary>${pins.map(x => `<div>${esc(titles.find(t => t[0] === x.documentId)?.[1] || x.documentId)} <button type="button" data-work-action="unpin" data-document-id="${esc(x.documentId)}">移除</button></div>`).join('')}</details>` : ''}
-        ${this.homeOpen ? `<div class="sac-work-home"><strong>工作列表</strong><small>Work 记录文档目标；“继续”才会跳到上次位置。</small>${resumables.sort((a,b) => (b.resume?.updatedAt || '').localeCompare(a.resume?.updatedAt || '')).map(x => `<div>${esc(x.title)} <button type="button" data-work-action="select" data-work-id="${esc(x.id)}">查看</button>${x.resume ? `<button type="button" data-work-action="resume" data-work-id="${esc(x.id)}">继续</button>` : ''}</div>`).join('') || '<small>暂无 Work</small>'}${this.taskIntegration ? `<strong>最近未完成任务（可选）</strong><small>任务来自任务笔记管理；进入任务可能切换关联的 Work 或文档。</small>${this.recentTasks?.kind === 'found' ? this.recentTasks.value.map(task => `<div>${esc(task.title)} <button type="button" data-work-action="task" data-task-id="${esc(task.id)}">进入任务</button></div>`).join('') || '<small>暂无未完成任务</small>' : `<small>${esc(this.recentTasks?.reason || '任务接口未连接')}</small>`}<small>任务为只读接入；请在原任务插件中创建或修改。</small>` : ''}</div>` : ''}`;
+        <div class="sac-work-actions">${draft ? '' : '<button type="button" data-work-action="create">用当前文档新建工作区</button>'}${work && this.documentId !== work.id ? '<button type="button" data-work-action="link">关联当前文档</button>' : ''}${work ? '<button type="button" data-work-action="link-chat">将当前对话关联到此工作区</button>' : ''}</div>
+         ${draft ? `<div class="sac-work-create"><strong>新建工作区</strong><small>当前文档：${esc(draftTitle)}。${this.taskIntegration?'目标和任务都可选。':'可填写工作区目标。'}</small><label>目标（可选）<textarea data-work-goal ${draft.submitting ? 'disabled' : ''}>${esc(draft.goal)}</textarea></label>${this.taskIntegration ? `<label>关联任务（可选）<select data-work-task ${draft.submitting ? 'disabled' : ''}><option value="">不关联任务，稍后再选</option>${draft.suggestions.map(task => `<option value="${esc(task.id)}" ${draft.taskId === task.id ? 'selected' : ''}>${esc(task.title)}</option>`).join('')}</select></label><small>${draft.loading ? '正在读取最近未完成任务…' : draft.taskError ? `暂时无法读取最近任务：${esc(draft.taskError)}。可先新建工作区，稍后关联任务。` : draft.suggestions.length ? '这里只列出最近未完成的任务。关联不会创建或修改任务。' : '暂无未完成任务，可稍后关联。'}</small>` : ''}<div class="sac-work-actions"><button type="button" data-work-action="confirm-create" ${draft.submitting ? 'disabled' : ''}>新建工作区</button><button type="button" data-work-action="cancel-create" ${draft.submitting ? 'disabled' : ''}>取消</button></div></div>` : ''}
+        <div class="sac-work-context"><span>本轮资料（模型可接收的字数未知）</span><label><input type="radio" data-context-mode name="work-context-${esc(root.id || 'dock')}" value="document" ${this.contextMode === 'document' ? 'checked' : ''}>当前文档全文</label><label><input type="radio" data-context-mode name="work-context-${esc(root.id || 'dock')}" value="selection" ${this.contextMode === 'selection' ? 'checked' : ''}>当前选区</label><label><input type="radio" data-context-mode name="work-context-${esc(root.id || 'dock')}" value="none" ${this.contextMode === 'none' ? 'checked' : ''}>仅对话</label></div>
+        ${docs.length ? `<details><summary>工作区资料（勾选本轮要发送的文档）</summary>${titles.map(([id, title]) => `<label><input type="checkbox" data-work-doc value="${esc(id)}" ${this.selectedDocuments.has(id) ? 'checked' : ''}>${esc(title)}</label>`).join('')}<button type="button" data-work-action="pin">固定到当前对话</button></details>` : ''}
+        ${pins.length ? `<details><summary>当前对话已固定的资料 (${pins.length})</summary>${pins.map(x => `<div>${esc(titles.find(t => t[0] === x.documentId)?.[1] || x.documentId)} <button type="button" data-work-action="unpin" data-document-id="${esc(x.documentId)}">移除</button></div>`).join('')}</details>` : ''}
+        ${this.homeOpen ? `<div class="sac-work-home"><strong>工作区列表</strong><small>选择「查看」切换工作区，选择「继续」返回上次阅读位置。</small>${resumables.sort((a,b) => (b.resume?.updatedAt || '').localeCompare(a.resume?.updatedAt || '')).map(x => `<div>${esc(x.title)} <button type="button" data-work-action="select" data-work-id="${esc(x.id)}">查看</button>${x.resume ? `<button type="button" data-work-action="resume" data-work-id="${esc(x.id)}">继续</button>` : ''}</div>`).join('') || '<small>暂无工作区</small>'}${this.taskIntegration ? `<strong>最近未完成任务（可选）</strong><small>任务来自「任务笔记管理」。打开任务可能会切换到关联的工作区或文档。</small>${this.recentTasks?.kind === 'found' ? this.recentTasks.value.map(task => `<div>${esc(task.title)} <button type="button" data-work-action="task" data-task-id="${esc(task.id)}">进入任务</button></div>`).join('') || '<small>暂无未完成任务</small>' : `<small>${esc(this.recentTasks?.reason || '任务接口未连接')}</small>`}<small>这里仅供查看。请在「任务笔记管理」中新建或修改任务。</small>` : ''}</div>` : ''}`;
     }
   }
 }

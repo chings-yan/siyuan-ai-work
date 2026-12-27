@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 import { createRequire } from 'node:module';
 import Module from 'node:module';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { WorkNativeTab } from '../src/work/native-tab.ts';
 
 test('a live 0.3.29 Work survives a same-ID upgrade with its tab, focus listener and public storage owner',async()=>{
@@ -81,8 +81,10 @@ test('plugin registers native Home during onload; topbar and Work picker share t
   const require=createRequire(import.meta.url);delete require.cache[require.resolve('../dist/index.js')];
   let PluginClass:any;try{PluginClass=loadDesktopModule(new URL('../dist/index.js', import.meta.url), () => require('../dist/index.js')).default;}finally{(Module as any)._load=originalLoad;}
   const manifest = JSON.parse(readFileSync(new URL('../plugin.json', import.meta.url), 'utf8'));
-  const plugin:any=new PluginClass();plugin.name=manifest.name;plugin.app={};plugin.models={};plugin.addCommand=()=>{};
-  plugin.addIcons=()=>{};plugin.addTab=(options:any)=>{registration=options;};plugin.addDock=()=>({});plugin.addTopBar=(options:any)=>{if(options.title.endsWith(' · 工作区'))topbar=options;};plugin.loadData=async()=>undefined;plugin.eventBus={on:()=>{},off:()=>{}};
+  const plugin:any=new PluginClass();plugin.name=manifest.name;plugin.app={};plugin.models={};
+  const commands=new Map<string,any>();
+  plugin.addCommand=(cmd:any)=>commands.set(cmd.langKey,cmd);
+  plugin.addIcons=()=>{};plugin.addTab=(options:any)=>{registration=options;};plugin.addDock=()=>({});plugin.addTopBar=(options:any)=>{if(options.title.endsWith(' · 工作台首页'))topbar=options;return dom.window.document.createElement('button');};plugin.loadData=async()=>undefined;plugin.eventBus={on:()=>{},off:()=>{}};
   plugin.workController.refreshFromEditor=async()=>{};
   plugin.currentEditor=()=>({protyle:{element:dom.window.document.querySelector('.protyle'),block:{rootID:'20260929120000-aaaaaaa'}}});
   plugin.onload();
@@ -91,7 +93,38 @@ test('plugin registers native Home during onload; topbar and Work picker share t
     assert.equal(opened.length,0,'startup must not open Home');
     plugin.workCatalog.load=async()=>({works:[],continueWorks:[],recentTasks:{kind:'found',value:[]}});
     plugin.onLayoutReady();
-    assert.equal(topbar.title, manifest.displayName.default+' · 工作区');
+    assert.equal(topbar.title, manifest.displayName.default+' · 工作台首页');
+    assert.equal(commands.get(manifest.name+'-todos').langText,'任务 · '+manifest.displayName.default);
+    commands.get(manifest.name+'-quick-actions').callback();
+    const shortcuts=dom.window.document.querySelector('dialog[aria-label="快捷操作与 AI 任务"]')!;
+    const input=shortcuts.querySelector('input')!;
+    assert.equal(shortcuts.querySelector('[data-prefix="+"]')?.textContent,'+任务');
+    for(const [legacy,label] of [['今日待办','今天的任务'],['待办收集箱','收集箱'],['管理工作区','工作区列表'],['连接设置','Hermes 连接'],
+      ['阅读首页','选择阅读工作区'],['选择阅读资料','选择阅读工作区'],['Hermes 连接设置','Hermes 连接'],['AI任务','AI 任务'],
+      ['工作列表','工作区列表'],['专注计时','番茄钟'],['Hermes 房间','管理 Hermes 群聊'],['打开群聊','管理 Hermes 群聊'],
+      ['关联已有会话','关联 Hermes 对话或群聊']]){
+      input.value=legacy;input.dispatchEvent(new dom.window.Event('input'));
+      const current=shortcuts.querySelector('[data-current]')?.textContent;
+      assert.ok(current,legacy);
+      assert.ok(current.includes(label),current);
+      assert.ok(!current.includes(legacy),current);
+    }
+    shortcuts.querySelector<HTMLButtonElement>('[data-close]')!.click();
+    const savedTab=plugin.workTab,openTodos=plugin.openTodos;
+    const group={name:'阅读',works:new Map([['work','读书会']])},seeds:unknown[]=[];
+    try {
+      plugin.workTab={calendarSelection:()=>({group,category:'访谈'}),focusScene:()=>true};
+      plugin.openTodos=(seed:unknown)=>seeds.push(seed);
+      for(const label of ['今天的任务','未来任务','收集箱']){
+        commands.get(manifest.name+'-quick-actions').callback();
+        const panel=dom.window.document.querySelector('dialog[aria-label="快捷操作与 AI 任务"]')!;
+        const query=panel.querySelector('input')!;
+        query.value=label;query.dispatchEvent(new dom.window.Event('input'));
+        panel.querySelector<HTMLElement>('[data-current] [data-main]')!.click();
+        await new Promise(resolve=>setTimeout(resolve,0));
+      }
+      assert.deepEqual(seeds,[{view:'today',group,category:'访谈'},{view:'later',group,category:'访谈'},undefined]);
+    }finally{plugin.workTab=savedTab;plugin.openTodos=openTodos;}
     topbar.callback();await new Promise(resolve=>setTimeout(resolve,10));
     assert.equal(opened[0].custom.id,':hermes-work:v1:'+manifest.name);
     assert.deepEqual(opened[0].custom.data,{});
@@ -115,7 +148,7 @@ test('plugin registers native Home during onload; topbar and Work picker share t
     await plugin.openWorkPage({kind:'list'});
     assert.equal(opened[1].custom.id,opened[0].custom.id);assert.equal(mounts,2);
     assert.equal(dom.window.document.querySelector<HTMLTextAreaElement>('#draft')!.value,'保留草稿');
-    assert.deepEqual([...dom.window.document.querySelectorAll('#page [data-work-page=home] h2')].map(el=>el.textContent),['日历','待办','继续工作']);
+    assert.deepEqual([...dom.window.document.querySelectorAll('#page [data-work-page=home] h2')].map(el=>el.textContent),['继续阅读','日历','任务','继续工作']);
     assert.equal(dom.window.document.querySelector('#page [data-page-action=list],#page [data-page-action=filtered-list]'),null);
     assert.equal(plugin.currentDocumentId(),'20260929120000-aaaaaaa');
     const realController=plugin.workController;
@@ -142,4 +175,21 @@ test('plugin registers native Home during onload; topbar and Work picker share t
     assert.match(dom.window.document.querySelector('#page')!.textContent||'',/当前编辑器已切换文档/);
     page.dispose();
   } finally {await plugin.onunload();dom.window.close();}
+});
+
+test('旧的任务名称只用于快捷搜索和旧数据兼容，不出现在新入口中',()=>{
+  const root=new URL('../src/',import.meta.url);
+  const unexpected:string[]=[];
+  for (const file of readdirSync(root,{recursive:true,encoding:'utf8'})){
+    if(!file.endsWith('.ts'))continue;
+    const path=file.replaceAll('\\','/');
+    let source=readFileSync(new URL(path,root),'utf8');
+    // Only the search-keyword argument, never the command label or hint.
+    if(path==='index.ts')source=source.replace(/,'(?:收集箱 选中文字添加待办|全部待办 任务管理|待办收集箱|今日待办 今日任务|未来待办 待办计划|管理工作区 我的工作区 全部工作区 工作列表)'\);/g,');');
+    if(path==='todos/types.ts')source=source.replace("title==='待办收集箱'",'');
+    if(path==='todos/daily.ts')source=source.replace(/status===prefix\+'(?:没有到期或逾期的待办。|待办已变化，未转发。)'/g,'');
+    const found=source.match(/待办|任务任务|新增日程|新建日程|编辑日程|工作区设置|我的工作区|管理工作区(?!任务)|原助手的 Bridge/g);
+    if(found)unexpected.push(path+' '+found.join('、'));
+  }
+  assert.deepEqual(unexpected,[]);
 });

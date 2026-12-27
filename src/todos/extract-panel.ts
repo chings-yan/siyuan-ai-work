@@ -1,3 +1,4 @@
+import {taskDestination,taskLabels} from './labels.ts';
 import {isValidDocumentRootId} from '../core.ts';
 import type {AiChoice,TodoAssistant} from './assistant.ts';
 import {categoryInput,categoryName,categoryNames} from '../category.ts';
@@ -49,25 +50,25 @@ export class ExtractPanel {
     host.innerHTML=`<fieldset data-input>
       <div class="to-line">
         <select data-kind aria-label="接入方式"><option value="">选择接入方式</option><option value="api">API</option><option value="codex">Codex</option></select>
-        <select class="to-spacer" data-model aria-label="提取待办的模型" disabled><option>选择模型</option></select>
+        <select class="to-spacer" data-model aria-label="提取任务的模型" disabled><option>选择模型</option></select>
         <button type="button" data-reload disabled>刷新</button>
       </div>
       <textarea rows="4" aria-label="将发送的文本" placeholder="写下安排，或粘贴要整理的对话片段"></textarea>
       <div class="to-line"><small class="to-spacer">仅发送框内文字和今天的日期，预览后再添加。<br><span data-count></span></small>
-        <button type="button" class="to-primary" data-generate disabled>提取待办</button></div>
+        <button type="button" class="to-primary" data-generate disabled>提取任务</button></div>
     </fieldset>
     <fieldset data-confirm hidden>
       <div class="to-line"><label><input type="checkbox" data-all>全选</label><span class="to-spacer"></span>
       <button type="button" data-adjust>调整输入</button></div>
       <div data-candidates></div>
       <div data-dest class="to-line">
-        <span>收集箱</span><select data-notebook class="to-spacer" aria-label="存放收集箱的笔记本" hidden></select>
-        <label hidden>归属 <select data-batch-work aria-label="所选待办的工作区"></select></label>
+        <span data-write-target></span><select data-notebook class="to-spacer" aria-label="存放收集箱的笔记本" hidden></select>
+        <label hidden>归属 <select data-batch-work aria-label="所选任务的工作区"></select></label>
         <label data-batch-category></label>
         <label hidden><input type="checkbox" data-work><span data-work-title></span></label>
         <label hidden><input type="checkbox" data-source>保留来源链接</label>
       </div>
-      <div class="to-line"><small class="to-spacer">可编辑标题、日期和重要性。</small>
+      <div class="to-line"><small class="to-spacer">可修改任务名称、日期和重要标记。</small>
         <button type="button" data-save class="to-primary" disabled>确认添加</button></div>
     </fieldset>
     <output tabindex="-1" aria-live="polite"></output>`;
@@ -145,11 +146,11 @@ export class ExtractPanel {
     if(this.extracting||this.writing||signal.aborted||!choice||!text.trim()||text.length>8000||this.get('[data-input]').hidden)return;
     this.extracting=true;
     const resume=this.pending(this.get('[data-input]'));
-    this.notice('正在提取待办，尚未写入思源…');
+    this.notice('正在提取任务，尚未写入思源…');
     try{
       const rows=await this.assistant.extract(choice,text,todayKey(),signal);
       if(signal.aborted)return;
-      if(!rows.length){this.notice('没有找到明确的待办，请补充要做的事。');return;}
+      if(!rows.length){this.notice('没有找到明确的任务，请补充要做的事。');return;}
       const list=this.get('[data-candidates]');
       list.replaceChildren(...rows.map((r,i)=>this.row(r,i+1)));list.scrollTop=0;
       this.get('[data-work]').parentElement!.hidden=!!this.opts.group||!isValidDocumentRootId(this.opts.workId);
@@ -161,7 +162,7 @@ export class ExtractPanel {
     }catch(error){
       if(!signal.aborted){
         const reason=message(error);
-        this.notice(reason.includes('收集箱或可用的文档')?'请先打开一篇思源文档，再从该文档提取待办，或先建立收集箱。':reason);
+        this.notice(reason.includes('收集箱或可用的文档')?'请先打开一篇思源文档，再从该文档提取任务，或先建立收集箱。':reason);
       }
     }finally{
       this.extracting=false;
@@ -178,6 +179,7 @@ export class ExtractPanel {
     try{
       const state=await this.api.read();
       if(signal.aborted)return;
+      this.get('[data-write-target]').textContent=state.inbox?taskDestination(state.inbox.title):'存放收集箱的笔记本';
       const {group,workId}=this.opts;
       const owner=this.get<HTMLSelectElement>('[data-batch-work]');
       if(group&&!owner.childElementCount){
@@ -199,7 +201,7 @@ export class ExtractPanel {
         select.replaceChildren(this.option('选择笔记本…',''),...list.map(b=>this.option(b.title,b.id)));
         if(state.pendingInbox)select.value=state.pendingInbox.box!;
       }
-      this.notice(state.inbox?'勾选要添加的待办。':'首次使用，请指定收集箱所在笔记本。');
+      this.notice(state.inbox?'勾选要添加的任务。':'首次使用，请指定收集箱所在笔记本。');
       confirm.disabled=false;this.selection();
     }catch(error){
       if(signal.aborted)return;
@@ -212,7 +214,7 @@ export class ExtractPanel {
   private row(s:Suggestion,n:number){
     const row=this.host.ownerDocument.createElement('fieldset');row.dataset.entry='';
     row.innerHTML=`<div class="to-line"><input type="checkbox" data-choose aria-label="选择第 ${n} 项">
-      <input class="to-spacer" data-title-edit maxlength="500" aria-label="第 ${n} 项标题"></div>
+      <input class="to-spacer" data-title-edit maxlength="500" aria-label="第 ${n} 项${taskLabels.name}"></div>
       <div class="to-line"><input type="date" data-day aria-label="第 ${n} 项日期"><input type="time" data-time aria-label="第 ${n} 项时间">
       <label><input type="checkbox" data-important>重要</label></div><small></small>`;
     this.get('[data-title-edit]',row).value=s.title;
@@ -235,7 +237,7 @@ export class ExtractPanel {
   private input(row:HTMLElement):Input{
     const field=(key:string)=>this.get('[data-'+key+']',row);
     const title=field('title-edit').value.replace(/\u200b/g,'').trim();
-    if(!title||title.length>500||/[\x00-\x1f\x7f\u2028\u2029]/.test(title))throw Error('请检查所选标题，长度应在 1 到 500 字之间。');
+    if(!title||title.length>500||/[\x00-\x1f\x7f\u2028\u2029]/.test(title))throw Error('请填写任务名称，最多 500 字。');
     const day=field('day'),time=field('time');
     if(!day.validity.valid||!time.validity.valid||(!day.value&&time.value)||day.value.length>10)throw Error('请核对日期。设置时间时也需要选择日期。');
     const due=day.value+(time.value?'T'+time.value:'');
@@ -254,12 +256,12 @@ export class ExtractPanel {
     try{batch=chosen.map(row=>this.input(row));}
     catch(error){this.notice(message(error));return;}
     if(new Set(batch.map(item=>JSON.stringify([item.title,item.fields.due]))).size!==batch.length){
-      this.notice('所选待办中有重复的标题和时间。请区分标题或取消重复勾选。');return;
+      this.notice('所选任务的名称和时间重复。请修改名称或取消重复勾选。');return;
     }
     const before=this.saved;
     this.writing=true;this.opts.onBusy(true);
     const resume=this.pending(confirm);
-    this.notice('正在添加到收集箱…');
+    this.notice('正在添加任务…');
     try{
       for(const [i,input] of batch.entries()){
         if(signal.aborted)return;

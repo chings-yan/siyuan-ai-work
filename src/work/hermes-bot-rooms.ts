@@ -43,8 +43,8 @@ type Ports = {
 const object = (v:unknown):v is Record<string,unknown> => Boolean(v && typeof v==='object' && !Array.isArray(v));
 const label = (v:unknown,max=512):v is string => typeof v==='string' && !!v.trim() && v.length<=max && !/[\x00-\x1f\x7f]/.test(v);
 const name = (v:unknown):v is string => typeof v==='string' && !!v.trim() && [...v].length<=200;
-const invalid = () => new Error('Hermes 群聊的身份或返回格式无法核对，请刷新房间');
-const changed = () => new Error('文档、工作区或房间绑定已改变，请重新进入群聊');
+const invalid = () => new Error('Hermes 群聊的身份或返回格式无法核对，请刷新群聊');
+const changed = () => new Error('文档、工作区或群聊关联已变化，请重新打开群聊');
 const identifier = (v:unknown):v is string => typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v);
 const positive = (v:unknown):v is number => typeof v==='number'&&Number.isSafeInteger(v)&&v>0;
 const refFields = ['connectionId','profile','installId','authorityGatewayId','roomId','accessId','authorityEpoch'] as const;
@@ -161,9 +161,9 @@ export function createWorkBotRoomPort(options:Ports) {
   };
   const exclusive=async<T>(run:()=>Promise<T>)=>{
     if(options.withWriter)return options.withWriter(run);
-    if(!globalThis.navigator?.locks)throw Error('当前宿主缺少群聊关联写入锁，仍可查看已有房间');
+    if(!globalThis.navigator?.locks)throw Error('当前环境无法安全修改群聊关联，仍可查看已关联的群聊');
     return navigator.locks.request(key,{mode:'exclusive',ifAvailable:true},async lock=>{
-      if(!lock)throw Error('另一个窗口正在操作房间，请稍后重试');return run();
+      if(!lock)throw Error('另一个窗口正在修改群聊关联，请稍后重试');return run();
     });
   };
   const openRemote=async(ref:BotRoomRef)=>detailFrom(await client.openBotRoom(ref),ref);
@@ -247,7 +247,7 @@ export function createWorkBotRoomPort(options:Ports) {
           const receipt=await client.sendBotRoom(stored.ref,{messageId:message.messageId,text:message.text,
             ...(message.targets?{targets:message.targets}:{})});check(visible);
           if(!object(receipt)||receipt.state!=='accepted'||receipt.messageId!==message.messageId)
-            throw Error('Hermes 尚未确认这条消息，请先核对原房间记录');
+            throw Error('Hermes 尚未确认这条消息，请先核对原群聊记录');
         });
       }catch(error){
         if(dispatched)throw error;

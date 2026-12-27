@@ -51,15 +51,15 @@ function fixture() {
   return {dom,root,record,row,page,snapshot,changes,actions,button,setAllow:(value:boolean)=>allow=value,close(){page.dispose();dom.window.close();}};
 }
 
-test('主页分别列出工作区与全局待办，工作区卡片保留单一的具名入口',async()=>{
+test('首页分别列出工作区与全局任务，工作区卡片保留单一的具名入口',async()=>{
   const f=fixture();try{
     await f.page.refresh();
-    const works=f.root.querySelector('[aria-label="工作列表"]');
-    const tasks=f.root.querySelector('[aria-label="待办任务"]');
+    const works=f.root.querySelector('[aria-label="工作区列表"]');
+    const tasks=f.root.querySelector('[aria-label="任务"]');
     assert.ok(works);assert.ok(tasks);assert.notEqual(works,tasks);
     assert.match(works.textContent||'',/季度复盘/);assert.doesNotMatch(tasks.textContent||'',/季度复盘/);
     assert.match(tasks.textContent||'',/整理访谈/);assert.match(tasks.textContent||'',/任务笔记管理/);
-    assert.equal(tasks.querySelector('h3')?.textContent,'全部未完成待办');
+    assert.equal(tasks.querySelector('h3')?.textContent,'全部未完成任务');
     const card=works.querySelector('[data-work-card]');assert.ok(card);
     const entries=card.querySelectorAll('button');assert.equal(entries.length,1);
     assert.match(entries[0].textContent||'',/季度复盘/);assert.equal(entries[0].getAttribute('aria-label'),'进入工作区 季度复盘');

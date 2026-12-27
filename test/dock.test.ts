@@ -24,7 +24,11 @@ test('bundle registers a visible RightTop dock before async settings load', asyn
       assert.ok(element.querySelector('[data-action="add-reference"]'), 'dock must offer add-current-selection');
       assert.ok(element.querySelector('[data-references]'), 'dock must render reference basket');
       assert.ok(element.querySelector('[data-action="chat-menu-new"]'), 'dock must offer new conversation');
-      assert.ok(element.querySelector('[data-action="toggle-settings"]'), 'connection choice is available through settings');
+      const settings=element.querySelector<HTMLButtonElement>('[data-action="toggle-settings"]')!;
+      assert.equal(settings.title,'全局设置');
+      assert.equal(settings.getAttribute('aria-label'),settings.title);
+      assert.equal(settings.getAttribute('aria-haspopup'),'dialog');
+      assert.ok(settings.querySelector('svg[aria-hidden=true]'));
       assert.ok(element.querySelector('[data-thread-selector]'), 'dock must offer conversation selector');
       assert.ok(element.querySelector('[data-messages]'), 'dock must render message history');
       assert.ok(element.querySelector('[data-action="send-stop"]'), 'dock must offer a unified send/stop action');

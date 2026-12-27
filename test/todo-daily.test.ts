@@ -11,7 +11,7 @@ function fixture(){
   const db=new Map<string,string>(),called:string[]=[],seen:string[]=[];
   const storage={getItem:(k:string)=>db.get(k)??null,setItem:(k:string,v:string)=>{db.set(k,v);},removeItem:(k:string)=>{db.delete(k);}};
   const id='20261226000000-abc1234';
-  const row:NativeTodo={id,rootId:id,box:id,done:false,title:'复核合同',updated:'abc'};
+  const row:NativeTodo={id,rootId:id,box:id,done:false,title:'复核合同里的待办',updated:'abc'};
   let enabled=true,failure:Error|undefined;
   const api={
     async read():Promise<TodoState>{called.push('read');return {schema:1,scopes:[],items:{[id]:{rootId:id,box:id,due:'2026-12-27',manual:true}}};},
@@ -28,15 +28,31 @@ test('未启用时不读取任务，跨窗口恢复同一天只调用一次，�
   const f=fixture(),daily=f.make();
   await daily.check();assert.equal(f.called.length,0);
   daily.save(plan);
-  assert.match(await daily.preview(),/复核合同/);
+  assert.match(await daily.preview(),/^任务提醒 · 2026-12-27\n.*复核合同里的待办/);
   assert.deepEqual(f.called,['read']);f.called.length=0;
   f.now.setHours(9);
   await Promise.all([daily.check(),f.make().check()]);
   await f.make().check();
   for(const name of ['ai','local','send'])assert.equal(f.called.filter(t=>t===name).length,1);
-  assert.ok(f.seen.every(s=>s.includes('复核合同')));
+  assert.ok(f.seen.every(s=>s.includes('任务提醒 · 2026-12-27\n')&&s.includes('复核合同里的待办')));
   assert.doesNotMatch(JSON.stringify([...f.db.values()]),/合同|abc1234/);
   daily.save(undefined);f.now.setDate(28);await daily.check();assert.equal(f.db.size,0);
+});
+test('历史提醒只转换固定状态文字，不改存储、不重新发送',async()=>{
+  const f=fixture(),daily=f.make();
+  f.now.setHours(9);
+  for(const [status,expected] of [
+    ['2026-12-27 · 没有到期或逾期的待办。','2026-12-27 · 没有到期或逾期的任务。'],
+    ['2026-12-27 · 待办已变化，未转发。','2026-12-27 · 任务已变化，未转发。'],
+    ['未识别的记录 · 待办已变化，未转发。','未识别的记录 · 待办已变化，未转发。'],
+  ]){
+    const raw=JSON.stringify({schema:1,plan,day:'2026-12-27',status});
+    f.db.set('fixture',raw);
+    assert.equal(daily.current().status,expected);
+    await daily.check();
+    assert.deepEqual(f.called,[]);
+    assert.equal(f.db.get('fixture'),raw);
+  }
 });
 test('已过设定时间次日起生效，丢失回执不重发，失效范围不再外送',async()=>{
   const f=fixture(),daily=f.make();
@@ -45,6 +61,8 @@ test('已过设定时间次日起生效，丢失回执不重发，失效范围�
   f.lost();f.now.setDate(28);await daily.check();await f.make().check();
   assert.equal(f.called.filter(t=>t==='send').length,1);assert.ok(f.called.includes('local'));
   f.off();f.now.setDate(29);await daily.check();
+  assert.equal(await daily.preview(),'今天没有到期或逾期的任务。');
+  assert.equal(daily.current().status,'2026-12-29 · 没有到期或逾期的任务。');
   assert.equal(f.called.filter(t=>t==='send').length,1);
   assert.equal(f.called.filter(t=>t==='ai').length,1);
 });

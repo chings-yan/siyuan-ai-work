@@ -1,3 +1,4 @@
+import { hermesGroupLabel, manageHermesGroupsLabel } from './destinations.ts';
 import { listBotRoomLinks, type BotRoomChoice } from './hermes-bot-rooms.ts';
 import { mountHermesBotRooms, type HermesBotRoomPort } from './hermes-bot-room-panel.ts';
 import { roomScopeKey, sameRoomScope, type RoomScope } from './room-store.ts';
@@ -50,7 +51,7 @@ export class DockBotRooms {
     void listBotRoomLinks(this.options.storage, scope).then(rooms => {
       if (this.index !== index || !rooms.length) return;
       const doc = this.shell.ownerDocument, group = doc.createElement('optgroup');
-      group.label = 'Hermes 房间';
+      group.label = hermesGroupLabel;
       const names = new Map<string,number>();
       for (const {name} of rooms) names.set(name, (names.get(name) ?? 0) + 1);
       rooms.forEach((room,i) => {
@@ -68,9 +69,9 @@ export class DockBotRooms {
       if (this.index !== index) return;
       // Keep ordinary sessions usable. The binding panel will retry the read and report the cause.
       const group = this.shell.ownerDocument.createElement('optgroup');
-      group.label = 'Hermes 房间';
+      group.label = hermesGroupLabel;
       const option = this.shell.ownerDocument.createElement('option');
-      option.disabled = true; option.textContent = '绑定暂不可读，请从「＋」重试';
+      option.disabled = true; option.textContent = '无法读取已关联的群聊，请从「＋」选择「'+manageHermesGroupsLabel+'」重试';
       group.append(option); index.group = group; this.attach();
     });
   }

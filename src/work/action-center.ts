@@ -1,4 +1,5 @@
-import { workListLabel } from './destinations.ts';
+import {taskLabels} from '../todos/labels.ts';
+import { focusLabel, hermesConnectionLabel, linkHermesSessionLabel, manageHermesGroupsLabel, readingWorkLabel, workListLabel } from './destinations.ts';
 import {markPluginRoot,scopePluginStyles} from '../plugin-identity.ts';
 import type {ReaderAiTask} from '../reader/ai-tasks.ts';
 import {actionCenterStyles} from './action-center-styles.ts';
@@ -51,9 +52,9 @@ const jobSymbol:Record<CenterTask['state'],SymbolStyle>={
   running:['activity'],queued:['clock','muted'],pending:['notice'],paused:['pause','schedule'],done:['check','success'],error:['notice']
 };
 const shortcutSymbol:Record<string,SymbolStyle>={
-  '日历':['calendar'],'待办收集箱':['inbox'],'今日待办':['check','schedule'],'未来待办':['check','schedule'],'工作区任务':['check'],
-  '选中文字添加待办':['add'],'工作台首页':['workspace'],[workListLabel]:['folder'],'切换工作区':['folder'],'专注计时':['clock','schedule'],
-  '打开协作侧栏':['sidebar','info'],'关联已有会话':['link','info'],'连接设置':['settings','muted'],'AI 任务':['activity','info']
+  '书架':['book'],[readingWorkLabel]:['book'],'日历':['calendar'],[taskLabels.tasks]:['check'],[taskLabels.inbox]:['inbox'],[taskLabels.todayTasks]:['check','schedule'],[taskLabels.laterTasks]:['check','schedule'],[taskLabels.work]:['check'],
+  [taskLabels.fromSelection]:['add'],'工作台首页':['workspace'],[workListLabel]:['folder'],'切换工作区':['folder'],[focusLabel]:['clock','schedule'],
+  '打开协作侧栏':['sidebar','info'],[manageHermesGroupsLabel]:['chat','info'],[linkHermesSessionLabel]:['link','info'],[hermesConnectionLabel]:['settings','muted'],'AI 任务':['activity','info']
 };
 const keyHints='<span><kbd>↑</kbd><kbd>↓</kbd>选择</span><span><kbd>↵</kbd>打开</span><span><kbd>Esc</kbd>关闭</span>';
 
@@ -95,7 +96,7 @@ export class WorkbenchActionCenter {
             <button data-tab="actions">快捷操作</button><button data-tab="tasks">AI 任务</button>
           </div>
           <div class="hwb-prefixes">
-            ${port.captureTodo?'<button data-prefix="+" title="预填待办"><kbd>+</kbd>待办</button>':''}
+            ${port.captureTodo?`<button data-prefix="+" title="填写任务名称"><kbd>+</kbd>${taskLabels.tasks}</button>`:''}
             <button data-prefix="#" title="查找工作区"><kbd>#</kbd>工作区</button>
             <button data-prefix="@" title="筛选 Hermes 操作"><kbd>@</kbd>Hermes</button>
           </div>
@@ -261,8 +262,8 @@ export class WorkbenchActionCenter {
       }
     }else if(this.port.captureTodo && /^[+＋]/.test(q)){
       const draft=this.input.value.trim().slice(1).trim();
-      if(draft.length>500)empty='待办请控制在 500 字内。';
-      else row(draft||'新建任务','预览后添加到收集箱',()=>this.port.captureTodo!(draft),undefined,['add']);
+      if(draft.length>500)empty='任务名称不能超过 500 字。';
+      else row(draft||taskLabels.create,'预览后添加到收集箱',()=>this.port.captureTodo!(draft),undefined,['add']);
     }else{
       const works=q.startsWith('#'),hermes=q.startsWith('@');
       const query=q.replace(/^[#@/]\s*/,'');
@@ -275,7 +276,7 @@ export class WorkbenchActionCenter {
           row(s.label,s.hint,s.run,undefined,icon);
         }
       }
-      if(!works&&!hermes&&query&&matches('AI 任务 导读 分析 题卡 导图 PDF 暂停 继续 进度',query)){
+      if(!works&&!hermes&&query&&matches('AI 任务 AI任务 导读 分析 题卡 导图 PDF 暂停 继续 进度',query)){
         const button=row('AI 任务','查看进度',undefined,undefined,shortcutSymbol['AI 任务']);button.disabled=false;button.onclick=()=>this.show('tasks');
       }
       if(!works&&!hermes&&matches('切换工作区',query)){

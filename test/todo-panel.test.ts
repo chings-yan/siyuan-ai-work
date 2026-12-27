@@ -20,7 +20,7 @@ function fixture(seed:TodoSeed={},gate?:Promise<void>,overrides:Partial<PanelOpt
   const rows:NativeTodo[]=[],opened:string[]=[];
   const kernel:TodoKernel={
     async notebooks(){return [{id:box,title:'笔记本 A'},{id:id(6),title:'笔记本 B'}];},
-    async createInbox(target){assert.equal(target,box);writes++;return {id:rootId,box,title:'待办收集箱'};},
+    async createInbox(target){assert.equal(target,box);writes++;return {id:rootId,box,title:'收集箱'};},
     async document(){return null;},
     async list(q){
       reads++;
@@ -110,7 +110,7 @@ test('视图标题随筛选切换，只有完整列表显示数量，翻页不�
   const rows=[...f.rows,{...f.rows[0],id:id(321),title:'草拟提纲'}];
   f.service.page=async(_state,_view,_work,cursor)=>cursor?{rows:rows.slice(1)}:{rows:rows.slice(0,1),next:rows[0].id};
   await f.click('[data-tab=all]');
-  assert.equal(f.query('[data-view-title]').textContent,'全部');
+  assert.equal(f.query('[data-view-title]').textContent,'未完成');
   assert.equal(f.query('[data-tab=all]').getAttribute('aria-pressed'),'true');
   assert.equal(count(),'');
   await f.click('[data-to=next]');
@@ -356,18 +356,18 @@ const assign=(f:ReturnType<typeof fixture>,value:string)=>{
 test('首页给出工作区名称时，新建栏可直接指定归属，未分配仍保留在收集箱',async t=>{
   const f=fixture({view:'all',workNames:new Map([[work,'实例工作区']])});
   t.after(()=>f.dom.window.close());await f.idle();
-  assert.equal(f.query('[data-view-title]').textContent,'全部');
+  assert.equal(f.query('[data-view-title]').textContent,'未完成');
   assert.equal((f.query('[data-add-work]') as HTMLSelectElement).value,'');
   assert.match(f.query('[data-add-work]').textContent!,/未分配.*实例工作区/);
   await f.add('独立待办',true);
   assert.equal(f.counts().works,0);
-  assert.match(f.query('[data-add]').textContent!,/写入.*待办收集箱/);
+  assert.match(f.query('[data-add]').textContent!,/写入思源文档「收集箱」/);
   assign(f,work);
   await f.click('[data-tab=inbox]');
   await f.add('联系用户');
   assert.equal((await f.service.read()).items[f.rows[1].id].workId,work);
   assert.equal(f.rows[1].rootId,rootId);
-  assert.equal(f.query('[data-view-title]').textContent,'全部');
+  assert.equal(f.query('[data-view-title]').textContent,'未完成');
   assert.match(f.query('[data-results]').textContent!,/联系用户.*实例工作区/s);
   assert.equal(f.counts().works,1,'只复核提交的工作区');
   await f.click('[data-tab=inbox]');
@@ -753,4 +753,20 @@ test('AI 写入只关联草稿里明确选择的工作区，未勾选和收集�
     assert.equal((await f.service.read()).items[f.rows[0].id]?.workId,mode==='assign'?other:undefined);
     await f.panel.dispose();
   }
+});
+
+test('任务弹窗在切换收集箱和任务时同步标题、无障碍名称和助手返回入口',async t=>{
+  const tools={assistant:()=>({catalog:async()=>[]})} as unknown as PanelOptions['tools'];
+  const f=fixture({documentId:rootId},undefined,{tools});
+  t.after(()=>f.dom.window.close());
+  await f.idle();
+  for(const [view,title] of [['inbox','收集箱'],['today','任务'],['inbox','收集箱']]){
+    await f.click('[data-tab='+view+']');
+    assert.equal(f.query('[data-heading]').textContent,title);
+    assert.equal(f.el.getAttribute('aria-label'),title);
+    await f.click('[data-to=tools]');
+    assert.equal(f.query('[data-to=tools]').textContent,'返回'+title);
+    await f.click('[data-to=tools]');
+  }
+  await f.panel.dispose();
 });

@@ -1,6 +1,8 @@
-import { workListLabel, workListRoute, workPlanRoute } from './work/destinations.ts';
+import {taskLabels} from './todos/labels.ts';
+import { focusLabel, hermesConnectionLabel, hermesGroupLabel, linkHermesSessionLabel, manageHermesGroupsLabel, openGroupLabel, readingWorkLabel, shelfRoute, workListLabel, workListRoute, workPlanRoute } from './work/destinations.ts';
 import type {PlanIntent} from './work/calendar-schedule.ts';
 import {dueDays,homeTodoSource} from './work/calendar-due.ts';
+import {ReadingShelf} from './work/shelf.ts';
 import {CalendarHistory} from './work/calendar-history.ts';
 import {CalendarPanel} from './work/calendar-panel.ts';
 import {CalendarUsage} from './work/calendar-usage.ts';
@@ -229,7 +231,7 @@ export default class HermesWorkbench extends Plugin {
    resume:t.canResume?()=>reader!.resumeAiTask(t.id):undefined,
    dismiss:t.restored?()=>reader!.dismissAiTask(t.id):undefined,
   }));
-  for(const row of this.roomTasks.list())jobs.push({...row,kind:'Hermes 群聊'});
+  for(const row of this.roomTasks.list())jobs.push({...row,kind:hermesGroupLabel});
   const origins={work:'工作区',document:'文档',reader:'阅读'};
   for(const item of this.localChats?.running()??[]){
    jobs.push({id:'model-'+item.id,kind:'模型对话',title:origins[item.kind]+' · '+(item.title||'模型对话 '+item.id),
@@ -272,11 +274,11 @@ export default class HermesWorkbench extends Plugin {
   const range=ctx?.range??(selection?.rangeCount===1?selection.getRangeAt(0):undefined);
   if(range&&!range.collapsed){
    const snapshot=range.cloneRange();
-   add('选中文字添加待办','预览后保存',()=>{
+   add(taskLabels.fromSelection,'预览后保存',()=>{
     const seed=selectedTodoSeed(this.identity.key,{...ctx,range:snapshot});
     if(!seed.text)throw Error('请选择正文、消息或导图中的文字。');
     this.openTodos(seed);
-   },'收集箱');
+   },'收集箱 选中文字添加待办');
   }
   if(work&&panel&&reader?.workIdForPanel(panel)===work){
    const shortcut=(label:string,attr:string,keywords?:string)=>{
@@ -293,26 +295,27 @@ export default class HermesWorkbench extends Plugin {
    shortcut('阅读模型','toolbar-model','思考力度 Hermes');
    shortcut('精简笔记','structure','标题');
   }
-  add('任务','查看任务列表',()=>this.openTaskList(),'全部待办 任务管理');
-  add('待办收集箱','全局',()=>this.openTodos(),'任务');
-  add('今日待办','含逾期',()=>this.openTodos({view:'today'}),'今天 任务');
-  add('日历','安排待办和查看使用记录',()=>this.openCalendar(),'排期 日程 阅读记录 时间 字数 活动 读书 月历');
-  add('未来待办','查看明天及以后的待办',()=>this.openTodos({view:'later'}),'待办计划 任务');
+  add(taskLabels.tasks,'查看任务列表',()=>this.openTaskList(),'全部待办 任务管理');
+  add(taskLabels.inbox,'未分配工作区的未完成任务',()=>this.openTodos(),'待办收集箱');
+  add(taskLabels.todayTasks,'含逾期',()=>this.openTaskList('today'),'今日待办 今日任务');
+  add('日历','安排任务和查看使用记录',()=>this.openCalendar(),'排期 日程 阅读记录 时间 字数 活动 读书 月历');
+  add(taskLabels.laterTasks,'明天及以后到期',()=>this.openTaskList('later'),'未来待办 待办计划');
   if(work){
-   add('工作区任务','当前工作区',()=>this.openTodos({workId:work}),'任务');
+   add(taskLabels.work,'当前工作区',()=>this.openTodos({workId:work}),'任务');
    add('继续工作对话','Hermes',()=>this.openReaderWorkChat(work,current),'会话 私聊');
-   add('阅读资料','当前工作区',()=>reader?.openWork(work),'读书');
+   if(reader&&this.canReadInWorkbench())add('阅读资料','当前工作区',()=>reader.openWork(work),'读书');
   }
   if(scope){
-   add('打开群聊','Hermes',()=>this.openDockRooms(this.showChatDock('work')),'房间 读书群 成员 技能');
-   add('关联已有会话','Hermes',()=>this.associateFromDock(this.showChatDock('work')),'查找 私聊 群聊');
+   add(manageHermesGroupsLabel,'查看和关联群聊',()=>this.openDockRooms(this.showChatDock('work')),'Hermes 房间 Hermes Bot 群聊 打开群聊 进入 Hermes 群聊 读书群 成员 技能');
+   add(linkHermesSessionLabel,'查找已有会话',()=>this.associateFromDock(this.showChatDock('work')),'关联已有会话 查找 私聊 群聊');
   }
   add('打开协作侧栏','Hermes',()=>{this.showChatDock();},'对话');
-  add('工作台首页','日历、任务和最近的工作区',()=>this.openWorkPage({kind:'home'}),'工作区首页');
-  add(workListLabel,'查看和筛选所有工作区',()=>this.openWorkPage(workListRoute),'全部工作区 我的工作区');
-  if(reader)add('阅读首页','选择工作区',()=>reader.open(),'读书 Reader');
-  if(this.focusShortcut)add('专注计时','番茄钟',()=>this.focusShortcut?.toggle());
-  add('连接设置','Hermes',()=>this.openSettings(document.activeElement as HTMLElement||document.body,'hermes'),'配对');
+  if(this.canReadInWorkbench())add('书架','查看已加入的书和最近阅读',()=>this.openWorkPage(shelfRoute),'阅读 续读');
+  add('工作台首页','继续阅读、查看日程和任务',()=>this.openWorkPage({kind:'home'}),'工作区首页');
+  add(workListLabel,'查看和筛选所有工作区',()=>this.openWorkPage(workListRoute),'管理工作区 我的工作区 全部工作区 工作列表');
+  if(reader)add(readingWorkLabel,'从工作区选择书或文章',()=>reader.open(),'读书 Reader 阅读首页 选择阅读资料');
+  if(this.focusShortcut)add(focusLabel,'开始或查看专注',()=>this.focusShortcut?.toggle(),'专注计时');
+  add(hermesConnectionLabel,'全局设置',()=>this.openSettings(document.activeElement as HTMLElement||document.body,'hermes'),'配对 Hermes 连接设置');
   this.actionCenter=new WorkbenchActionCenter({
    doc:document,name:this.name,shortcuts,
    captureTodo:draft=>{if(current())this.openTodos({draft,compose:true});},
@@ -351,7 +354,7 @@ export default class HermesWorkbench extends Plugin {
  private calendarOptions(doc:Document):Pick<ConstructorParameters<typeof CalendarPanel>[0],'doc'|'name'|'usage'|'todos'|'history'|'works'|'verifyGroupWork'|'openTask'|'open'>{
   return {name:this.name,doc,usage:this.calendarUsage!,todos:this.todoService,history:this.calendarHistory,works:id=>this.selectableWorks(id),verifyGroupWork:this.verifyGroupWork,
    openTask:async(id,current)=>{
-    if(!await this.todoService.kernel.get(id))throw Error('待办已移除');
+    if(!await this.todoService.kernel.get(id))throw Error('任务已移除');
     if(!this.disposed&&current())await openTab({app:this.app,doc:{id,action:['cb-get-focus']}});
    },
    open:async(entry,current)=>{
@@ -418,7 +421,7 @@ export default class HermesWorkbench extends Plugin {
   return this.todoDaily=daily;
  }
  private unbindTodos?:()=>void;
- private openTaskList(dockDocument?:Document){
+ private openTaskList(view:'all'|'today'|'later'='all',dockDocument?:Document){
   if(this.disposed)return;
   const home=this.workTab?.calendarSelection?.();
   if(dockDocument){
@@ -428,8 +431,8 @@ export default class HermesWorkbench extends Plugin {
    const workId=visibleWork??(panel&&home?null:this.workController.currentWorkId);
    if(workId)return this.openTodos({workId});
   }
-  if(this.workTab?.focusScene?.('tasks'))return;
-  this.openTodos({view:'all',...home?.group&&{group:home.group},...home?.category!==undefined&&{category:home.category}});
+  if(view==='all'&&this.workTab?.focusScene?.('tasks'))return;
+  this.openTodos({view,...home?.group&&{group:home.group},...home?.category!==undefined&&{category:home.category}});
  }
  private todoOptions(doc:Document):ConstructorParameters<typeof TodoPanel>[1]{
   return {
@@ -460,6 +463,11 @@ export default class HermesWorkbench extends Plugin {
  private readonly originalDescendants=(id:string)=>this.supportsReaderKernel()?this.readerDocuments.list(id):this.workHost.listDescendantDocuments(id);
  private readonly catalogOriginals=(ids:string[])=>this.readerDocuments.readableDocuments(ids,this.supportsReaderKernel()?undefined:(path,body)=>this.api(path,body??{}));
  private readonly readerWorkContext=new ReaderWorkContext({taskIntegration,store:this.workStore,service:this.workService,host:this.workHost,taskReader:this.taskReader,taskLinks:this.documentTaskLinks,descendants:this.originalDescendants,readablePaths:ids=>this.readerDocuments.readablePaths(ids)});
+ private readonly readingShelf=new ReadingShelf(this.workflowStorage,
+  id=>this.readerFeature!.savedShelfPosition(id),ids=>this.readerKernel.read.readDocumentAttrs(ids),{
+   works:()=>this.workStore.listWorksReadOnly(this.workflowStorage),
+   names:ids=>this.readerDocuments.readablePaths(ids)
+  });
  private readonly readerLibrary=new ReaderLibrary({storage:this.workflowStorage,kernel:this.readerKernel});
  private readonly workMaterials=new WorkMaterials({storage:this.workflowStorage,inventory:{readableDocuments:this.catalogOriginals,sourcesWithReaderRecords:ids=>this.readerDocuments.sourcesWithReaderRecords(ids),sourcesWithPdfAttachments:ids=>this.readerDocuments.sourcesWithPdfAttachments(ids)},
   library:this.readerLibrary,context:this.readerWorkContext,canInspectReader:()=>this.supportsReaderKernel(),
@@ -553,6 +561,8 @@ export default class HermesWorkbench extends Plugin {
   this.setupCalendar();
   try {
    this.readerFeature=new ReaderFeature({
+    openShelf:this.supportsReaderKernel()?()=>this.openWorkPage(shelfRoute):undefined,
+    onShelfReading:entry=>this.readingShelf.remember(entry),bookShelf:this.readingShelf,
     onReadingActivity:(entry,root)=>this.calendarUsage?.reading(entry,root),
     plugin:this,library:this.readerLibrary,storage:this.workflowStorage,focusTimer:this.focusTimer,sidebars:this.sidebars,
     ai:{preferredConnection:choices=>{
@@ -574,10 +584,10 @@ export default class HermesWorkbench extends Plugin {
     sdk:{openTab:this.openWorkbenchTab,createProtyle:(element,options)=>new Protyle(this.app,element,options)}
    });
   }catch(error){console.error('Reader initialization failed',error);}
-  this.addCommand?.({langKey:this.identity.key+'-quick-actions',langText:'快捷操作 · Hermes',hotkey:'⌥⇧K',callback:(ctx?:Parameters<typeof selectedTodoSeed>[1])=>this.showActions('actions',ctx)});
-  this.addCommand?.({langKey:this.identity.key+'-ai-tasks',langText:'AI 任务 · Hermes',callback:()=>this.showActions('tasks')});
-  this.addCommand?.({langKey:this.identity.key+'-calendar',langText:'日历 · Hermes',callback:()=>this.openCalendar()});
-  this.addCommand?.({langKey:this.identity.key+'-todos',langText:'任务 · '+this.identity.displayName,callback:()=>this.openTaskList()});
+  this.addCommand?.({langKey:this.identity.key+'-quick-actions',langText:'快捷操作 · '+this.identity.displayName,hotkey:'⌥⇧K',callback:(ctx?:Parameters<typeof selectedTodoSeed>[1])=>this.showActions('actions',ctx)});
+  this.addCommand?.({langKey:this.identity.key+'-ai-tasks',langText:'AI 任务 · '+this.identity.displayName,callback:()=>this.showActions('tasks')});
+  this.addCommand?.({langKey:this.identity.key+'-calendar',langText:'日历 · '+this.identity.displayName,callback:()=>this.openCalendar()});
+  this.addCommand?.({langKey:this.identity.key+'-todos',langText:taskLabels.tasks+' · '+this.identity.displayName,callback:()=>this.openTaskList()});
   this.dailyReminders();
   this.unbindTodos=bindTodoCapture(this,seed=>this.openTodos(seed));
   this.workTab=new WorkNativeTab(this,this.openWorkbenchTab,(element,context)=>this.mountWorkPage(element,context),getAllTabs,{taskIntegration});
@@ -616,19 +626,19 @@ export default class HermesWorkbench extends Plugin {
   if(this.disposed)return;
   // The original Work toolbar occupied SiYuan's implicit slot zero. Its saved visibility and order use that slot.
   if(!this.workToolbarAdded){
-   const entry={id:this.identity.workToolbarId,icon:this.identity.iconId,title:this.identity.displayName+' · 工作区',position:'right' as const,callback:()=>{void this.openWorkPage({kind:'home'});}};
+   const entry={id:this.identity.workToolbarId,icon:this.identity.iconId,title:this.identity.displayName+' · 工作台首页',position:'right' as const,callback:()=>{void this.openWorkPage({kind:'home'});}};
    this.addTopBar(entry);
    this.workToolbarAdded=true;
   }
   if(!this.todosToolbarAdded){
-   const entry={id:this.identity.todosToolbarId,icon:this.identity.todosIconId,title:this.identity.displayName+' · 任务',
+   const entry={id:this.identity.todosToolbarId,icon:this.identity.todosIconId,title:this.identity.displayName+' · '+taskLabels.tasks,
     position:'right' as const,callback:()=>this.openTaskList()};
    this.addTopBar(entry);
    this.todosToolbarAdded=true;
   }
   try{this.readerFeature?.onLayoutReady();}catch(error){console.error('Reader topbar initialization failed',error);}
   if(!this.focusToolbarAdded){
-   const entry={id:this.identity.focusToolbarId,icon:this.identity.focusIconId,title:'番茄钟',position:'right' as const,callback:()=>this.focusShortcut?.toggle()};
+   const entry={id:this.identity.focusToolbarId,icon:this.identity.focusIconId,title:focusLabel,position:'right' as const,callback:()=>this.focusShortcut?.toggle()};
    const launcher=this.addTopBar(entry);
    this.focusToolbarAdded=true;
    if(launcher?.nodeType===1)this.focusShortcut=new WorkFocusShortcut(launcher,this.focusTimer,{
@@ -705,7 +715,7 @@ export default class HermesWorkbench extends Plugin {
   return automaticHermes(this.connectionViews,this.confirmedConnectionId);
  }
  private selectedConnection(){return this.localRoute()??this.connectionViews.find(view=>view.id===this.selectedConnectionId);}
- private checkSelectedConnection(){const local=this.localRoute();if(local)return local;if(!this.confirmedConnectionId||this.confirmedConnectionId!==this.selectedConnectionId)throw Error('请先在 Hermes 设置中选择服务并检测连接，再新建或关联');const connection=this.selectedConnection();if(!connection)throw new Error('所选 Hermes 连接不可用，请刷新连接');if(connection.kind!=='legacy-api'&&connection.state!=='ready')throw new Error('Hermes 服务未连接，请检查服务或显式选择其他连接');if(connection.state==='offline'||connection.state==='auth_missing'||connection.state==='auth_failed'||connection.state==='incompatible'||connection.state==='install_changed'||connection.state==='install_mismatch')throw new Error('所选 Hermes 连接不可用，请核对后重试');return connection;}
+ private checkSelectedConnection(){const local=this.localRoute();if(local)return local;if(!this.confirmedConnectionId||this.confirmedConnectionId!==this.selectedConnectionId)throw Error('请先在「全局设置 → Hermes 连接」选择服务并检查连接，再新建或关联');const connection=this.selectedConnection();if(!connection)throw new Error('所选 Hermes 连接不可用，请刷新连接');if(connection.kind!=='legacy-api'&&connection.state!=='ready')throw new Error('Hermes 服务未连接，请检查服务或显式选择其他连接');if(connection.state==='offline'||connection.state==='auth_missing'||connection.state==='auth_failed'||connection.state==='incompatible'||connection.state==='install_changed'||connection.state==='install_mismatch')throw new Error('所选 Hermes 连接不可用，请核对后重试');return connection;}
   private setChatMenuOpen(root:HTMLElement,open:boolean){const menu=root.querySelector<HTMLElement>('[data-chat-menu]'),button=root.querySelector<HTMLButtonElement>('[data-action="chat-actions-menu"]');if(!menu||!button)return;const next=open&&!this.associationOpen;menu.hidden=!next;button.setAttribute('aria-expanded',String(next));if(next)menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();}
   private setAssociationOpen(root:HTMLElement,open:boolean){this.associationOpen=open;if(open){this.associationRoot=root;this.setChatMenuOpen(root,false);}else if(this.associationRoot===root)this.associationRoot=undefined;this.updateAssociationButtons(open);}
  private invalidateAssociationFor(root?:HTMLElement){if(!root||this.associationRoot!==root)return;this.associationGeneration++;this.associationDirectory?.dispose();this.associationDirectory=undefined;this.associationOverlay?.remove();this.associationOverlay=undefined;this.setAssociationOpen(root,false);}
@@ -951,7 +961,7 @@ export default class HermesWorkbench extends Plugin {
   this.associationOverlay=overlay;
   const closePicker=()=>{if(this.associationRoot===root&&this.associationGeneration===generation&&this.associationOverlay===overlay)this.invalidateAssociationFor(root);};
   try{
-   overlay.innerHTML=`<div role="dialog" aria-label="关联 Hermes 对话或群聊" tabindex="-1">
+   overlay.innerHTML=`<div role="dialog" aria-label="${linkHermesSessionLabel}" tabindex="-1">
     <div class="sac-session-heading"><strong>会话</strong><small data-session-source></small></div>
     <div class="sac-studio-body">
      <small data-studio-read-warning hidden></small>
@@ -978,7 +988,7 @@ export default class HermesWorkbench extends Plugin {
     const group=item?.kind==='group';
     note.textContent=group?'群聊关联到'+scopeName+'，不会发送文档。':
      '关联到'+scopeName+'，'+(shared?'多篇文档将共用这段对话历史，草稿各自保留。':'保留当前对话和草稿。');
-    confirm.textContent=group?(item.linked?'进入群聊':'关联并打开'):'确认关联';
+    confirm.textContent=group?(item.linked?openGroupLabel:'关联并打开'):'确认关联';
    };
    explain();
    const offerReady=(prior:{chatId:string;link?:ChatLink})=>{closePicker();if(sceneCurrent()){this.showAssociatedChatAction(root,prior.chatId,workId,'这篇文档已关联此对话，点击“打开对话”继续。');const button=root.querySelector<HTMLButtonElement>('[data-action="open-associated-chat"]');if(button&&prior.link){const expected=prior.link;button.onclick=()=>this.openReadyAssociatedChat(root,expected,sceneCurrent);}}};
@@ -1344,7 +1354,7 @@ export default class HermesWorkbench extends Plugin {
   root.querySelector<HTMLButtonElement>('[data-action="todo-inbox"]')?.addEventListener('click',()=>this.openTodos(),{signal});
   root.querySelector<HTMLButtonElement>('[data-action="quick-todos"]')?.addEventListener('click',()=>{
    ++navigationRequest;
-   this.openTaskList(root.ownerDocument);
+   this.openTaskList('all',root.ownerDocument);
   },{signal});
   root.querySelector<HTMLButtonElement>('[data-action="model-chat"]')!.onclick=()=>{try{this.showModelConversation(root);}catch(error){this.setScopePreparationStatus(root,error instanceof Error?error.message:'模型对话暂不可打开。');}};
   root.querySelector<HTMLButtonElement>('[data-action="hermes-chat"]')!.onclick=()=>this.showWorkConversation(root);
@@ -1831,7 +1841,7 @@ export default class HermesWorkbench extends Plugin {
    if(this.chatBusy()||this.pendingProposal||this.workController.isTransitioning||this.ekkoSettings.isPairing||
       [...this.roomViews.values()].some(room=>room.isSending))throw Error('请先完成当前发送、修改或工作区切换。');
    const target=this.dockRoomScope(doc);
-   if(!target)throw Error('请先打开一篇思源文档或进入工作区，再绑定 Hermes 房间。');
+   if(!target)throw Error('请先打开一篇思源文档或进入工作区，再关联 Hermes 群聊。');
    // Custom tabs own their Work. An ordinary document may have an unrelated chat retained on screen.
    let scope:RoomScope;
    if(origin&&!origin.matches('.protyle')&&target.workId!==null){
@@ -1844,7 +1854,7 @@ export default class HermesWorkbench extends Plugin {
     if(!current())return;
     scope=workId?{workId}:{workId:null,documentRootId:id};
    }
-   if(initial&&!sameRoomScope(initial.scope,scope))throw Error('房间所属的文档或工作区已变化，请重新选择。');
+   if(initial&&!sameRoomScope(initial.scope,scope))throw Error('群聊所属的文档或工作区已变化，请重新选择。');
    const base=current,connection=this.connectionIdentity();
    current=()=>{
     if(!base()||this.settingsSaving||connection!==this.connectionIdentity())return false;
@@ -1857,7 +1867,7 @@ export default class HermesWorkbench extends Plugin {
    if(!current())return;
    dock.show(scope,title||id,initial,current,(active,signal)=>this.hermesRoomPort(scope,active,signal));
   }catch(error){
-   if(current())this.setScopePreparationStatus(root,error instanceof Error?error.message:'暂时无法打开 Hermes 房间。');
+   if(current())this.setScopePreparationStatus(root,error instanceof Error?error.message:'暂时无法打开 Hermes 群聊。');
   }
  }
  private mountModelChatDock(root:HTMLElement,shell:HTMLElement){
@@ -1982,6 +1992,16 @@ export default class HermesWorkbench extends Plugin {
    homeTodos:{service:preview,verifyGroupWork:this.verifyGroupWork,open:seed=>this.openTodos(seed),
     openBlock:async id=>{if(!this.disposed)await openTab({app:this.app,doc:{id,action:['cb-get-focus']}});}},
    pluginName:this.name,botRooms:(workId,pageCurrent,signal)=>this.hermesRoomPort({workId},pageCurrent,signal),
+   shelf:this.canReadInWorkbench()?{
+    choose:()=>{void this.readerFeature?.open().catch(()=>showMessage('无法打开阅读工作区列表，请重试。',5000,'error'));},
+    start:(snapshot,home)=>this.readingShelf.start(snapshot,home),
+    setOnShelf:(entry,on)=>this.readingShelf.setOnShelf(entry,on),
+    open:async(entry,current)=>{
+     const active=()=>!this.disposed&&current();
+     if(!entry.workId)await this.readingShelf.verifyStandalone(entry,active);
+     if(active())await this.readerFeature!.reopenShelfReading(entry,active);
+    }
+   }:undefined,
    recentReading:this.canReadInWorkbench()?(id,titleOf)=>this.readerFeature!.recentReading(id,titleOf):undefined,
    documentResumes:()=>this.workStore.listResume(),
    hasReadingProgress:id=>this.readerFeature?.hasReadingProgress(id)??Promise.resolve(false),actions:{

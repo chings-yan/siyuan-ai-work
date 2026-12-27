@@ -1,3 +1,4 @@
+import {taskLabels} from '../todos/labels.ts';
 import type {VerifyGroupWork,WorkGroupScope} from '../todos/types.ts';
 import type {TodoService} from '../todos/service.ts';
 import {CalendarDrag} from './calendar-drag.ts';
@@ -27,7 +28,7 @@ const card=({task,slot,meta}:Scheduled)=>{
   const category=meta?.category?safe(meta.category):'';
   const title=label(slot.day)+' '+time+' · '+name+(category?' · '+category:'')+(task.done?' · 已完成':'');
   return `<button type="button" data-event="${safe(task.id)}"${meta?.important?' data-important':''}${task.done?' data-finished':''}
-    title="${title}" aria-label="编辑日程 · ${title}" aria-haspopup="dialog"><time>${time.slice(0,5)}${time.length>5?'<span>'+time.slice(5)+'</span>':''}</time><b>${name}</b>${category?'<small>'+category+'</small>':''}</button>`;
+    title="${title}" aria-label="${taskLabels.edit} · ${title}" aria-haspopup="dialog"><time>${time.slice(0,5)}${time.length>5?'<span>'+time.slice(5)+'</span>':''}</time><b>${name}</b>${category?'<small>'+category+'</small>':''}</button>`;
 };
 
 // Only the visible period and the latest reversible move are retained. The
@@ -79,7 +80,12 @@ export class HomeAgenda {
     this.dates=dayKeys(start,end);
     // A move's receipt belongs to its immediate readback only. Another
     // editor or another period must never present an old destination as current.
-    if(moved||ticket!==this.receiptVersion){this.message='';this.undo=undefined;}
+    if(moved||ticket!==this.receiptVersion){
+      // Same-period refreshes keep the old grid while the new rows load.
+      // Remove a superseded receipt and its action together, before awaiting I/O.
+      if(!moved && this.message)this.el.querySelector('.ha-note')?.replaceChildren();
+      this.message='';this.undo=undefined;
+    }
     if(moved){
       this.days.clear();
       this.paint(today,'正在读取日程…');
@@ -116,11 +122,11 @@ export class HomeAgenda {
           ${month?'':'<span>周'+weekday+'</span>'}<b>${Number(day.slice(-2))}</b></button>
         <div class="ha-slots">${rows.map(card).join('')}
           ${more?`<button type="button" data-agenda-action="day" aria-label="查看${label(day)}全部 ${total} 项日程">${month?(more>99?'99+':'+'+more):'另 '+more+' 项'}</button>`:
-            rows.length||this.group?.works.size===0?'':`<button type="button" data-agenda-action="add" aria-label="${label(day)} 新增日程" title="${label(day)} 新增日程">+</button>`}
+            rows.length||this.group?.works.size===0?'':`<button type="button" data-agenda-action="add" aria-label="${label(day)} ${taskLabels.create}" title="${label(day)} ${taskLabels.create}">+</button>`}
         </div></div>`;
     });
     const period=month?'本月':'本周';
-    const tip=this.days.size?'':this.group?.works.size===0?'本组暂无工作区。请先新建工作区或切换分组。':this.category!==undefined?period+'没有符合分类的日程。':this.group?'本组'+period+'暂无日程，可点空白处新增。':'点空白处新建日程，或把下方待办拖到日期上';
+    const tip=this.days.size?'':this.group?.works.size===0?'本组暂无工作区。请先新建工作区或切换分组。':this.category!==undefined?period+'没有符合分类的日程。':this.group?'本组'+period+'暂无日程，可点空白处新建任务。':'点空白处新建任务，或把下方的任务拖到日期上';
     board.innerHTML=`${axis}<div class="ha-days${month?' ha-month':''}" style="--first:${offset+1}">${cells.join('')}</div>
       <div class="ha-note" role="status"><span>${safe(status||this.message||tip)}</span>${failed?
         '<button type="button" data-agenda-action="retry">重试</button>':this.undo&&!status?

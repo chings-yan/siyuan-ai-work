@@ -7,14 +7,14 @@ function readIssue(error:unknown):string {
   if(error instanceof BridgeError){
     switch(error.code){
       case 'reader_api_models_auth':return '服务商未接受本次凭证，请核对密钥和账户权限。';
-      case 'reader_api_models_unsupported':return '此服务未提供兼容的模型列表。';
-      case 'reader_api_models_timeout':return '读取模型列表超时，可稍后重试。';
-      case 'reader_api_unsupported':return '当前 Bridge 不支持读取模型列表，可更新配套 Bridge。';
-      case 'reader_api_conflict':return '已保存的服务商配置发生变化，请重新读取服务商。';
-      case 'reader_bridge_unpaired':case 'auth_failed':return '本机 Bridge 配对已失效，请核对连接。';
+      case 'reader_api_models_unsupported':return '此服务未提供兼容的模型列表，可手动填写模型标识。';
+      case 'reader_api_models_timeout':return '读取模型列表超时，可稍后重试或手动填写模型标识。';
+      case 'reader_api_unsupported':return '当前 Bridge 不支持读取模型列表，可手动填写模型标识。';
+      case 'reader_api_invalid':case 'reader_api_key_required':return '请核对服务地址、接口协议和密钥后重试。';
+      case 'reader_api_network':return '暂时无法连接本机 Bridge，请核对「Hermes 连接」。';
     }
   }
-  return '未能读取模型列表，请核对服务地址和连接。';
+  return '未能读取模型列表，请核对服务地址和连接，也可手动填写模型标识。';
 }
 
 /** The textarea is the draft. Listing models offers choices without replacing it. */
@@ -27,7 +27,8 @@ export class ProviderModelPicker {
   private readonly filter:HTMLInputElement;
 
   constructor(private readonly root:HTMLElement,private readonly port:ModelDirectory|undefined,
-    private readonly binding:()=>ReaderModelsQuery,private readonly active:()=>boolean){
+    private readonly binding:()=>ReaderModelsQuery,private readonly active:()=>boolean,
+    private readonly invalidate:(error:unknown)=>boolean){
     this.readButton=this.field('discover');this.section=this.field('choices');
     this.list=this.field('choice-list');this.models=this.field('models');this.filter=this.field('model-filter');
     this.readButton.onclick=()=>void this.read();
@@ -67,8 +68,8 @@ export class ProviderModelPicker {
       if(!this.currentRequest(request,query))return;
       this.show(result);
     }catch(error){
-      if(!this.currentRequest(request,query))return;
-      this.status(readIssue(error)+'也可手动填写模型标识。');
+      if(!this.currentRequest(request,query)||this.invalidate(error))return;
+      this.status(readIssue(error));
     }finally{
       if(this.pending===request){
         this.pending=undefined;

@@ -1,6 +1,24 @@
 import type {ReaderHeading} from './contracts.ts';
 import type {ReaderScrollAnchor} from './ui-state.ts';
 
+// SiYuan can restore an editor while the tab is hidden or still narrow.
+// Keep the paragraph and offset through reflow, but never override a newer
+// scroll. Store only coordinates, never a reference to a recycled block.
+export function restoreReadingAnchor(scroller:HTMLElement,anchor:ReaderScrollAnchor,reflow=false):ReaderScrollAnchor|undefined {
+  if(reflow){
+    if(!scroller.clientHeight||!scroller.clientWidth)return anchor;
+    if(Math.abs(scroller.scrollTop-anchor.scrollTop)>1)return;
+  }
+  const block=anchor.blockId?scroller.querySelector<HTMLElement>(`[data-node-id="${anchor.blockId}"]`):null;
+  if(!block){
+    if(!reflow)scroller.scrollTop=anchor.scrollTop;
+    return;
+  }
+  const delta=block.getBoundingClientRect().top-scroller.getBoundingClientRect().top-anchor.offset;
+  if(Math.abs(delta)>0.5)scroller.scrollTop+=delta;
+  return anchor.scrollTop===scroller.scrollTop?anchor:{...anchor,scrollTop:scroller.scrollTop};
+}
+
 // Search the normal vertical flow only. A list, quote or superblock belongs to
 // its outer block for restoration. A partial load may have no visible heading.
 function anchorBlock(scroller:HTMLElement,top:number){

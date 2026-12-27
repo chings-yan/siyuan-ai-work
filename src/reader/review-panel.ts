@@ -1,3 +1,4 @@
+import {hermesConnectionLabel} from '../work/destinations.ts';
 import {readerNoteId, type ReaderNotesHeading, type ReaderWorkspace} from './contracts.ts';
 import {reviewUsesNotes, sameReviewChoice, type ReviewPort, type ReviewRating, type ReviewRun, type ReviewSelection} from './review-types.ts';
 import type {ReviewCard} from './review-cards.ts';
@@ -201,7 +202,7 @@ export class ReaderReviewPanel {
   private addSettings(row: HTMLElement) {
     const open = this.options.openSettings;
     if (!open || this.generationSettingsButton) return;
-    const control = this.button('settings', '打开 Hermes 连接设置', () => open(control));
+    const control = this.button('settings', hermesConnectionLabel, () => open(control));
     row.append(control);
   }
 

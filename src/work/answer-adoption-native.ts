@@ -42,7 +42,7 @@ export class AnswerAdoptionCodec {
    const type=el.getAttribute('data-type');
    if(el.hasAttribute('data-node-id')){
     if(!ID.test(el.getAttribute('data-node-id')!)||!BLOCKS.has(type??'')||el.tagName!=='DIV')throw Error('包含暂不支持的块格式，请复制或选择纯文本');
-    if((type==='NodeList'||type==='NodeListItem')&&el.getAttribute('data-subtype')==='t')throw Error('待办勾选格式不能保真采纳，请选择纯文本或复制');
+    if((type==='NodeList'||type==='NodeListItem')&&el.getAttribute('data-subtype')==='t')throw Error('任务勾选格式不能保真采纳，请选择纯文本或复制');
     if(marker!==undefined&&el.getAttribute(MARKER)!==marker)throw Error('新增块归属标记不符');
    }else if(type&&!type.split(' ').every(x=>INLINE.has(x)))throw Error('包含暂不支持的内联格式，请复制或选择纯文本');
    for(const attr of [...el.attributes]){

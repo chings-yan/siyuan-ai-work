@@ -1,3 +1,4 @@
+import {openGroupLabel} from './work/destinations.ts';
 import type {ConnectionView} from './bridge.ts';
 import type {Summary} from './hermes-session-list.ts';
 import type {HermesBotRoomPort} from './work/hermes-bot-room-panel.ts';
@@ -301,7 +302,7 @@ export class HermesSessionDirectory {
    row.setAttribute('role','listitem');control.setAttribute('type','button');
    if(group)control.dataset.readerAiEnterRoom='';else control.dataset.readerAiBind='';
    const action=doc.createElement('span');action.className='reader-ai-open';
-   action.textContent=unavailable?'仅浏览':!item.linked?'关联并打开':group?'进入':item.archived?'查看记录':'打开';
+   action.textContent=unavailable?'仅浏览':!item.linked?'关联并打开':group?openGroupLabel:item.archived?'查看记录':'打开';
    control.append(action);
    if(unavailable)control.setAttribute('disabled','');
    else control.onclick=()=>{if(this.list.contains(control))void this.open(item);};

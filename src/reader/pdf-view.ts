@@ -136,13 +136,21 @@ export class ReaderPdfView {
     }).finally(()=>{if(this.pendingRead===pending)this.pendingRead=undefined;});
     this.pendingRead=pending;return pending;
   }
-  start(noPdf=false){
+  start(noPdf=false,shelfPdf?:ReaderPdfLocation){
     const initial=this.options.initialMaterial;
+    if(shelfPdf&&!this.options.library.readPdfAttachment)throw Error('当前环境无法读取已选择的 PDF。');
     if(noPdf&&initial!=='pdf'&&this.options.state().activeResource.kind!=='pdf'){
       this.accept(null);this.setMode('document');return;
     }
     if(this.options.library.readPdfAttachment){
-      this.setMode(this.mode);void this.restore(initial);
+      this.setMode(this.mode);
+      const restored=this.restore(initial);
+      // Check the same read used by the preview before the shelf may replace
+      // an existing book and its editors. A failed restore is not a match.
+      if(shelfPdf)return restored.then(()=>{
+        if(this.mode!=='pdf'||this.attachment?.attachmentDocumentId!==shelfPdf.attachmentDocumentId||
+           this.attachment.assetPath!==shelfPdf.assetPath)throw Error('上次阅读的 PDF 已变化，请在工作区重新打开这份资料。');
+      });
     }else if(initial==='pdf'||(initial!=='document'&&this.options.state().activeResource.kind==='pdf')){
       this.unavailable='当前环境无法读取已选择的 PDF。';this.setMode('unavailable');
     }else this.setMode('document');
@@ -198,7 +206,7 @@ export class ReaderPdfView {
     try {
       const attachment=await this.read();if(!this.current(intent)||!isCurrent())return;
       if(expected&&(attachment?.attachmentDocumentId!==expected.attachmentDocumentId||attachment.assetPath!==expected.assetPath))
-        throw Error('上次阅读的 PDF 已变化，请返回首页刷新。');
+        throw Error('上次阅读的 PDF 已变化，请在工作区重新打开这份资料。');
       if(!attachment){
         if(this.mode!=='document'){
           this.unavailable='未找到本篇的 PDF 附件。可以返回思源原文，或在资料栏核对附件。';

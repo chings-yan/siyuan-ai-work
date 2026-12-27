@@ -97,7 +97,7 @@ export class DailyPanel{
         <select data-daily-model aria-label="简报模型"></select>
         <button type="button" data-daily-refresh-model>刷新模型</button>
       </div>
-      <p>按到期时间列出逾期和今天到期的未完成待办，最多 24 条。使用你的收集范围，不受当前工作区和筛选影响。</p>
+      <p>按到期时间列出逾期和今天到期的未完成任务，最多 24 条。使用你的收集范围，不受当前工作区和筛选影响。</p>
       <p data-daily-privacy hidden></p>
       <label class="to-permission" data-daily-approval hidden>
         <input type="checkbox" data-daily-consent><span data-daily-recipient></span>
@@ -108,7 +108,7 @@ export class DailyPanel{
       </div>
       <pre hidden data-daily-list aria-label="本地预览"></pre>
       <div role="status" tabindex="-1" aria-live="polite" data-daily-status></div>
-      <small>仅本机，每天一次。思源运行时提醒，当天重开可补发。保存时已过提醒时间则从明天开始。无待办跳过，异常时在思源内提示。</small>
+      <small>仅本机，每天一次。思源运行时提醒，当天重开可补发。保存时已过提醒时间则从明天开始。无任务跳过，异常时在思源内提示。</small>
     </section>`;
     const form=root.querySelector<HTMLElement>('.to-daily')!;
     form.oninput=form.onchange=()=>{form.dataset.dailyChanged='';};
@@ -142,7 +142,7 @@ export class DailyPanel{
       el('outside').hidden=!external;el('ai').hidden=!ai;
       el('approval').hidden=el('privacy').hidden=!external&&!ai;
       el('privacy').textContent=!external&&!ai?'':[
-        '发送范围仅含标题、到期时间和重要标记，不含笔记正文。',
+        '只发送任务名称、到期时间和重要标记，不含笔记正文。',
         ai?'所选模型将据此生成简报，可能产生用量。':'',
         external?'Hermes 会话成员可见清单'+(ai?'和简报':'')+'。普通消息可能触发机器人回复并产生用量。':'',
       ].join('');
@@ -207,7 +207,7 @@ export class DailyPanel{
     preview.onclick=async()=>{
       if(signal.aborted||preview.disabled)return;
       if(!list.hidden){list.hidden=true;list.textContent='';preview.textContent='本地预览';return;}
-      status.textContent='正在读取本机待办…';
+      status.textContent='正在读取本机任务…';
       if(root.ownerDocument.activeElement===preview)status.focus({preventScroll:true});
       preview.disabled=true;
       try{
@@ -215,7 +215,7 @@ export class DailyPanel{
         if(signal.aborted)return;
         list.textContent=text;list.hidden=false;
         preview.textContent='收起预览';status.textContent='仅预览本地清单，未调用模型或发送消息。';
-      }catch{if(!signal.aborted)status.textContent='无法预览，请核对待办收集范围。';}
+      }catch{if(!signal.aborted)status.textContent='无法预览，请核对任务收集范围。';}
       finally{
         if(!signal.aborted){
           preview.disabled=false;

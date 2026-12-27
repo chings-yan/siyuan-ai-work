@@ -13,7 +13,7 @@ function setup(view:'actions'|'tasks'='actions'){
  let watch=()=>{},reads=0,unsubs=0,request:AbortSignal|undefined;
  let jobs:CenterTask[]=[];
  const center=new WorkbenchActionCenter({doc,name:'test',captureTodo:draft=>{actions.push('draft='+draft);},shortcuts:[
-  {label:'待办收集箱',hint:'全局',run(){actions.push('inbox');}},
+  {label:'收集箱',keywords:'待办收集箱',hint:'全局',run(){actions.push('inbox');}},
   {label:'打开群聊',hint:'Hermes',run(){actions.push('rooms');}},
  ],tasks:()=>jobs,works:async signal=>{reads++;request=signal;return [{label:'<b>工作</b>',hint:'打开',run(){actions.push('work');}}];},
  observe:notify=>{watch=notify;return ()=>{unsubs++;};},closed:()=>actions.push('closed'),report:t=>actions.push(t)},view);
@@ -42,7 +42,9 @@ test('search describes its current shortcuts, keeps keyboard selection, and swit
  t.key('ArrowDown');
  assert.equal(list.querySelector('[data-current] [data-main]')?.id,t.input.getAttribute('aria-activedescendant'));
  assert.match(list.querySelector('[data-current]')!.textContent!,/打开群聊/);
- doc.querySelector<HTMLButtonElement>('[data-tab=tasks]')!.click();
+ t.query('AI任务');
+ assert.match(list.querySelector('[data-current]')!.textContent!,/AI 任务/);
+ t.key('Enter');
  assert.equal(prefixes.hidden,true);
  assert.equal(t.input.hasAttribute('aria-describedby'),false);
  assert.equal(t.input.hasAttribute('aria-activedescendant'),false);

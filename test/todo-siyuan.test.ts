@@ -48,7 +48,7 @@ function fixture(t: TestContext) {
   return {db, kernel, add, requests, handlers};
 }
 
-test('待办按文档、笔记本和精确块 ID 取并集，原生标记筛选在分页前生效', async t => {
+test('任务按文档、笔记本和精确块 ID 取并集，原生标记筛选在分页前生效', async t => {
   const {kernel} = fixture(t);
   const query = {scopes:[scope], ids:[task,uid(11)], limit:2, done:false};
   const first = await kernel.list(query);
@@ -77,7 +77,7 @@ test('空范围不访问内核，异常 ID、游标或页大小在发起请求�
   assert.equal(requests.length,0);
 });
 
-test('从光标所在段落找到最近的待办和文档，父项标题不包含子任务', async t => {
+test('从光标所在段落找到最近的任务和文档，父项标题不包含子任务', async t => {
   const {kernel} = fixture(t);
   assert.deepEqual(await kernel.document(para), {id:doc,box,title:'待办收集箱'});
   assert.equal(await kernel.document(uid(42)), null);
@@ -117,6 +117,7 @@ test('勾选只提交指定标记，复核结果，拒绝已移动、改名或�
 
 test('收集箱始终在选定的开放笔记本创建独立文档，已有同名文档不受影响', async t => {
   const {kernel,add,handlers} = fixture(t);
+  add(uid(110),'','d','收集箱','',uid(110));
   handlers['/api/notebook/lsNotebooks'] = () => ({notebooks:[
     {id:box,name:'开放',closed:false}, {id:other,name:'关闭',closed:true},
     {id:uid(90),name:'加密',closed:false,encrypted:true,unlocked:false},
@@ -128,19 +129,54 @@ test('收集箱始终在选定的开放笔记本创建独立文档，已有同�
     return false;
   };
   handlers['/api/filetree/createDoc'] = body => {
-    assert.deepEqual(body, {notebook:box,path:`/${reserved}.sy`,title:'待办收集箱',md:''});
-    add(reserved,'','d','待办收集箱','',reserved);
+    assert.deepEqual(body, {notebook:box,path:`/${reserved}.sy`,title:'收集箱',md:''});
+    add(reserved,'','d','收集箱','',reserved);
     return {id:reserved};
   };
   const a = await kernel.createInbox(box), b = await kernel.createInbox(box);
   assert.notEqual(a.id,b.id);
   assert.notEqual(a.id,doc);
+  assert.notEqual(a.id,uid(110));
   assert.equal(a.box,box);
   assert.equal((await kernel.get(task))?.title,'原任务');
   handlers['/api/block/checkBlockExist'] = () => true;
   await assert.rejects(kernel.createInbox(box), /位置已被使用/);
   assert.deepEqual(await kernel.createInbox(box,a.id),a);
+  await assert.rejects(kernel.createInbox(box,a.id,'待办收集箱'),/位置已被使用/);
   await assert.rejects(kernel.createInbox(other,a.id),/位置已被使用/);
+});
+
+test('升级恢复收集箱时只认对应的文档 ID、笔记本和预留标题，无关文档不接管也不改名',async t=>{
+  const {kernel,db,handlers,requests}=fixture(t);
+  handlers['/api/block/checkBlockExist']=()=>true;
+  const legacy='待办收集箱';
+  await assert.rejects(kernel.createInbox(box,doc,'我的待办'),/收集箱/);
+  await assert.rejects(kernel.createInbox(box,undefined,legacy),/收集箱/);
+  assert.equal(requests.length,0);
+  assert.deepEqual(await kernel.createInbox(box,doc,legacy),{id:doc,box,title:legacy});
+  await assert.rejects(kernel.createInbox(box,doc),/位置已被使用/);
+  await assert.rejects(kernel.createInbox(other,doc,legacy),/位置已被使用/);
+  await assert.rejects(kernel.createInbox(box,para,legacy),/位置已被使用/);
+  db.prepare('update blocks set content=? where id=?').run('我的待办',doc);
+  await assert.rejects(kernel.createInbox(box,doc,legacy),/位置已被使用/);
+  assert.equal((await kernel.document(doc))?.title,'我的待办');
+  assert.equal((await kernel.get(task))?.title,'原任务');
+  assert.ok(requests.every(path=>path==='/api/block/checkBlockExist'||path==='/api/query/sql'));
+});
+
+test('旧版已预留 ID 但思源还没有创建文档时，按原名称和 ID 完成一次创建',async t=>{
+  const {kernel,add,handlers,requests}=fixture(t);
+  const reserved=uid(112),title='待办收集箱';
+  let exists=false;
+  handlers['/api/block/checkBlockExist']=()=>exists;
+  handlers['/api/filetree/createDoc']=body=>{
+    assert.deepEqual(body,{notebook:box,path:'/'+reserved+'.sy',title,md:''});
+    add(reserved,'','d',title,'',reserved);
+    exists=true;
+    return {id:reserved};
+  };
+  for(let i=0;i<2;i++)assert.deepEqual(await kernel.createInbox(box,reserved,title),{id:reserved,box,title});
+  assert.equal(requests.filter(path=>path.endsWith('createDoc')).length,1);
 });
 
 test('追加单行纯文本，按返回的列表核对其唯一子项，拒绝错误笔记本或目标块', async t => {
@@ -166,7 +202,7 @@ test('追加单行纯文本，按返回的列表核对其唯一子项，拒绝�
   assert.equal(requests.filter(path=>path.endsWith('appendBlock')).length,2);
 });
 
-test('内核拒绝、截断和异常数据不会被当成空待办列表', async () => {
+test('内核拒绝、截断和异常数据不会被当成空任务列表', async () => {
   for (const payload of [{code:-1,msg:'失败',data:[]},{code:0,truncated:true,data:[]},
     {code:0,truncated:false,data:null},{code:0,truncated:false,data:[{}]}]) {
     const kernel = new SiyuanTodoKernel(async () => Response.json(payload));
@@ -175,7 +211,7 @@ test('内核拒绝、截断和异常数据不会被当成空待办列表', async
 });
 
 
-test('搜索仅在收集范围内按待办标题匹配，先搜索再分页，标点按字面量处理', async t => {
+test('搜索仅在收集范围内按任务标题匹配，先搜索再分页，标点按字面量处理', async t => {
   const {kernel,add,requests}=fixture(t);
   const text="周报 100%_项目'🚩";
   add(uid(13),list,'i',text,'- [ ] '+text);

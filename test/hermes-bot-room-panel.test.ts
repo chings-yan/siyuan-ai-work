@@ -24,7 +24,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function fixture(t: TestContext, overrides: Partial<HermesBotRoomPort> = {}, initial = [first]) {
+function fixture(t: TestContext, overrides: Partial<HermesBotRoomPort> = {}, initial = [first], surface: 'dialog' | 'dock' | 'reader' = 'dialog') {
   const dom = new JSDOM('<body><button id="entry">打开群聊</button><main></main></body>', { pretendToBeVisual: true });
   const doc = dom.window.document, host = doc.querySelector('main')!, entry = doc.querySelector<HTMLButtonElement>('#entry')!;
   const controller = new dom.window.AbortController();
@@ -40,11 +40,15 @@ function fixture(t: TestContext, overrides: Partial<HermesBotRoomPort> = {}, ini
     ...overrides,
   };
   entry.focus();
+  const dock = surface === 'dialog' ? undefined : {
+    reader: surface === 'reader', document: surface === 'dock', title: '阅读记录', drafts: new Map<string,string>(), settings() {},
+  };
   const dispose = mountHermesBotRooms(host, {
+    dock,
     port, current: () => current, invoker: entry, signal: controller.signal, onClose: () => { closed++; },
   });
-  const dialog = host.querySelector<HTMLElement>('[role=dialog]')!;
-  assert.ok(dialog, 'the room directory is a keyboard-accessible dialog');
+  const dialog = host.querySelector<HTMLElement>(dock ? '[role=region]' : '[role=dialog]')!;
+  assert.ok(dialog, 'the room directory has the expected dialog or region role');
   const action = (name: string, within: ParentNode = dialog) => within.querySelector<HTMLButtonElement>('[data-bot-room-action="' + name + '"]');
   const click = (name: string, within: ParentNode = dialog) => {
     const control = action(name, within); assert.ok(control, 'missing ' + name + ' action'); control.click();
@@ -61,6 +65,28 @@ function fixture(t: TestContext, overrides: Partial<HermesBotRoomPort> = {}, ini
   return { dom, doc, host, entry, dialog, calls, port, action, click, row, type, input, controller, dispose, closed: () => closed,
     changeScope: () => { current = false; } };
 }
+
+test('Hermes 群聊在工作区、侧栏和阅读页用同一套操作名称，只有阅读页会在关联后打开', async t => {
+  for (const surface of ['dialog', 'dock', 'reader'] as const) {
+    const f = fixture(t, {}, [first], surface);
+    await setImmediate();
+    assert.equal(f.dialog.getAttribute('aria-label'), 'Hermes 群聊');
+    assert.equal(f.action('discover')?.textContent, '关联群聊');
+    assert.equal(f.action('unlink')?.textContent, '解除关联');
+    f.click('unlink');
+    assert.equal(f.action('confirm-unlink')?.textContent, '确认解除关联');
+    assert.match(f.dialog.textContent!, surface === 'dock' ? /本文档/ : /本工作区/);
+    assert.match(f.dialog.textContent!, /本机群聊草稿和阅读位置/);
+    assert.match(f.dialog.textContent!, /群聊和消息仍保存在 Hermes/);
+    f.click('cancel-unlink'); await setImmediate();
+    f.click('discover'); await setImmediate();
+    assert.equal(f.action('link')?.textContent, surface === 'reader' ? '关联并打开' : '关联群聊');
+    f.click('link'); await setImmediate();
+    assert.equal(f.calls.includes('open'), surface === 'reader');
+    assert.ok(f.calls.includes('link'));
+    assert.ok(!f.calls.includes('unlink') && !f.calls.includes('send'));
+  }
+});
 
 test('opening the directory reads only this Work’s local links, then discovery and linking require separate actions', async t => {
   const local = deferred<BotRoomChoice[]>(), f = fixture(t, { listLinked: () => local.promise });
@@ -315,6 +341,8 @@ test('a large room directory searches locally and keeps the exact selected group
   await setImmediate();f.click('discover');await setImmediate();
   const input=f.dialog.querySelector<HTMLInputElement>('input[type=search]');
   assert.ok(input);
+  assert.equal(input.placeholder,'搜索群聊名称或 ID');
+  assert.equal(input.getAttribute('aria-label'),input.placeholder);
   const search=(term:string)=>{input.value=term;input.dispatchEvent(new f.dom.window.Event('input'));};
   search('没有这个群');
   assert.equal(f.action('link'),null);

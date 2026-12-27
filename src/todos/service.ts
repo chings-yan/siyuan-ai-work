@@ -4,7 +4,7 @@ import { changeLocal, readLocal } from '../work/local-journal.ts';
 import type { StoragePort } from '../work/store.ts';
 import { inboxId } from './inbox-id.ts';
 import { projectTodos, scopesOf, within, type TodoFilter, type TodoPage, type TodoView } from './projection.ts';
-import { inWorkGroup, type WorkGroupScope, type NativeTodo, type TodoKernel, type TodoRef, type TodoScope } from './types.ts';
+import { inWorkGroup, inboxDocumentTitle, isInboxReservationTitle, type WorkGroupScope, type NativeTodo, type TodoKernel, type TodoRef, type TodoScope } from './types.ts';
 
 export const TODO_KEY = 'native-todos-v1';
 export type { TodoView, TodoPage, TodoFilter } from './projection.ts';
@@ -29,7 +29,7 @@ export interface TodoState {
 }
 const MAX_SCOPES = 63;
 const MAX_MANUAL = 1024;
-const invalid = () => new Error('待办设置无法核实，已保留原数据。');
+const invalid = () => new Error('任务设置无法核实，已保留原数据。');
 const ref = (v:unknown):v is TodoRef => !!v && typeof v==='object' && 'id' in v && validId(v.id)
   && 'title' in v && typeof v.title==='string' && (!('box' in v) || validId(v.box));
 function validEnd({due,endTime}:TodoSchedule) {
@@ -75,7 +75,7 @@ function decode(raw:unknown):TodoState {
 }
 function assertCollected(state:TodoState, task:NativeTodo) {
   if(!state.items[task.id]?.manual && !within(scopesOf(state),task))
-    throw Error('该待办已移出收集范围，请刷新。');
+    throw Error('这项任务已移出收集范围，请刷新。');
 }
 function fields(input:TodoFields):TodoFields {
   if (!validFields(input)) throw new Error(validEnd(input)?'请检查日期和工作区。':'请选择开始时间，结束时间须晚于开始时间且不超过当天 24:00。');
@@ -115,16 +115,18 @@ export class TodoService {
       if(state.inbox) return state.inbox;
       if(!state.pendingInbox && !validId(notebook)) throw new Error('请先选择存放收集箱的笔记本。');
       const reserved=state.pendingInbox ? state : await this.change(s=>s.inbox || s.pendingInbox ? s : {
-        ...s,pendingInbox:{id:this.reserveId(),title:'待办收集箱',box:notebook!},
+        ...s,pendingInbox:{id:this.reserveId(),title:inboxDocumentTitle,box:notebook!},
       });
       if(reserved.inbox) return reserved.inbox;
       const target=reserved.pendingInbox!;
+      if(!isInboxReservationTitle(target.title)) throw invalid();
       if(notebook && target.box!==notebook) throw Error('首次创建尚未完成，请刷新后继续使用原笔记本。');
-      const created=await this.kernel.createInbox(target.box!,target.id);
-      if(!ref(created) || created.id!==target.id || created.box!==target.box) throw invalid();
+      const matches=(v?:TodoRef)=>v?.id===target.id && v.box===target.box && v.title===target.title;
+      const created=await this.kernel.createInbox(target.box!,target.id,target.title);
+      if(!ref(created) || !matches(created)) throw invalid();
       const next=await this.change(s=>{
-        if(s.inbox?.id===target.id) return s;
-        if(s.pendingInbox?.id!==target.id) throw invalid();
+        if(matches(s.inbox)) return s;
+        if(!matches(s.pendingInbox)) throw invalid();
         const {pendingInbox,...rest}=s;
         return {...rest,inbox:target};
       });
@@ -139,7 +141,7 @@ export class TodoService {
     assertCollected(state,task);
     const meta=state.items[task.id];
     if(group && (!inWorkGroup(group,meta?.workId) || meta.rootId!==task.rootId || meta.box!==task.box))
-      throw Error('待办归属已变化，请刷新后重试。');
+      throw Error('任务归属已变化，请刷新后重试。');
     return this.kernel.toggle(task,!task.done,true);
   }
   async reschedule(task:NativeTodo,base:TodoMeta|undefined,next:TodoPlan,group?:WorkGroupScope):Promise<TodoState>{
@@ -164,7 +166,7 @@ export class TodoService {
       details?:Pick<TodoMeta,'workId'|'source'>,group?:WorkGroupScope) {
     const current=await this.kernel.get(task.id);
     const moved=(m:TodoMeta|undefined)=>m && (m.rootId!==task.rootId || m.box!==task.box);
-    const stale=()=>Error('原待办已变化，请刷新后再编辑。');
+    const stale=()=>Error('原任务已变化，请刷新后再编辑。');
     if(!current || current.id!==task.id || current.title!==task.title || current.done!==task.done ||
        current.rootId!==task.rootId || current.box!==task.box || current.parentId!==task.parentId ||
        (!details && (current.updated!==task.updated || current.marker!==task.marker || moved(base))))
@@ -208,7 +210,7 @@ export class TodoService {
   }
   async add(input:{title:string;notebook?:string;source?:string;parent?:NativeTodo;fields:TodoFields}) {
     const title=input.title.replace(/\u200b/g,'').trim();
-    if(!title || title.length>500 || /[\x00-\x1f\x7f\u2028\u2029]/.test(title)) throw new Error('请填写不超过 500 字的待办。');
+    if(!title || title.length>500 || /[\x00-\x1f\x7f\u2028\u2029]/.test(title)) throw new Error('请填写不超过 500 字的任务名称。');
     const extra=fields(input.fields);
     if(input.source!==undefined && !validId(input.source)) throw invalid();
     if(input.parent) assertCollected(await this.read(),input.parent);
@@ -245,7 +247,7 @@ export class TodoService {
   }
   async bind(blockId:string) {
     const task=await this.kernel.get(blockId);
-    if(!task) throw new Error('没有找到这个原生待办。请选择待办所在的块。');
+    if(!task) throw new Error('没有找到这项任务。请选择任务所在的块。');
     const state=await this.change(s=>{
       const old=s.items[task.id];
       if(old?.manual || within(scopesOf(s),task)) return s;

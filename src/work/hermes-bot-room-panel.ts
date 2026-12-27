@@ -3,6 +3,7 @@ import {RoomMemory,type RoomMemoryScope} from './room-memory.ts';
 import type {BotRoomEvent,BotRoomTarget,RoomControl,RoomSkill,RoomSkillInput,RoomSkillResult} from './hermes-bot-rooms.ts';
 import {mountRoomCommands} from './room-commands.ts';
 import { markPluginRoot, scopePluginStyles } from '../plugin-identity.ts';
+import { hermesConnectionLabel, hermesGroupLabel, openGroupLabel } from './destinations.ts';
 import { trapDialogKey } from './dialog-focus.ts';
 import { readingTurns, renderReadingTurn } from './room-reading.ts';
 import {
@@ -97,7 +98,7 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
   const dialog = el('section', undefined, 'sac-bot-dialog');
   dialog.setAttribute('role', dock ? 'region' : 'dialog');
   if (!dock) dialog.setAttribute('aria-modal', 'true');
-  const header = el('header'), title = el('h2', dock?.reader ? 'Hermes 群聊' : dock ? 'Hermes 房间' : 'Hermes Bot 群聊');
+  const header = el('header'), title = el('h2', hermesGroupLabel);
   dialog.setAttribute('aria-label', title.textContent!);
   const close = el('button', dock?.returnLabel ?? (dock?.reader ? '返回问答' : dock ? '返回对话' : '关闭')); close.type = 'button'; close.dataset.botRoomAction = 'close';
   const heading = el('div'); heading.append(title);
@@ -201,7 +202,7 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
     duplicateNames.clear();
     for (const {name} of rooms) { if (seen.has(name)) duplicateNames.add(name); seen.add(name); }
     const list = el('ul', undefined, 'sac-bot-list');
-    const empty = el('p', '没有匹配的房间，试试其他名称或房间 ID。', 'sac-bot-hint');
+    const empty = el('p', '没有匹配的群聊，试试其他名称或群聊 ID。', 'sac-bot-hint');
     const more = button('more', '显示更多', () => draw(limit + 30));
     let limit = 30, filtered = rooms;
     function draw(count: number) {
@@ -211,7 +212,7 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
       more.hidden = filtered.length <= limit;
     }
     if (rooms.length > 5) {
-      const input = el('input'); input.type = 'search'; input.placeholder = '搜索房间名称或 ID';
+      const input = el('input'); input.type = 'search'; input.placeholder = '搜索群聊名称或 ID';
       input.setAttribute('aria-label', input.placeholder);
       input.oninput = () => {
         const query = input.value.trim().toLowerCase();
@@ -223,30 +224,30 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
     body.append(list, empty, more);
     draw(30);
   }
-  const back = () => button('back', dock ? '房间列表' : '返回已关联群聊', () => { void directory(); });
-  const directoryTitle = dock ? '已绑定' : '本工作区已关联的群聊';
-  const discoverTitle = dock?.reader ? '选择已有群聊' : dock ? '选择要绑定的房间' : '关联已有群聊';
+  const back = () => button('back', '群聊列表', () => { void directory(); });
+  const directoryTitle = dock ? '已关联的群聊' : '本工作区已关联的群聊';
+  const discoverTitle = '关联群聊';
   function connectionHelp() {
-    if (dock) body.append(button('settings', 'Hermes 连接设置', () => { finish(false); dock.settings(); }));
+    if (dock) body.append(button('settings', hermesConnectionLabel, () => { finish(false); dock.settings(); }));
   }
 
   async function directory(result?: Notice, firstVisit = false) {
     const ticket = ++revision;
     page(directoryTitle, true);
-    notice({ text: '正在读取' + owner + '的房间…' });
+    notice({ text: '正在读取' + owner + '的群聊…' });
     try {
       const rooms = await port.listLinked();
       if (!check(ticket)) return;
       linked = rooms;
       if (dock && firstVisit && !rooms.length) return discover();
       const top = page(directoryTitle);
-      top.append(button('discover', dock ? '＋ 绑定房间' : discoverTitle, () => { void discover(); }));
+      top.append(button('discover', discoverTitle, () => { void discover(); }));
       if (rooms.length) {
         roomList(rooms, room => [
-          button('open', dock ? '进入' : '进入群聊', () => { void open(room); }),
-          button('unlink', dock ? '解绑' : '移除关联', () => confirmUnlink(room)),
+          button('open', openGroupLabel, () => { void open(room); }),
+          button('unlink', '解除关联', () => confirmUnlink(room)),
         ]);
-      } else body.append(el('p', owner + '尚未关联 Hermes Bot 群聊。'));
+      } else body.append(el('p', owner + '尚未关联 Hermes 群聊。'));
       notice(result);
     } catch (error) {
       if (!check(ticket)) return;
@@ -265,12 +266,12 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
       const existing = new Set(linked.map(room => botRoomRefKey(room.ref)));
       const candidates = rooms.filter(room => !existing.has(botRoomRefKey(room.ref)));
       if (!candidates.length) {
-        body.append(el('p', rooms.length ? '可访问的群聊均已关联到' + owner + '。' : '当前连接没有可关联的群聊。请在 Hermes 的同一档案中检查群聊。仅保存在旧版桌面端的群聊无法绑定。'));
+        body.append(el('p', rooms.length ? '可访问的群聊均已关联到' + owner + '。' : '当前连接没有可关联的群聊。请在 Hermes 的同一档案中检查群聊。仅保存在旧版桌面端的群聊无法关联。'));
         if (!rooms.length) connectionHelp();
       } else {
-        if (dock?.reader) body.append(el('p', '绑定到本工作区，进入时不会发送原文或笔记。', 'sac-bot-hint'));
-        else if (dock) body.append(el('p', '绑定到' + owner + '，之后可从会话列表直接进入。绑定时不会发送文档内容。', 'sac-bot-hint'));
-        roomList(candidates, room => [button('link', dock?.reader ? '绑定并进入' : dock ? '绑定' : '关联到本工作区', () => { void changeLink(room, true); })]);
+        if (dock?.reader) body.append(el('p', '将群聊关联到本工作区。打开时不会发送原文或笔记。', 'sac-bot-hint'));
+        else if (dock) body.append(el('p', '将群聊关联到' + owner + '，之后可从会话列表直接打开。关联时不会发送文档内容。', 'sac-bot-hint'));
+        roomList(candidates, room => [button('link', dock?.reader ? '关联并打开' : discoverTitle, () => { void changeLink(room, true); })]);
       }
       body.append(button('refresh', '重新查找', () => { void discover(); }));
     } catch (error) {
@@ -282,15 +283,15 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
   }
   function confirmUnlink(room: BotRoomChoice) {
     revision++;
-    page('解除房间绑定');
-    body.append(el('p', '从' + owner + '解绑“' + room.name + '”？会清除这个关联下的本机群聊草稿和阅读位置。群聊和消息仍保存在 Hermes。'), identity(room));
+    page('解除关联');
+    body.append(el('p', '要解除“' + room.name + '”与' + owner + '的关联吗？这会清除该关联下的本机群聊草稿和阅读位置。群聊和消息仍保存在 Hermes。'), identity(room));
     const actions = el('div', undefined, 'sac-bot-actions');
     actions.append(button('cancel-unlink', '取消', () => { void directory(); }),
-      button('confirm-unlink', '确认解绑', () => { void changeLink(room, false); })); body.append(actions);
+      button('confirm-unlink', '确认解除关联', () => { void changeLink(room, false); })); body.append(actions);
   }
   async function changeLink(room: BotRoomChoice, add: boolean) {
     const ticket = ++revision;
-    page(room.name, true); notice({ text: add ? '正在核对并绑定房间…' : '正在解除绑定…' });
+    page(room.name, true); notice({ text: add ? '正在关联群聊…' : '正在解除关联…' });
     try {
       if (add) await port.link(room, () => live(ticket));
       else {
@@ -299,7 +300,7 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
       }
       if (!check(ticket)) return;
       if (add && dock?.reader) return open(room);
-      await directory({ text: (add ? '已绑定“' : '已解绑“') + room.name + '”。' });
+      await directory({ text: add ? '已关联“' + room.name + '”。' : '已解除与“' + room.name + '”的关联。' });
     } catch (error) {
       if (check(ticket)) await directory({ text: messageOf(error), error: true });
     }

@@ -18,7 +18,7 @@ function setup(t:TestContext,inbox=true){
    sends.push(choice.key+' '+text);signal.throwIfAborted();
    return [{title:'<img src=x>',due:'2026-08-01T16:45',important:true},{title:'第二条'},{title:'第三条'}];
   }};
- const api={read:async()=>inbox?{inbox:{id:source}}:{},kernel:{notebooks:async()=>{notebooks++;return [{id:box,title:'私有笔记本'}];}},
+ const api={read:async()=>inbox?{inbox:{id:source,title:'旧待办 <img src=x>'}}:{},kernel:{notebooks:async()=>{notebooks++;return [{id:box,title:'私有笔记本'}];}},
   add:async(input:Parameters<TodoService['add']>[0]):Promise<{warning?:string}>=>{writes.push(input);return {};}};
  new ExtractPanel(root,api as unknown as TodoService,assistant as unknown as TodoAssistant,{
   signal:ctl.signal,draft:'选中原话',workId,workTitle:'产品',source,verifyWork:async id=>{assert.equal(id,workId);},
@@ -35,6 +35,8 @@ test('nothing sent on mount or selection, sends only edited preview, saves selec
  assert.deepEqual(h.sends,[]);assert.match(h.root.textContent!,/api model/);
  h.set('textarea','只发送这句');h.click('[data-generate]');h.click('[data-generate]');await tick();
  assert.deepEqual(h.sends,['api 只发送这句']);assert.equal(h.notebooks,0);assert.equal(h.root.querySelector('img'),null);
+ assert.equal(h.get('[data-write-target]').textContent,'写入思源文档「旧待办 <img src=x>」');
+ assert.equal(h.get('[data-title-edit]').getAttribute('aria-label'),'第 1 项任务名称');
  assert.equal(h.get('[data-title-edit]').value,'<img src=x>');assert.equal(h.get('[data-save]').disabled,true);
  h.click('[data-choose]');h.set('[data-title-edit]','改标题');h.set('[data-day]','2026-08-02');
  h.click('[data-save]');h.click('[data-save]');await tick();

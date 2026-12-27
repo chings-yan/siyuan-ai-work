@@ -20,7 +20,7 @@ export function pluginIdentity(runtimeName?: string) {
   return {
     name, key, displayName, dockType, dockId: name + dockType,
     iconId: official ? publicWorkIcon : 'icon-' + key, floatingPanelId: key + '-panel',
-    dockTitle: displayName + ' · 工作对话', workTitle: displayName + ' · Work', readerTitle: displayName + ' · Reader',
+    dockTitle: displayName + ' · 工作对话', workTitle: displayName + ' · 工作台', readerTitle: displayName + ' · Reader',
     todosToolbarId: key + '-todos-toolbar', todosIconId: 'icon-' + key + '-todos',
     workToolbarId: official ? undefined : key + '-work-toolbar', readerToolbarId: key + '-reader-toolbar', focusToolbarId: key + '-focus-toolbar', focusIconId: 'icon-' + key + '-pomodoro', readerCommand: key + '-open-reader',
   };

@@ -17,6 +17,10 @@ test('Work conversations opens two separately owned group routes; navigation and
     page.show({kind:'detail',workId:W,section:'sessions'});await page.refresh();
     const click=(selector:string)=>{const control=root.querySelector<HTMLButtonElement>(selector);assert.ok(control,selector);control.click();};
     assert.match(root.querySelector('[data-session-kind="ekko"]')?.textContent||'',/Ekko|EKKO/);
+    const groups=root.querySelector('[data-session-kind="hermes-bots"]')!;
+    assert.equal(groups.getAttribute('aria-label'),'Hermes 群聊');
+    assert.equal(groups.querySelector('h3')?.textContent,'Hermes 群聊');
+    assert.equal(groups.querySelector('button')?.textContent,'管理 Hermes 群聊');
     click('[data-page-action="bot-rooms"]');await new Promise(r=>setTimeout(r,0));
     assert.ok(root.querySelector('[role="dialog"]'));assert.deepEqual(loaded,[W]);
     page.show({kind:'detail',workId:W,section:'documents'});assert.equal(dom.window.document.querySelector('[role="dialog"]'),null);

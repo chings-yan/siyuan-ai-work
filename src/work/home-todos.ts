@@ -1,10 +1,11 @@
+import {taskLabels} from '../todos/labels.ts';
 import {todayKey} from '../todos/date.ts';
-import {projectTodos} from '../todos/projection.ts';
+import {projectTodos,scopesOf,within} from '../todos/projection.ts';
 import type {TodoMeta,TodoService} from '../todos/service.ts';
 import type {NativeTodo, TodoSeed, VerifyGroupWork, WorkGroupScope} from '../todos/types.ts';
 import {pageIcon} from './page-icons.ts';
 
-const views = {all:'最近', today:'今天', inbox:'收集箱'};
+const views = {all:'最近', today:taskLabels.today, inbox:taskLabels.inbox};
 type View = keyof typeof views;
 type Preview = {task: NativeTodo;meta?:TodoMeta};
 export interface HomeTodoPort {
@@ -14,8 +15,9 @@ export interface HomeTodoPort {
   openBlock(id:string):Promise<void>;
 }
 const limit=3;
+const allTasksLabel='查看全部';
 const escape=(s:string)=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]!);
-const empty={all:'还没有待办。可以直接添加，稍后再分配工作区。',today:'今天没有到期或逾期的待办。',inbox:'收集箱已清空。未分配工作区的待办会显示在这里。'};
+const empty={all:'暂时没有未完成的任务。',today:'今天没有到期或逾期的任务。',inbox:'收集箱已清空。未分配工作区的任务会显示在这里。'};
 
 // The Home preview is independent of the legacy task integration. It never
 // retains a copy of the journal, or starts a query for each workspace.
@@ -44,19 +46,23 @@ export class HomeTodos {
     this.group=group;
     if(group&&this.view==='inbox')this.view='all';
     this.invalidateFilter();
-    this.rows=[];this.status='';this.undo=undefined;this.more=false;this.loading=true;
+    this.rows=[];this.more=false;this.loading=true;
   }
   // Don't let an obsolete native query block a newly selected group. Ordinary
   // refreshes within a filter still coalesce into a single follow-up read.
   private invalidateFilter(){
     this.version++;this.readGeneration++;this.reading=false;
+    // Feedback belongs to this visit and filter, never to a newly mounted home page.
+    this.clearReceipt();
   }
+  private clearReceipt(){this.status='';this.undo=undefined;}
   setCategory(category?:string,defer=false){
     if(this.category===category)return;
     this.category=category;this.invalidateFilter();
-    this.rows=[];this.status='';this.undo=undefined;
+    this.rows=[];
     if(!defer)this.refresh();
   }
+  get listView(){return this.view==='today'?'today':'all';}
   scheduleRow(id:string){
     if(this.reading||this.writing||this.disposed||!this.visible())return;
     return this.rows.find(row=>row.task.id===id);
@@ -67,14 +73,14 @@ export class HomeTodos {
   }
   markup(compact=false):string {
     const tabs=Object.entries(views).filter(([key])=>!compact||key!=='inbox').map(([key,title])=>
-      `<button type="button" data-page-action="todo-filter" data-todo-view="${key}" aria-pressed="${key===this.view}" title="${key==='all'?'最近创建的未完成待办':key==='today'?'今天到期及已逾期':'未分配工作区'}">${title}</button>`).join('');
-    return `<section data-home-todos aria-label="待办">
-      <div class="sac-todo-bar"><h2>待办</h2>
-        <div class="sac-todo-views" role="group" aria-label="筛选待办">${tabs}</div>
-        <button data-page-action="clear-todo-category" type="button" title="清除日程与待办的分类筛选" ${this.category===undefined?'hidden':''}>${escape(this.category||'未分类')} ×</button>
+      `<button type="button" data-page-action="todo-filter" data-todo-view="${key}" aria-pressed="${key===this.view}" title="${key==='all'?'最近创建的未完成任务':key==='today'?'今天到期及已逾期':'未分配工作区'}">${title}</button>`).join('');
+    return `<section data-home-todos aria-label="${taskLabels.tasks}">
+      <div class="sac-todo-bar"><h2>${taskLabels.tasks}</h2>
+        <div class="sac-todo-views" role="group" aria-label="筛选任务">${tabs}</div>
+        <button data-page-action="clear-todo-category" type="button" title="清除日程与任务的分类筛选" ${this.category===undefined?'hidden':''}>${escape(this.category||'未分类')} ×</button>
         <div class="sac-page-actions">
-          <button type="button" data-page-action="todos" ${compact?'':'aria-haspopup="dialog"'}>${compact?'查看全部':'管理待办'}</button>
-          <button type="button" class="sac-tool-action" data-page-action="todo-add" aria-haspopup="dialog">${pageIcon('create')}新建任务</button>
+          <button type="button" data-page-action="todos" ${compact?'':'aria-haspopup="dialog"'}>${allTasksLabel}</button>
+          <button type="button" class="sac-tool-action" data-page-action="todo-add" aria-haspopup="dialog">${pageIcon('create')}${taskLabels.create}</button>
         </div>
       </div>
       <div data-home-todo-results>${this.results()}</div>
@@ -82,10 +88,10 @@ export class HomeTodos {
   }
 
   private results():string {
-    if(this.failure)return '<div role="status">待办暂时无法读取。<button type="button" data-page-action="todo-retry">重试</button></div>';
-    if(this.loading && !this.rows.length)return '<div role="status">正在读取待办…</div>';
+    if(this.failure)return '<div role="status">任务暂时无法读取。<button type="button" data-page-action="todo-retry">重试</button></div>';
+    if(this.loading && !this.rows.length)return '<div role="status">正在读取任务…</div>';
     const status=this.status?`<div role="status" class="sac-todo-status">${escape(this.status)}${this.undo?'<button type="button" data-page-action="todo-undo" '+(this.writing?'disabled':'')+'>撤销</button>':''}</div>`:'';
-    const message=this.more?'还有更多待办，请在「管理待办」中查看。':this.category!==undefined?'没有符合分类的待办。':this.group&&this.view==='all'?'本组没有未完成的待办。':empty[this.view];
+    const message=this.more?`点「${allTasksLabel}」查找更早的任务。`:this.category!==undefined?'没有符合分类的任务。':this.group&&this.view==='all'?'本组没有未完成的任务。':empty[this.view];
     const today=todayKey();
     const rows=this.rows.map(({task,meta})=>{
       const {workId,due,endTime,important,category}=meta??{};
@@ -96,7 +102,7 @@ export class HomeTodos {
       const owner=name?`<button type="button" data-page-action="work-todos" data-work-id="${escape(workId!)}" aria-haspopup="dialog" title="查看工作区任务 · ${escape(name)}">${pageIcon('layers')}<span>${escape(name)}</span></button>`
         :workId?'<span>工作区暂不可用</span>':'<span>收集箱</span>';
       return `<div data-home-todo="${escape(task.id)}">
-        <button type="button" data-page-action="todo-toggle" aria-label="完成待办 ${title}" title="标为完成" ${this.writing?'disabled':''}><span></span></button>
+        <button type="button" data-page-action="todo-toggle" aria-label="完成任务 ${title}" title="${taskLabels.complete}" ${this.writing?'disabled':''}><span></span></button>
         <button type="button" data-page-action="todo-source" ${this.changed?'data-agenda-source="'+escape(task.id)+'"':''} title="在思源打开 · ${title}">${important?'<span aria-label="重要">★</span> ':''}${title}${category?'<span class="sac-todo-category">'+escape(category)+'</span>':''}</button>
         ${when}<div class="sac-todo-owner">${owner}</div>
       </div>`;
@@ -115,11 +121,11 @@ export class HomeTodos {
     const add=this.root.querySelector<HTMLButtonElement>('[data-home-todos] [data-page-action=todo-add]');
     if(add){
       add.disabled=this.group?.works.size===0;
-      add.title=add.disabled?'请先新建工作区或切换分组':'新建任务';
+      add.title=add.disabled?'请先新建工作区或切换分组':taskLabels.create;
     }
     const inbox=this.root.querySelector<HTMLButtonElement>('[data-todo-view=inbox]');
     if(inbox){
-      inbox.title=this.group?'打开独立收集箱，查看未分配工作区的待办':'未分配工作区';
+      inbox.title=this.group?'打开独立收集箱，查看未分配工作区的任务':'未分配工作区';
       if(this.group)inbox.setAttribute('aria-haspopup','dialog');else inbox.removeAttribute('aria-haspopup');
     }
     const chip=this.root.querySelector<HTMLButtonElement>('[data-page-action=clear-todo-category]');
@@ -138,7 +144,7 @@ export class HomeTodos {
 
   refresh(added=false):void {
     if(this.disposed)return;
-    if(added){this.view='all';this.rows=[];this.status='';this.undo=undefined;}
+    if(added){this.view='all';this.rows=[];this.clearReceipt();}
     this.version++;
     if(!this.visible())return;
     this.loading=true;this.failure=false;
@@ -154,6 +160,14 @@ export class HomeTodos {
       if(!current())return;
       const page=await projectTodos(this.port.service.kernel,state,{view,limit:limit+1,category:this.category,group:this.group},current);
       if(!current())return;
+      if(this.undo){
+        const {task,workId}=this.undo,meta=state.items[task.id];
+        // The preview only returns open tasks. A matching ID disproves our
+        // completion receipt even when it is just the lookahead row.
+        if(page.rows.some(row=>row.id===task.id) || meta?.workId!==workId ||
+          (meta && (meta.rootId!==task.rootId || meta.box!==task.box)) ||
+          (!meta?.manual && !within(scopesOf(state),task)))this.clearReceipt();
+      }
       this.rows=page.rows.slice(0,limit).map(task=>{
         return {task,meta:state.items[task.id]};
       });
@@ -201,7 +215,7 @@ export class HomeTodos {
       const row=this.rows.find(row=>row.task.id===id);
       const task=row?.task;
       if(action==='todo-source'&&task){
-        void this.port.openBlock(task.id).catch(()=>{this.status='暂时无法打开原待办，请刷新后重试。';this.undo=undefined;this.paint();});
+        void this.port.openBlock(task.id).catch(()=>{this.status='暂时无法打开任务原文，请刷新后重试。';this.undo=undefined;this.paint();});
       }else if(action==='todo-toggle'&&task)void this.toggle(task,row?.meta?.workId);
       else if(action==='todo-undo'&&this.undo)void this.toggle(this.undo.task,this.undo.workId);
     }
@@ -209,21 +223,22 @@ export class HomeTodos {
   }
   private async toggle(task:NativeTodo,workId?:string) {
     if(this.writing)return;
-    const category=this.category,group=this.group;
+    const generation=this.readGeneration,group=this.group;
+    const current=()=>!this.disposed&&generation===this.readGeneration;
     this.writing=true;this.paint();
     try{
       if(group && this.port.verifyGroupWork){
         if(!workId||!await this.port.verifyGroupWork(workId,group))throw Error();
-        if(this.disposed||group!==this.group||this.category!==category)return;
+        if(!current())return;
       }
       const updated=await this.port.service.toggle(task,group);
-      if(this.disposed||group!==this.group||this.category!==category)return;
+      if(!current())return;
       this.undo=updated.done?{task:updated,workId}:undefined;
-      this.status=updated.done?'已完成「'+updated.title+'」':'已恢复待办';
+      this.status=updated.done?'已完成「'+updated.title+'」':'已标记为未完成';
       this.rows=this.rows.filter(row=>row.task.id!==task.id);
     }catch{
-      if(this.disposed||group!==this.group||this.category!==category)return;
-      this.undo=undefined;this.status=group?'待办或工作区可能已变化，请刷新后重试。':'待办可能已变化，请核对原文。';
+      if(!current())return;
+      this.undo=undefined;this.status=group?'任务或工作区可能已变化，请刷新后重试。':'任务可能已变化，请核对原文。';
     }finally{
       this.writing=false;
       if(!this.disposed){this.paint();this.refresh();this.changed?.();}

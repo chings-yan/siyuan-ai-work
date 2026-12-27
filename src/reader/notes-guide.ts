@@ -1,3 +1,4 @@
+import {hermesConnectionLabel} from '../work/destinations.ts';
 import {recallScope} from './chapter-recall.ts';
 import {ReadingThread,lensLabel,THREAD_CSS} from './guide-thread.ts';
 import {GuideRevisionDialog,GUIDE_REVISION_CSS} from './guide-revision-dialog.ts';
@@ -136,7 +137,7 @@ export class ReaderNotesGuide {
           btn.onclick=()=>act(btn);actions.append(btn);return btn;
         };
         const model=extra('阅读模型','model',b=>options.settings?.(b));
-        const connect=extra('连接设置','connect',b=>options.connect?.(b));
+        const connect=extra(hermesConnectionLabel,'connect',b=>options.connect?.(b));
         actions.replaceChildren(this.q('review'),write,open,connect,model,this.q('refresh'));
         if(options.graph){
           const map=extra('生成导图','map',()=>{const view=this.graphSelection();

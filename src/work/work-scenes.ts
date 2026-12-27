@@ -1,9 +1,10 @@
+import {taskLabels} from '../todos/labels.ts';
 import type {TodoFilters,TodoSeed,WorkGroupScope} from '../todos/types.ts';
 import type {TodoView} from '../todos/projection.ts';
 import type {PlanView} from './calendar-schedule.ts';
 import {pageIcon,type PageIcon} from './page-icons.ts';
 
-export type WorkArea='home'|'calendar'|'tasks'|'inbox'|'works';
+export type WorkArea='home'|'shelf'|'calendar'|'tasks'|'inbox'|'works';
 type TaskArea='tasks'|'inbox';
 type DateState={day:string;view?:PlanView;category?:string;planning:boolean};
 type TaskState={view:TodoView;category?:string;keyword?:string;filters?:TodoFilters};
@@ -17,15 +18,15 @@ export interface ScenePorts {
   tasks(host:HTMLElement,seed:TodoSeed,section:(area:TaskArea)=>void,closed:()=>void):Mounted<TaskState>;
 }
 const links:[WorkArea,PageIcon,string][]=[
-  ['home','home','首页'],['calendar','planned','日历'],['tasks','checklist','任务'],
-  ['inbox','todos','收集箱'],['works','layers','工作区']
+  ['home','home','首页'],['shelf','book','书架'],['calendar','planned','日历'],['tasks','checklist',taskLabels.tasks],
+  ['inbox','todos',taskLabels.inbox],['works','layers','工作区']
 ];
-export function navigation(area:WorkArea,tools:string,filter:boolean){
-  const entries=links.map(([id,icon,name])=>
+export function navigation(area:WorkArea,tools:string,filter:boolean,shelf=false){
+  const entries=links.filter(([id])=>shelf||id!=='shelf').map(([id,icon,name])=>
     `<button type="button" data-page-action="navigate" data-area="${id}" ${area===id?'aria-current="page"':''}>${pageIcon(icon)}<span>${name}</span></button>`).join('');
   return `<nav class="sac-work-nav" aria-label="工作台主导航">
     <div class="sac-nav-pages">${entries}</div>
-    ${filter?'<select data-work-group-filter aria-label="选择分组，筛选工作区、日历和待办" hidden></select>':''}
+    ${filter?'<select data-work-group-filter aria-label="选择分组，筛选工作区、日历和任务" hidden></select>':''}
     <div class="sac-nav-actions">${tools}</div>
   </nav>`;
 }
@@ -46,6 +47,8 @@ export class WorkScenes {
   get state(){return this.live?.panel.snapshot();}
   canLeave(silent=false){return this.live?.panel.canLeave(silent)??true;}
   forgetFilter(){this.tasks=undefined;}
+  // Opening a specific preview must not inherit an unrelated search or completed filter.
+  showTaskList(view:'today'|'all'){this.tasks={view};}
   expandAgenda(){this.lastCalendar=undefined;}
   mount(area:'calendar'|TaskArea,host:HTMLElement,scope:DateState&{group?:WorkGroupScope;workNames?:ReadonlyMap<string,string>},section:(area:TaskArea)=>void,closed:()=>void){
     if(this.live)return;

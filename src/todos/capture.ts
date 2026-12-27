@@ -106,7 +106,7 @@ export function bindTodoCapture(plugin:Plugin, open:(seed:TodoSeed)=>void):()=>v
     const bind = !range && block.matches(taskItem);
     const snapshot = range?.cloneRange();
     menu.addItem({
-      id:key+'-capture-todo', icon:'iconCheck', label:bind ? '收集此待办' : '添加到收集箱…',
+      id:key+'-capture-todo', icon:'iconCheck', label:bind ? '收集此任务' : '添加到收集箱…',
       click:() => {
         if (!active) return;
         const current = nativeSource(block, protyle, key);
@@ -147,7 +147,7 @@ export function bindTodoCapture(plugin:Plugin, open:(seed:TodoSeed)=>void):()=>v
     if (!active) return;
     open(selectedTodoSeed(key,ctx));
   }
-  plugin.addCommand?.({langKey:key+'-capture-todo', langText:'添加待办到收集箱', callback:capture});
+  plugin.addCommand?.({langKey:key+'-capture-todo', langText:'添加任务到收集箱', callback:capture});
   plugin.eventBus.on('click-blockicon', onBlock);
   plugin.eventBus.on('open-menu-content', onContent);
   return () => {

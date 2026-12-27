@@ -3,6 +3,7 @@ import {
   type ReaderApiProviders, type ReaderDiscoveredModels, type ReaderModelsQuery,
 } from '../bridge.ts';
 import {generationReadIssue,sourceIssueMessage} from './generation-catalog-status.ts';
+import {providerAccessIssue} from './model-api-settings-session.ts';
 import {ProviderModelPicker,providerModelLimit} from './provider-model-picker.ts';
 import {customPreset,providerGroups,providerPresets,type ProviderPreset} from './provider-presets.ts';
 
@@ -42,7 +43,7 @@ const fields = `
     <label><span data-reader-provider-key-label>API 密钥</span><input type="password" maxlength="4096" data-reader-provider-key autocomplete="new-password" spellcheck="false"></label>
     <p data-reader-provider-key-hint></p>
     <div class="reader-provider-model-picker">
-      <button type="button" data-reader-provider-discover>读取可用模型</button>
+      <button type="button" data-reader-provider-discover>检查连接并读取模型</button>
       <p data-reader-provider-discovery-status role="status"></p>
       <fieldset data-reader-provider-choices hidden>
         <legend>选择用于文本对话的模型</legend>
@@ -83,7 +84,15 @@ export class ReaderProviderEditor {
     private readonly active:()=>boolean, private readonly updated:()=>void,
     private readonly catalogChanged:()=>void, private readonly back:()=>void) {
     root.innerHTML=fields;
-    this.picker=new ProviderModelPicker(root,port,()=>this.discoveryQuery(),()=>this.canEdit());
+    this.picker=new ProviderModelPicker(root,port,()=>this.discoveryQuery(),()=>this.canEdit(),error=>{
+      const issue=providerAccessIssue(error);
+      if(!issue)return false;
+      const focus=this.field('form').contains(this.root.ownerDocument.activeElement);
+      this.snapshot=undefined;this.state='unavailable';this.message=issue;
+      this.resetForm();this.renderList();this.updated();
+      if(focus&&this.visible())this.button('reload').focus();
+      return true;
+    });
     this.button('add').onclick=()=>this.edit('new');
     this.button('reload').onclick=()=>void this.reload();
     this.button('back').onclick=()=>this.back();
@@ -243,7 +252,7 @@ export class ReaderProviderEditor {
     }catch(error){
       if(ticket!==this.ticket || !this.active())return;
       this.state=error instanceof BridgeError&&error.code==='reader_api_unsupported'?'unsupported':'unavailable';
-      this.message=generationReadIssue(error,'未能读取 API 服务商。请核对本机 Bridge 后重新读取。').message;
+      this.message=providerAccessIssue(error)??generationReadIssue(error,'未能读取 API 服务商。请核对本机 Bridge 后重新读取。').message;
       this.renderList();this.updated();
     }
   }
@@ -288,7 +297,7 @@ export class ReaderProviderEditor {
     const action=this.removing?'remove':'edit';
     this.resetForm();this.renderList();(id?this.rowButton(id,action):this.button('add'))?.focus();
   }
-  escape(){if(this.editing||this.removing)this.cancel();else this.back();}
+  escape(){if(!this.writing&&(this.editing||this.removing))this.cancel();else this.back();}
 
   private credentials(baseUrl:string):{apiKey?:string}{
     const value=this.input('key').value;
@@ -320,8 +329,14 @@ export class ReaderProviderEditor {
   }
   private async write(input:ReaderApiProviderChange){
     if(!this.visible()||this.writing||!this.port||!this.snapshot)return;
+    const previous=this.snapshot;
+    let correctDraft=false;
     this.writing=true;const ticket=++this.ticket;
-    this.resetForm();this.snapshot=undefined;this.state='loading';this.message='正在保存服务商…';this.renderList();this.updated();
+    // Discard the key and the discovered directory immediately. Keep non-secret
+    // fields hidden until we know whether validation rejected this exact draft.
+    this.picker.reset();this.input('key').value='';
+    this.field('form').hidden=true;this.field('removal').hidden=true;
+    this.snapshot=undefined;this.state='loading';this.message='正在保存服务商…';this.renderList();this.updated();
     const status=this.field('status');status.focus();
     try{
       const snapshot=await this.port.save(input);
@@ -331,15 +346,27 @@ export class ReaderProviderEditor {
       this.catalogChanged();
     }catch(error){
       if(ticket!==this.ticket || !this.active())return;
-      this.state=error instanceof BridgeError&&error.code==='reader_api_unsupported'?'unsupported':'unavailable';
-      this.message=this.state==='unsupported'?sourceIssueMessage('api','unsupported'):'保存结果尚未确认，请重新读取服务商后核对。';
+      const issue=providerAccessIssue(error);
+      if(!issue&&error instanceof BridgeError&&error.status===400){
+        this.snapshot=previous;this.state='ready';
+        correctDraft=input.action==='save'&&!!this.editing&&this.visible();
+        this.message=correctDraft?'未保存。请核对名称、地址、模型标识和密钥。'+(input.action==='save'&&input.apiKey?'新输入的密钥已清空。':''):
+          '未保存。请重新读取服务商后再试。';
+      }else{
+        this.state=error instanceof BridgeError&&error.code==='reader_api_unsupported'?'unsupported':'unavailable';
+        this.message=issue??(this.state==='unsupported'?sourceIssueMessage('api','unsupported'):'保存结果尚未确认，请重新读取服务商后核对。');
+      }
     }finally{
       this.writing=false;
       if(this.active()&&this.reread){this.reread=false;void this.reload();}
       else if(ticket===this.ticket && this.active()){
+        if(correctDraft)this.field('form').hidden=false;
+        else this.resetForm();
         this.renderList();this.updated();
+        if(correctDraft)this.message='';
         if(this.visible()&&this.root.ownerDocument.activeElement===status){
-          (this.state==='ready'&&!this.button('add').disabled?this.button('add'):this.button('reload')).focus();
+          if(correctDraft)status.scrollIntoView?.({block:'nearest'});
+          else (this.state==='ready'&&!this.button('add').disabled?this.button('add'):this.button('reload')).focus();
         }
       }
     }

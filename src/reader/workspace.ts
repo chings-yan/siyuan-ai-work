@@ -1,3 +1,5 @@
+import {shelfActionLabel,shelfResultLabel} from '../work/destinations.ts';
+import {taskLabels} from '../todos/labels.ts';
 import type {ReaderTaskTarget} from './ai-tasks.ts';
 import type {ReaderOpening} from './contracts.ts';
 import {notebookLabels,outlineLines,chapterAnchors} from './notebook.ts';
@@ -16,7 +18,7 @@ import {ReaderPdfWholePanel} from './pdf-whole-panel.ts';
 import {prepareGuide} from './guide-preparation.ts';
 import {guideError} from './analysis-connection.ts';
 import {ReaderChapterMenus} from './chapter-menus.ts';
-import {readingAnchor,rememberReadingWindow,takeReadingWindow,visibleChapter} from './reading-position.ts';
+import {readingAnchor,restoreReadingAnchor,rememberReadingWindow,takeReadingWindow,visibleChapter} from './reading-position.ts';
 import {bindReadingDivider} from './reading-divider.ts';
 import {readerViewMarkup,sourceNotesGeometry,sourceMapGeometry,type ReaderViewMode} from './view-mode.ts';
 import type {AnalysisDocument,GuideSnapshot,ReaderArticleDocument,ReaderDocumentAnalysisService} from './document-analysis-service.ts';
@@ -31,6 +33,7 @@ import {createEmbeddedEditor,releaseEmbeddedDrag} from './protyle-drag.ts';
 import type { Protyle } from 'siyuan';
 import { pluginIdentity } from '../plugin-identity.ts';
 import { readerNoteId, type ReaderNoteSelection } from './contracts.ts';
+import {assertNoteWorkspace} from './note-selection.ts';
 import { readerNotePicker } from './note-picker.ts';
 import { readerTemplateDialog } from './template-dialog.ts';
 import type { ReaderLibraryPort, ReaderWorkspace, ReaderHeading, ReaderNotesHeading, ReaderTreeNode } from './contracts.ts';
@@ -87,6 +90,7 @@ type NavigationSide='source'|'notes';
 interface NavigationState {status:'loading'|'ready'|'error';error:string;generation:number}
 interface EditorSlot {
   editor?:ReaderEditor;scroller?:HTMLElement;ready:boolean;removeScroll?:()=>void;generation:object;
+  resumeAnchor?:ReaderWorkspaceUi['sourcePosition'];
   edited?:boolean;unmeasured?:boolean;parked?:boolean;restoring?:boolean;restorePending?:boolean;
 }
 const READER_INACTIVE_MS=12_000;
@@ -110,8 +114,17 @@ export type OpenGenerationSettings = (kind:'map'|'review',source:HTMLElement,onS
 export interface ReadingActivity {
   kind:'reading';sourceId:string;workspaceId:string;workId?:string;title:string;material?:'document'|'pdf';
 }
+export type ShelfReading=Omit<ReadingActivity,'kind'>&{operationId?:string};
+export interface BookShelfActions {
+  isOnShelf(sourceId:string):Promise<boolean>;
+  setOnShelf(entry:ShelfReading,on:boolean):Promise<void>;
+}
 export interface ReaderWorkspaceOptions extends ReaderModelChatOptions {
+  bookShelf?:BookShelfActions;
+  openShelf?:()=>Promise<void>;
+  shelfPdf?:Parameters<ReaderPdfView['showPdf']>[0];
   onReadingActivity?:(entry:ReadingActivity,element:HTMLElement)=>void;
+  onShelfReading?:(entry:ShelfReading)=>void;
   canReportReading?:()=>boolean;
   openActions?:(view:'actions'|'tasks')=>void;
   opening?:ReaderOpening;articleWhole?:ReaderArticleWhole;pdfWhole?:ReaderPdfWhole;pdfText?:ReaderPdfTextPort;articleContext?:ReaderAiContextPort;studyStorage?:StoragePort;pluginName?:string;initialMaterial?:'pdf'|'document';openNativePdf?:(assetPath:string,page?:number)=>Promise<void>;openGenerationSettings?:OpenGenerationSettings;openConnectionSettings?:(source:HTMLElement)=>void;workMaps?:WorkMapPort;reviews?:ReviewPort;ai?:ReaderAiService;workContext?:ReaderWorkNavigation;custom:ReaderEditorOwner;workspaceId:string;library:ReaderLibraryPort;store:ReaderUiStore;createProtyle:(element:HTMLElement,options:ReaderProtyleOptions)=>ReaderEditor;openPicker:()=>void;createWorkspace:(sourceId:string,title:string)=>Promise<ReaderWorkspace>;pendingCreation:(sourceId:string)=>Promise<{sourceId:string;title:string;operationId:string}|null>;resumeCreation:(sourceId:string,operationId:string)=>Promise<ReaderWorkspace>;openWorkspace:(workspaceId:string)=>Promise<void>;onError:(error:unknown)=>void;onTitle?:(title:string)=>void}
@@ -134,7 +147,7 @@ export function readerWorkActionButtons(root:HTMLElement,work:ReaderWorkActions&
   const buttons:HTMLButtonElement[]=[];
   const actions: Array<[string,string,ReaderWorkActions['openWorkTasks']]> = [
     ['readerOpenWorkChat','工作对话',work.openWorkChat],
-    ['readerOpenWorkTasks','工作区任务',work.openWorkTodos??work.openWorkTasks],
+    ['readerOpenWorkTasks',taskLabels.work,work.openWorkTodos??work.openWorkTasks],
     ['readerOpenWorkDetail','返回工作区',work.openWorkDetail],
   ];
   const origin=options.returnAction;
@@ -274,7 +287,7 @@ export class ReaderWorkspaceView {
     const prefix=pluginIdentity(options.pluginName).key+'-reader';
     this.tabIdPrefix=prefix+'-'+crypto.randomUUID();
     this.noteChangedEvent=prefix+'-note-change';
-    this.element=options.custom.element;this.element.classList.add('hermes-reader');this.element.style.position='relative';this.element.textContent='正在读取 Reader Workspace…';void this.editorsReady.catch(()=>{});this.ready=this.mount();void this.ready.catch(error=>{if(!this.disposed){this.dispose();this.element.replaceChildren();const message=this.element.ownerDocument.createElement('div');message.className='reader-error';message.setAttribute('role','alert');message.textContent='Reader 无法打开：'+reason(error);this.element.append(message);const back=this.element.ownerDocument.createElement('button');back.className='reader-button';back.textContent='返回工作区列表';back.onclick=this.options.openPicker;this.element.append(back);}});}
+    this.element=options.custom.element;this.element.classList.add('hermes-reader');this.element.style.position='relative';this.element.textContent='正在读取 Reader Workspace…';void this.editorsReady.catch(()=>{});this.ready=this.mount();void this.ready.catch(error=>{if(!this.disposed){this.dispose();this.element.replaceChildren();const message=this.element.ownerDocument.createElement('div');message.className='reader-error';message.setAttribute('role','alert');message.textContent='Reader 无法打开：'+reason(error);this.element.append(message);const back=this.element.ownerDocument.createElement('button');back.className='reader-button';back.dataset.readerPicker='';back.textContent=this.options.openShelf?'返回书架':'返回工作区列表';back.onclick=this.options.openShelf??this.options.openPicker;this.element.append(back);}});}
   private placement?:ReaderToolsPlacement;
   private query<T extends HTMLElement=HTMLElement>(selector:string):T{
     return (this.placement?this.placement.query<T>(selector):this.element.querySelector<T>(selector))!;
@@ -357,8 +370,14 @@ export class ReaderWorkspaceView {
     this.initialSourceOutline=opening?.initialSourceOutline;
     if(note.unavailable)this.openNoteEditor();
     else void this.refreshNavigation('notes',false,opening?.initialOutline);
-    this.observe();this.pdf.start(opening?.noPdf);
-    if(this.options.workContext){let timeout:ReturnType<typeof setTimeout>|undefined;try{await Promise.race([this.editorsReady,new Promise<void>((_,reject)=>{timeout=setTimeout(()=>reject(Error('原生编辑器未能及时就绪，当前资料保留')),30000);})]);}finally{if(timeout)clearTimeout(timeout);}}
+    this.observe();
+    const checked=this.pdf.start(opening?.noPdf,this.options.shelfPdf);
+    if(this.options.workContext){
+      const ready=checked?Promise.all([this.editorsReady,checked]):this.editorsReady;
+      let timeout:ReturnType<typeof setTimeout>|undefined;
+      try{await Promise.race([ready,new Promise<void>((_,reject)=>{timeout=setTimeout(()=>reject(Error('原生编辑器未能及时就绪，当前资料保留')),30000);})]);}
+      finally{if(timeout)clearTimeout(timeout);}
+    }else if(checked)await checked;
   }
   async showPdf(location?:Parameters<ReaderPdfView['showPdf']>[0]):Promise<void>{await this.ready;await this.pdf?.showPdf(location);}
   mountFocusTimer(timer:FocusPort):void{
@@ -721,8 +740,6 @@ export class ReaderWorkspaceView {
   private renderWorkContext(){
     const context=this.options.workContext;if(!context)return;
     this.query('[data-reader-title]').textContent=context.title;
-    const picker=this.query('[data-reader-picker]');picker.title=picker.textContent='选择阅读工作区';
-    picker.classList.remove('reader-home-link');
     if(context.toggleSidebar){
       const toggle=this.element.ownerDocument.createElement('button');
       toggle.type='button';toggle.className='reader-button';toggle.dataset.toggleReaderSidebar='';
@@ -1381,7 +1398,7 @@ export class ReaderWorkspaceView {
     if(this.disposed)return;
     if(this.pdfAiActive){this.pdfRangeElement?.querySelector<HTMLButtonElement>('[data-pdf-mode="whole"]')?.click();this.pdfRangeElement?.querySelector<HTMLElement>('[data-whole-analyze]')?.focus();return;}
     if(!this.documentActive||this.bookPanel)return;
-    if(!this.options.articleWhole)throw Error('请先在连接设置中连接阅读服务，再选择阅读模型。');
+    if(!this.options.articleWhole)throw Error('请先在「全局设置 → Hermes 连接」中连接阅读服务，再选择阅读模型。');
     this.bookPanel=new ReaderArticleAnalysisPanel({host:this.query('[data-reader-analysis-body]'),service:this.options.articleWhole,workId:work.workId,sourceId:workspace.sourceDocumentId,
       chapterTitle:()=>this.sourceHeadings.find(h=>h.id===this.ui?.sourceChapterId)?.text,
       current:()=>!this.disposed&&this.documentActive&&this.workspace===workspace&&(work.isCurrentSource?.()??true),before:()=>this.flushSource(),openModel:b=>this.options.openGenerationSettings?.('map',b),
@@ -1639,13 +1656,13 @@ export class ReaderWorkspaceView {
     });
     const picker=this.query('[data-reader-picker]');
     const back=this.workButtons.find(button=>button.hasAttribute('data-reader-return'))
-      ??this.workButtons.find(button=>button.hasAttribute('data-reader-open-work-detail'))??picker;
+      ??(this.options.openShelf?picker:this.workButtons.find(button=>button.hasAttribute('data-reader-open-work-detail')))??picker;
     picker.classList.remove('reader-back');
     back.classList.add('reader-back');
     this.query('.reader-toolbar').prepend(back);
     const todos=context.openWorkTodos&&this.workButtons.find(button=>button.hasAttribute('data-reader-open-work-tasks'));
     if(todos){
-      todos.textContent='任务';todos.title='查看当前工作区的任务';todos.setAttribute('aria-haspopup','dialog');
+      todos.textContent=taskLabels.tasks;todos.title='查看当前工作区的任务';todos.setAttribute('aria-haspopup','dialog');
       this.query('[data-reader-switch-workspace]').after(todos);
       this.bindSidebarTodos();
     }
@@ -1677,7 +1694,22 @@ export class ReaderWorkspaceView {
   private bind(){
     this.element.querySelectorAll<HTMLButtonElement>('[data-reader-view]').forEach(b=>b.onclick=()=>void this.setViewMode(b.dataset.readerView as ReaderViewMode));
     if(this.options.workContext&&(this.options.workMaps||this.options.ai||this.options.openModelChat))this.watchSourceSelection();
-    this.query('[data-reader-picker]').onclick=this.options.openPicker;
+    const picker=this.query<HTMLButtonElement>('[data-reader-picker]');
+    const {openShelf,workContext}=this.options;
+    if(openShelf||workContext){
+      picker.title=picker.textContent=openShelf?'返回书架':'选择阅读工作区';
+      picker.classList.remove('reader-home-link');
+    }
+    picker.onclick=openShelf?async()=>{
+      const current=()=>!this.disposed&&this.visible()&&workContext?.isCurrentSource?.()!==false;
+      if(picker.disabled||!current())return;
+      picker.disabled=true;
+      try{
+        await waitForReaderSaves([this.prepareNavigation(),workContext?.flushWorkState?.()]);
+        if(current())await openShelf();
+      }catch(error){if(current())this.status(reason(error),true);}
+      finally{picker.disabled=false;}
+    }:this.options.openPicker;
     this.query('[data-reader-select-source]').onclick=()=>this.selectOriginal();
     this.query('[data-reader-switch-workspace]').onclick=()=>this.selectWorkspace();
     this.query('[data-reader-verify]').onclick=()=>void this.verify();
@@ -1737,6 +1769,7 @@ export class ReaderWorkspaceView {
       };
     }
     const more=this.query<HTMLDetailsElement>('.reader-toolbar-more'),summary=more.querySelector('summary')!;
+    if(this.options.bookShelf)this.bindShelfButton(more,this.options.bookShelf);
     const arrangement=this.query('[data-reader-arrange]'),columns=this.query('[data-reader-columns]');
     // Keep the native caret/selection when the menu is opened with the mouse.
     more.onmousedown=event=>{
@@ -2066,6 +2099,7 @@ export class ReaderWorkspaceView {
     if(!scroll())this.mountEditor(side,id);
   }
   private mountEditor(side:'source'|'notes',blockId?:string,afterReady?:()=>void,resume=false){if(this.disposed||!this.workspace||!this.ui)return;const slot=this.slots[side],generation={};slot.generation=generation;slot.removeScroll?.();if(slot.editor)this.destroyEditor(slot.editor);slot.editor=undefined;slot.ready=false;slot.scroller=undefined;
+    slot.resumeAnchor=undefined;
     slot.edited=slot.unmeasured=slot.parked=slot.restoring=slot.restorePending=false;
     // One host per instance. A late native teardown or resize must never see
     // the next chapter's controls, or hold a reference back to this tab.
@@ -2144,13 +2178,20 @@ export class ReaderWorkspaceView {
       }
     }catch(error){this.options.onError(error);}
   }
-  private restore(side:'source'|'notes'){const scroller=this.slots[side].scroller,anchor=this.ui?.[side==='source'?'sourcePosition':'notesPosition'];if(!scroller||!anchor)return;const block=anchor.blockId?scroller.querySelector<HTMLElement>(`[data-node-id="${anchor.blockId}"]`):null;scroller.scrollTop=block?scroller.scrollTop+block.getBoundingClientRect().top-scroller.getBoundingClientRect().top-anchor.offset:anchor.scrollTop;}
+  private restore(side:NavigationSide){
+    const slot=this.slots[side],anchor=this.ui?.[side==='source'?'sourcePosition':'notesPosition'];
+    if(slot.scroller&&anchor)slot.resumeAnchor=restoreReadingAnchor(slot.scroller,anchor);
+  }
+  private settleResume(slot:EditorSlot){
+    if(slot.scroller&&slot.resumeAnchor)slot.resumeAnchor=restoreReadingAnchor(slot.scroller,slot.resumeAnchor,true);
+  }
   private canMeasure(side:NavigationSide){
     return (side==='source'?this.documentActive:!this.sourceMapView)&&this.visible()&&!this.element.ownerDocument.hidden;
   }
   private capture(side:NavigationSide){
     const slot=this.slots[side];
     if(!this.ui||!slot.ready||!slot.scroller||slot.restorePending||!this.canMeasure(side))return;
+    this.settleResume(slot);
     const point=readingAnchor(slot.scroller);
     slot.unmeasured=false;
     if(point.node&&point.anchor.blockId&&this.workspace)rememberReadingWindow(this.options.store.readingWindowOwner,
@@ -2375,36 +2416,92 @@ export class ReaderWorkspaceView {
     this.resize();
   }
   private visible(){return isReaderViewVisible(this.element);}
+  private bindShelfButton(menu:HTMLDetailsElement,books:BookShelfActions){
+    const button=this.element.ownerDocument.createElement('button');
+    button.type='button';button.className='reader-button';button.dataset.readerShelfMark='';
+    this.query('[data-reader-verify]').before(button);
+    let generation=0,writing=false;
+    const current=(sourceId:string)=>!this.disposed&&this.workspace?.sourceDocumentId===sourceId&&
+      this.options.workContext?.isCurrentSource?.()!==false&&this.visible();
+    const update=async()=>{
+      const ticket=++generation,sourceId=this.workspace?.sourceDocumentId;
+      button.disabled=true;button.textContent=writing?'正在更新书架…':'正在读取书架…';
+      button.onclick=null;button.title='';
+      if(!menu.open||writing||!sourceId||!current(sourceId))return;
+      const active=()=>generation===ticket&&menu.open&&current(sourceId);
+      try{
+        const on=await books.isOnShelf(sourceId);
+        if(!active())return;
+        button.textContent=shelfActionLabel(on);button.disabled=false;
+        button.onclick=async()=>{
+          // The toolbar closes the menu in the capture phase of this click.
+          const material=this.pdf?.mode,workspace=this.workspace,work=this.options.workContext;
+          if(ticket!==generation||writing||!current(sourceId)||!workspace||(material!=='pdf'&&material!=='document'))return;
+          const entry=this.readingSource(workspace,material);
+          writing=true;button.disabled=true;
+          try{
+            await books.setOnShelf({...entry,operationId:work?.operationId},!on);
+            if(current(sourceId))this.status(shelfResultLabel(!on));
+          }catch{if(current(sourceId))this.status('未能更新书架，请重试。',true);}
+          finally{writing=false;if(menu.open&&current(sourceId))void update();}
+        };
+      }catch{
+        if(active()){button.textContent='书架暂时无法读取';button.title='请重新打开更多操作后再试';}
+      }
+    };
+    menu.addEventListener('toggle',update);
+    this.cleanup.push(()=>{++generation;button.onclick=null;menu.removeEventListener('toggle',update);});
+  }
+  private readingSource(workspace:ReaderWorkspace,material:'document'|'pdf'):Omit<ReadingActivity,'kind'>{
+    const work=this.options.workContext;
+    return {sourceId:workspace.sourceDocumentId,workspaceId:workspace.workspaceId,
+      ...(work?{workId:work.workId}:{}),title:(material==='pdf'?this.pdf?.fileName:undefined)||workspace.sourceTitle,material};
+  }
   private recordedMaterial?:'document'|'pdf';
+  private shelfMaterial?:'document'|'pdf';
   private nextReadingDay=0;
   /** Visibility and editor callbacks can run many times. Only an actual interaction
    * may start a new day on an otherwise unchanged, already visible resource. */
-  reportReading(interaction=false){
-    const report=this.options.onReadingActivity,workspace=this.workspace,material=this.pdf?.mode;
-    if(!report||this.disposed||!workspace||(material!=='document'&&material!=='pdf')||
-       (this.recordedMaterial===material&&(!interaction||Date.now()<this.nextReadingDay)))return;
+  reportReading(interaction=false,activated=false){
+    const workspace=this.workspace,material=this.pdf?.mode;
+    if(this.disposed||!workspace||(material!=='document'&&material!=='pdf'))return;
+    const report=this.recordedMaterial!==material||interaction&&Date.now()>=this.nextReadingDay?this.options.onReadingActivity:undefined;
+    const shelf=activated||this.shelfMaterial!==material?this.options.onShelfReading:undefined;
+    if(!report&&!shelf)return;
     const work=this.options.workContext;
     if(!this.slots.source.ready||!(this.slots.notes.ready||this.slots.notes.parked||this.note?.unavailable)||
        this.element.ownerDocument.hidden||!this.visible()||this.element.closest('[inert]')||
        work?.isCurrentSource?.()===false||this.options.canReportReading?.()===false)return;
     for(let node:HTMLElement|null=this.element;node;node=node.parentElement)if(node.style.visibility==='hidden')return;
     if(this.element.checkVisibility&&!this.element.checkVisibility({visibilityProperty:true}))return;
+    const entry=this.readingSource(workspace,material);
+    if(shelf){
+      this.shelfMaterial=material;
+      try{
+        void Promise.resolve(shelf({...entry,...(work?.operationId?{operationId:work.operationId}:{})})).catch(()=>{});
+      }catch{/* Shelf history is optional and independent of the calendar. */}
+    }
+    if(!report)return;
     const tomorrow=new Date();
     this.nextReadingDay=tomorrow.setHours(24,0,0,0);
     this.recordedMaterial=material;
-    const title=material==='pdf'?this.pdf?.fileName:workspace.sourceTitle;
     try{
-      const result=report({kind:'reading',sourceId:workspace.sourceDocumentId,workspaceId:workspace.workspaceId,
-        ...(work?{workId:work.workId}:{}),title:title||workspace.sourceTitle,material},this.element);
+      const result=report({kind:'reading',...entry},this.element);
       void Promise.resolve(result).catch(()=>{});
     }catch{/* The activity log must never interrupt native reading. */}
   }
-  async reopenMaterial(sourceId:string,material?:'document'|'pdf',pdf?:Parameters<ReaderPdfView['showPdf']>[0]){
+  async reopenMaterial(expected:ReaderWorkspace,current:()=>boolean,material?:'document'|'pdf',pdf?:Parameters<ReaderPdfView['showPdf']>[0]){
     await this.ready;
-    if(this.disposed||this.workspace?.sourceDocumentId!==sourceId)throw Error('阅读记录对应的资料已变化。');
-    if(material==='pdf')await this.showPdf(pdf);
-    if(material==='document')await this.showDocument();
-    if(material&&this.pdf?.mode!==material)throw Error('原阅读资料已不可用，请重新选择。');
+    if(!current())return;
+    if(this.disposed||!this.workspace)throw Error('阅读记录对应的资料已变化。');
+    // An already open split may still show a notebook selected before another
+    // window changed the native link. Only follow a freshly verified link.
+    if(this.workspace.linkedNotesDocumentId!==expected.linkedNotesDocumentId)await this.refreshNoteSelection();
+    if(!current())return;
+    assertNoteWorkspace(expected,this.workspace);
+    if(material==='pdf')await this.pdf?.showPdf(pdf,current);
+    if(material==='document')await this.pdf?.showDocument();
+    if(current()&&material&&this.pdf?.mode!==material)throw Error('原阅读资料已不可用，请重新选择。');
   }
   private cancelHiddenNote(){
     clearTimeout(this.hiddenNoteTimer);
@@ -2489,7 +2586,7 @@ export class ReaderWorkspaceView {
     const editor=this.query('[data-reader-notes-editor]');
     for(const side of ['source','notes'] as const){
       const shell=this.query(`[data-reader-${side}-editor]`);
-      const changed=()=>{this.slots[side].edited=true;this.reportReading(true);};
+      const changed=()=>{this.slots[side].resumeAnchor=undefined;this.slots[side].edited=true;this.reportReading(true);};
       // Keep editor-local undo, IME and selection for the life of an edit.
       for(const type of ['beforeinput','input','compositionstart','paste','cut','drop']){
         shell.addEventListener(type,changed,true);
@@ -2535,8 +2632,8 @@ export class ReaderWorkspaceView {
       this.editorResizeFrame=undefined;
       if(this.disposed||!this.visible()||this.element.ownerDocument.hidden||
          this.element.clientWidth<=0||this.element.clientHeight<=0)return;
-      if(this.documentActive&&this.slots.source.ready)this.slots.source.editor?.resize();
-      if(!this.sourceMapView&&this.slots.notes.ready)this.slots.notes.editor?.resize();
+      if(this.documentActive&&this.slots.source.ready){this.slots.source.editor?.resize();this.settleResume(this.slots.source);}
+      if(!this.sourceMapView&&this.slots.notes.ready){this.slots.notes.editor?.resize();this.settleResume(this.slots.notes);}
     };
     const win=this.element.ownerDocument.defaultView;
     if(win?.requestAnimationFrame)this.editorResizeFrame=win.requestAnimationFrame(resize);
@@ -2550,6 +2647,7 @@ export class ReaderWorkspaceView {
     const hidden=!visible||this.element.ownerDocument.visibilityState==='hidden';
     this.guidePanel?.setSuspended(hidden);
     if(hidden){
+      this.shelfMaterial=undefined;
       this.cancelEditorResize();
       this.cancelHiddenNote();
       // A tab can finish opening in the background, or be hidden after the

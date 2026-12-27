@@ -160,7 +160,7 @@ test('Reader discovers the local book club, explicitly links it to this Work, op
  });
  const c=await h.ai.create(W,h.choice.id);await h.start();
  const draft=h.root.querySelector<HTMLTextAreaElement>('[data-reader-ai-draft]')!;draft.value='别丢草稿';draft.dispatchEvent(new h.dom.window.Event('input'));
- assert.equal(discoveries,0);h.el('[data-reader-ai-rooms]').click();
+ assert.equal(discoveries,0);assert.equal(h.el('[data-reader-ai-rooms]').getAttribute('aria-label'),'管理 Hermes 群聊');h.el('[data-reader-ai-rooms]').click();
  await until(()=>!!h.el('[data-bot-room-action=link]'));assert.equal(linked,false);assert.equal(opened,0);
  assert.match(h.el('[data-hermes-bot-rooms]').textContent!,/读书小组/);
  h.el('[data-bot-room-action=link]').click();
@@ -283,7 +283,7 @@ test('one search finds chats and reading groups, opens the chosen room and prior
  await until(()=>!!h.el('[data-bot-room-history]'));assert.equal(opened,1);
  h.el('[data-bot-room-action=close]').click();
  await until(()=>!!h.el('[data-reader-ai-enter-room]')&&!!h.el('[data-reader-ai-bind]'));
- assert.match(h.el('[role=listitem]').textContent!,/阅读教练的小组/);assert.match(h.el('[data-reader-ai-enter-room]').textContent!,/进入/);
+ assert.match(h.el('[role=listitem]').textContent!,/阅读教练的小组/);assert.match(h.el('[data-reader-ai-enter-room]').textContent!,/打开群聊/);
  assert.deepEqual(h.binds,[]);assert.deepEqual(h.f.calls,[]);assert.deepEqual(h.f.creates,[]);
 });
 

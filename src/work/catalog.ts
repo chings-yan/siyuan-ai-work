@@ -173,7 +173,7 @@ export class WorkCatalog {
   }
   async load(workId?:string,includeMaterials=false): Promise<CatalogSnapshot> {
     if (workId !== undefined) {
-      const recentTasks = {kind:'unavailable' as const, reason:'当前页只读取这个工作区的待办'};
+      const recentTasks = {kind:'unavailable' as const, reason:'当前页只读取这个工作区的任务'};
       const match = await read(async () => {
         if (!(await this.ports.store.listWorks()).includes(workId)) throw new Error('工作区已移除或尚未关联，请重新选择。');
         return this.work(workId);

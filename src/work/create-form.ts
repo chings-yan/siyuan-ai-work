@@ -1,3 +1,4 @@
+import {taskLabels} from '../todos/labels.ts';
 import {periodFields,fillPeriod,readPeriodFields,periodStyles} from './work-period-fields.ts';
 import {askDecision} from '../decision.ts';
 import {groupSuggestions,type GroupChoices} from './work-group.ts';
@@ -321,7 +322,7 @@ export class WorkCreateForm {
       <button data-create-action="submit" ${d.loading||d.loadFailed||(d.input.mode==='current'&&!d.input.documentId)?'disabled':''}>${d.busy?'正在保存并核对…':d.input.mode==='blank'?'创建工作区':'用此文档建立工作区'}</button>
     </fieldset>`:'';
     const result=d.result?`<p role="status">${esc(d.result.message)}</p>
-      ${d.result.work?`${this.addTodo&&d.result.kind==='complete'?`<button data-create-action="add-todo" ${disabled}>＋ 新建任务</button>`:
+      ${d.result.work?`${this.addTodo&&d.result.kind==='complete'?`<button data-create-action="add-todo" ${disabled}>＋ ${taskLabels.create}</button>`:
          !this.taskIntegration&&d.result.kind==='complete'?'<p>打开「工作区任务」即可添加任务。</p>':''}
         <button data-create-action="enter" ${disabled}>进入工作区</button>`:''}`:'';
     e.innerHTML=`<section class="sac-create-form" role="dialog" aria-modal="true" aria-label="新建工作区">

@@ -210,6 +210,7 @@ test('actual bundle reload restores saved preference before passive refresh', as
         let seen = '';
         f.p.refreshConnection = async () => { seen = f.p.selectedConnectionId; };
         f.p.onload();
+        assert.ok(f.p.readerFeature, '阅读入口应能正常初始化');
         await tick();
         assert.equal(seen, 'studio-default');
         assert.equal(f.p.confirmedConnectionId, 'studio-default');
@@ -368,6 +369,7 @@ test('actual bundle delayed startup preference cannot overwrite a later confirme
         let refreshes = 0;
         f.p.refreshConnection = async () => { refreshes++; };
         f.p.onload();
+        assert.ok(f.p.readerFeature, '阅读入口应能正常初始化');
         f.p.selectedConnectionId = 'studio-default';
         f.p.confirmedConnectionId = 'studio-default';
         release({ bridgeUrl: config.bridgeUrl, bridgeToken: config.capabilityToken, hermesConnectionId: 'serve-local' });

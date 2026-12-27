@@ -1,3 +1,4 @@
+import {hermesConnectionLabel} from './destinations.ts';
 import {askDecision} from '../decision.ts';
 import {pluginIdentity,markPluginRoot} from '../plugin-identity.ts';
 import {DesktopBridgeError,PRIVATE_DESKTOP_URL} from './desktop-bridge.ts';
@@ -87,9 +88,9 @@ export class SettingsDialog {
     const connections=this.inspection?.connections||(this.saveUncertain?[]:this.actions.connections?.());
     const title=esc(pluginIdentity(this.actions.pluginName).displayName+' 设置');
     const overlay=this.doc.createElement('div');markPluginRoot(overlay,this.actions.pluginName);overlay.className='sac-settings-overlay';overlay.tabIndex=-1;
-    overlay.innerHTML=`<section class="sac-settings-dialog" role="dialog" aria-modal="true" aria-label="${title}"><header><h2>${title}</h2><button type="button" data-settings-action="close" aria-label="关闭设置">×</button></header><div class="sac-settings-layout"><nav aria-label="设置分类"><button type="button" data-settings-action="work" aria-current="page">默认保存位置</button><button type="button" data-settings-action="hermes">Hermes 连接</button>${this.actions.openModelProviders?'<button type="button" data-settings-action="model-providers" aria-haspopup="dialog">模型服务商</button>':''}${this.actions.openReadingAI?'<button type="button" data-settings-action="reading-ai" aria-haspopup="dialog" title="为导图和题卡选择阅读模型">阅读模型</button>':''}<button type="button" data-settings-action="ekko">EKKO 连接</button></nav><main><p role="alert" data-settings-error hidden></p>
-      <section data-settings-pane="work"><h3>新建工作区时保存到哪里</h3><label>默认笔记本<select data-setting="defaultNotebook" disabled><option value="">跟随打开主页前的文档</option></select></label><p>新建的主文档会放在这个笔记本的根目录。每次创建时都可以另选笔记本。已有文档不会移动。</p><button type="button" data-settings-action="save-location" disabled>保存默认位置</button><p data-location-info>正在读取笔记本…</p></section>
-      <section data-settings-pane="hermes" hidden><h3>连接 Hermes</h3>
+    overlay.innerHTML=`<section class="sac-settings-dialog" role="dialog" aria-modal="true" aria-label="${title}"><header><h2>${title}</h2><button type="button" data-settings-action="close" aria-label="关闭设置">×</button></header><div class="sac-settings-layout"><nav aria-label="设置分类"><button type="button" data-settings-action="work" aria-current="page">默认保存位置</button><button type="button" data-settings-action="hermes">${hermesConnectionLabel}</button>${this.actions.openModelProviders?'<button type="button" data-settings-action="model-providers" aria-haspopup="dialog">模型服务商</button>':''}${this.actions.openReadingAI?'<button type="button" data-settings-action="reading-ai" aria-haspopup="dialog" title="为导图和题卡选择阅读模型">阅读模型</button>':''}<button type="button" data-settings-action="ekko">EKKO 连接</button></nav><main><p role="alert" data-settings-error hidden></p>
+      <section data-settings-pane="work"><h3>新建工作区时保存到哪里</h3><label>默认笔记本<select data-setting="defaultNotebook" disabled><option value="">跟随打开首页前的文档</option></select></label><p>新建的主文档会放在这个笔记本的根目录。每次创建时都可以另选笔记本。已有文档不会移动。</p><button type="button" data-settings-action="save-location" disabled>保存默认位置</button><p data-location-info>正在读取笔记本…</p></section>
+      <section data-settings-pane="hermes" hidden><h3>${hermesConnectionLabel}</h3>
         <div class="sac-connection-card" data-connection-card aria-label="当前 Hermes 连接">
           <p class="sac-settings-status" data-bridge-status role="status"></p><p data-current-service></p><p data-connection-next hidden></p><p class="sac-settings-secondary" data-session-notice hidden></p>
           ${this.actions.autoConnectBridge?'<p class="sac-settings-secondary" data-auto-help>打开 Hermes 后，插件会自动连接这台电脑。</p><button type="button" class="sac-settings-primary" data-settings-action="auto-connect">自动连接</button><p data-auto-connect-status role="status" aria-live="polite" hidden></p>':''}
@@ -124,7 +125,7 @@ export class SettingsDialog {
       if(!this.actions.listNotebooks||!this.actions.saveDefaultNotebook){info.textContent='默认保存位置暂不可配置';return;}
       const notebooks=await this.actions.listNotebooks();if(this.overlay!==overlay)return;
       const selected=this.actions.defaultNotebookId?.()||'',select=overlay.querySelector<HTMLSelectElement>('[data-setting="defaultNotebook"]')!;
-      select.innerHTML=`<option value="">跟随打开主页前的文档；无文档时手动选择</option>${notebooks.map(n=>`<option value="${esc(n.id)}">${esc(n.name)} · 根目录</option>`).join('')}${selected&&!notebooks.some(n=>n.id===selected)?`<option value="${esc(selected)}">原默认笔记本暂不可用 · ${esc(selected)}</option>`:''}`;
+      select.innerHTML=`<option value="">跟随打开首页前的文档；无文档时手动选择</option>${notebooks.map(n=>`<option value="${esc(n.id)}">${esc(n.name)} · 根目录</option>`).join('')}${selected&&!notebooks.some(n=>n.id===selected)?`<option value="${esc(selected)}">原默认笔记本暂不可用 · ${esc(selected)}</option>`:''}`;
       select.value=selected;this.notebooksReady=true;this.syncControls(overlay);
       info.textContent=selected&&!notebooks.some(n=>n.id===selected)?'请重新选择一个已打开的笔记本。':'';
     }catch(error){if(this.overlay===overlay){info.textContent=`笔记本读取失败：${error instanceof Error?error.message:String(error)}`;info.setAttribute('role','alert');}}

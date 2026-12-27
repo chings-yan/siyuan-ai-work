@@ -1,6 +1,21 @@
+import {markPluginRoot,scopePluginStyles} from '../plugin-identity.ts';
+
+// Settings can be opened before any Reader tab, or outlive the last tab.
+// Keep the small, scoped stylesheet with its dialog in the invoking window.
+export function mountModelDialog(root:HTMLElement,pluginName?:string,host:HTMLElement=root.ownerDocument.body){
+  markPluginRoot(root,pluginName);
+  root.className='reader-generation-overlay';
+  const style=root.ownerDocument.createElement('style');
+  style.dataset.modelDialogStyle=root.dataset.hermesPlugin;
+  style.textContent=scopePluginStyles(READER_GENERATION_SETTINGS_CSS,pluginName);
+  root.ownerDocument.head.append(style);
+  host.append(root);
+  return ()=>{root.remove();style.remove();};
+}
+
 export const READER_GENERATION_SETTINGS_CSS = `
 .reader-generation-overlay{
-  position:fixed;inset:0;z-index:10002;display:grid;place-items:center;padding:12px;
+  position:fixed;inset:0;z-index:10002;box-sizing:border-box;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center;padding:12px;
   background:var(--b3-mask-background,color-mix(in srgb,var(--b3-theme-on-background) 24%,transparent))
 }
 .reader-generation-overlay[hidden],.reader-generation-dialog [hidden]{display:none!important}
@@ -80,6 +95,20 @@ export const READER_GENERATION_SETTINGS_CSS = `
 .reader-generation-help{display:grid;gap:8px;padding-inline-start:10px;border-inline-start:2px solid var(--b3-border-color)}
 .reader-generation-footer{padding-top:10px;border-top:1px solid var(--b3-border-color)}
 .reader-generation-actions{justify-content:flex-end}
+[data-model-chat-providers] .reader-generation-body{display:grid;gap:12px}
+[data-model-chat-providers] .reader-generation-footer{flex:none;padding:10px 18px;font-size:13px;color:var(--b3-theme-on-surface)}
+[data-model-chat-providers] .reader-generation-footer button{color:var(--b3-theme-primary);border:0;padding-inline:4px}
+[data-model-chat-providers] .reader-provider-toolbar{justify-content:flex-end}
+[data-model-chat-providers] .reader-provider-toolbar:not(:has(button:not([hidden]))){display:none}
+[data-model-chat-providers] [data-reader-provider-status]{order:-1}
+[data-model-chat-providers] .reader-generation-body:has(form:not([hidden])) [data-reader-provider-status]{order:1}
+[data-model-chat-providers] .reader-generation-dialog:has(form:not([hidden])) .reader-generation-footer{display:none}
+[data-model-chat-providers] [data-reader-provider-list]:has(.reader-provider-list:empty){display:contents}
+[data-model-chat-providers] .reader-generation-body:has(.reader-provider-list:empty):has([data-reader-provider-list]:not([hidden])){
+  grid-template-columns:minmax(0,1fr) auto;align-items:center
+}
+[data-model-chat-providers] .reader-generation-body:has(.reader-provider-list:empty) [data-reader-provider-add]{grid-column:1/-1}
+
 .reader-provider-list{display:grid;gap:6px;list-style:none;padding:0}
 .reader-provider-list:empty{display:none}
 .reader-provider-list li{padding:9px 0;border-bottom:1px solid var(--b3-border-color)}

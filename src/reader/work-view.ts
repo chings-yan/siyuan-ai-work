@@ -10,9 +10,10 @@ import type {FocusPort} from '../work/focus-timer.ts';
 import type {ReaderChatMode} from './ai-panel.ts';
 interface Options extends Omit<ReaderWorkspaceOptions,'workspaceId'|'workContext'>,ReaderWorkActions {workOpened?:(name:string)=>void;sidebars?:import('./sidebar.ts').ReadingSidebars;workId:string;context:ReaderWorkContextPort;reading:ReaderWorkReading;openWork:(id:string)=>Promise<void>;pdfSources?:(ids:string[])=>Promise<ReadonlySet<string>>;focusTimer?:FocusPort}
 const reason=(e:unknown)=>e instanceof Error?e.message:String(e);
-// A calendar entry carries a checked, existing workspace. Never let this
+// A calendar or shelf entry carries a checked, existing workspace. Never let this
 // request fall through to prepare(), which may allocate a new binding.
 export interface HistoricalReading {
+ fromShelf?:boolean;
  workspace:ReaderWorkspace;opening?:ReaderOpening;
  state:ReaderWorkReadingState;pdf?:RecentWorkReading['pdf'];current:()=>boolean;
 }
@@ -69,14 +70,14 @@ export class ReaderWorkView {
    if(!this.staged)root.textContent='正在打开指定的阅读资料…';
   }
   try{
-   this.reportingPause=request.material?entry:undefined;
+   this.reportingPause=entry;
    await this.select(sourceId,request);
    if(!this.disposed&&this.entry===entry&&request.isRequested()){
-    if(request.history)await this.view?.reopenMaterial(sourceId,request.material,request.history.pdf);
+    if(request.history)await this.view?.reopenMaterial(request.history.workspace,request.isRequested,request.material,request.history.pdf);
     else await this.showMaterial(sourceId,request.material,request.expectedReading?.pdf);
     if(this.entry===entry&&request.isRequested()){
      this.reportingPause=undefined;
-     this.view?.reportReading(true);
+     this.view?.reportReading(true,true);
     }
    }
   }
@@ -122,7 +123,8 @@ export class ReaderWorkView {
   const select=doc.createElement('button');select.type='button';select.className='reader-button reader-primary';
   select.textContent='选择阅读资料';select.dataset.readerSelectSource='';select.setAttribute('aria-haspopup','dialog');
   select.onclick=()=>this.chooseMaterials();
-  const back=doc.createElement('button');back.type='button';back.className='reader-button';back.textContent='选择阅读工作区';back.onclick=this.options.openPicker;
+  const back=doc.createElement('button');back.type='button';back.className='reader-button';back.dataset.readerPicker='';
+  back.textContent=this.options.openShelf?'返回书架':'选择阅读工作区';back.onclick=this.options.openShelf??this.options.openPicker;
   actions.append(select,...readerWorkActionButtons(root,{workId:this.options.workId,...this.workActions()},{
    returnAction:this.returnAction,isCurrent:()=>!this.disposed&&!this.busy&&!this.materials&&!this.switcher,
    onError:e=>{status.textContent=reason(e);status.setAttribute('role','alert');},
@@ -177,7 +179,8 @@ export class ReaderWorkView {
    if(scope.work.id!==this.options.workId||!scope.materials.some(m=>m.documentId===sourceId))throw Error('当前资料与工作区的正式关联已变化，请重新选择。');
    stage.style.cssText='position:absolute;inset:0;visibility:hidden;pointer-events:none;width:100%;height:100%';root.append(stage);
    candidate=new ReaderWorkspaceView({...this.options,opening,custom:editorOwner,workspaceId:workspace.workspaceId,initialMaterial:requested()?.material,
-    canReportReading:()=>!this.reportingPause,
+    shelfPdf:history?.fromShelf?history.pdf:undefined,
+    canReportReading:()=>!this.reportingPause&&this.options.canReportReading?.()!==false,
     workContext:{workId:this.options.workId,sourceId,operationId:state.bindings[sourceId].operationId,title:scope.work.title,rightTab:state.rightTab,mapMode:state.mapMode,materials:scope.materials,
      loadMaterials:context.loadSelection?async()=>(await context.load(workId)).materials:undefined,
      toggleSidebar:this.sidebar?.toggle,chatMode:this.chatMode,onChatMode:mode=>{if(published)this.chatMode=mode;},

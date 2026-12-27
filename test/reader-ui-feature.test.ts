@@ -1064,3 +1064,13 @@ test('standalone Reader splits share layout only while displaying the same works
   assert.equal(restored.querySelector<HTMLElement>('[data-reader-columns]')!.dataset.readerOrder,'notes source');
   assert.equal(h.data.has('reader-v1-layout-article-'+workspace('2').workspaceId),false);
 });
+
+test('shelf restores a standalone linked note when the host returns the Reader Custom directly',async()=>{
+  const h=noteChoiceHarness(linkedNote);
+  try{
+    const {workspaceId}=workspace();
+    await h.feature.reopenShelfReading({sourceId:source,workspaceId},()=>true);
+    assert.deepEqual(h.editors.map(row=>row.options.rootId),[source,linkedNote]);
+    assert.deepEqual(h.writes,[]);
+  }finally{h.feature.dispose();h.dom.window.close();}
+});

@@ -1,3 +1,4 @@
+import {taskLabels} from '../todos/labels.ts';
 export const agendaStyles=`
 [data-home-calendar] .hc-actions{display:flex;align-items:center;gap:6px}
 [data-home-calendar] .hc-actions button{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
@@ -74,7 +75,7 @@ export const agendaStyles=`
   [data-home-calendar] .ha-slots [data-event]{grid-template-columns:85px minmax(0,1fr);align-items:center;gap:6px;padding:7px 6px 7px 12px}
   [data-home-calendar] .ha-slots [data-event]:has(small){grid-template-columns:85px minmax(0,1fr) fit-content(26%)}
   [data-home-calendar] .ha-slots [data-agenda-action=add]:only-child{opacity:1;background:var(--hwb-wash)}
-  [data-home-calendar] [data-agenda-action=add]:after{content:" 添加当天日程"}
+  [data-home-calendar] [data-agenda-action=add]:after{content:" ${taskLabels.create}"}
 }
 @container work-list (max-width:745px){
   [data-home-calendar] .ha-month [data-month-day] [data-agenda-date]{grid-row:auto;padding-block:2px 9px}

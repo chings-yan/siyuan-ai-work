@@ -25,8 +25,8 @@ function serviceAdvice(row:ReaderAiConnectionCatalog['unavailable'][number]):str
 }
 function readError(error:unknown) {
  if(error instanceof BridgeError){
-  if(error.code==='origin_denied')return 'Bridge 拒绝了当前思源来源。请核对连接设置。';
-  if(error.status===401||error.status===403)return 'Bridge 配对凭证未通过。请在 Hermes 连接设置中核对现有配对。';
+  if(error.code==='origin_denied')return 'Bridge 拒绝了当前思源来源。请在「全局设置 → Hermes 连接」中核对。';
+  if(error.status===401||error.status===403)return 'Bridge 配对凭证未通过。请在「全局设置 → Hermes 连接」中核对现有配对。';
  }
  if(interruptedRead(error))return connectionFailureMessage(error);
  if(error instanceof TypeError)return '未能连接本机 Bridge。请检查原 Bridge 是否正在运行。';

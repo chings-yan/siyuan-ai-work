@@ -330,7 +330,7 @@ test('task with a broken formal Work still opens its existing document without c
   const controller=new WorkController({...f,host:f.host as any,service:f.service as any,taskReader:{getTask:async()=>({kind:'found',value:{id:'task',title:'待办',completed:false,documentId:A}})} as any,currentDocumentId:()=>DOC,currentFocusBlockId:()=>null,currentChatId:()=>null,isBusy:()=>false,hasPendingWrite:()=>false,openDocument:async(id:string)=>{opened.push(id);},onWorkChanged:async()=>{},onLinkCurrentChat:async()=>{},status:(message:string)=>{messages.push(message);}});
   await controller.enterTask('task');controller.detach();
   assert.deepEqual(opened,[A]);assert.equal(controller.currentWorkId,null,'broken Work remains unselected');
-  assert.match(messages.at(-1)||'',/已打开任务文档.*Work.*损坏/);
+  assert.match(messages.at(-1)||'',/已打开任务文档.*无法读取关联的工作区信息.*未切换工作区/);
   assert.deepEqual(await f.store.listTasks(A),[{workId:A,taskId:'task',connectionId:'siyuan-native-local'}]);
 });
 
@@ -357,7 +357,7 @@ test('opening an unowned task only navigates to its document without offering as
     assert.deepEqual(opened,[DOC]);
     assert.equal(controller.currentWorkId,A);
     assert.equal(controller.currentTask,null);
-    assert.match(messages.at(-1)||'',/已打开任务文档.*未建立任务关系/);
+    assert.match(messages.at(-1)||'',/已打开任务文档.*任务未关联工作区/);
   } finally {controller.detach();(globalThis as any).window=previousWindow;}
 });
 

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import type {ReaderApiProviders,ReaderApiProviderChange,ReaderModelsQuery,ReaderDiscoveredModels} from '../src/bridge.ts';
+import {BridgeError} from '../src/bridge.ts';
 import {ReaderProviderEditor, type ReaderModelProvidersPort} from '../src/reader/provider-editor.ts';
 
 const saved:ReaderApiProviders={revision:9,providers:[{
@@ -10,10 +11,10 @@ const saved:ReaderApiProviders={revision:9,providers:[{
 }]};
 const tick=()=>new Promise<void>(done=>setImmediate(done));
 
-async function openEditor(t:{after(fn:()=>void):void},discover?:ReaderModelProvidersPort['discover'],snapshot:ReaderApiProviders=saved){
+async function openEditor(t:{after(fn:()=>void):void},discover?:ReaderModelProvidersPort['discover'],snapshot:ReaderApiProviders=saved,save?:ReaderModelProvidersPort['save']){
   const dom=new JSDOM('<section></section>'), doc=dom.window.document, root=doc.querySelector('section')!;
   const saves:ReaderApiProviderChange[]=[];
-  const editor=new ReaderProviderEditor(root,{read:async()=>snapshot,save:async input=>{saves.push(input);return snapshot;},discover},
+  const editor=new ReaderProviderEditor(root,{read:async()=>snapshot,save:async input=>{saves.push(input);return save?save(input):snapshot;},discover},
     ()=>root.isConnected,()=>{},()=>{},()=>editor.hide());
   editor.open();await editor.reload();
   t.after(()=>{editor.hide();dom.window.close();});
@@ -103,6 +104,7 @@ test('model discovery explicitly queries the draft, preserves concurrent edits, 
   const calls:ReaderModelsQuery[]=[];
   const f=await openEditor(t,async query=>{calls.push(query);return new Promise(done=>{finish=done;});});
   f.button('add').click();f.choose('preset','anthropic');
+  assert.equal(f.button('discover').textContent,'检查连接并读取模型');
   f.enter('key','dummy-only-here');f.enter('models','handwritten\ncommon');
   assert.deepEqual(calls,[]);
   f.button('discover').click();f.button('discover').click();
@@ -111,6 +113,7 @@ test('model discovery explicitly queries the draft, preserves concurrent edits, 
   finish({models:['common','large','other'],truncated:true});await tick();
   assert.equal(f.input('name').value,'工作室');assert.equal(f.input('key').value,'dummy-only-here');
   assert.match(f.field('discovery-status').textContent!,/部分|更多|截断/);
+  assert.match(f.field('discovery-status').textContent!,/已读取 3 个模型/);
   assert.deepEqual(f.choices().map(c=>[c.value,c.checked]),[['common',true],['large',false],['other',false]]);
   f.choices()[1].click();f.choices()[2].click();f.choices()[0].click();
   assert.equal(f.input('models').value,'handwritten\nadded-while-reading\nlarge\nother');
@@ -119,6 +122,60 @@ test('model discovery explicitly queries the draft, preserves concurrent edits, 
   assert.deepEqual(f.saves,[{action:'save',expectedRevision:9,name:'工作室',baseUrl:'https://api.anthropic.com/v1',
     models:['manual-only','other'],protocol:'anthropic-messages',apiKey:'dummy-only-here'}]);
   assert.doesNotMatch(f.root.outerHTML,/dummy-only-here/);
+});
+
+test('stale settings or pairing invalidate a discovery draft until an explicit reload',async t=>{
+  for(const [status,code,reason] of [
+    [409,'reader_api_conflict',/设置.*变化/],[409,'reader_api_pairing_changed',/配对.*变化/],
+    [401,'auth_failed',/配对/],[403,'reader_api_local',/配对/],
+  ] as const){
+    const f=await openEditor(t,async()=>{throw new BridgeError('fixture-private',status,code);});
+    f.button('edit').click();f.enter('key','synthetic-private');
+    f.button('discover').click();await tick();
+    assert.equal(f.editor.state,'unavailable');assert.equal(f.field('form').hidden,true);
+    assert.equal(f.input('key').value,'');assert.equal(f.button('reload').hidden,false);
+    assert.match(f.field('status').textContent!,reason);
+    assert.doesNotMatch(f.root.textContent!,/fixture-private|也可手动填写/);
+    f.submit();f.button('add').click();assert.equal(f.field('form').hidden,true);assert.deepEqual(f.saves,[]);
+    f.button('reload').click();await tick();f.button('edit').click();
+    assert.equal(f.field('form').hidden,false);assert.equal(f.input('key').value,'');
+  }
+});
+
+test('a rejected provider key is distinct from local pairing and does not erase manual models',async t=>{
+  const f=await openEditor(t,async()=>{throw new BridgeError('fixture-private',422,'reader_api_models_auth');});
+  f.button('edit').click();f.enter('models','manual-model');f.button('discover').click();await tick();
+  assert.match(f.field('discovery-status').textContent!,/服务商.*密钥/);
+  assert.doesNotMatch(f.field('discovery-status').textContent!,/手动|配对|fixture-private/);
+  assert.equal(f.input('models').value,'manual-model');assert.deepEqual(f.saves,[]);
+});
+
+test('a definite validation rejection can be corrected without resubmitting or keeping the key',async t=>{
+  const f=await openEditor(t,undefined,saved,async()=>{throw new BridgeError('fixture-private',400,'reader_api_invalid');});
+  f.button('add').click();f.choose('preset','anthropic');
+  f.enter('name','my-provider');f.enter('models','manual-model');f.enter('key','synthetic-private');
+  f.button('save').click();await tick();
+  assert.equal(f.saves.length,1);assert.equal(f.input('key').value,'');
+  assert.equal(f.field('form').hidden,false);assert.equal(f.input('models').value,'manual-model');
+  assert.equal(f.select('protocol').value,'anthropic-messages');assert.equal(f.input('name').value,'my-provider');
+  assert.match(f.field('status').textContent!,/未保存.*密钥/);
+  assert.doesNotMatch(f.root.textContent!,/尚未确认|fixture-private|synthetic-private/);
+  f.button('save').click();await tick();assert.equal(f.saves.length,1);
+  f.enter('key','replacement-private');f.button('save').click();await tick();assert.equal(f.saves.length,2);
+  f.editor.escape();assert.equal(f.field('form').hidden,true);assert.doesNotMatch(f.field('status').textContent!,/未保存/);
+});
+
+test('a rejected save identifies the local cause without displaying upstream messages or retrying',async t=>{
+  for(const [status,code,reason] of [
+    [409,'reader_api_conflict',/设置.*变化/],[401,'auth_failed',/配对/],[403,'reader_api_local',/配对/],
+  ] as const){
+    const f=await openEditor(t,undefined,saved,async()=>{throw new BridgeError('fixture-private',status,code);});
+    f.button('edit').click();f.enter('key','synthetic-private');f.button('save').click();await tick();
+    assert.equal(f.saves.length,1);assert.equal(f.input('key').value,'');
+    assert.equal(f.button('reload').hidden,false);assert.equal(f.button('add').disabled,true);
+    assert.match(f.field('status').textContent!,reason);
+    assert.doesNotMatch(f.root.textContent!,/尚未确认|fixture-private|synthetic-private/);
+  }
 });
 
 test('editing may use a saved key only for its original canonical address and protocol',async t=>{
@@ -181,7 +238,8 @@ test('a late listing cannot attach to an address replaced before its change even
 });
 
 test('an older Bridge or unsupported model directory still allows an explicitly entered model to be saved',async t=>{
-  for(const discover of [undefined,async()=>{throw Error('upstream-private');}]){
+  for(const discover of [undefined,async()=>{throw Error('upstream-private');},
+    async()=>{throw new BridgeError('unsupported-route',403,'reader_api_unsupported');}]){
     const f=await openEditor(t,discover);
     f.button('add').click();f.choose('preset','vllm');f.button('discover').click();await tick();
     assert.match(f.field('discovery-status').textContent!,/手动/);assert.doesNotMatch(f.root.outerHTML,/upstream-private/);

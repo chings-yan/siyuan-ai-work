@@ -1,3 +1,9 @@
+// This is a persisted creation record. A future UI rename must not invalidate it.
+export const inboxDocumentTitle = '收集箱';
+
+// Only pending creations have a reserved title. Users can freely rename existing documents.
+export const isInboxReservationTitle=(title:string)=>title===inboxDocumentTitle || title==='待办收集箱';
+
 export interface TodoRef { id:string; title:string; box?:string }
 export interface NativeTodo extends TodoRef { rootId:string; box:string; done:boolean; marker?:string; updated:string; parentId?:string }
 export interface TodoScope extends TodoRef { kind:'document'|'notebook' }
@@ -5,7 +11,7 @@ export interface TodoQuery { ids?:string[]; scopes?:TodoScope[]; cursor?:string;
 export interface TodoKernel {
   notebooks():Promise<TodoRef[]>;
   document(id:string):Promise<TodoRef|null>;
-  createInbox(notebook:string,reservedId?:string):Promise<TodoRef>;
+  createInbox(notebook:string,reservedId?:string,reservedTitle?:string):Promise<TodoRef>;
   list(query:TodoQuery):Promise<NativeTodo[]>;
   get(id:string):Promise<NativeTodo|null>;
   create(parentId:string,title:string,box?:string,expectedRoot?:string):Promise<NativeTodo>;

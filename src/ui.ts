@@ -1,4 +1,7 @@
+import {taskLabels} from './todos/labels.ts';
 import type { ConnectionView } from './bridge.ts';
+import {globalSettingsLabel} from './work/destinations.ts';
+import {pageIcon} from './work/page-icons.ts';
 import {connectionLabel} from './work/connection-settings.ts';
 import { bindDismissibleMenu } from './work/dismissible-menu.ts';
 import { markdownMarkup } from './message-renderer.ts';
@@ -168,7 +171,7 @@ export function createChatShell({taskIntegration=true,empty=false}:{taskIntegrat
   return `<section class="hwb-chat" role="application" aria-label="思源 AI 对话">${empty?'':chatShellContents(taskIntegration)}</section>`;
 }
 export function chatShellContents(taskIntegration:boolean):string {
-  const selectionTask=taskIntegration?'<button type="button" class="sac-tool" data-action="selection-task-draft" aria-label="从文档选区整理任务草稿">待办草稿</button>':'';
+  const selectionTask=taskIntegration?'<button type="button" class="sac-tool" data-action="selection-task-draft" aria-label="从文档选区整理任务草稿">任务草稿</button>':'';
   return `
   <header class="sac-header">
     <div class="sac-header-primary">
@@ -176,27 +179,27 @@ export function chatShellContents(taskIntegration:boolean):string {
         <button type="button" class="sac-work-switch" data-action="work-picker" aria-label="选择工作区" aria-haspopup="dialog" aria-expanded="false"><span data-work-title>选择工作区</span><span aria-hidden="true">▾</span></button>
         <div class="sac-work-quick-menu" data-work-quick-menu role="dialog" aria-label="选择工作区" hidden></div>
       </div>
-      <button type="button" data-action="quick-todos" aria-label="查看任务" aria-haspopup="dialog" title="查看当前工作区任务，未选择工作区时查看全部">任务</button>
+      <button type="button" data-action="quick-todos" aria-label="查看任务" aria-haspopup="dialog" title="查看当前工作区任务，未选择工作区时查看全部">${taskLabels.tasks}</button>
       <div data-dock-tools-anchor>
         <button type="button" data-action="dock-tools" aria-label="侧栏工具" aria-expanded="false">工具</button>
         <div class="sac-dock-tools-menu" data-dock-tools-menu role="group" aria-label="侧栏工具" hidden>
           <button type="button" data-dock-tab="associations" aria-label="文档关联">文档关联</button>
           <button type="button" data-action="shortcut-center" aria-label="快捷操作" aria-haspopup="dialog">快捷操作</button>
           <button type="button" data-action="ai-task-center" aria-label="AI 任务" aria-haspopup="dialog">AI 任务</button>
-          <button type="button" data-action="todo-inbox" aria-label="待办收集箱" aria-haspopup="dialog">待办收集箱</button>
+          <button type="button" data-action="todo-inbox" aria-label="${taskLabels.inbox}" aria-haspopup="dialog">${taskLabels.inbox}</button>
           <button type="button" data-dock-tab="knowledge" aria-label="知识检索">知识检索</button>
           ${taskIntegration?`<div class="sac-task-menu-anchor" data-recent-task-anchor>
-            <button type="button" data-work-action="recent-tasks" aria-label="全局最近待办" aria-expanded="false">全局最近待办</button>
+            <button type="button" data-work-action="recent-tasks" aria-label="全局最近任务" aria-expanded="false">全局最近任务</button>
             <div class="sac-task-menu" data-recent-task-menu hidden></div>
           </div>`:''}
         </div>
       </div>
-      <button type="button" class="sac-icon-button" data-action="toggle-settings" aria-label="更多设置" title="全局设置">•••</button>
+      <button type="button" class="sac-icon-button" data-action="toggle-settings" aria-label="${globalSettingsLabel}" title="${globalSettingsLabel}" aria-haspopup="dialog">${pageIcon('settings')}</button>
     </div>
     <nav class="sac-dock-tabs" aria-label="工作区导航">
       <button type="button" data-action="work-chat" data-dock-tab="chat" aria-current="page" aria-label="工作对话">工作对话</button>
       <button type="button" data-action="work-read" aria-label="阅读资料">阅读资料</button>
-      ${taskIntegration?'<button type="button" data-action="work-tasks" aria-label="工作区任务">工作区任务</button>':''}
+      ${taskIntegration?`<button type="button" data-action="work-tasks" aria-label="${taskLabels.work}">${taskLabels.work}</button>`:''}
     </nav>
     <div class="sac-header-secondary"><div class="sac-chat-routes" role="group" aria-label="对话接入方式">
       <button type="button" data-model-route="hermes" data-action="hermes-chat" aria-label="使用 Hermes 对话" aria-pressed="true">Hermes</button>

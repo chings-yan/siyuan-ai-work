@@ -80,9 +80,9 @@ test('SiYuan can address each Workbench dock, toolbar, menu and icon alongside a
   assert.equal(first.dockConfig.config.title, '读 · 行 · 工作对话');
   first.onLayoutReady();
   assert.deepEqual(first.bars.map((bar:any) => [bar.id, bar.title]), [
-    [undefined, '读 · 行 · 工作区'],
+    [undefined, '读 · 行 · 工作台首页'],
     ['siyuan-ai-collab-todos-toolbar', '读 · 行 · 任务'],
-    ['siyuan-ai-collab-reader-toolbar', '读 · 行 · Reader · 选择阅读工作区'],
+    ['siyuan-ai-collab-reader-toolbar', '读 · 行 · 书架'],
     ['siyuan-ai-collab-focus-toolbar', '番茄钟'],
   ], 'retain SiYuan’s implicit Work toolbar slot zero and register Reader once');
   for(const i of [1,2,3])assert.notEqual(first.bars[i].id,other.bars[i].id);

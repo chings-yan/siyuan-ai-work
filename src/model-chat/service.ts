@@ -32,7 +32,7 @@ export class ModelChatService {
  constructor(private readonly options:Options){this.store=options.store;}
  private pairing():Pairing {
   const {bridgeUrl,capabilityToken}=this.options.config();
-  if(!capabilityToken)throw new BridgeError('请先在连接设置中配对本机 Bridge，模型对话可独立于 Hermes 使用。',401,'auth_failed');
+  if(!capabilityToken)throw new BridgeError('请先在「全局设置 → Hermes 连接」中配对本机 Bridge，模型对话可独立于 Hermes 使用。',401,'auth_failed');
   return {bridgeUrl:checkedBridgeUrl(bridgeUrl),capabilityToken};
  }
  private connected(origin:Pairing){

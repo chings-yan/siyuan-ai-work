@@ -105,7 +105,7 @@ export class ReaderAiService {
  private async work(workId:string){if(this.disposed)throw fault('Reader AI 已关闭');if(!(await this.options.work.listWorks()).includes(workId))throw fault('Work 正式关系已变化，请返回工作区重新选择');}
  private configuration(origin?:string):Config{
   const config=catalogConfig(this.options.config());
-  if(!config.capabilityToken)throw fault('Hermes Bridge 尚未配对，请先在原助手连接设置中完成配对');
+  if(!config.capabilityToken)throw fault('Hermes Bridge 尚未配对，请先在「全局设置 → Hermes 连接」中完成配对');
   if(origin&&origin!==config.bridgeUrl)throw fault('当前 Bridge 地址与聊天原连接不同；请恢复原连接后核对');
   return config;
  }

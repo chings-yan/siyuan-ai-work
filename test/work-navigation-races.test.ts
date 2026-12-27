@@ -170,7 +170,7 @@ for(const owner of ['unowned','broken'])test(`task document native switch event 
   f.options.openDocument=async(id:string)=>{f.setEditor(id);f.opened.push(id);await f.controller.refreshFromEditor();};
   await f.controller.enterTask('task');await f.controller.flushResume();
   assert.equal(f.controller.currentDocumentId,CHILD);assert.equal(f.controller.currentWorkId,A);
-  assert.match(f.status.at(-1)||'',owner==='broken'?/已打开任务文档.*损坏/:/已打开任务文档.*未建立任务关系/);
+  assert.match(f.status.at(-1)||'',owner==='broken'?/已打开任务文档.*损坏/:/已打开任务文档.*任务未关联工作区/);
   assert.equal(f.controller.currentTask,null);const after=await f.store.getResume(A);
   assert.deepEqual({...after,updatedAt:''},{...saved,updatedAt:''},'flushing the prior Work may update its time but must retain its location and task');
   assert.ok(Number.isFinite(Date.parse(after!.updatedAt)));

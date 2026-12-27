@@ -85,7 +85,7 @@ export class ReaderWorkHome {
     },
    }));
    list.replaceChildren(...cards);
-   if(!rows.length){list.textContent='还没有工作区。点击「管理工作区」新建，再回到这里刷新。';updateLegacy();}
+   if(!rows.length){list.textContent='还没有工作区。点击「'+workListLabel+'」新建，再回到这里刷新。';updateLegacy();}
   }catch(e){
    if(!current())return;
    list.textContent='工作区列表暂不可读取，请刷新重试。';legacy.textContent='工作区列表恢复后，会重新核对旧版阅读记录。';error(e);

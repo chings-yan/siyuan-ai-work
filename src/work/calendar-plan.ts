@@ -1,3 +1,4 @@
+import {taskLabels} from '../todos/labels.ts';
 import {categoryFilter,categoryOptions} from '../category.ts';
 import type {TodoPlan} from '../todos/service.ts';
 import {isValidDocumentRootId as validId} from '../core.ts';
@@ -31,7 +32,7 @@ function changes(from:Details|undefined,to:Details):Details|undefined{
   if(from?.note!==to.note)patch.note=to.note;
   return Object.keys(patch).length?patch:undefined;
 }
-const hint='点按或拖选空白时段新建任务，拖动待办改期，拉动上下边缘调整时间。';
+const hint='点按或拖选空白时段新建任务，拖动任务改期，拉动上下边缘调整时间。';
 const before=(row:ScheduleRow)=>row.meta?.due?fromMeta(row.meta):undefined;
 export class CalendarPlan {
   private view:PlanView;
@@ -100,21 +101,21 @@ export class CalendarPlan {
     void this.load();
   }
   private async openTask(id:string){
-    this.root.innerHTML='<div class="plan-bottom"><span role="status">正在读取待办…</span>'+action('cancel','关闭')+'</div>';
+    this.root.innerHTML='<div class="plan-bottom"><span role="status">正在读取任务…</span>'+action('cancel','关闭')+'</div>';
     this.loading=true;this.busy();
     try{
       const groups=await readSchedule(this.port.api,this.day,this.day,()=>!this.disposed,id,this.category,names=>{this.categories=names;},this.group);
       if(this.disposed)return;
       const row=groups.get(this.day)?.find(r=>r.task.id===id);
       if(!row){
-        this.status(this.group?'这条待办不在本组当前日程中。关闭后将刷新主页。':'这条待办已不在当天的日程或当前分类中。关闭后将刷新主页。');
+        this.status(this.group?'这条任务不在本组当前日程中。关闭后将刷新首页。':'这条任务已不在当天的日程或当前分类中。关闭后将刷新首页。');
         this.port.changed();
         return;
       }
       this.root.replaceChildren();
       this.edit(row.slot,row);
     }catch{
-      if(!this.disposed)this.status('暂时无法读取待办，请关闭后重试。');
+      if(!this.disposed)this.status('暂时无法读取任务，请关闭后重试。');
     }finally{this.loading=false;this.busy();}
   }
   private get<T extends HTMLElement=HTMLElement>(selector:string){return this.root.querySelector<T>(selector)!;}
@@ -123,7 +124,7 @@ export class CalendarPlan {
       if(!this.editor)this.get('[role=status]').textContent=text;
       return;
     }
-    this.get('[role=status]').textContent=text|| (this.view==='month'?'点击空白处新建任务，拖动待办调整日期。':hint);
+    this.get('[role=status]').textContent=text|| (this.view==='month'?'点击空白处新建任务，拖动任务调整日期。':hint);
     this.get('[data-plan=undo]').hidden=!this.undo;
   }
   private busy(){this.root.setAttribute('aria-busy',String(this.saving||this.loading));}
@@ -231,7 +232,7 @@ export class CalendarPlan {
   }
   private edit(slot:Slot,row?:ScheduleRow){
     const layer=this.quick?this.root:this.overlay();
-    layer.setAttribute('aria-label',row?'编辑日程':'新建任务');
+    layer.setAttribute('aria-label',row?taskLabels.edit:taskLabels.create);
     this.editor=new PlanEditor(layer,this.port.api,slot,row,this.category,this.categories,this.group,this.port.works);
   }
   private list(day:string){
@@ -256,7 +257,7 @@ export class CalendarPlan {
         if(plan==='toggle')void this.write(async()=>{
           if(this.group)await this.verifyOwner(row.meta?.workId);
           await this.port.api.toggle(row.task,this.group);this.undo=undefined;this.port.changed();
-          return row.task.done?'已恢复待办':'已标记完成';
+          return row.task.done?'已标记为未完成':'已标记完成';
         });
       }
       return;
@@ -321,7 +322,7 @@ export class CalendarPlan {
       const result=await this.port.api.add({title:title!,notebook,fields:{...fieldsFor(slot),...category&&{category},
         ...important&&{important},...note&&{note},...workId&&{workId}}});
       this.undo=undefined;this.port.changed();
-      return result.warning?{warning:result.warning}:this.receipt(workId?'已添加到所选工作区':'已添加到待办收集箱',category);
+      return result.warning?{warning:result.warning}:this.receipt(workId?'已添加到所选工作区':'已添加到收集箱',category);
     },slot);
   }
   private receipt(message:string,category?:string){
@@ -342,7 +343,7 @@ export class CalendarPlan {
       this.undo=undo?undefined:{row:saved,slot:before(rescheduled?row:saved),
         details:details?changes({...row.meta,...details},row.meta??{}):undefined};
       this.port.changed();
-      const message=undo?'已撤销日程修改':!rescheduled?'已更新日程详情':slot?'已安排到 '+slot.day+' · '+clockRange(slot):'已移出日历，待办保留';
+      const message=undo?'已撤销日程修改':!rescheduled?'已更新日程详情':slot?'已安排到 '+slot.day+' · '+clockRange(slot):'已移出日历，任务仍在任务列表中';
       return this.receipt(message,saved.meta?.category);
     },rescheduled?slot:undefined);
   }
@@ -365,7 +366,7 @@ export class CalendarPlan {
     }catch(err){
       if(this.disposed)return;
       const uncertain=err instanceof UnconfirmedAppend;
-      const text=uncertain?err.message:err instanceof Error&&/^(请|该|原待办|无法|已|待办|收集箱|工作区)/.test(err.message)?
+      const text=uncertain?err.message:err instanceof Error&&/^(请|该|原任务|无法|已|任务|收集箱|工作区)/.test(err.message)?
         err.message:'操作未完成，请刷新核对。';
       this.status(text);
       if(this.editor)this.editor.error(text,uncertain);

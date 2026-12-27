@@ -51,7 +51,7 @@ test('日历三类圆点、合计、筛选和定向回到文档，不扫描笔�
   assert.equal(h.get('[data-cal=activity], [data-cal=plan]'),null);
   assert.equal(h.doc.querySelectorAll('[data-date]').length,29);
   assert.equal(h.doc.querySelectorAll('[aria-current=date] [data-dot]').length,3);
-  assert.match(h.get('[aria-current=date]').ariaLabel!,/阅读1项，文档1项，待办1项/);
+  assert.match(h.get('[aria-current=date]').ariaLabel!,/阅读1项，文档1项，任务1项/);
   assert.match(h.get('[data-stats]').textContent!,/11 分钟 · 输入 158 字/);
   assert.equal(h.get('[data-items] img'),null);
   assert.ok(h.get('[data-items]').textContent!.includes('<img'));

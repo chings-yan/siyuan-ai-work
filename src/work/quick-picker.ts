@@ -1,3 +1,4 @@
+import {taskLabels} from '../todos/labels.ts';
 import { workListLabel, workPlanLabel } from './destinations.ts';
 import { bindDismissibleMenu } from './dismissible-menu.ts';
 import { documentLinkName, documentLinkConfirmation } from './document-link.ts';
@@ -116,7 +117,7 @@ export class WorkQuickPicker {
       dismiss();
       this.dismiss = () => {};
     };
-    const heading = intent === 'read' ? '选择工作区阅读资料' : intent === 'tasks' ? '选择工作区查看待办' : '选择工作区';
+    const heading = intent === 'read' ? '选择工作区阅读资料' : intent === 'tasks' ? '选择工作区查看任务' : '选择工作区';
     this.menu.setAttribute('aria-label', heading);
     this.menu.innerHTML = `<div class="sac-quick-heading"><h2>${heading}</h2><button type="button" data-quick-action="close" aria-label="关闭工作区列表">×</button></div>
       <div data-quick-body><p role="status">正在读取工作区…</p></div>`;
@@ -171,7 +172,7 @@ export class WorkQuickPicker {
       const progress = `<span data-quick-progress="${index}">${readingLabel(row)}</span>`;
       if (row.error) return `<div class="sac-quick-row">${summary}<small role="alert">${esc(row.error)}</small></div>`;
       if (this.intent) {
-        const label = this.intent === 'tasks' ? '工作区任务' : readingLabel(row);
+        const label = this.intent === 'tasks' ? taskLabels.work : readingLabel(row);
         return `<button type="button" class="sac-quick-choice" data-quick-action="${this.intent}" data-work-id="${id}" aria-label="${label}：${title}">${summary}${this.intent === 'read' ? progress : '<span>工作区任务</span>'}</button>`;
       }
       const read = this.options.read ? `<button type="button" data-quick-action="read" data-work-id="${id}" aria-label="${readingLabel(row)}：${title}">${progress}</button>` : '';
