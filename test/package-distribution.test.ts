@@ -16,7 +16,7 @@ const runtimeSources = [
   'desktop-runtime.mjs', 'bridge.mjs', 'bridge-supervisor.mjs', 'pair.mjs', 'bridge-config.mjs', 'bridge-metadata.mjs', 'studio-client.mjs',
   'chat-codex.mjs', 'chat-model-routes.mjs', 'model-api-wire.mjs', 'provider-model-discovery.mjs',
   'reader-map-a2a.mjs', 'reader-map-a2a-protocol.mjs', 'reader-map-a2a-store.mjs', 'reader-map-passages.mjs', 'reader-document-analysis.mjs', 'reader-learning-contract.mjs',
-  'reader-hermes-studio.mjs', 'reader-hermes-serve.mjs', 'reader-api-identity.mjs', 'reader-api-settings.mjs', 'reader-model-completions.mjs', 'reader-reasoning.mjs',
+  'reader-hermes-studio.mjs', 'reader-hermes-serve.mjs', 'reader-api-identity.mjs', 'reader-api-settings.mjs', 'reader-codex.mjs', 'reader-model-completions.mjs', 'reader-reasoning.mjs',
   'ekko-routes.mjs', 'ekko-auth.mjs', 'ekko-private-file.mjs', 'ekko-room-client.mjs', 'ekko-room-roster.mjs',
   'hermes-bot-rooms.mjs', 'hermes-bot-rooms-pending.mjs',
   'hermes-session-runs.mjs', 'hermes-session-run-record.mjs', 'hermes-history-snapshot.mjs', 'hermes-model-settings.mjs',
