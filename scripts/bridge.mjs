@@ -374,6 +374,7 @@ export function createBridgeServer({ localGateway, codexRuntime, fetchImpl = fet
         // This challenge is never a credential or an authorization for a route.
         const nonce = req.headers['x-siyuan-desktop-challenge'];
         if (!origin && typeof nonce === 'string' && /^[a-f0-9]{64}$/.test(nonce) && typeof capability === 'string' && capability.length >= 64) {
+          res.setHeader('X-Siyuan-Desktop-Login','1');
           res.setHeader('X-Siyuan-Desktop-Proof', createHmac('sha256', capability).update('desktop-health-v1:' + nonce).digest('hex'));
         }
         json(res, 200, { ok: true, service: 'siyuan-ai-collab-bridge' }, origin, origins);
@@ -385,7 +386,7 @@ export function createBridgeServer({ localGateway, codexRuntime, fetchImpl = fet
       if (p.startsWith('/ekko/') && await ekkoRoutes(req, res, { origin, origins, authorized: true })) return;
       if (await handleReaderApiSettings(req, u, apiSettings, (status, body) => json(res, status, body, origin, origins))) return;
       if (p.startsWith('/reader/api-') && await providerModelDiscovery(req, res, u, (status, body) => json(res, status, body, origin, origins))) return;
-      if (p === '/model-chat/catalog') { await modelChatRoutes(req, res, p, (status, body) => json(res, status, body, origin, origins)); return; }
+      if (p === '/model-chat/catalog' || p === '/model-chat/subscription') { await modelChatRoutes(req, res, p, (status, body) => json(res, status, body, origin, origins)); return; }
       if (p.startsWith('/hermes-bots/') && await botRoomRoutes(req, res, u, (status, body) => json(res, status, body, origin, origins))) return;
       if (p === '/connections' && req.method === 'GET') {
         const data = await Promise.all(registry().map(connectionStatus));

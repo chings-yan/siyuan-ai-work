@@ -1,3 +1,4 @@
+import {subscriptionStep,type SubscriptionAction} from '../model-chat/subscription.ts';
 import {checkedBridgeUrl,HermesBridgeClient,isValidDocumentRootId} from '../bridge.ts';
 import {validDate} from './timing.ts';
 import type {ModelChatTarget} from '../model-chat/contracts.ts';
@@ -93,6 +94,13 @@ export class TodoAssistant {
     }
     this.check(origin,signal,documentScoped);
     return rows;
+  }
+
+  async codexSubscription(action:SubscriptionAction,signal:AbortSignal){
+    const origin=this.origin();
+    this.check(origin,signal,false);
+    await subscriptionStep(origin,new HermesBridgeClient(origin),action,signal);
+    this.check(origin,signal,false);
   }
 
   async catalog(kind:AiChoice['kind'],signal:AbortSignal):Promise<AiChoice[]>{

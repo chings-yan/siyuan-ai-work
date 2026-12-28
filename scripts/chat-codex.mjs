@@ -1,3 +1,4 @@
+import { createSubscription } from './codex-subscription.mjs';
 import { spawn } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
@@ -9,6 +10,12 @@ import path from 'node:path';
 // thread/sample is experimental. Keep the protocol check and the help text on the same exact releases.
 const supportedCliVersions = ['0.173.0', '0.180.0'];
 const errors = {
+  chat_codex_busy:[409,'已有 Codex 操作正在进行，请稍后再试。'],
+  chat_codex_download:[503,'未能准备官方 Codex 组件，请检查网络和磁盘空间后重试。'],
+  chat_codex_browser:[422,'ChatGPT 授权未完成，请检查默认浏览器后重试。'],
+  chat_codex_platform:[409,'订阅登录需要 Windows x64 或 ARM64 桌面版。'],
+  chat_codex_disconnect:[409,'未能退出登录，请重新检查登录状态。'],
+  chat_codex_linked:[409,'读 · 行已连接订阅。要换账号，请先在模型服务商中退出登录。'],
   chat_codex_unavailable: [503, '找不到可用的本机 Codex。请安装官方 Codex CLI，并让 Bridge 能从 PATH 找到它。'],
   chat_codex_unsupported: [409, '当前 Codex 版本或本机配置不支持独立文本采样。支持官方 Codex CLI ' + supportedCliVersions.join(' 和 ') + '。'],
   chat_codex_login: [409, '请在本机终端运行 codex login，使用 ChatGPT 登录，然后刷新模型列表。'],
@@ -99,8 +106,14 @@ function duringDiscovery(promise, signal) {
 }
 async function findCodex(env, platform, arch, signal) {
   const value = Object.entries(env).find(([name]) => name.toLowerCase() === 'path')?.[1] || '';
+  const roaming = Object.entries(env).find(([key])=>key.toUpperCase()==='APPDATA')?.[1];
   const dirs = [...new Set(value.split(platform === 'win32' ? ';' : ':').map(dir => dir.replace(/^"(.*)"$/, '$1')))]
     .filter(dir => path.isAbsolute(dir) && dir !== process.cwd()).slice(0, 256);
+  // A running SiYuan may have inherited PATH before npm installed Codex.
+  if(platform==='win32' && roaming && path.isAbsolute(roaming)){
+    const npm=path.join(roaming,'npm');
+    if(!dirs.includes(npm)&&npm!==process.cwd())dirs.push(npm);
+  }
   for (const dir of dirs) {
     if (signal.aborted) throw terminal(signal);
     const entry = path.join(dir, platform === 'win32' ? 'codex.exe' : 'codex');
@@ -352,11 +365,14 @@ async function sampleText(rpc, cwd, signal, info, target, prompt, maxBytes = 65_
 }
 
 export function createCodexChatRuntime({ env = process.env, platform = process.platform, arch = process.arch, identityKey = randomBytes(32),
-  spawnImpl = spawn, timeoutMs = 150_000 } = {}) {
-  let active = 0;
-  async function run(signal, mode, perform) {
+  spawnImpl = spawn, timeoutMs = 150_000, managed = createSubscription({env,platform,arch,spawnImpl}) } = {}) {
+  let active = 0, changing = false, revision = 0;
+  // Windows treats all spellings of CODEX_HOME as the same variable.
+  const cleanEnv=isolated=>Object.fromEntries(Object.entries(env).filter(([name])=>
+    allowedEnv.has(name.toLowerCase())&&(!isolated||name.toLowerCase()!=='codex_home')));
+  async function run(signal, mode, perform, candidate) {
     if (signal?.aborted) throw fault('chat_codex_interrupted');
-    if (active >= 4) throw fault('chat_codex_unavailable');
+    if (active >= 4 || changing && !candidate) throw fault('chat_codex_busy');
     active++;
     const controller = new AbortController();
     const abort = () => controller.abort(fault('chat_codex_interrupted'));
@@ -365,12 +381,15 @@ export function createCodexChatRuntime({ env = process.env, platform = process.p
     let cwd, rpc;
     try {
       const guard = controller.signal;
-      const file = await duringDiscovery(findCodex(env, platform, arch, guard), guard);
+      const account = candidate ?? await managed?.current(guard);
+      const file = account?.file ?? await duringDiscovery(findCodex(env, platform, arch, guard), guard);
       cwd = await realpath(await mkdtemp(path.join(tmpdir(), 'hermes-codex-chat-')));
       if (guard.aborted) throw terminal(guard);
-      const childEnv = Object.fromEntries(Object.entries(env).filter(([name]) => allowedEnv.has(name.toLowerCase())));
+      const childEnv=cleanEnv(!!account);
+      if(account)childEnv.CODEX_HOME=account.home;
       const start = disabled => {
         const args = ['app-server', '--stdio', '--strict-config', '-c', 'log_dir=' + JSON.stringify(cwd)];
+        if(account)args.push('-c','cli_auth_credentials_store="file"');
         for (const [name, value] of Object.entries(settings)) args.push('-c', name + '=' + JSON.stringify(value));
         for (const id of disabled) args.push('-c', 'mcp_servers.' + id + '.enabled=false');
         return new AppServer(spawnImpl(file, args, { cwd, env: childEnv, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'ignore'] }));
@@ -400,14 +419,32 @@ export function createCodexChatRuntime({ env = process.env, platform = process.p
     }
   }
   return {
+    get revision(){return revision;},
+    async subscription({action,signal}){
+      if(!managed)throw fault('chat_codex_platform');
+      if(changing||active)throw fault('chat_codex_busy');
+      changing=true;
+      try{
+        if(action==='login' && await managed.linked())throw fault('chat_codex_linked');
+        const state=await managed.change(action,signal,cleanEnv(true),candidate=>
+          run(signal,'catalog',()=>undefined,candidate));
+        if(action!=='prepare')revision++;
+        return {state};
+      }catch(error){
+        if(signal.aborted)throw fault('chat_codex_interrupted');
+        if(error instanceof CodexChatFault)throw error;
+        throw fault(action==='prepare'?'chat_codex_download':action==='login'?'chat_codex_browser':'chat_codex_disconnect');
+      }finally{changing=false;}
+    },
     async catalog({ signal } = {}) {
+      const linked=await managed?.linked().catch(()=>false) ? {managed:true} : {};
       try {
-        return await run(signal, 'catalog', (_rpc, _cwd, _guard, info) => info.choices.length ? { choices: info.choices } :
-          { choices: [], notice: '当前 Codex 登录没有列出可用文本模型。' });
+        return await run(signal, 'catalog', (_rpc, _cwd, _guard, info) => info.choices.length ? { ...linked,choices: info.choices } :
+          { ...linked,choices: [], notice: '当前 Codex 登录没有列出可用文本模型。' });
       } catch (error) {
         const issue = error instanceof CodexChatFault && Object.hasOwn(errors, error.code) ? error.code : 'chat_codex_unavailable';
         if (issue === 'chat_codex_interrupted') throw error;
-        return { choices: [], issue, notice: errors[issue][1] };
+        return { ...linked,choices: [], issue, notice: errors[issue][1] };
       }
     },
     // Re-resolve the opaque account/workspace/model identity inside the

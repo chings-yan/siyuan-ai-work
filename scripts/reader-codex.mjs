@@ -34,16 +34,18 @@ function checked(catalog, secrets) {
 // Coalesce simultaneous lookups across Reader views. Abort a lookup when
 // its last consumer leaves; never retain a failed login, material or prompts.
 export function createReadingCodex(getRuntime) {
-  let active, cached, expires, timer;
+  let active, cached, expires, timer, runtimeRevision;
   function clear() { clearTimeout(timer); cached = undefined; }
   async function catalog(secrets, fresh, signal) {
     signal.throwIfAborted();
+    const runtime=await getRuntime();
+    signal.throwIfAborted();
+    if(runtimeRevision!==runtime.revision){clear();runtimeRevision=runtime.revision;}
     if (!fresh && cached && Date.now() < expires) return checked(cached, secrets);
     if (!active || active.controller.signal.aborted) {
       clear();
       const job = active = { controller:new AbortController(), users:0 };
       job.result = Promise.resolve().then(async () => {
-        const runtime = await getRuntime();
         job.controller.signal.throwIfAborted();
         const result = choices(await runtime.catalog({signal:job.controller.signal}));
         if (active===job && !job.controller.signal.aborted && checked(result,secrets).agents.length) {

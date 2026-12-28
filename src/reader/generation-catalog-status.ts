@@ -15,13 +15,13 @@ const messages:Record<GenerationSource,Record<IssueState,readonly [string,string
     unknown:['Bridge 未报告 Hermes 阅读模型的状态。','请查看接入说明，或更新配套 Bridge 后刷新。'],
   },
   codex:{
-    unconfigured:['未找到本机 Codex CLI。','请安装官方 Codex CLI，确认终端能运行 codex 后刷新。'],
+    unconfigured:['还没连接 Codex。','请在「阅读模型 → Codex」中用 ChatGPT 登录。'],
     unreachable:['读取 Codex 模型超时。','请检查网络和登录状态后刷新。'],
-    unauthorized:['尚未登录 Codex。','在终端运行 codex login，用 ChatGPT 登录后刷新。'],
-    invalid:['Codex 模型目录无法核验。','请核对本机 CLI 后刷新。'],
+    unauthorized:['尚未登录 Codex。','请在「阅读模型 → Codex」中用 ChatGPT 登录。'],
+    invalid:['暂时无法读取模型。','请检查 ChatGPT 登录后刷新。'],
     empty:['当前订阅未列出文本模型。','请核对 ChatGPT 账号后刷新。'],
-    unsupported:['Codex CLI 版本或配置不兼容。','本版支持 0.173.0 和 0.180.0。'],
-    unknown:['未能读取 Codex 模型。','请核对本机登录和 Bridge 版本后刷新。'],
+    unsupported:['当前 Codex 版本不兼容。','请在「阅读模型 → Codex」中用 ChatGPT 登录。'],
+    unknown:['未能读取 Codex 模型。','请检查登录状态后刷新。'],
   },
   api:{
     unconfigured:['尚未添加 API 服务商。','请打开「管理服务商」，填写 API 地址和模型标识。'],

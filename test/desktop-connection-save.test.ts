@@ -324,3 +324,80 @@ test('recovered desktop keeps original-address legacy chats dormant until the or
   assert.equal(f.p.threadFromLink(old).adapter,'studio');
  }finally{globalThis.fetch=previousFetch;f.close();}
 });
+
+for(const scenario of ['ready','custom-port','offline','wrong-version','raced','up-to-date','refused'] as const)
+test('explicit old component replacement keeps both pairings apart and is reversible: '+scenario,async()=>{
+ const f=await fixture(),previousFetch=globalThis.fetch;
+ const {version}=JSON.parse((await import('node:fs')).readFileSync('plugin.json','utf8'));
+ try{
+  if(scenario==='custom-port'){
+   f.p.bridgeUrl='http://127.0.0.1:53812';
+   f.data.set('settings',{...f.data.get('settings') as object,bridgeUrl:f.p.bridgeUrl});
+  }
+  const before=structuredClone(f.data.get('settings')),original=f.p.bridgeUrl,token=f.p.bridgeToken;
+  const work=structuredClone(f.data.get('work-formal-v2'));
+  let boots=0,reads=0;
+  f.p.desktopBridge.available=()=>true;
+  f.p.desktopBridge.ensure=async(url:string,mode:string)=>{
+   assert.equal(url,original);assert.equal(mode,'recover');boots++;
+   return ownedHelper;
+  };
+  globalThis.fetch=async(u,init)=>{
+   const url=new URL(String(u),'http://127.0.0.1:6806');
+   if(url.pathname==='/health')return healthy();
+   if(url.pathname!=='/connections')return Response.json({code:0,data:{notebooks:[]}});
+   const primary=url.origin===original;
+   assert.equal(new Headers(init?.headers).get('X-Siyuan-Collab-Token'),primary?token:ownedHelper.token);
+   if(!primary){assert.equal(url.origin,privateUrl);reads++;}
+   if(primary&&scenario==='refused')return refused();
+   const current=primary?scenario==='up-to-date':scenario!=='wrong-version'&&(scenario!=='raced'||reads===1);
+   const ready=current&&scenario!=='offline';
+   return Response.json({data:[{...pairedService,state:'auth_missing',installId:null},
+    {...pairedService,id:'hermes-local',...(!ready?{state:'offline',installId:null,localIssue:current?'gateway_offline':'launcher_missing'}:{})}],
+    meta:{schemaVersion:1,bridgeVersion:current?version:'0.4.31',capabilities:[]}});
+  };
+  const change=(component:string)=>f.p.autoConnectDesktop({url:f.p.bridgeUrl,detect:false,token:'',component},()=>true,()=>{});
+  const report=await change('bundled');
+  if(['ready','custom-port','offline'].includes(scenario)){
+   assert.equal(report.saveOutcome,'bridge-only');
+   assert.equal(f.p.bridgeUrl,privateUrl);
+   assert.equal(f.p.bridgeToken,ownedHelper.token);
+   assert.equal(reads,2);
+   assert.deepEqual(f.data.get('settings'),{...before as object,desktopRecoveryId:ownedHelper.recoveryId});
+   assert.equal((await change('original')).saveOutcome,'bridge-only');
+   assert.equal(f.p.bridgeUrl,original);assert.equal(f.p.bridgeToken,token);
+  }else assert.notEqual(report.saveOutcome,'saved');
+  assert.equal(boots,['up-to-date','refused'].includes(scenario)?0:1);
+  assert.deepEqual(f.data.get('settings'),before);
+  assert.deepEqual(f.data.get('work-formal-v2'),work);
+ }finally{globalThis.fetch=previousFetch;f.close();}
+});
+
+test('首次自动连接能记住系统分配的内置地址，Hermes 稍后启动也不影响订阅登录',async()=>{
+ const f=await fixture({confirmed:false}),before=globalThis.fetch;
+ const {version}=JSON.parse((await import('node:fs')).readFileSync('plugin.json','utf8'));
+ try{
+  f.p.bridgeToken='';f.p.desktopBridge.available=()=>true;
+  const helper={...ownedHelper,url:'http://127.0.0.1:51193',allocated:true};
+  const modes:string[]=[];
+  f.p.desktopBridge.ensure=async(_url:string,mode:string,id:string,_progress:unknown,first:boolean)=>{
+   modes.push(mode);
+   if(mode==='connect')assert.equal(first,true);else assert.equal(id,helper.recoveryId);
+   return helper;
+  };
+  globalThis.fetch=async(u,init)=>{
+   const url=new URL(String(u),'http://127.0.0.1:6806');
+   if(!['/health','/connections'].includes(url.pathname))return Response.json({code:0,data:{notebooks:[]}});
+   assert.equal(url.origin,helper.url);
+   if(url.pathname==='/health')return healthy();
+   assert.equal(new Headers(init?.headers).get('X-Siyuan-Collab-Token'),helper.token);
+   return Response.json({data:[{...pairedService,id:'hermes-local',state:'offline',localIssue:'gateway_offline'}],meta:{schemaVersion:1,bridgeVersion:version,capabilities:[]}});
+  };
+  await f.p.restoreConnectionSettings();
+  assert.deepEqual(f.data.get('settings'),{desktopRecoveryId:helper.recoveryId});
+  assert.equal(f.p.bridgeUrl,helper.url);
+  await f.p.restoreConnectionSettings();
+  assert.deepEqual(modes,['connect','restore']);assert.equal(f.p.bridgeUrl,helper.url);
+  assert.equal(f.p.settingsPairing({url:'http://127.0.0.1:8782',token:''}).capabilityToken,'');
+ }finally{globalThis.fetch=before;f.close();}
+});

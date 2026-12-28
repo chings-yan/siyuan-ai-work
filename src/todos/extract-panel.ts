@@ -1,3 +1,4 @@
+import {CodexConnection} from '../model-chat/subscription.ts';
 import {taskDestination,taskLabels} from './labels.ts';
 import {isValidDocumentRootId} from '../core.ts';
 import type {AiChoice,TodoAssistant} from './assistant.ts';
@@ -39,6 +40,7 @@ export const EXTRACT_CSS=`
 export class ExtractPanel {
   private readonly host:HTMLElement;
   private models:AiChoice[]=[];
+  private subscription?:CodexConnection;
   private catalog?:AbortController;
   private writing=false;
   private extracting=false;
@@ -54,6 +56,7 @@ export class ExtractPanel {
         <select class="to-spacer" data-model aria-label="提取任务的模型" disabled><option>选择模型</option></select>
         <button type="button" data-reload disabled>刷新</button>
       </div>
+      <div data-subscription hidden></div>
       <textarea rows="4" aria-label="将发送的文本" placeholder="写下安排，或粘贴要整理的对话片段"></textarea>
       <div class="to-line"><small class="to-spacer">仅发送框内文字和今天的日期，预览后再添加。<br><span data-count></span></small>
         <button type="button" class="to-primary" data-generate disabled>提取任务</button></div>
@@ -73,6 +76,9 @@ export class ExtractPanel {
         <button type="button" data-save class="to-primary" disabled>确认添加</button></div>
     </fieldset>
     <output tabindex="-1" aria-live="polite"></output>`;
+    this.subscription=new CodexConnection(this.get('[data-subscription]'),assistant,()=>void this.loadModels(),
+      busy=>{this.get('[data-reload]').disabled=busy;});
+    opts.signal.addEventListener('abort',()=>this.subscription?.hide(),{once:true});
     this.get('[data-work-title]').textContent='关联工作区「'+(opts.workTitle||'未命名')+'」';
     root.append(host);
     opts.signal.addEventListener('abort',()=>{this.catalog?.abort();this.models=[];host.remove();},{once:true});
@@ -120,6 +126,7 @@ export class ExtractPanel {
     this.get('[data-generate]').disabled=!this.selected()||!text.trim()||text.length>8000||this.extracting;
   }
   private async loadModels(){
+    this.subscription?.hide();
     this.catalog?.abort();
     const kind=this.get('[data-kind]').value;
     const select=this.get<HTMLSelectElement>('[data-model]');
@@ -134,7 +141,8 @@ export class ExtractPanel {
       select.replaceChildren(...this.models.map((m,i)=>this.option(m.label,String(i))));
       if(!this.models.length){
         select.append(this.option('无可用模型',''));
-        this.notice('请先在模型对话中配置可用模型，再点刷新。');
+        if(kind==='codex')this.subscription?.show();
+        else this.notice('请先在模型对话中配置可用模型，再点刷新。');
       }else select.disabled=false;
     }catch(error){
       if(request.signal.aborted)return;

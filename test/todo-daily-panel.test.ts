@@ -132,3 +132,14 @@ test('disabling an active reminder leaves keyboard focus in the dialog',t=>{
   assert.equal(f.el('stop').hidden,true);
   assert.equal(f.root.ownerDocument.activeElement,f.el('time'));
 });
+
+test('每日简报连接订阅后仍需主动选择模型和确认，不会自动开启提醒',async t=>{
+ const f=setup(t);let ready=false;
+ f.assistant.catalog=async kind=>ready?[{...model,kind}]:[];
+ Object.assign(f.assistant,{codexSubscription:async(action:string)=>{if(action==='login')ready=true;}});
+ f.mount();f.set('kind','codex');await tick();
+ const btn=f.root.querySelector<HTMLButtonElement>('[data-codex-connect]');
+ assert.ok(btn);btn.click();await tick();
+ assert.ok(!f.el('model').disabled);assert.equal(f.el('model').value,'');
+ assert.equal(f.el('consent').checked,false);assert.ok(f.el('save').disabled);assert.deepEqual(f.saved,[]);
+});

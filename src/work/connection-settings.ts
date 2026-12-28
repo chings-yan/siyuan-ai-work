@@ -15,7 +15,7 @@ async function readJson(url:string,headers:Record<string,string>,fetcher:typeof 
   const data=await response.json().catch(()=>undefined);checkInspectionCurrent(isCurrent);return {response,data};
  })()]);checkInspectionCurrent(isCurrent);return result;}finally{clearTimeout(timer);}
 }
-export type BridgeSettingsInput={url:string;token:string;detect:boolean;connectionId?:string;bridgeOnly?:boolean;useLocal?:boolean};
+export type BridgeSettingsInput={url:string;token:string;detect:boolean;connectionId?:string;bridgeOnly?:boolean;useLocal?:boolean;component?:'bundled'|'original'};
 function checkInspectionCurrent(isCurrent:()=>boolean):void{if(!isCurrent())throw Object.assign(Error('文档、连接偏好或操作状态已变化，请重新检测'),{saveOutcome:'stale'});}
 export type BridgeInspection={url:string;message:string;hermesReady:boolean;bridgeAuthenticated:boolean;connections?:ConnectionView[];selectedConnectionId?:string;requiresSelection?:boolean;offeredLocal?:boolean;evidence?:InspectionEvidence;saveOutcome?:SaveOutcome};
 const INSPECTION_ERRORS={invalid_address:'Bridge 地址无效，请填写本机 Bridge 地址',health_unreachable:'本机 Bridge 未响应，请启动 Bridge 后再检测',health_invalid:'这个地址未通过思源连接组件检查'};
@@ -37,6 +37,13 @@ function launcherGeneration(version:string|null|undefined):number|undefined {
  const [major,minor,patch]=version.split('.').map(Number);
  if(major>0||minor>4||minor===4&&patch>=59)return 2;
  return minor===4&&patch>=52?1:0;
+}
+// Only compare stable release numbers from an authenticated inspection.
+export function olderComponent(version:string|null|undefined,current:string):boolean{
+ if(!version||launcherGeneration(version)===undefined||launcherGeneration(current)===undefined)return false;
+ const running=version.split('.').map(Number),bundled=current.split('.').map(Number);
+ const i=running.findIndex((part,i)=>part!==bundled[i]);
+ return i>=0&&running[i]<bundled[i];
 }
 export function outdatedLocalBridge(views:ConnectionView[],bridgeVersion:string|null|undefined,pluginVersion:string,recoveryIssue?:LocalHermesIssue):boolean {
  const bridge=launcherGeneration(bridgeVersion),plugin=launcherGeneration(pluginVersion);

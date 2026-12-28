@@ -4,9 +4,10 @@ import {
   type ReaderModelsQuery, type ReaderDiscoveredModels,
 } from '../bridge.ts';
 
+import {subscriptionStep,type SubscriptionAction,type SubscriptionPort} from '../model-chat/subscription.ts';
 type Pairing = Pick<BridgeConfig,'bridgeUrl'|'capabilityToken'>;
-type Client = {
-  modelChatCatalog?(kind:'codex',signal:AbortSignal):Promise<{choices:{kind:string;model:string}[];issue?:string}>;
+type Client = SubscriptionPort & {
+  modelChatCatalog?(kind:'codex',signal:AbortSignal):Promise<{choices:{kind:string;model:string}[];issue?:string;managed?:boolean}>;
   readerApiProviders(): Promise<{data:ReaderApiProviders}>;
   saveReaderApiProviders(input:ReaderApiProviderChange): Promise<{data:ReaderApiProviders}>;
   discoverReaderModels(input:ReaderModelsQuery,signal?:AbortSignal): Promise<{data:ReaderDiscoveredModels}>;
@@ -40,7 +41,7 @@ export class ReaderModelApiSettingsSession {
     private readonly client:(config:BridgeConfig)=>Client = config=>createBridgeClient(config,''),
   ) {}
 
-  private pairing(): Pairing {
+  private pairing(): Required<Pairing> {
     if (this.lifetime.signal.aborted) throw Error('阅读模型设置已关闭');
     const {bridgeUrl,capabilityToken}=this.config();
     if (!capabilityToken) throw new BridgeError('请先在「全局设置 → Hermes 连接」中配对本机 Bridge，再配置模型 API',401,'reader_bridge_unpaired');
@@ -98,6 +99,18 @@ export class ReaderModelApiSettingsSession {
     return data;
   }
 
+  codexManaged=false;
+  async codexSubscription(action:SubscriptionAction,signal:AbortSignal){
+    const pairing=this.pairing(),ticket=this.readTicket;
+    const active=AbortSignal.any([this.lifetime.signal,signal]);
+    const client=this.client({...pairing,signal:active});
+    active.throwIfAborted();
+    await subscriptionStep(pairing,client,action,signal);
+    active.throwIfAborted();
+    this.check(pairing,ticket);
+    if(action!=='prepare')this.codexManaged=action==='login';
+  }
+
   // Login stays in the official CLI. Only the initiating dialog may use the
   // catalog, and only display names leave this read-only operation.
   async codex(signal:AbortSignal):Promise<string[]> {
@@ -112,6 +125,7 @@ export class ReaderModelApiSettingsSession {
     const client=this.request(loaded.pairing);
     if(!client.modelChatCatalog)throw new BridgeError('请更新本机 Bridge。',404,'model_chat_unsupported');
     const catalog=await client.modelChatCatalog('codex',signal).finally(check);
+    this.codexManaged=catalog.managed===true;
     if(catalog.issue)throw new BridgeError('暂时无法读取 Codex 模型。',409,catalog.issue);
     return [...new Set(catalog.choices.filter(target=>target.kind==='codex').map(target=>target.model))];
   }

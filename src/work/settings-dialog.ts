@@ -5,7 +5,7 @@ import {DesktopBridgeError,PRIVATE_DESKTOP_URL} from './desktop-bridge.ts';
 import {renderConnectionChoices} from '../ui.ts';
 import {DEFAULT_BRIDGE_URL,type ConnectionView} from '../bridge.ts';
 import {trapDialogKey} from './dialog-focus.ts';
-import {automaticHermes,localHermes,localHelp,oldBridgeGuidance,outdatedLocalBridge,unconfiguredDefaultServe,BridgeInspectionError,connectionAdvice,connectionLabel,STUDIO_PARTIAL_READ_NOTICE,validatedConnections,type BridgeInspection,type BridgeSettingsInput} from './connection-settings.ts';
+import {automaticHermes,localHermes,localHelp,oldBridgeGuidance,olderComponent,outdatedLocalBridge,unconfiguredDefaultServe,BridgeInspectionError,connectionAdvice,connectionLabel,STUDIO_PARTIAL_READ_NOTICE,validatedConnections,type BridgeInspection,type BridgeSettingsInput} from './connection-settings.ts';
 import {buildConnectionDiagnostic,authorizationRecordState,parseAuthorizationRecord,type ConnectionKind,type ReportContext,type SaveOutcome} from './connection-report.ts';
 import type { EkkoConnection } from '../ekko/bridge.ts';
 const esc=(value:string)=>value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
@@ -49,6 +49,8 @@ type SettingsActions={
   onClose?():void;
   pluginVersion?():string;confirmedKind?():ConnectionKind|null;lastInspection?():BridgeInspection|null;lastSaveOutcome?():SaveOutcome|undefined;
   inspectionMatchesSaved?(inspection:BridgeInspection):boolean|undefined;
+  usingPrivate?():boolean;
+  componentChoice?():BridgeSettingsInput['component'];
   startingLocal?():boolean;
   connections?():ConnectionView[];currentConnection?():string;selectConnection?(id:string):void;
   bridgeUrl():string;bridgeStatus():string;pairingPresent?():boolean;save(url:string):Promise<void>;
@@ -99,7 +101,7 @@ export class SettingsDialog {
       <section data-settings-pane="hermes" hidden><h3>${hermesConnectionLabel}</h3>
         <div class="sac-connection-card" data-connection-card aria-label="当前 Hermes 连接">
           <p class="sac-settings-status" data-bridge-status role="status"></p><p data-current-service></p><p data-connection-next hidden></p><p class="sac-settings-secondary" data-session-notice hidden></p>
-          ${this.actions.autoConnectBridge?'<p class="sac-settings-secondary" data-auto-help>打开 Hermes 后，插件会自动连接这台电脑。</p><button type="button" class="sac-settings-primary" data-settings-action="auto-connect">自动连接</button><p data-auto-connect-status role="status" aria-live="polite" hidden></p>':''}
+          ${this.actions.autoConnectBridge?'<p class="sac-settings-secondary" data-auto-help>打开 Hermes，点一次「自动连接」即可。</p><button type="button" class="sac-settings-primary" data-settings-action="auto-connect">自动连接</button><p data-auto-connect-status role="status" aria-live="polite" hidden></p>':''}
           <details data-connection-step="pairing"><summary>配对本机 Bridge</summary>
             <p data-pairing-instruction></p>
             <label>Bridge 配对凭证<input data-setting="bridgeToken" aria-label="Bridge 配对凭证" type="password" autocomplete="new-password" maxlength="4096" placeholder="粘贴本机 Bridge 配对凭证"></label>
@@ -113,6 +115,7 @@ export class SettingsDialog {
         <details class="sac-settings-help" data-settings-help="maintenance"><summary>地址与配对</summary>
           <label>本机 Bridge 地址<input data-setting="baseUrl" aria-label="Bridge 地址" type="url" value="${esc(this.actions.bridgeUrl())}" placeholder="http://127.0.0.1:8782"></label><p class="sac-settings-secondary">默认地址 127.0.0.1:8782 指向这台电脑上的 Bridge。</p>
           ${this.actions.autoConnectBridge?'<button type="button" data-settings-action="choose-pairing" hidden>选择配对文件…</button><input type="file" data-bridge-pairing-file hidden aria-label="选择原 Bridge 的配对文件">':''}
+          <button type="button" data-settings-action="switch-component" hidden></button>
           <button type="button" data-settings-action="check-bridge">测试此地址</button><button type="button" data-settings-action="edit-pairing">更换配对凭证</button><button type="button" data-settings-action="prepare-bridge">选择 Hermes 服务</button>
         </details>
         <details class="sac-settings-help" data-settings-help="diagnostics"><summary>诊断详情</summary><p class="sac-settings-secondary" data-last-check data-hermes-results-label></p><ul data-hermes-results hidden aria-label="Hermes 检测结果"></ul><p data-companion-info></p><button type="button" data-settings-action="view-diagnostic">查看诊断摘要</button><div data-diagnostic-panel hidden><pre data-diagnostic-preview tabindex="0" aria-label="诊断摘要白名单预览"></pre><button type="button" data-settings-action="copy-diagnostic">复制诊断摘要</button><p data-diagnostic-status role="status"></p></div></details>
@@ -151,10 +154,12 @@ export class SettingsDialog {
     for(const section of this.overlay!.querySelectorAll<HTMLElement>('[data-settings-pane]'))section.hidden=section.dataset.settingsPane!==pane;
     for(const button of this.overlay!.querySelectorAll<HTMLElement>('nav button'))if(button.dataset.settingsAction===pane)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');
     this.overlay!.querySelector<HTMLElement>('[data-settings-error]')!.hidden=true;
-    if(pane==='hermes'&&this.actions.bridgeUrl()===PRIVATE_DESKTOP_URL&&this.actions.inspectBridge&&
+    // Primary connections are already refreshed by the runtime. An extra
+    // probe here could disable the first click and overwrite its live result.
+    if(pane==='hermes'&&(this.actions.usingPrivate?.()??this.actions.bridgeUrl()===PRIVATE_DESKTOP_URL)&&this.actions.inspectBridge&&
        this.actions.autoConnectBridge&&!this.busy&&!this.changingConnection&&!this.saveUncertain&&!this.actions.startingLocal?.()){
       const draft=this.candidate(this.overlay!,false);
-      if(!draft.token&&draft.url===PRIVATE_DESKTOP_URL)void this.perform(this.overlay!.querySelector<HTMLButtonElement>('[data-settings-action="check-bridge"]')!);
+      if(!draft.token&&draft.url===this.actions.bridgeUrl())void this.perform(this.overlay!.querySelector<HTMLButtonElement>('[data-settings-action="check-bridge"]')!);
     }
   }
   private click=(event:Event)=>{
@@ -233,7 +238,7 @@ export class SettingsDialog {
     catch{if(this.overlay===overlay&&preview.textContent===text){status.textContent='复制失败，请手动选择上方摘要并复制。';preview.focus();}}
   }
   private showHermesResults(overlay:HTMLElement,views:ConnectionView[],report:ReturnType<typeof buildConnectionDiagnostic>,
-    local:ConnectionView|undefined,saved:ConnectionView|undefined,candidate:ConnectionView|undefined,oldBridge:boolean):void{
+    local:ConnectionView|undefined,saved:ConnectionView|undefined,candidate:ConnectionView|undefined,oldBridge:boolean,offerUpgrade:boolean):void{
     const list=overlay.querySelector<HTMLElement>('[data-hermes-results]')!;
     const rows:HTMLElement[]=[],optional:string[]=[];
     const add=(text:string)=>{const li=this.doc.createElement('li');li.textContent=text;rows.push(li);};
@@ -245,7 +250,7 @@ export class SettingsDialog {
         optional.push(connectionLabel(view));continue;
       }
       const detail=view===local&&oldBridge?
-        oldBridgeGuidance[0]+'。'+(saved?.state==='ready'?'当前服务不受影响。':oldBridgeGuidance[1]):connectionAdvice(view);
+        oldBridgeGuidance[0]+'。'+(saved?.state==='ready'?'当前服务不受影响。':offerUpgrade?'可在上方修复连接。':oldBridgeGuidance[1]):connectionAdvice(view);
       add(connectionLabel(view)+'：'+detail);
     }
     if(optional.length)add('可选服务（'+optional.join('、')+'）未提供授权。使用本机 Hermes 无需填写这些凭证。');
@@ -258,7 +263,7 @@ export class SettingsDialog {
   }
   startupChanged(report?:BridgeInspection):void{
     if(!this.overlay||this.busy||this.changingConnection)return;
-    if(report?.url===PRIVATE_DESKTOP_URL&&this.actions.bridgeUrl()===report.url&&
+    if(report&&this.actions.bridgeUrl()===report.url&&
        (report.saveOutcome==='saved'||report.saveOutcome==='bridge-only')&&this.actions.inspectionMatchesSaved?.(report)){
       const draft=this.candidate(this.overlay,false);
       if(!draft.token&&draft.url===DEFAULT_BRIDGE_URL&&!this.saveUncertain){
@@ -338,7 +343,7 @@ export class SettingsDialog {
     if(this.inspection&&!sameScope&&currentId)status='已保存的连接尚未核对；下方是候选配置（候选地址或配对）的检测结果。';
     else if(report.code&&report.code!=='ok')status=messages[report.code];
     else if(!currentId){
-      if(!report.completed)status=this.actions.autoConnectBridge?'尚未连接。点击「自动连接」开始。':'尚未连接，尚未检测。请检查本机 Hermes。';
+      if(!report.completed)status=this.actions.autoConnectBridge?'连接这台电脑上的 Hermes':'尚未连接，尚未检测。请检查本机 Hermes。';
       else if(!ready.length&&relevant)status=`${historical?'上次结果 · ':''}${connectionLabel(relevant)} · ${instruction?(relevant.state==='auth_failed'?'授权被拒绝':'缺少服务授权凭证'):connectionAdvice(relevant)}`;
       else if(!views.length)status='Bridge 已配对，尚未找到 Hermes 服务。请启动要使用的服务后重新检查。';
       else if(!modern.length&&hasSelectable)status='当前只有旧会话服务，可以选择它来关联已有会话。';
@@ -381,7 +386,7 @@ export class SettingsDialog {
         next.hidden=false;
       }
     }
-    if(paired&&sameScope&&this.actions.bridgeUrl()===PRIVATE_DESKTOP_URL&&saved?.state==='ready'&&!serviceLine.hidden){
+    if(paired&&sameScope&&(this.actions.usingPrivate?.()??this.actions.bridgeUrl()===PRIVATE_DESKTOP_URL)&&saved?.state==='ready'&&!serviceLine.hidden){
       serviceLine.textContent='内置连接 · '+connectionLabel(saved);
     }
     if(conflicting||blocked||recovering){
@@ -443,7 +448,8 @@ export class SettingsDialog {
     detect.textContent=retry?'重新检查':currentId||report.completed?'检查连接':'检查本机 Hermes';
     detect.classList.toggle('sac-settings-primary',!confirmPrimary);
     const automatic=overlay.querySelector<HTMLButtonElement>('[data-settings-action="auto-connect"]');
-    detect.hidden=!!starting||Boolean(automatic&&(conflicting||blocked||recovering));
+    const firstUse=!this.inspection&&!this.actions.pairingPresent?.()&&!currentId;
+    detect.hidden=!!starting||Boolean(automatic&&(conflicting||blocked||recovering||firstUse&&!editing));
     if(automatic){
       automatic.hidden=!!starting||report.bridgeAuthenticated===true&&sameScope;
       automatic.textContent=offerLocal?'使用本机 Hermes':editing?'验证并保存':conflicting||blocked||recovering?'重新连接':'自动连接';
@@ -451,9 +457,40 @@ export class SettingsDialog {
       const choose=overlay.querySelector<HTMLButtonElement>('[data-settings-action="choose-pairing"]')!;
       choose.hidden=!!starting||report.code==='recovery_offline'||(!conflicting&&!recovering)||editing||this.candidate(overlay,false).url!==this.actions.bridgeUrl();
     }
-    this.showHermesResults(overlay,views,report,local,saved,candidate,oldBridge);
+    const switcher=overlay.querySelector<HTMLButtonElement>('[data-settings-action="switch-component"]')!;
+    const choice=automatic&&!editing&&!starting&&!this.changingConnection&&!this.saveUncertain&&
+      this.candidate(overlay,false).url===this.actions.bridgeUrl()?this.actions.componentChoice?.():undefined;
+    const upgrade=choice==='bundled'&&paired&&olderComponent(companion?.bridgeVersion,report.pluginVersion||'');
+    const prominent=upgrade&&oldBridge&&!ready.length&&(!currentId||saved===local||unconfiguredDefaultServe(saved));
+    switcher.hidden=!upgrade&&choice!=='original';
+    switcher.textContent=choice==='original'?'切回原连接':prominent?'修复连接':'使用内置连接';
+    switcher.classList.toggle('sac-settings-primary',prominent);
+    const maintenance=overlay.querySelector<HTMLElement>('[data-settings-help="maintenance"]')!;
+    const parent=prominent?detect.parentElement!:maintenance;
+    if(switcher.parentElement!==parent)parent.insertBefore(switcher,prominent?detect:maintenance.querySelector('[data-settings-action="check-bridge"]'));
+    if(prominent){
+      detect.classList.remove('sac-settings-primary');detect.hidden=true;
+      overlay.querySelector<HTMLElement>('[data-bridge-status]')!.textContent='旧版连接找不到 Hermes';
+      serviceLine.hidden=true;
+      next.textContent='使用新版连接重新查找。原会话和设置会保留，随时可以切回。';
+      next.hidden=false;
+    }else if(upgrade){
+      switcher.title='原会话和模型配置保留在原连接，可在这里切回。';
+    }else if(paired&&this.actions.usingPrivate&&local&&!ready.length&&(!currentId||saved===local||unconfiguredDefaultServe(saved))&&
+      !this.changingConnection&&['launcher_missing','gateway_offline','package_alias_missing'].includes(local.localIssue??'')){
+      const missing=local.localIssue!=='gateway_offline';
+      overlay.querySelector<HTMLElement>('[data-bridge-status]')!.textContent=missing?'还没找到 Hermes':'等待 Hermes 打开';
+      serviceLine.hidden=true;
+      next.textContent=(local.localIssue==='package_alias_missing'
+        ?'在 Windows 设置中搜索「应用执行别名」，打开 Hermes 的开关，再回到思源。'
+        :missing?'请打开电脑上的 Hermes，再回到思源。若已打开，请确认安装的是完整版 Hermes Agent。'
+        :'请打开 Hermes，回到思源后会自动连接。')+'只用 Codex 可以直接在「阅读模型」里登录。';
+      next.hidden=false;
+      detect.textContent='再次检查';
+    }
+    this.showHermesResults(overlay,views,report,local,saved,candidate,oldBridge,upgrade);
     const pairing=overlay.querySelector<HTMLDetailsElement>('[data-connection-step="pairing"]')!;
-    const firstPairing=!this.inspection&&!this.actions.pairingPresent?.()&&!currentId;
+    const firstPairing=firstUse;
     const needsPairing=report.code==='pairing_required'||report.code==='pairing_rejected'||firstPairing;
     const prepare=bridgeCommand(this.doc,'prepare');
     overlay.querySelector<HTMLElement>('[data-pairing-instruction]')!.textContent=firstPairing?
@@ -474,7 +511,9 @@ export class SettingsDialog {
   }
   private async perform(button:HTMLButtonElement,pairingFile?:File):Promise<void>{
     if(this.busy||!this.overlay)return;
-    const overlay=this.overlay,action=button.dataset.settingsAction,version=++this.requestVersion;
+    const switching=button.dataset.settingsAction==='switch-component';
+    if(switching&&button.hidden)return;
+    const overlay=this.overlay,action=switching?'auto-connect':button.dataset.settingsAction,version=++this.requestVersion;
     const snapshot=this.candidate(overlay,action==='detect-bridge'),owner=Symbol();let restoreCheckFocus=false;
     const current=()=>this.overlay===overlay&&version===this.requestVersion&&JSON.stringify(this.candidate(overlay,snapshot.detect))===JSON.stringify(snapshot);
     const errorLine=overlay.querySelector<HTMLElement>('[data-settings-error]')!;errorLine.hidden=true;errorLine.textContent='';
@@ -489,7 +528,11 @@ export class SettingsDialog {
         const run=action==='auto-connect'?this.actions.autoConnectBridge:confirming?this.actions.connectBridge:this.actions.inspectBridge;
         if(!run)throw Error(confirming?'连接确认暂不可用':'只读连接检测暂不可用');
         let request=snapshot;
-        if(action==='auto-connect'&&!pairingFile&&!snapshot.token&&this.inspection?.offeredLocal&&snapshot.url===DEFAULT_BRIDGE_URL){
+        if(switching){
+          const component=this.actions.componentChoice?.();
+          if(!component||snapshot.token||snapshot.url!==this.actions.bridgeUrl())return;
+          request={...snapshot,component};
+        }else if(action==='auto-connect'&&!pairingFile&&!snapshot.token&&this.inspection?.offeredLocal&&snapshot.url===DEFAULT_BRIDGE_URL){
           request={...snapshot,useLocal:true};
         }
         if(pairingFile){
@@ -506,7 +549,7 @@ export class SettingsDialog {
           this.readFailed=false;this.inspection=result;this.inspectionMatchesSaved=this.actions.inspectionMatchesSaved?.(result)??(!snapshot.token&&result.url===this.actions.bridgeUrl());
           const resolved=confirming&&(result.saveOutcome==='saved'||result.saveOutcome==='bridge-only');
           this.saveOutcome=(this.saveUncertain||this.actions.lastSaveOutcome?.()==='unknown')&&!resolved?'unknown':result.saveOutcome||'not-requested';this.saveUncertain=this.saveOutcome==='unknown';this.freshness='current';
-          if(resolved){this.changingConnection=false;restoreCheckFocus=Boolean(this.doc.activeElement?.closest('[data-connection-candidate]'));}
+          if(resolved){this.changingConnection=false;restoreCheckFocus=switching||Boolean(this.doc.activeElement?.closest('[data-connection-candidate]'));}
           if(confirming&&(result.saveOutcome==='saved'||result.saveOutcome==='bridge-only'))overlay.querySelector<HTMLInputElement>('[data-setting="bridgeToken"]')!.value='';
           const select=overlay.querySelector<HTMLSelectElement>('[data-setting="hermesConnection"]');
           if(result.bridgeAuthenticated&&result.connections){
@@ -566,7 +609,7 @@ export class SettingsDialog {
       if(progress&&action==='auto-connect'){progress.hidden=true;progress.textContent='';}
       if(pendingLabel&&button.textContent===pendingLabel)button.textContent=idleLabel;
       this.busyOwner=undefined;this.busy=false;overlay.removeAttribute('aria-busy');this.syncControls(overlay);
-      if(restoreCheckFocus)overlay.querySelector<HTMLElement>('[data-settings-action="detect-bridge"]')?.focus();
+      if(restoreCheckFocus)overlay.querySelector<HTMLElement>('[data-connection-card] button.sac-settings-primary:not([hidden])')?.focus();
       if(action==='ack-pairing'&&current()&&overlay.isConnected){
         const focus=button.hidden?overlay.querySelector<HTMLElement>('[data-settings-ekko-form]:not([hidden]) [data-ekko-setting="username"],[data-settings-action="change-ekko"]:not([hidden])'):button;
         focus?.focus({preventScroll:true});

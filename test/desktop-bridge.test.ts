@@ -16,7 +16,7 @@ async function fixture(t:any){
  const port=(server.address() as any).port;await new Promise<void>(r=>server.close(()=>r()));
  const workers:any[]=[];
  t.after(async()=>{for(const child of workers)if(child.exitCode===null){child.kill('SIGTERM');await once(child,'exit');}await rm(home,{recursive:true,force:true});});
- const start=async(mode='connect',token='',extra:Record<string,string>={},script:string|URL=new URL('../scripts/desktop-bridge.mjs',import.meta.url))=>{
+ const start=async(mode='connect',token='',extra:Record<string,string>={},script:string|URL=new URL('../scripts/desktop-bridge.mjs',import.meta.url),input:Record<string,unknown>={})=>{
   const child=fork(script,[],{silent:true,execArgv:[],env:{PATH:process.env.PATH,HOME:home,USERPROFILE:home,SystemRoot:process.env.SystemRoot,LOCALAPPDATA:home,SIYUAN_BRIDGE_DATA_DIR:join(home,'state'),SIYUAN_BRIDGE_PORT:String(port),...extra}});
   workers.push(child);let logs='';child.stdout?.on('data',b=>logs+=b);child.stderr?.on('data',b=>logs+=b);
   const messages:any[]=[];
@@ -24,7 +24,7 @@ async function fixture(t:any){
    const timer=setTimeout(()=>resolve({type:'timeout'}),15000);
    child.on('message',(msg:any)=>{messages.push(msg);if(msg.type==='ready'||msg.type==='error'||msg.type==='skipped'){clearTimeout(timer);resolve(msg);}});
    child.on('exit',code=>{clearTimeout(timer);resolve({type:'exit',code});});
-   child.send({mode,token,parentPid:process.pid,expectedUrl:`http://127.0.0.1:${port}`},()=>{});
+   child.send({mode,token,parentPid:process.pid,expectedUrl:`http://127.0.0.1:${port}`,...input},()=>{});
   });
   return {child,result,messages,logs:()=>logs};
  };
@@ -215,4 +215,60 @@ test('Windows workers use the main process case-insensitive profile and path cho
  assert.ok(!Object.keys(env).some(k=>k.toLowerCase()==='siyuan_bridge_token'));
  assert.deepEqual(desktopEnvironment(mixed,'linux'),mixed);
  assert.equal(mixed.siyuan_bridge_token,'private');
+});
+
+test('首次启动读取机器自己的监听配置，再次启动复用已验证的地址',async t=>{
+ const f=await fixture(t);
+ const options={SIYUAN_BRIDGE_PORT:String(f.port)};
+ const first=await f.start('connect','',options,undefined,{initial:true,expectedUrl:'http://127.0.0.1:8782'});
+ assert.equal(first.result.type,'ready');assert.equal(first.result.url,'http://127.0.0.1:'+f.port);
+ const again=await f.start('connect','',options,undefined,{initial:true,expectedUrl:'http://127.0.0.1:8782'});
+ assert.equal(again.result.token,first.result.token);
+ assert.equal(again.result.started,false);
+});
+
+test('首次启动遇到两个被占用的地址，使用系统分配的端口，重开后仍识别原配对',async t=>{
+ const f=await fixture(t),headers:any[]=[];
+ const listeners=[];
+ for(const port of [f.port,18782]){
+  const server=createServer((req,res)=>{
+   headers.push(req.headers);
+   res.end(JSON.stringify({ok:true,service:'siyuan-ai-collab-bridge'}));
+  });
+  server.listen(port,'127.0.0.1');await once(server,'listening');listeners.push(server);
+ }
+ try{
+  const opts={initial:true,expectedUrl:'http://127.0.0.1:8782'};
+  const first=await f.start('connect','',{SIYUAN_BRIDGE_TOKEN:'b'.repeat(64)},undefined,opts);
+  assert.equal(first.result.type,'ready');assert.ok(first.result.started);
+  assert.ok(first.result.allocated);assert.match(first.result.recoveryId,/^[a-f0-9]{64}$/);
+  const address=new URL(first.result.url);
+  assert.equal(address.hostname,'127.0.0.1');
+  assert.ok(![18782,f.port].includes(Number(address.port)));
+  assert.equal((await fetch(first.result.url+'/connections',{headers:{'X-Siyuan-Collab-Token':first.result.token}})).status,200);
+  assert.notEqual(first.result.token,'b'.repeat(64));
+  first.child.kill('SIGTERM');await once(first.child,'exit');
+  const restored=await f.start('restore',first.result.recoveryId,{},undefined,{expectedUrl:opts.expectedUrl});
+  assert.equal(restored.result.url,first.result.url);assert.equal(restored.result.token,first.result.token);
+  assert.ok(headers.length>0&&headers.every(h=>!h['x-siyuan-collab-token']));
+  assert.ok(!JSON.stringify(headers).includes(first.result.token));
+ }finally{for(const server of listeners)server.close();}
+});
+
+test('已保存的旧连接可位于其他本机端口，修复和恢复都不向它发送配对信息',async t=>{
+ const f=await fixture(t);
+ const observed:string[]=[];
+ const prior=createServer((req,res)=>{
+  assert.equal(req.headers['x-siyuan-collab-token'],undefined);
+  observed.push(String(req.url));res.end(JSON.stringify({ok:true,service:'siyuan-ai-collab-bridge'}));
+ });
+ prior.listen(0,'127.0.0.1');await once(prior,'listening');t.after(()=>prior.close());
+ const expectedUrl='http://127.0.0.1:'+(prior.address() as {port:number}).port;
+ const launch=(mode:string,token='',url=expectedUrl)=>f.start(mode,token,{},undefined,{expectedUrl:url});
+ assert.equal((await launch('connect')).result.code,'custom_address');
+ assert.equal((await launch('recover','','http://example.com:54421')).result.code,'custom_address');
+ const {result}=await launch('recover');assert.equal(result.type,'ready');
+ assert.notEqual(result.url,expectedUrl);
+ assert.equal((await launch('restore',result.recoveryId)).result.token,result.token);
+ assert.deepEqual(observed,['/health']);
 });

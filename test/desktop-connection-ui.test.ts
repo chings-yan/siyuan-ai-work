@@ -18,6 +18,8 @@ test('first connection has an automatic action and keeps manual credentials out 
   view.open(doc.querySelector('#open')!,'hermes');
   const button=doc.querySelector<HTMLButtonElement>('[data-settings-action="auto-connect"]');
   assert.ok(button,'fresh installs must offer automatic local setup');
+  assert.equal(doc.querySelector<HTMLButtonElement>('[data-settings-action="detect-bridge"]')!.hidden,true);
+  assert.equal(doc.querySelector('[data-bridge-status]')!.textContent,'连接这台电脑上的 Hermes');
   assert.equal(doc.querySelector<HTMLDetailsElement>('[data-connection-step="pairing"]')!.open,false);
   button.click();await tick();
   assert.match(doc.querySelector('[data-auto-connect-status]')!.textContent||'',/正在启动/);

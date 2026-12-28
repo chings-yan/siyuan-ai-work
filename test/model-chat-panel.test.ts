@@ -254,3 +254,26 @@ test('订阅套餐跳转只在发起新对话的面板读取一次 Codex，退�
   assert.deepEqual(probes,['api','codex','api']);
  }finally{panel.dispose();dom.window.close();}
 });
+
+test('切换到 Codex 只读目录，主动登录后恢复选择，离开面板会取消授权',async t=>{
+  const {dom,root,field}=view();
+  let ok=false,hold=false,aborted=false;
+  const actions:string[]=[];
+  const service=localService(t,async kind=>kind==='api'?{choices:[api]}:ok?{choices:[{...api,kind:'codex',model:'text-demo'}]}:{choices:[],issue:'chat_codex_unavailable'});
+  Object.assign(service,{codexSubscription:async(action:string,signal:AbortSignal)=>{
+    actions.push(action);
+    if(hold)await new Promise<void>(resolve=>signal.addEventListener('abort',()=>{aborted=true;resolve();},{once:true}));
+    if(action==='login')ok=true;
+  }});
+  const panel=new ModelChatPanel({element:root,scope,service});
+  try{
+    await panel.open();field('accounts').click();field('codex').click();await tick();
+    const login=()=>root.querySelector<HTMLButtonElement>('[data-codex-connect]')!;
+    assert.ok(login());assert.equal(actions.length,0);
+    login().click();await tick();
+    assert.deepEqual(actions,['prepare','login']);assert.match(field('model').textContent!,/text-demo/);
+    ok=false;hold=true;field('refresh').click();await tick();
+    login().click();field('api').click();await tick();
+    assert.equal(aborted,true);assert.equal(actions.length,3);
+  }finally{panel.dispose();dom.window.close();}
+});

@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import { localModelHost, loopbackAddress, postModelText, readModelText, restrictedModelApiBase } from './model-api-wire.mjs';
 import { readApiCatalog, readModelJson, safeReadingText } from './reader-model-completions.mjs';
 
+const subscriptionPath = '/model-chat/subscription';
 const catalogPath = '/model-chat/catalog';
 const turnPath = '/model-chat/turn';
 const requestLimit = 1024 * 1024;
@@ -75,19 +76,23 @@ async function savedCatalog(apiSettings, capability) {
   return { entries, secrets: catalog.secrets, notice: [...notices].join(' ') };
 }
 
-async function readTurn(request) {
+async function readJson(request,limit) {
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] || '') ||
-      Number(request.headers['content-length']) > requestLimit) { request.resume(); throw fault('model_chat_invalid'); }
+      Number(request.headers['content-length']) > limit) { request.resume(); throw fault('model_chat_invalid'); }
   const chunks = [];
   let bytes = 0;
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     bytes += chunk.length;
-    if (bytes > requestLimit) { request.resume(); throw fault('model_chat_invalid'); }
+    if (bytes > limit) { request.resume(); throw fault('model_chat_invalid'); }
     chunks.push(chunk);
   }
   let body;
   try { body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))); }
   catch { throw fault('model_chat_invalid'); }
+  return body;
+}
+async function readTurn(request) {
+  const body=await readJson(request,requestLimit);
   if (!shape(body, ['target', 'system', 'messages']) || !targetShape(body.target) || !textField(body.system, 32_768) ||
       !Array.isArray(body.messages) || !body.messages.length || body.messages.length > 80 || body.messages.at(-1)?.role !== 'user') throw fault('model_chat_invalid');
   let total = body.system.length;
@@ -142,6 +147,14 @@ export function createModelChatRoutes({ apiSettings, capability, getCodexRuntime
     if (req.method !== (path === catalogPath ? 'GET' : 'POST')) throw new ChatFault('method_not_allowed', [405, '此模型对话端点不支持该请求方式。']);
     const native = path === catalogPath && req.url === catalogPath + '?kind=codex';
     if (!native && req.url !== path) throw fault('model_chat_invalid');
+    if(path===subscriptionPath){
+      const input=await readJson(req,128);
+      if(!shape(input,['action'])||!['prepare','login','disconnect'].includes(input.action))throw fault('model_chat_invalid');
+      const expected={prepare:'ready',login:'connected',disconnect:'disconnected'}[input.action];
+      const result=await codex('subscription',{action:input.action,signal});
+      if(result?.state!==expected)throw fault('model_chat_incomplete');
+      return {state:expected};
+    }
     const body = path === turnPath ? await readTurn(req) : null;
     const { entries, secrets, notice } = await savedCatalog(apiSettings, capability);
     signal.throwIfAborted();
@@ -151,8 +164,8 @@ export function createModelChatRoutes({ apiSettings, capability, getCodexRuntime
       if (!Array.isArray(result?.choices) || !result.choices.every(target => targetShape(target) && target.kind === 'codex' &&
           Object.values(target).every(field => safeReadingText(field, secrets))) ||
           result.notice !== undefined && (!textField(result.notice, 1024) || !safeReadingText(result.notice, secrets))) throw fault('model_chat_incomplete');
-      const issue = !result.choices.length && ['chat_codex_unavailable', 'chat_codex_login', 'chat_codex_unsupported', 'chat_codex_timeout', 'chat_codex_failed'].includes(result.issue) ? result.issue : undefined;
-      return { choices: result.choices, ...(result.notice ? { notice: result.notice } : {}), ...(issue ? {issue} : {}) };
+      const issue = !result.choices.length && ['chat_codex_unavailable', 'chat_codex_login', 'chat_codex_unsupported', 'chat_codex_timeout', 'chat_codex_failed', 'chat_codex_busy'].includes(result.issue) ? result.issue : undefined;
+      return { choices: result.choices, ...(result.managed===true?{managed:true}:{}), ...(result.notice ? { notice: result.notice } : {}), ...(issue ? {issue} : {}) };
     }
     if (![body.system, ...body.messages.map(message => message.content)].every(field => safeReadingText(field, secrets))) throw fault('model_chat_invalid');
     if (body.target.kind === 'codex') return { text: visibleText(await codex('complete', { ...body, signal }), secrets) };
@@ -168,7 +181,9 @@ export function createModelChatRoutes({ apiSettings, capability, getCodexRuntime
     res.once('close', disconnected);
     if (req.aborted || res.destroyed) disconnected();
     const { signal } = controller;
-    const timer = setTimeout(() => controller.abort(fault('model_chat_timeout')), timeoutMs);
+    // A first download is ~170 MB. Keep generation deadlines unchanged.
+    const timeout=path===subscriptionPath&&timeoutMs===180_000?600_000:timeoutMs;
+    const timer = setTimeout(() => controller.abort(fault('model_chat_timeout')), timeout);
     let onAbort;
     const interrupted = new Promise((_, reject) => {
       onAbort = () => reject(signal.reason);

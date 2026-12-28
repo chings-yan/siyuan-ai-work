@@ -11,7 +11,7 @@ import {drainLocal,journalId} from './work/local-journal.ts';
 import {forgetRoom} from './work/room-memory.ts';
 import {roomScopeKey} from './work/room-store.ts';
 import pluginManifest from '../plugin.json';
-import {DesktopBridge,DesktopBridgeError,PRIVATE_DESKTOP_URL} from './work/desktop-bridge.ts';
+import {DesktopBridge,DesktopBridgeError,privateAddress,privateEndpoint} from './work/desktop-bridge.ts';
 import {pluginIdentity, markPluginRoot, scopePluginStyles} from './plugin-identity.ts';
 import {ModelChatStore} from './model-chat/store.ts';
 import {ModelChatService} from './model-chat/service.ts';
@@ -32,7 +32,7 @@ import { FOCUS_PANEL_CSS } from './work/focus-panel.ts';
 import { WorkFocusShortcut, FOCUS_SHORTCUT_CSS } from './work/focus-shortcut.ts';
 import {askDecision,chooseDecision,editDecision,cancelDecision} from './decision.ts';
 import { documentLinkConfirmation } from './work/document-link.ts';
-import { automaticHermes,localHermes,localProblem,oldBridgeGuidance,outdatedLocalBridge,unconfiguredDefaultServe,STUDIO_PARTIAL_READ_NOTICE,BridgeInspectionError,inspectLocalBridge,detectLocalBridge,EkkoSettingsConnection,validatedConnections,validConnectionId,connectionLabel,connectionAdvice,type BridgeInspection,type BridgeSettingsInput } from './work/connection-settings.ts';
+import { automaticHermes,localHermes,localProblem,oldBridgeGuidance,olderComponent,outdatedLocalBridge,unconfiguredDefaultServe,STUDIO_PARTIAL_READ_NOTICE,BridgeInspectionError,inspectLocalBridge,detectLocalBridge,EkkoSettingsConnection,validatedConnections,validConnectionId,connectionLabel,connectionAdvice,type BridgeInspection,type BridgeSettingsInput } from './work/connection-settings.ts';
 import {parseCompanionMetadata,type CompanionMetadata} from './work/connection-report.ts';
 import { bindDismissibleMenu } from './work/dismissible-menu.ts';
 import { SettingsDialog } from './work/settings-dialog.ts';
@@ -537,6 +537,7 @@ export default class HermesWorkbench extends Plugin {
  private readonly desktopBridge=new DesktopBridge(this.name);
  // The alternate capability belongs to this machine. Keep the original
  // address and pairing on disk, even while using the embedded companion.
+ private managedEndpoint?:string;
  private privateDesktop?:{id:string;sourceUrl:string;sourceToken:string};
  private recoverLocalDesktop=false;
  private desktopRetry?:ReturnType<typeof setTimeout>;
@@ -738,7 +739,7 @@ export default class HermesWorkbench extends Plugin {
   // Legacy chats carry their original endpoint. Keep their links intact on
   // disk, but never present them as sendable in an isolated desktop scope.
   const original=link.legacyBridgeUrl||(/^https?:\/\//.test(link.connectionId)?link.connectionId:undefined);
-  const dormant=this.privateDesktop&&original&&original!==PRIVATE_DESKTOP_URL;
+  const dormant=this.privateDesktop&&original&&original!==this.bridgeUrl;
   return {id:link.chatId,storedSessionId:link.storedSessionId||undefined,
    hermesSessionId:!dormant&&link.state==='ready'?link.storedSessionId||undefined:undefined,
    adapter:dormant?'unresolved':link.adapter,state:dormant?'source-unknown':link.state,
@@ -925,7 +926,7 @@ export default class HermesWorkbench extends Plugin {
   for(const link of links.filter(item=>item.state==='source-unknown')){
    if(!currentScope())return;
    const sourceBridgeUrl=link.legacyBridgeUrl||link.connectionId;
-   if(this.privateDesktop&&sourceBridgeUrl!==PRIVATE_DESKTOP_URL)continue;
+   if(this.privateDesktop&&sourceBridgeUrl!==this.bridgeUrl)continue;
    try{
     const client=createBridgeClient({bridgeUrl:sourceBridgeUrl,capabilityToken:this.bridgeToken},link.documentRootId);
     const classification=(await client.legacyBindings()).data.find(item=>item.chatId===link.chatId&&item.documentRootId===link.documentRootId&&item.storedSessionId===link.legacyCandidateId);
@@ -1184,11 +1185,11 @@ export default class HermesWorkbench extends Plugin {
  // migrate an existing session or substitute an endpoint during a passive read.
  private catalogConnection(){
   const bridgeUrl=this.bridgeUrl,capabilityToken=this.bridgeToken,owner=this.privateDesktop;
-  const privateRoute=bridgeUrl===PRIVATE_DESKTOP_URL&&!!owner;
+  const privateRoute=!!owner;
   const resumeCatalog=async()=>{
    const current=()=>!this.disposed&&!this.settingsSaving&&!this.startingLocal&&!this.settingsDialog?.isBusy&&
     this.lastSettingsSaveOutcome!=='unknown'&&this.bridgeUrl===bridgeUrl&&this.bridgeToken===capabilityToken&&this.privateDesktop===owner;
-   if(!capabilityToken||!current()||(!privateRoute&&bridgeUrl!==DEFAULT_BRIDGE_URL)||!this.desktopBridge.available())return false;
+   if(!capabilityToken||!current()||(!privateRoute&&bridgeUrl!==DEFAULT_BRIDGE_URL&&bridgeUrl!==this.managedEndpoint)||!this.desktopBridge.available())return false;
    const connection=this.connectionIdentity();
    const previous=this.lastCatalogWake;
    // Reader and the dock can lose their connection together. Share a single
@@ -1197,7 +1198,7 @@ export default class HermesWorkbench extends Plugin {
     return await previous.attempt&&current();
    const attempt=(async()=>{
     try{
-     const result=await this.desktopBridge.ensure(DEFAULT_BRIDGE_URL,privateRoute?'restore':'resume',privateRoute?owner.id:capabilityToken);
+     const result=await this.desktopBridge.ensure(owner?.sourceUrl??bridgeUrl,privateRoute?'restore':'resume',privateRoute?owner.id:capabilityToken);
      return result?.url===bridgeUrl&&result.token===capabilityToken&&(!privateRoute||result.recoveryId===owner.id);
     }catch{return false;}
    })();
@@ -1229,7 +1230,7 @@ export default class HermesWorkbench extends Plugin {
   const meta=this.companionEvidence;
   if((localHermes(service)||!bound&&unconfiguredDefaultServe(service)&&!this.connectionViews.some(v=>v.state==='ready'))&&
      meta?.url===this.bridgeUrl&&meta.token===this.bridgeToken&&outdatedLocalBridge(this.connectionViews,meta.metadata?.bridgeVersion,pluginManifest.version)){
-   return new BridgeError(oldBridgeGuidance.join('。'),409,'local_bridge_outdated');
+   return new BridgeError(this.componentChoice()==='bundled'?'旧版连接找不到 Hermes，请在「全局设置 → Hermes 连接」点「修复连接」。':oldBridgeGuidance.join('。'),409,'local_bridge_outdated');
   }
   const transient=service.state==='offline'&&(!localHermes(service)||
    ['gateway_offline','gateway_read','timeout','launcher_missing','launcher_failed','package_query_failed','package_alias_missing'].includes(localProblem(service)));
@@ -2459,7 +2460,7 @@ export default class HermesWorkbench extends Plugin {
   const recoveryId=settings.desktopRecoveryId;
   if(retry&&(sourceToken||sourceUrl!==DEFAULT_BRIDGE_URL||recoveryId!==retry.id||settings.hermesConnectionId!==retry.preference))return;
   let restored;
-  if(sourceUrl===DEFAULT_BRIDGE_URL&&typeof recoveryId==='string'&&/^[a-f0-9]{64}$/.test(recoveryId)&&this.desktopBridge.available()){
+  if(typeof recoveryId==='string'&&/^[a-f0-9]{64}$/.test(recoveryId)&&this.desktopBridge.available()){
    try{restored=await this.desktopBridge.ensure(sourceUrl,'restore',recoveryId);}
    catch(error){
     // A private pairing need not have a primary token. If its listener is
@@ -2485,9 +2486,10 @@ export default class HermesWorkbench extends Plugin {
    }
    if(!current())return;
   }
-  this.privateDesktop=restored?.url===PRIVATE_DESKTOP_URL&&restored.recoveryId===recoveryId&&typeof recoveryId==='string'
+  this.privateDesktop=restored&&privateEndpoint(restored)&&restored.url!==sourceUrl&&restored.recoveryId===recoveryId&&typeof recoveryId==='string'
    ?{id:recoveryId,sourceUrl,sourceToken}:undefined;
-  this.bridgeUrl=this.privateDesktop?PRIVATE_DESKTOP_URL:sourceUrl;
+  this.managedEndpoint=undefined;
+  this.bridgeUrl=this.privateDesktop?restored!.url:sourceUrl;
   this.bridgeToken=this.privateDesktop?restored!.token:sourceToken;
   this.recoverLocalDesktop=false;
   this.confirmedConnectionId=settings.hermesConnectionId as string|undefined;this.selectedConnectionId=this.confirmedConnectionId||'serve-local';
@@ -2504,6 +2506,7 @@ export default class HermesWorkbench extends Plugin {
    let local;
    try{local=await this.desktopBridge.ensure(resumeUrl,'resume',resumeToken);}catch{/* Existing manual connections still use the normal read below. */}
    if(this.disposed||this.settingsSaving||this.bridgeUrl!==resumeUrl||this.bridgeToken!==resumeToken)return;
+   if(local?.url===resumeUrl&&local.token===resumeToken)this.managedEndpoint=local.url;
    this.recoverLocalDesktop=local?.url===DEFAULT_BRIDGE_URL&&local.token===resumeToken&&!local.started;
   }
   await this.refreshConnection();
@@ -2559,9 +2562,9 @@ export default class HermesWorkbench extends Plugin {
  // particular, detection must not retry that credential at the default URL.
  private settingsPairing(input:BridgeSettingsInput){
   const bridgeUrl=input.url||this.bridgeUrl;
-  const stored=this.privateDesktop&&bridgeUrl!==PRIVATE_DESKTOP_URL
+  const stored=this.privateDesktop&&bridgeUrl!==this.bridgeUrl
    ?(bridgeUrl===this.privateDesktop.sourceUrl?this.privateDesktop.sourceToken:''):this.bridgeToken;
-  const inspect=input.detect&&bridgeUrl!==PRIVATE_DESKTOP_URL?detectLocalBridge:inspectLocalBridge;
+  const inspect=input.detect&&!this.privateDesktop&&bridgeUrl!==this.managedEndpoint?detectLocalBridge:inspectLocalBridge;
   return {bridgeUrl,capabilityToken:input.token||stored,inspect};
  }
  private async inspectSettingsCandidate(input:BridgeSettingsInput,isCurrent:()=>boolean):Promise<BridgeInspection>{
@@ -2583,7 +2586,7 @@ export default class HermesWorkbench extends Plugin {
   const originalUrl=this.bridgeUrl,originalToken=this.bridgeToken,originalPreference=this.confirmedConnectionId;
   const previous=this.privateDesktop;
   const {bridgeUrl,capabilityToken:candidateToken,inspect}=this.settingsPairing(input);
-  const retainedId=recoveryId??(bridgeUrl===PRIVATE_DESKTOP_URL&&candidateToken===originalToken?previous?.id:undefined);
+  const retainedId=recoveryId??(bridgeUrl===originalUrl&&candidateToken===originalToken?previous?.id:undefined);
   // Invalidate late room association results at the beginning of a replacement,
   // even when the final read fails or the address ultimately stays the same.
   this.roomConnectionVersion++;
@@ -2593,11 +2596,21 @@ export default class HermesWorkbench extends Plugin {
    check();
    const config={selectedConnectionId:input.connectionId||originalPreference,bridgeUrl:checkedBridgeUrl(bridgeUrl),capabilityToken:candidateToken};
    result=await inspect(config,fetch,current);check();
+   const firstPrivate=!!recoveryId&&!originalToken&&!previous;
+   if(!result.bridgeAuthenticated&&(input.component==='bundled'||firstPrivate))return this.recoveryFailure(result,'recovery_unavailable');
    if(!result.bridgeAuthenticated){const inspection:BridgeInspection={...result,saveOutcome:'failed'};this.settingsInspectionScopes.set(inspection,{url:result.url,token:candidateToken,connectionId:originalPreference});return inspection;}
    if(expectedLocal&&!this.verifiedLocal(result,expectedLocal))return this.recoveryFailure(result,'recovery_unavailable');
-   if(recoveryId&&!this.recoveryReady(result))return this.recoveryFailure(result,'recovery_offline');
+   if(recoveryId&&(input.component==='bundled'||firstPrivate)){
+    // First setup or explicit repair. Check the running bundle again
+    // at commit. A missing Hermes session must not prevent direct models.
+    if(!this.bundledVerified(result))return this.recoveryFailure(result,'recovery_unavailable');
+   }else if(recoveryId&&!this.recoveryReady(result))return this.recoveryFailure(result,'recovery_offline');
    const saved=await this.readPluginSettings();check();
    const sourceToken=previous?.sourceToken??originalToken,sourceUrl=previous?.sourceUrl??originalUrl;
+   if(firstPrivate&&(saved.desktopRecoveryId!==undefined||saved.bridgeToken||saved.hermesConnectionId||resolveBridgeUrl(saved)!==sourceUrl))
+    throw Object.assign(Error('原连接已变化，请重新检查。'),{saveOutcome:'stale'});
+   if(input.component&&(saved.bridgeToken!==sourceToken||resolveBridgeUrl(saved)!==sourceUrl||saved.desktopRecoveryId!==previous?.id))
+    throw Object.assign(Error('原连接已变化，请重新检查。'),{saveOutcome:'stale'});
    if((typeof saved.bridgeToken==='string'&&saved.bridgeToken!==sourceToken)||(typeof saved.bridgeUrl==='string'&&resolveBridgeUrl(saved)!==sourceUrl)||saved.hermesConnectionId!==originalPreference||
       previous&&saved.desktopRecoveryId!==previous.id)throw Error('连接设置或已保存偏好已变化，候选连接未保存，请重新核对');
    const candidate=result.connections?.find(v=>v.id===input.connectionId);
@@ -2615,6 +2628,7 @@ export default class HermesWorkbench extends Plugin {
    if(readback.bridgeUrl!==next.bridgeUrl||readback.bridgeToken!==next.bridgeToken||readback.desktopRecoveryId!==next.desktopRecoveryId||readback.hermesConnectionId!==preference)throw Error('设置写入结果未确认，请重新打开设置核对，未切换当前会话');
    changed=result.url!==originalUrl||candidateToken!==originalToken;
    this.rememberThreads();for(const root of this.roomViews.keys())this.saveDraft(root);
+   if(changed)this.managedEndpoint=undefined;
    this.bridgeUrl=result.url;this.bridgeToken=candidateToken;
    this.privateDesktop=retainedId?{id:retainedId,sourceUrl,sourceToken}:undefined;
    this.recoverLocalDesktop=false;clearTimeout(this.desktopRetry);this.pendingDesktop=undefined;this.resumePrivateStartup=undefined;
@@ -2668,12 +2682,12 @@ export default class HermesWorkbench extends Plugin {
  }
  openSetting():void {if(!this.disposed)this.openSettings(document.activeElement as HTMLElement||document.body);}
  private verifiedLocal(report:BridgeInspection,expected?:string){
-  if(!report.bridgeAuthenticated||report.url!==PRIVATE_DESKTOP_URL)return;
+  if(!report.bridgeAuthenticated||!privateAddress(report.url))return;
   const local=automaticHermes(report.connections||[]);
   return local&&(!expected||local.installId===expected)?local:undefined;
  }
  private recoveryReady(report:BridgeInspection):boolean{
-  return report.url===PRIVATE_DESKTOP_URL&&report.bridgeAuthenticated&&
+  return privateAddress(report.url)&&report.bridgeAuthenticated&&
    (report.hermesReady||Boolean(automaticHermes(report.connections||[],this.confirmedConnectionId)));
  }
  private recoveryFailure(report:BridgeInspection|undefined,code:'recovery_offline'|'recovery_unavailable'):BridgeInspection{
@@ -2730,7 +2744,7 @@ export default class HermesWorkbench extends Plugin {
    progress('正在启用内置连接…');
    local=await this.desktopBridge.ensure(DEFAULT_BRIDGE_URL,retry?'restore':'recover',retry?.id||'',message=>{if(current())progress(message);});
    check();
-   if(local?.url!==PRIVATE_DESKTOP_URL||!local.recoveryId||!/^[a-f0-9]{64}$/.test(local.recoveryId)||retry&&retry.id!==local.recoveryId){
+   if(!local||!privateEndpoint(local)||!local.recoveryId||!/^[a-f0-9]{64}$/.test(local.recoveryId)||retry&&retry.id!==local.recoveryId){
     return failed(original||this.recoveryFailure(undefined,'recovery_unavailable'));
    }
    progress('正在确认 Hermes 会话可用…');
@@ -2764,9 +2778,49 @@ export default class HermesWorkbench extends Plugin {
   progress('正在记住本机连接…');
   return this.rememberSettingsInspection(()=>this.connectSettingsBridge(next,isCurrent,local.recoveryId),isCurrent,true,next);
  }
+ private componentChoice():BridgeSettingsInput['component']{
+  if(!this.desktopBridge.available()||this.lastSettingsSaveOutcome==='unknown')return;
+  if(this.privateDesktop?.sourceToken)return 'original';
+  if(!this.privateDesktop&&this.bridgeToken&&/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):[1-9]\d{0,4}$/.test(this.bridgeUrl))return 'bundled';
+ }
+ private bundledVerified(result:BridgeInspection):boolean{
+  return result.bridgeAuthenticated&&result.evidence?.code==='ok'&&
+   result.evidence.companion?.bridgeVersion===pluginManifest.version;
+ }
+ private async switchDesktopComponent(input:BridgeSettingsInput,isCurrent:()=>boolean,progress:(message:string)=>void):Promise<BridgeInspection>{
+  const guard=this.settingsGuard(),current=()=>guard()&&isCurrent();
+  const check=()=>{
+   if(!current()||!input.component||input.component!==this.componentChoice()||input.token||input.url!==this.bridgeUrl||this.settingsSaving)
+    throw Object.assign(Error('连接已变化，请重新检查。'),{saveOutcome:'stale'});
+  };
+  check();
+  // Returning uses the retained primary token only at its original address.
+  const next:BridgeSettingsInput={url:this.privateDesktop?.sourceUrl??this.bridgeUrl,token:'',detect:false,bridgeOnly:true,component:input.component};
+  if(input.component==='original'){
+   progress('正在核对原连接…');
+   return this.rememberSettingsInspection(()=>this.connectSettingsBridge(next,isCurrent),isCurrent,true,next);
+  }
+  progress('正在核对当前组件…');
+  const primary=await this.inspectSettingsCandidate(next,current);
+  check();
+  if(!primary.bridgeAuthenticated||primary.evidence?.code!=='ok'||!olderComponent(primary.evidence.companion?.bridgeVersion,pluginManifest.version))
+   return this.rememberSettingsInspection(async()=>primary,isCurrent);
+  progress('正在启用内置组件…');
+  const local=await this.desktopBridge.ensure(this.bridgeUrl,'recover','',message=>{if(current())progress(message);});
+  check();
+  if(!local||!privateEndpoint(local)||local.url===this.bridgeUrl||!local.recoveryId||!/^[a-f0-9]{64}$/.test(local.recoveryId)||!local.token||local.token===this.bridgeToken)
+   throw new DesktopBridgeError('setup_failed');
+  const candidate={...next,url:local.url,token:local.token};
+  const verified=await this.inspectSettingsCandidate(candidate,current);
+  check();
+  if(!this.bundledVerified(verified))return this.rememberSettingsInspection(async()=>this.recoveryFailure(verified,'recovery_unavailable'),isCurrent);
+  progress('正在保存内置连接…');
+  return this.rememberSettingsInspection(()=>this.connectSettingsBridge(candidate,isCurrent,local.recoveryId),isCurrent,true,candidate);
+ }
  private async autoConnectDesktop(input:BridgeSettingsInput,isCurrent:()=>boolean,progress:(message:string)=>void):Promise<BridgeInspection>{
   const guard=this.settingsGuard(),current=()=>guard()&&isCurrent();
   if(!current()||this.settingsSaving)throw Object.assign(Error('请先完成当前操作'),{saveOutcome:'stale'});
+  if(input.component)return this.switchDesktopComponent(input,isCurrent,progress);
   const url=input.url||this.bridgeUrl;
   const pending=this.pendingDesktop;
   if(!input.token&&pending&&pending.report===this.lastSettingsInspection&&url===DEFAULT_BRIDGE_URL&&
@@ -2799,8 +2853,8 @@ export default class HermesWorkbench extends Plugin {
   };
   let candidate={url,token:this.settingsPairing(input).capabilityToken,detect:false};
   let inspected:BridgeInspection|undefined;
-  if(!input.token&&this.privateDesktop&&url===PRIVATE_DESKTOP_URL){
-   const local=await this.desktopBridge.ensure(DEFAULT_BRIDGE_URL,'restore',this.privateDesktop.id,message=>{if(current())progress(message);});
+  if(!input.token&&this.privateDesktop&&url===this.bridgeUrl){
+   const local=await this.desktopBridge.ensure(this.privateDesktop.sourceUrl,'restore',this.privateDesktop.id,message=>{if(current())progress(message);});
    check();
    if(local?.url!==url||local.recoveryId!==this.privateDesktop.id||local.token!==this.bridgeToken)
     return failure(this.recoveryFailure(undefined,'recovery_unavailable'));
@@ -2823,11 +2877,13 @@ export default class HermesWorkbench extends Plugin {
        !['pairing_required','pairing_rejected'].includes(inspected.evidence?.code||'')))return failure(inspected);
   }
   check();
+  const initial=!this.bridgeToken&&!this.confirmedConnectionId&&!this.privateDesktop&&url===DEFAULT_BRIDGE_URL&&url===this.bridgeUrl;
+  let firstRecoveryId:string|undefined,desktopUrl:string|undefined;
   if(!input.token&&!inspected?.bridgeAuthenticated){
    const prior=inspected;
    progress('正在查找这台电脑的配对…');
    let local;
-   try{local=await this.desktopBridge.ensure(url,'connect','',message=>{if(current())progress(message);});}
+   try{local=await this.desktopBridge.ensure(url,'connect','',message=>{if(current())progress(message);},initial);}
    catch(error){
     check();
     // A standalone companion can have a private pairing file of its own.
@@ -2843,12 +2899,17 @@ export default class HermesWorkbench extends Plugin {
    }
    check();
    if(!local)throw new DesktopBridgeError('setup_failed');
+   if(local.recoveryId){
+    if(!initial||!privateEndpoint(local)||!/^[a-f0-9]{64}$/.test(local.recoveryId))throw new DesktopBridgeError('setup_failed');
+    firstRecoveryId=local.recoveryId;
+   }else desktopUrl=local.url;
    if(prior&&prior.url===local.url&&candidate.token===local.token&&!local.started)return failure(prior,true);
    candidate={url:local.url,token:local.token,detect:false};
    progress('正在验证本机配对…');
    inspected=await inspect(candidate.token,candidate.url);
   }
   if(!inspected)throw new DesktopBridgeError('setup_failed');
+  if(firstRecoveryId&&!this.bundledVerified(inspected))return failure(this.recoveryFailure(inspected,'recovery_unavailable'));
   if(!inspected.bridgeAuthenticated)return failure(inspected,!input.token&&!inspected.evidence?.reads.some(r=>r.httpStatus===403));
   const ready=inspected.connections?.filter(view=>view.kind!=='legacy-api'&&view.state==='ready')||[];
   // An already paired instance cannot upgrade its launcher by saving the same pairing again.
@@ -2864,7 +2925,9 @@ export default class HermesWorkbench extends Plugin {
   progress('正在保存并核对连接…');
   // connectSettingsBridge guards the old scope until commit and the new scope
   // after verified readback. The dialog guard must not freeze the old token.
-  return this.rememberSettingsInspection(()=>this.connectSettingsBridge(next,isCurrent),isCurrent,true,next);
+  const result=await this.rememberSettingsInspection(()=>this.connectSettingsBridge(next,isCurrent,firstRecoveryId),isCurrent,true,next);
+  if(desktopUrl===this.bridgeUrl&&candidate.token===this.bridgeToken)this.managedEndpoint=desktopUrl;
+  return result;
  }
  private openSettings(root:HTMLElement,pane:'work'|'hermes'|'ekko'='work',onReturn?:()=>void):void {
   if(this.disposed||this.settingsDialog?.isBusy){onReturn?.();return;}
@@ -2880,7 +2943,7 @@ export default class HermesWorkbench extends Plugin {
    save:async()=>{throw Error('请点击“使用此连接”保存设置');},
    inspectBridge:(input,current)=>this.rememberSettingsInspection(()=>this.inspectSettingsCandidate(input,current),current,false,input),
    connectBridge:(input,current)=>this.rememberSettingsInspection(()=>this.connectSettingsBridge(input,current),current,true,input),
-   startingLocal:()=>this.startingLocal,
+   startingLocal:()=>this.startingLocal,usingPrivate:()=>!!this.privateDesktop,componentChoice:()=>this.componentChoice(),
    autoConnectBridge:this.desktopBridge.available()?(input,current,progress)=>this.autoConnectDesktop(input,current,progress):undefined,
    defaultNotebookId:()=>this.defaultWorkNotebookId,
    listNotebooks:async()=>{await this.readWorkNotebookSetting();return this.workHost.listNotebooks();},

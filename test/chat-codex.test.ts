@@ -448,3 +448,88 @@ test('旧 Bridge 只回传默认目录或混合目录时拒绝作为 Codex 使�
  const hermes={name:'example',agentId:'sample',profile:'example',installId:null,connectionId:'hermes-a2a-local',identity:'a'.repeat(64)};
  assert.throws(()=>readReadingModelCatalog({codexVersion:1,agents:[hermes],sources:{codex:'ready'}}),/Codex/);
 });
+
+test('订阅连接仅接收配对后的本机操作，不接收下载地址、凭证、文档或模型参数',async t=>{
+  const calls:string[]=[];
+  const runtime={subscription:async({action}:Any)=>{calls.push(action);return {state:'ready',detail:'private-diagnostic'};}};
+  const {server}=createBridgeServer({capability:CAP,codexRuntime:runtime,connections:{connections:[]}});
+  const url=await listen(server);t.after(()=>close(server));
+  const post=(body:Any,token=CAP,query='')=>fetch(url+'/model-chat/subscription'+query,{
+    method:'POST',headers:{'Content-Type':'application/json','X-Siyuan-Collab-Token':token},body:JSON.stringify(body)});
+  assert.ok(!(await post({action:'prepare'},'missing')).ok);
+  for(const body of [{action:'login',url:'https://example.com'},{action:'login',token:'secret'},{action:'other'},{}])
+    assert.ok(!(await post(body)).ok);
+  assert.ok(!(await post({action:'login'},CAP,'?cmd=anything')).ok);
+  assert.deepEqual(calls,[]);
+  const res=await post({action:'prepare'});
+  assert.equal(res.status,200);
+  assert.deepEqual(await res.json(),{data:{state:'ready'}});
+  assert.deepEqual(calls,['prepare']);
+});
+
+test('没有 PATH 时仍能通过订阅登录。浏览器和读取模型都使用独立目录，断开后不再使用该目录',async t=>{
+ const f=await setup(t,{version:'0.180.0'},true);
+ const dir=join(f.options.env.HOME,'isolated');
+ const {createSubscription}=await import('../scripts/codex-subscription.mjs' as string);
+ const children:Any[]=[];
+ const options={...f.options,env:{...f.options.env,LOCALAPPDATA:dir,PATH:'',codex_home:join(dir,'external')},spawnImpl(exe:string,args:string[],opts:Any){
+   if(args[0]==='app-server')return f.options.spawnImpl(exe,args,opts);
+   children.push({exe,args,opts});return spawn(process.execPath,['-e','process.exit(0)'],opts);
+ }};
+ const managed=createSubscription({...options,install:async()=>f.native});
+ const runtime=f.create({...options,managed});
+ const signal=new AbortController().signal;
+ assert.equal((await runtime.catalog()).issue,'chat_codex_unavailable');assert.equal(children.length,0);
+ assert.deepEqual(await runtime.subscription({action:'prepare',signal}),{state:'ready'});
+ assert.equal(children.length,0);
+ assert.deepEqual(await runtime.subscription({action:'login',signal}),{state:'connected'});
+ assert.equal(children.length,1);
+ const {opts,args}=children[0];
+ assert.equal(args[0],'login');assert.equal(opts.shell,false);assert.equal(opts.stdio,'ignore');
+ assert.ok(opts.env.CODEX_HOME.startsWith(dir));assert.equal(opts.env.codex_home,undefined);assert.equal(opts.env.OPENAI_API_KEY,undefined);
+ assert.equal((await runtime.catalog()).managed,true);
+ const target=(await runtime.catalog()).choices[0];assert.ok(target);
+ await runtime.complete(turn(target));
+ assert.ok(f.invocations.every(call=>call.opts.env.CODEX_HOME.startsWith(dir)&&call.opts.env.codex_home===undefined));
+ assert.deepEqual(await runtime.subscription({action:'disconnect',signal}),{state:'disconnected'});
+ assert.equal(children[1].args[0],'logout');
+ // A directory not created by a verified login is never logged out or removed.
+ const account=join(dir,'siyuan-ai-collab','codex-subscription','account');
+ await mkdir(account);await writeFile(join(account,'keep.txt'),'original');
+ await assert.rejects(runtime.subscription({action:'disconnect',signal}),{code:'chat_codex_disconnect'});
+ assert.equal(children.length,2);assert.equal(await readFile(join(account,'keep.txt'),'utf8'),'original');
+ assert.equal((await runtime.catalog()).issue,'chat_codex_unavailable');
+});
+
+test('取消登录会终止子进程，不激活半成品；另一窗口不会并行打开浏览器',async t=>{
+ const f=await setup(t,{},true);
+ const {createSubscription}=await import('../scripts/codex-subscription.mjs' as string);
+ const env={...f.options.env,LOCALAPPDATA:join(f.options.env.HOME,'local'),PATH:''};
+ let child:ReturnType<typeof spawn>|undefined;
+ const opts={...f.options,env,install:async()=>f.native,spawnImpl:()=>child=spawn(process.execPath,['-e','setInterval(()=>{},500)'])};
+ const runtime=f.create({...opts,managed:createSubscription(opts)});
+ const ctl=new AbortController(),signal=ctl.signal;
+ const login=runtime.subscription({action:'login',signal});
+ const done=assert.rejects(login,{code:'chat_codex_interrupted'});
+ try {
+   for(let i=0;i<100&&!child;i++)await new Promise(resolve=>setTimeout(resolve,10));
+   assert.ok(child);
+   await assert.rejects(runtime.subscription({action:'login',signal}),{code:'chat_codex_busy'});
+ }finally{ctl.abort();await done;child?.kill();}
+ assert.equal((await runtime.catalog()).issue,'chat_codex_unavailable');
+});
+
+test('只有校验过的固定组件才可用，损坏、缺失和超出限额时不留可执行文件',async t=>{
+ const {verifyDownload}=await import('../scripts/codex-subscription.mjs' as string);
+ const {createHash}=await import('node:crypto'),{gzipSync}=await import('node:zlib');
+ const dir=await mkdtemp(join(tmpdir(),'subscription-test-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+ const file=join(dir,'codex.exe'),exe=Buffer.from('MZ synthetic binary'),archive=gzipSync(Buffer.concat([Buffer.alloc(60),exe,Buffer.alloc(12)]));
+ const pin={offset:60,size:exe.length,max:120,bytes:archive.length,sha256:createHash('sha256').update(exe).digest('hex'),integrity:createHash('sha512').update(archive).digest('base64')};
+ const signal=new AbortController().signal;
+ for(const bad of [{offset:61},{max:70},{size:80},{bytes:archive.length-1},{integrity:'no'},{sha256:'no'}]){
+   await assert.rejects(verifyDownload(new Response(archive),file,{...pin,...bad},signal));
+   await assert.rejects(access(file));
+ }
+ await verifyDownload(new Response(archive),file,pin,signal);
+ assert.deepEqual(await readFile(file),exe);
+});

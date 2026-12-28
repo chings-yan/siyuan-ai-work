@@ -103,7 +103,8 @@ test('订阅套餐通过实际 Bridge 会话按需读取 Codex，登录后可重
  assert.deepEqual(requests,[providers]);
  global.action.click();global.action.click();
  await until(()=>!global.action.hasAttribute('aria-busy'));
- assert.match(global.status.textContent!,/codex login/);
+ assert.match(global.status.textContent!,/用 ChatGPT 登录/);
+ assert.doesNotMatch(global.status.textContent!,/终端|codex login|CLI/);
  assert.doesNotMatch(global.root.outerHTML,/private-server-diagnostic/);
  assert.deepEqual(requests,[providers,catalog]);
  loggedIn=true;
@@ -142,4 +143,52 @@ test('旧版组件未提供错误码时，订阅入口仅识别固定提示，�
  assert.equal((await read()).issue,'chat_codex_unavailable');
  notice='当前 Codex 版本或本机配置不支持独立文本采样。此版工作台已核验官方 Codex CLI 0.173.0。';
  await assert.rejects(read(),{code:'model_chat_unsupported',message:/更新本机 Bridge/});
+});
+
+test('订阅套餐支持直接浏览器授权，完成后展示真实目录，不提交 API 草稿或登录内容',async t=>{
+ const dom=new JSDOM('<button id="settings">设置</button>'),doc=dom.window.document;
+ const requests:string[]=[];
+ const server=createServer(async(req,res)=>{
+  assert.equal(req.headers['x-siyuan-collab-token'],CAP);
+  assert.equal(req.headers['x-siyuan-document-root'],undefined);
+  if(req.url==='/reader/api-providers')return send(res,{data:{revision:1,providers:[]}});
+  if(req.url==='/model-chat/subscription'){
+    let data='';for await(const chunk of req)data+=chunk;
+    const body=JSON.parse(data);assert.deepEqual(Object.keys(body),['action']);
+    requests.push(body.action);return send(res,{data:{state:body.action==='login'?'connected':'ready'}});
+  }
+  if(req.url==='/model-chat/catalog?kind=codex'){
+    requests.push('catalog');return send(res,{data:{managed:true,choices:[{kind:'codex',id:'codex:text',model:'text-model',identity:'7'.repeat(64),label:'Codex · text-model'}]}});
+  }
+  send(res,{},404);
+ });
+ const bridgeUrl=await listen(server);
+ const h=openModelChatProviders(doc.querySelector('button')!,'codex',()=>({bridgeUrl,capabilityToken:CAP}),()=>{},()=>{});
+ t.after(async()=>{h.close();dom.window.close();await close(server);});
+ const el=(key:string)=>doc.querySelector<HTMLButtonElement>('[data-reader-provider-'+key+']')!;
+ for(let i=0;i<100&&el('add').disabled;i++)await new Promise(r=>setTimeout(r,10));
+ el('add').click();el('preset').value='codex';el('preset').dispatchEvent(new dom.window.Event('change'));
+ assert.deepEqual(requests,[]);
+ const start=doc.querySelector<HTMLButtonElement>('[data-codex-connect]');
+ assert.ok(start&&!start.closest('[hidden]'));assert.match(start.textContent!,/ChatGPT/);
+ assert.match(el('codex').textContent!,/下载.*MB/);
+ start.click();
+ for(let i=0;i<150&&!el('codex-status').textContent!.includes('text-model');i++)await new Promise(r=>setTimeout(r,10));
+ assert.deepEqual(requests,['prepare','login','catalog']);
+ assert.match(el('codex-status').textContent!,/text-model/);
+ assert.equal(doc.querySelector('[data-codex-disconnect]')!.textContent,'退出登录');
+ assert.match(el('codex').textContent!,/不会取消订阅/);
+});
+
+test('准备后切换连接时，登录不会落到另一个服务上',async()=>{
+ const {ReaderModelApiSettingsSession}=await import('../src/reader/model-api-settings-session.ts');
+ let address='http://127.0.0.1:45671';
+ const calls:string[]=[];
+ const port=new ReaderModelApiSettingsSession(()=>({bridgeUrl:address,capabilityToken:CAP}),
+  cfg=>({codexSubscription:async(action:string)=>{calls.push(cfg.bridgeUrl+' '+action);}} as any));
+ const signal=new AbortController().signal;
+ await port.codexSubscription('prepare',signal);
+ address='http://127.0.0.1:45672';
+ await assert.rejects(port.codexSubscription('login',signal),{code:'reader_api_pairing_changed'});
+ assert.deepEqual(calls,['http://127.0.0.1:45671 prepare']);
 });

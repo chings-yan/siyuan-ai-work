@@ -1,3 +1,4 @@
+import {CodexConnection} from '../model-chat/subscription.ts';
 import type {AiChoice,TodoAssistant} from './assistant.ts';
 import type {DailyPlan,TodoDaily} from './daily.ts';
 import {isReminderTarget,type ReminderTarget,type TodoHermes} from './hermes.ts';
@@ -97,6 +98,7 @@ export class DailyPanel{
         <select data-daily-model aria-label="简报模型"></select>
         <button type="button" data-daily-refresh-model>刷新模型</button>
       </div>
+      <div data-daily-subscription hidden></div>
       <p>列出已逾期、今天截止和今天计划的未完成任务，最多 24 条。使用你的收集范围，不受当前工作区和筛选影响。</p>
       <p data-daily-privacy hidden></p>
       <label class="to-permission" data-daily-approval hidden>
@@ -153,9 +155,17 @@ export class DailyPanel{
       save.disabled=!valid||external||ai;
     }
     const loadTarget=()=>target.load(s=>hermes.catalog(s));
+    const subscription=new CodexConnection(el('subscription'),assistant,()=>loadModel(),
+      busy=>{el<HTMLButtonElement>('refresh-model').disabled=busy;});
+    signal.addEventListener('abort',()=>subscription.hide(),{once:true});
     const loadModel=()=>{
+      subscription.hide();
       const route=kind.value;
-      if(route==='api'||route==='codex')void model.load(s=>assistant.catalog(route,s));
+      if(route==='api'||route==='codex')void model.load(async s=>{
+        const choices=await assistant.catalog(route,s);
+        if(!s.aborted&&route==='codex'&&!choices.length)subscription.show();
+        return choices;
+      });
     };
     channel.onchange=()=>{
       if(channel.value==='local')target.clear();
@@ -163,6 +173,7 @@ export class DailyPanel{
       changed();
     };
     kind.onchange=()=>{
+      subscription.hide();
       if(kind.value==='local')model.clear();else loadModel();
       changed();
     };

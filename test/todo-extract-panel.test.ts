@@ -153,3 +153,13 @@ test('同一任务名和计划有不同的截止日时可分别确认，完全�
  h.set('[data-deadline-day]','2026-08-03');h.click('[data-save]');await tick();
  assert.deepEqual(h.writes.map(r=>r.fields.deadline),['2026-08-03','2026-08-04']);
 });
+
+test('提取任务可直接连接订阅，授权成功仅刷新模型，保留原始输入',async t=>{
+ const f=setup(t);let ready=false;
+ f.assistant.catalog=async kind=>ready?[{kind,key:'key',label:'chatgpt text'}]:[];
+ Object.assign(f.assistant,{codexSubscription:async(action:string)=>{if(action==='login')ready=true;}});
+ f.set('[data-kind]','codex');await tick();
+ assert.ok(f.get('[data-codex-connect]'));f.click('[data-codex-connect]');await tick();
+ assert.equal(f.get('textarea').value,'选中原话');
+ assert.match(f.get('[data-model]').textContent!,/chatgpt text/);assert.deepEqual(f.sends,[]);assert.deepEqual(f.writes,[]);
+});

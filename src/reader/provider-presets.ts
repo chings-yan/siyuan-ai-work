@@ -20,10 +20,10 @@ export const customPreset:ProviderPreset={
   id:'custom',label:'自定义服务',name:'',group:'自定义',baseUrl:'',
   help:'选择服务支持的接口协议，填写其公布的 API 基础地址。',keywords:'兼容 OpenAI Anthropic Responses 本机',
 };
-// A directory shortcut to an existing local login, never an API provider.
+// Uses the local subscription flow. No API provider record is created.
 export const codexPreset:ProviderPreset={
   id:'codex',label:'Codex · ChatGPT 登录',group:'订阅套餐',baseUrl:'',keywords:'OpenAI 本机账户 ChatGPT Plus Pro',
-  help:'使用本机 Codex CLI 的 ChatGPT 登录，无需填写 API 密钥。阅读时在「阅读模型 → Codex」选择模型，供导读、导图和题卡使用。',
+  help:'使用 ChatGPT 订阅额度，无需 API 密钥。',
 };
 const openaiDoc='https://developers.openai.com/api/docs/guides/migrate-to-responses';
 const qwen={

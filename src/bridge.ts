@@ -134,8 +134,14 @@ const safeNewError:Record<string,string> = {
   model_chat_rejected:'服务商拒绝了请求，请核对模型、输入与当前额度。',
   model_chat_timeout:'等待模型答复超时，请核对本轮状态。',model_chat_unavailable:'模型服务或本机 Bridge 暂不可用。',
   model_chat_incomplete:'未能核对完整的文字答复。请在服务商设置中确认模型 ID，并选用支持文本对话的模型。',model_chat_unsupported:'请先更新本机配套 Bridge。',
-  chat_codex_unavailable:'本机 Bridge 找不到可用的 Codex CLI。',chat_codex_unsupported:'请核对本机 Codex CLI 版本与配置，本版支持 0.173.0 和 0.180.0。',
-  chat_codex_login:'请在 Bridge 所在机器上用 ChatGPT 账号登录官方 Codex CLI。',chat_codex_target:'Codex 账户或模型已变化，请重新选择。',
+  chat_codex_busy:'另一项 Codex 操作正在进行，请稍后重试。',
+  chat_codex_download:'下载未完成。请检查网络和电脑可用空间后重试。',
+  chat_codex_browser:'ChatGPT 登录未完成，请检查默认浏览器后重试。',
+  chat_codex_platform:'订阅登录需要 Windows x64 或 ARM64 桌面版。',
+  chat_codex_disconnect:'未能退出登录，请重新检查登录状态。',
+  chat_codex_linked:'已连接订阅。要换账号，请先在模型服务商中退出登录。',
+  chat_codex_unavailable:'还没连接 Codex，请用 ChatGPT 登录。',chat_codex_unsupported:'当前 Codex 版本不兼容，请在「阅读模型 → Codex」中用 ChatGPT 登录。',
+  chat_codex_login:'请用 ChatGPT 登录后再试。',chat_codex_target:'Codex 账户或模型已变化，请重新选择。',
   chat_codex_input:'本轮输入超出 Codex 支持范围。',chat_codex_interrupted:'本次 Codex 调用已中断。',
   chat_codex_timeout:'等待 Codex 超时。',chat_codex_failed:'本次 Codex 调用未完成，请核对本机登录与额度。',
   chat_codex_incomplete:'Codex 未返回可保存的完整文字答复。',
@@ -386,7 +392,7 @@ export class HermesBridgeClient {
     const headers:Record<string,string>={'Content-Type':'application/json',...headerRecord(initial)};
     if(path==='/health') return checkedHeaders(headers);
     if(newRoute(path) && !this.config.capabilityToken) throw new BridgeError('缺少 Bridge 能力凭证',401,'auth_failed');
-    const documentScoped=!path.startsWith('/model-chat/catalog')&&path!=='/connections'&&path!=='/reader/api-settings'&&
+    const documentScoped=path!=='/model-chat/subscription'&&!path.startsWith('/model-chat/catalog')&&path!=='/connections'&&path!=='/reader/api-settings'&&
       path!=='/reader/api-providers'&&path!==readerModelsRoute&&!path.startsWith('/hermes-bots/');
     if(documentScoped && !isValidDocumentRootId(this.config.documentRootId)) throw new BridgeError('请先打开一个思源文档',400,'invalid_document_root');
     if(this.config.capabilityToken) headers['X-Siyuan-Collab-Token']=this.config.capabilityToken;
@@ -441,14 +447,18 @@ export class HermesBridgeClient {
   }
   private async modelChatRequest(path:string,signal?:AbortSignal,body?:object):Promise<any>{
     try {
-      const deadline=AbortSignal.timeout(body?240000:30000);
+      const deadline=AbortSignal.timeout(path==='/model-chat/subscription'?660000:body?240000:30000);
       const active=[deadline,signal,this.config.signal].filter((s):s is AbortSignal=>!!s);
       return await this.request(path,{signal:AbortSignal.any(active),...(body?{method:'POST',body:JSON.stringify(body)}:{})});
     }catch(error){
       if(signal?.aborted||this.config.signal?.aborted)throw new DOMException('已停止','AbortError');
       if(error instanceof BridgeError){
+        if(path==='/model-chat/subscription'&&error.code==='model_chat_timeout')
+          throw new BridgeError('连接超时。请检查网络后重新登录。',504,'chat_codex_timeout');
         if(error.status===404&&!Object.hasOwn(safeNewError,error.code??'')||error.code==='document_scope_required')
-          throw new BridgeError('当前本机 Bridge 尚无模型对话接口，请更新配套 Bridge。',404,'model_chat_unsupported');
+          throw new BridgeError(path==='/model-chat/subscription'?
+            '请打开「全局设置 → Hermes 连接」检查连接，点「修复连接」或在「地址与配对」中选「使用内置连接」。':
+            '当前本机 Bridge 尚无模型对话接口，请更新配套 Bridge。',404,'model_chat_unsupported');
         if(error.code==='auth_failed'||error.code==='unauthorized'||error.code==='origin_denied')throw new BridgeError('本机 Bridge 配对未通过，请核对已保存的连接。',error.status,'auth_failed');
         if(Object.hasOwn(safeNewError,error.code??''))throw new BridgeError(safeNewError[error.code!],error.status,error.code);
         if(error.status===401||error.status===403)throw new BridgeError('请在「全局设置 → Hermes 连接」中核对本机 Bridge 配对。',error.status,'auth_failed');
@@ -456,7 +466,13 @@ export class HermesBridgeClient {
       throw new BridgeError('未收到本机 Bridge 的完整答复，请核对连接。',503,'model_chat_unavailable');
     }
   }
-  async modelChatCatalog(kind:'api'|'codex',signal?:AbortSignal):Promise<{choices:ModelChatTarget[];notice?:string;issue?:string}>{
+  async codexSubscription(action:'prepare'|'login'|'disconnect',signal:AbortSignal):Promise<void>{
+    const result=(await this.modelChatRequest('/model-chat/subscription',signal,{action}))?.data;
+    const expected={prepare:'ready',login:'connected',disconnect:'disconnected'}[action];
+    if(!result||result.state!==expected||Object.keys(result).length!==1)
+      throw new BridgeError('无法核对登录状态，请更新本机 Bridge 后重试。',502,'model_chat_incomplete');
+  }
+  async modelChatCatalog(kind:'api'|'codex',signal?:AbortSignal):Promise<{choices:ModelChatTarget[];notice?:string;issue?:string;managed?:boolean}>{
     const response=await this.modelChatRequest('/model-chat/catalog'+(kind==='codex'?'?kind=codex':''),signal);
     const choices:unknown=response?.data?.choices,notice:unknown=response?.data?.notice;
     if(!Array.isArray(choices)||choices.length>512||!choices.every(t=>isModelChatTarget(t)&&(kind==='codex'?t.kind==='codex':t.kind!=='codex'))||
@@ -473,7 +489,7 @@ export class HermesBridgeClient {
       }
     }
     const known=kind==='codex'&&!choices.length&&typeof issue==='string'&&issue.startsWith('chat_codex_')&&Object.hasOwn(safeNewError,issue)?issue:undefined;
-    return {choices,...(typeof notice==='string'?{notice}:{}),...(known?{issue:known}:{})};
+    return {choices,...(kind==='codex'&&response?.data?.managed===true?{managed:true}:{}),...(known?{issue:known,notice:safeNewError[known]}:typeof notice==='string'?{notice}:{})};
   }
   async modelChatTurn(input:{target:ModelChatTarget;system:string;messages:{role:'user'|'assistant';content:string}[]},signal?:AbortSignal):Promise<string>{
     const data=(await this.modelChatRequest('/model-chat/turn',signal,input))?.data;

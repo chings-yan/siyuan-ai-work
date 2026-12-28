@@ -7,7 +7,10 @@ import {providerAccessIssue} from './model-api-settings-session.ts';
 import {ProviderModelPicker,providerModelLimit} from './provider-model-picker.ts';
 import {codexPreset,customPreset,providerGroups,providerPresets,type ProviderPreset} from './provider-presets.ts';
 
-export interface ReaderModelProvidersPort {
+import {CodexConnection,type SubscriptionPort} from '../model-chat/subscription.ts';
+
+export interface ReaderModelProvidersPort extends SubscriptionPort {
+  readonly codexManaged?:boolean;
   read():Promise<ReaderApiProviders>;
   save(change:ReaderApiProviderChange):Promise<ReaderApiProviders>;
   discover?(query:ReaderModelsQuery,signal?:AbortSignal):Promise<ReaderDiscoveredModels>;
@@ -17,9 +20,9 @@ export interface ReaderModelProvidersPort {
 function codexReadIssue(error:unknown):string{
   if(error instanceof BridgeError){
     switch(error.code){
-      case 'chat_codex_login':return '请在本机终端运行 codex login，使用 ChatGPT 登录后再读取。';
-      case 'chat_codex_unavailable':return '本机暂时无法使用 Codex CLI。请确认已安装官方 Codex CLI，且终端能运行 codex。';
-      case 'chat_codex_unsupported':return '本机 Codex CLI 版本或配置不兼容。本版支持 0.173.0 和 0.180.0。';
+      case 'chat_codex_login':return '请在「阅读模型 → Codex」中用 ChatGPT 登录。';
+      case 'chat_codex_unavailable':return '未找到已有登录。请在「阅读模型 → Codex」中用 ChatGPT 登录。';
+      case 'chat_codex_unsupported':return '当前版本不兼容。请在「阅读模型 → Codex」中用 ChatGPT 登录。';
       case 'chat_codex_timeout':return '读取 Codex 模型超时，请稍后重试。';
       case 'model_chat_unsupported':return '请更新本机 Bridge 后再读取 Codex 模型。';
       case 'reader_api_conflict':return '服务商设置已变化，请重新打开服务商。';
@@ -51,8 +54,12 @@ const fields = `
     </div>
     <div class="reader-generation-help" data-reader-provider-codex hidden>
       <p data-reader-provider-codex-help></p>
-      <p>模型对话 → 新建对话 → 本机账户 → 读取 Codex 的 ChatGPT 登录</p>
-      <p>任务 → AI 与提醒 → AI 写入，选择 Codex。每日提醒可选「清单与 Codex 简报」。</p>
+      <div data-reader-provider-subscription hidden></div>
+      <details><summary>在哪里使用？</summary>
+        <p>在「阅读模型 → Codex」选择模型，供导读、导图和题卡使用。</p>
+        <p>在「模型对话 → 新建对话 → 本机账户」选择 Codex。</p>
+        <p>「任务 → AI 与提醒」支持 AI 写入和每日提醒的 Codex 简报。</p>
+      </details>
       <p class="reader-provider-model-list" data-reader-provider-codex-status role="status"></p>
     </div>
     <fieldset class="reader-provider-draft" data-reader-provider-draft aria-label="连接及模型">
@@ -103,6 +110,7 @@ export class ReaderProviderEditor {
   private message='';
   private preset=customPreset;
   private codexRead?:AbortController;
+  private readonly subscription:CodexConnection;
   private readonly picker:ProviderModelPicker;
 
   constructor(private readonly root:HTMLElement, private readonly port:ReaderModelProvidersPort|undefined,
@@ -111,7 +119,14 @@ export class ReaderProviderEditor {
     root.innerHTML=fields;
     this.field('codex-help').textContent=codexPreset.help;
     const codexAction=this.button('codex-action');
+    this.subscription=new CodexConnection(this.field('subscription'),port,()=>{
+      this.catalogChanged();void this.openCodex();
+    },busy=>{codexAction.disabled=busy;},true);
     if(useCodex)codexAction.textContent=codexActionLabel;
+    else if(port?.codexSubscription){
+      codexAction.classList.remove('reader-generation-primary');
+      codexAction.textContent='检查已有登录';
+    }
     codexAction.onclick=()=>void this.openCodex();
     this.picker=new ProviderModelPicker(root,port,()=>this.discoveryQuery(),()=>this.canEdit(),error=>{
       const issue=providerAccessIssue(error);
@@ -172,6 +187,7 @@ export class ReaderProviderEditor {
   private visible(){return this.active()&&!this.root.hidden;}
   private canEdit(){return !!this.editing&&this.preset!==codexPreset&&this.visible()&&!this.writing&&!this.field<HTMLFieldSetElement>('draft').disabled;}
   private resetCodex(){
+    this.subscription.hide();
     this.codexRead?.abort();this.codexRead=undefined;
     const button=this.button('codex-action');
     button.removeAttribute('aria-busy');button.removeAttribute('aria-disabled');
@@ -183,6 +199,7 @@ export class ReaderProviderEditor {
     if(this.useCodex){this.useCodex();return;}
     const status=this.field('codex-status'),button=this.button('codex-action');
     if(!this.port?.codex){status.textContent='当前连接无法读取 Codex 模型，请在模型对话中查看。';return;}
+    this.subscription.hide();
     const request=this.codexRead=new AbortController();
     button.setAttribute('aria-busy','true');button.setAttribute('aria-disabled','true');
     status.textContent='正在读取本机 Codex 模型…';
@@ -190,9 +207,18 @@ export class ReaderProviderEditor {
       const models=await this.port.codex(request.signal);
       if(this.codexRead!==request||!available())return;
       if(!Array.isArray(models)||models.length>512||!models.every(name=>typeof name==='string'&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name)))throw Error();
-      status.textContent=models.length?'可用模型 · '+[...new Set(models)].join('、'):'没有可用的 Codex 文本模型。请核对本机登录和 Bridge 版本。';
+      if(this.port.codexManaged)this.subscription.show(true);
+      else if(!models.length)this.subscription.show();
+      status.textContent=models.length?'已连接 · '+[...new Set(models)].join('、'):'没有可用的 Codex 文本模型，请检查 ChatGPT 账号的订阅。';
     }catch(error){
-      if(this.codexRead===request&&available())status.textContent=codexReadIssue(error);
+      if(this.codexRead===request&&available()){
+        if(this.port.codexSubscription&&error instanceof BridgeError&&
+            ['chat_codex_login','chat_codex_unsupported','chat_codex_unavailable'].includes(error.code??'')){
+          this.subscription.show(this.port.codexManaged);
+          status.textContent=this.port.codexManaged?'当前登录已失效，请退出后重新登录。':
+            error.code==='chat_codex_login'?'还没登录。点「用 ChatGPT 登录」即可。':'未找到已有登录。点「用 ChatGPT 登录」即可。';
+        }else status.textContent=codexReadIssue(error);
+      }
     }finally{
       if(this.codexRead===request){
         this.codexRead=undefined;
@@ -233,6 +259,7 @@ export class ReaderProviderEditor {
     const draft=this.field<HTMLFieldSetElement>('draft'),codex=this.preset===codexPreset;
     const showCodex=codex&&!other;
     if(!showCodex&&!this.field('codex').hidden)this.resetCodex();
+    if(showCodex&&this.field('codex').hidden&&!this.useCodex)this.subscription.show(this.port?.codexManaged);
     this.field('codex').hidden=this.button('codex-action').hidden=!showCodex;
     this.button('cancel').textContent=codex?'返回':'取消';
     if(other&&!draft.disabled)this.picker.reset();

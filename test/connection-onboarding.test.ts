@@ -495,3 +495,22 @@ test('private recovery keeps the original authorization failure distinct from ev
   }finally{f.close();}
  }
 });
+
+test('已配对的旧组件缺失入口时只突出切换操作，编辑地址后不再提供切换',async()=>{
+ let choice='';
+ const f=ui({pluginVersion:()=> '0.4.61',pairingPresent:()=>true,componentChoice:()=> 'bundled',
+  currentConnection:()=> 'serve-local',inspectBridge:async()=>localCheck([...unusedDefault,missingLauncher]),
+  autoConnectBridge:async(input:any)=>{choice=input.component;return localCheck([...unusedDefault,missingLauncher]);}});
+ try{
+  f.click('detect-bridge');await tick();
+  assert.deepEqual(primaryActions(f),['修复连接']);
+  assert.match(f.doc.querySelector('[data-connection-next]')!.textContent!,/原.*保留|保留.*原/);
+  assert.doesNotMatch(f.doc.querySelector('[data-hermes-results]')!.textContent!,/退出思源/);
+  assert.equal(choice,'');
+  f.click('switch-component');await tick();
+  assert.equal(choice,'bundled');
+  const field=f.doc.querySelector<HTMLInputElement>('[data-setting="baseUrl"]')!;
+  field.value='http://127.0.0.1:8900';field.dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));
+  assert.equal(shownOutsideFold(f.doc.querySelector('[data-settings-action="switch-component"]')!),false);
+ }finally{f.close();}
+});

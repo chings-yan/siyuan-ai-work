@@ -740,7 +740,7 @@ test('订阅模型从阅读设置保存、切换工作区和重新打开都与�
   f.sourceType('codex').click();await tick();assert.equal(f.select('agent').value,subId);
   for(const kind of ['导图','题卡'] as const)assert.deepEqual((await resolveReadingModel(models,A,kind)).agent,subscription);
   login=false;f.button('refresh').click();await tick();
-  assert.match(f.control('status').textContent!,/codex login/);assert.ok(f.button('save').disabled);
+  assert.match(f.control('status').textContent!,/用 ChatGPT 登录/);assert.ok(f.button('save').disabled);
   assert.match(f.control('current').textContent!,/Codex · model-a/);
   await assert.rejects(models.preferredAgent(A),/不可用/);
   assert.match((await resolveReadingModel(models,A,'题卡')).issue,/尚未登录 Codex.*阅读模型/);
@@ -767,5 +767,30 @@ test('从服务商预设回到唯一的 Codex 选择器，切换接入方式和�
   assert.equal(f.select('agent').value,alpha.identity);
   f.sourceType('codex').click();await tick();f.button('close').click();assert.ok(signals[1].aborted);
   pending.resolve({catalog:{agents:[subscription]}});await tick();assert.equal(f.closed,1);
+ }finally{f.dispose();}
+});
+
+test('阅读模型直接连接 ChatGPT，完成后只刷新当前工作区，切换来源会取消登录',async()=>{
+ const calls:string[]=[];let ready=false,hold=false,stopped=false;
+ const f=fixture({workId:A,models:{agents:async()=>[],settingsSnapshot:async(_id,codex)=>({
+  catalog:codex?{agents:ready?[subscription]:[],sources:{hermes:'unknown',api:'unknown',codex:ready?'ready':'unconfigured'}}:{agents:[alpha]},
+  preference:{agent:null,inherited:false}
+ })},modelProviders:{read:async()=>blank,save:async()=>blank,
+  codexSubscription:async(action:string,signal:AbortSignal)=>{
+   calls.push(action);
+   if(hold)await new Promise<void>(resolve=>signal.addEventListener('abort',()=>{stopped=true;resolve();},{once:true}));
+   if(action==='login')ready=true;
+  }} as any});
+ try{
+  await tick();f.sourceType('codex').click();await tick();
+  const button=()=>f.control('choice').querySelector<HTMLButtonElement>('[data-codex-connect]');
+  assert.ok(button()&&!button()!.closest('[hidden]'));assert.deepEqual(calls,[]);
+  assert.ok(!f.visible(f.select('agent')));assert.ok(!f.visible(f.button('save')));
+  button()!.click();await tick();await tick();
+  assert.deepEqual(calls,['prepare','login']);assert.equal(f.select('agent').options[1].textContent,'model-a');
+  assert.equal(f.select('agent').value,'');assert.equal(f.writes.length,0);
+  ready=false;hold=true;f.button('refresh').click();await tick();
+  button()!.click();await tick();f.sourceType('hermes').click();await tick();
+  assert.ok(stopped);assert.equal(calls.length,3);assert.ok(!ready);
  }finally{f.dispose();}
 });

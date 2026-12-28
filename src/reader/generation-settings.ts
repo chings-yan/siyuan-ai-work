@@ -1,3 +1,4 @@
+import {CodexConnection} from '../model-chat/subscription.ts';
 import {hermesConnectionLabel} from '../work/destinations.ts';
 import {mountModelDialog} from './generation-settings-styles.ts';
 import {trapDialogKey} from '../work/dialog-focus.ts';
@@ -134,6 +135,7 @@ const dialog=`<section class="reader-generation-dialog" role="dialog" aria-modal
           <p>本工作区的导读、全文分析、AI 导图和题卡共用此模型。</p>
           <p data-reader-generation-destination></p>
         </div>
+        <div data-reader-generation-subscription hidden></div>
         <p data-reader-generation-status role="status" tabindex="-1"></p>
         <div class="reader-generation-source-actions" data-reader-generation-hermes-actions hidden>
           <button type="button" aria-expanded="false" data-reader-generation-hermes-help>Hermes 接入说明</button>
@@ -155,6 +157,7 @@ export class ReaderGenerationSettings {
   private readonly root:HTMLElement;
   private readonly unmount:()=>void;
   private readonly editor:ReaderProviderEditor;
+  private readonly subscription:CodexConnection;
   private readonly pending=new Map<string,Promise<void>>();
   private readonly unconfirmed=new Map<string,WorkMapChoice>();
   private work?:WorkSelection;
@@ -187,6 +190,9 @@ export class ReaderGenerationSettings {
     this.root.innerHTML=dialog;
     this.unmount=mountModelDialog(this.root,options.pluginName,options.host);
     const manager=this.root.querySelector<HTMLElement>('[data-reader-provider-manager]')!;
+    this.subscription=new CodexConnection(this.field('subscription'),options.modelProviders,()=>{
+      if(this.home()&&this.work&&this.source==='codex')void this.load(this.work);
+    },busy=>{this.button('refresh').disabled=busy;});
     this.editor=new ReaderProviderEditor(manager,options.modelProviders,()=>this.active(),()=>this.render(),()=>{
       if(this.work&&this.source!=='codex')void this.load(this.work);
       this.options.onModelApiSaved?.();
@@ -310,6 +316,7 @@ export class ReaderGenerationSettings {
     }catch{if(this.active()&&ticket===this.listing)status.textContent='未能读取工作区，请刷新后重试。';}
   }
   private chooseWork(id:string){
+    this.subscription.hide();
     this.probe?.abort();
     if(this.work||!this.touched){this.source='hermes';this.touched=false;}
     this.draft=null;this.providerId='';
@@ -486,6 +493,11 @@ export class ReaderGenerationSettings {
       (applied&&choice.identity===work?.localAgentIdentity?'本机 Hermes 配置的模型':work?choiceLabel(work,choice):modelLabel(choice))+
       (api&&provider?'（'+provider.baseUrl+'）':'')+(codex?'，使用订阅额度。':'。'):'';
     const sourceState=work?.sources?.[this.source],issue=work?.catalogIssue;
+    const offerLogin=codex&&!!this.options.modelProviders?.codexSubscription&&!!work&&!work.loading&&!issue&&
+      !available.length&&['unauthorized','unconfigured','unsupported','empty'].includes(sourceState??'');
+    if(offerLogin)this.subscription.show();
+    else this.subscription.hide();
+    if(offerLogin){this.field('hermes').hidden=true;this.button('save').hidden=true;}
     const connectionIssue=this.source==='hermes'&&work?readingConnectionIssue(work,work.preference?.unavailable):undefined;
     const blockedHermes=!!work&&this.source==='hermes'&&!busy&&!work.loading&&!available.length&&(!issue||issue.source==='hermes');
     this.field('hermes-actions').hidden=!blockedHermes;
@@ -502,6 +514,7 @@ export class ReaderGenerationSettings {
     else if(work?.preferenceIssue)status.textContent=work.preferenceIssue;
     else if(api&&this.editor.state!=='ready')status.textContent=this.editor.availabilityMessage;
     else if(connectionIssue)status.textContent=connectionIssue.message;
+    else if(offerLogin)status.textContent=sourceState==='empty'?'当前账号未列出文本模型，请核对订阅。':'';
     else if(sourceState&&sourceState!=='ready')status.textContent=sourceIssueMessage(this.source,sourceState);
     else if(api&&!providers.length)status.textContent=sourceIssueMessage('api','unconfigured');
     else if(!work)status.textContent='先选择要设置阅读模型的工作区。';
@@ -581,7 +594,7 @@ export class ReaderGenerationSettings {
     this.disposed=true;this.connection=undefined;this.root.ownerDocument.removeEventListener('keydown',this.bodyKey,true);
     this.root.ownerDocument.defaultView?.removeEventListener('blur',this.onBlur);
     this.root.ownerDocument.defaultView?.removeEventListener('focus',this.onFocus);
-    this.probe?.abort();this.editor.suspend();this.unmount();this.work=undefined;
+    this.subscription.hide();this.probe?.abort();this.editor.suspend();this.unmount();this.work=undefined;
     if(restoreFocus&&this.options.source.isConnected)this.options.source.focus();
     this.options.onClose?.();
   }

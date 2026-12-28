@@ -5,6 +5,7 @@ import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {Worker, parentPort, workerData, resourceLimits} from 'node:worker_threads';
 import {get} from 'node:http';
+import {createServer} from 'node:net';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {loadBridgeEnvironment,inlineBridgeCapability,resolveBridgeConfig,defaultProjectRoot} from './bridge-config.mjs';
@@ -22,7 +23,7 @@ const send=message=>{
  if(desktopPort)desktopPort.postMessage(message);
  else if(process.connected)process.send(message,()=>{});
 };
-async function health(url,proofToken){
+async function health(url,proofToken,requireLogin=false){
  try{
   const nonce=proofToken?randomBytes(32).toString('hex'):'';
   // A resident supervisor only needs this small loopback probe. Use the
@@ -40,6 +41,7 @@ async function health(url,proofToken){
   const body=JSON.parse(text);
   if(response.statusCode<200||response.statusCode>=300||body?.ok!==true||body?.service!=='siyuan-ai-collab-bridge')throw fail('port_occupied');
   if(proofToken){
+   if(requireLogin&&response.headers['x-siyuan-desktop-login']!=='1')throw fail('port_occupied');
    const proof=response.headers['x-siyuan-desktop-proof']||'';
    const expected=createHmac('sha256',proofToken).update('desktop-health-v1:'+nonce).digest();
    if(!/^[a-f0-9]{64}$/.test(proof)||!timingSafeEqual(expected,Buffer.from(proof,'hex')))throw fail('port_occupied');
@@ -66,11 +68,39 @@ async function owned(marker,token){
   return value?.version===1&&value.tokenSHA256===digest(token);
  }catch(error){if(error?.code==='ENOENT')return false;throw fail('ownership_file');}
 }
-async function rememberOwner(marker,token){
+// Windows can reserve an otherwise idle port. Confirm we can actually bind.
+// The service must still prove ownership once it has bound the port itself.
+const reserve=(port,host='127.0.0.1')=>new Promise((resolve,reject)=>{
+  const probe=createServer(socket=>socket.destroy());
+  probe.once('error',reject);
+  probe.listen({host,port,exclusive:true},()=>{
+   const endpoint=probe.address().port;
+   probe.close(()=>resolve(endpoint));
+  });
+ });
+// A machine-local receipt keeps the same address across restarts. Never
+// derive a listener from a synced URL or search neighbouring services.
+async function privatePort(marker,restore){
+ try{
+  await verifyPrivatePath(marker,false);
+  const receipt=JSON.parse(await readFile(marker,'utf8'));
+  const port=receipt.loopbackPort??18782;
+  if(!Number.isInteger(port)||port<1024||port>65535)throw fail('ownership_file');
+  return port;
+ }catch(error){
+  if(error.code!=='ENOENT')throw fail('ownership_file');
+  if(restore)return 18782; // the ownership check will reject a missing receipt
+ }
+ // Ask the OS for a free port if the preferred address is taken. Verify
+ // proof of possession again after binding, before returning any token.
+ try{return await reserve(18782);}
+ catch(error){if(error.code!=='EADDRINUSE'&&error.code!=='EACCES')throw error;return reserve(0);}
+}
+async function rememberOwner(marker,token,loopbackPort){
  let handle;
  try{handle=await open(marker,'wx',0o600);}
  catch(error){if(error?.code==='EEXIST'&&await owned(marker,token))return;throw fail('ownership_file');}
- try{await restrictPrivatePath(marker,false);await handle.writeFile(JSON.stringify({version:1,tokenSHA256:digest(token)})+'\n');await handle.sync();}
+ try{await restrictPrivatePath(marker,false);await handle.writeFile(JSON.stringify({version:1,tokenSHA256:digest(token),...(loopbackPort?{loopbackPort}:{})})+'\n');await handle.sync();}
  finally{await handle.close();}
 }
 // Windows' process.env ignores case on the main thread, but a Worker
@@ -100,19 +130,41 @@ async function start(input){
  const primary=loadBridgeEnvironment(process.env,{cwd:desktopPort?defaultProjectRoot:process.cwd()});
  if(desktopPort&&primary.projectRoot!==defaultProjectRoot)return {type:'standalone'};
  const originalUrl=`http://${primary.host==='::1'?'[::1]':primary.host}:${primary.port}`;
- if(input.expectedUrl!==originalUrl)throw fail('custom_address');
- const privateRoute=input.mode==='recover'||input.mode==='restore';
+ const initial=input.mode==='connect'&&input.initial===true&&input.expectedUrl==='http://127.0.0.1:8782'&&!input.token;
+ let privateRoute=input.mode==='recover'||input.mode==='restore';
+ // Only a verified user-initiated repair may isolate an existing custom
+ // loopback listener. Neither automatic resume nor a typed URL can take it over.
+ if(privateRoute){
+  if(typeof input.expectedUrl!=='string'||!/^http:\/\/(?:127\.0\.0\.1|\[::1\]):[1-9]\d{0,4}$/.test(input.expectedUrl)||
+     +input.expectedUrl.split(':').at(-1)>65535)throw fail('custom_address');
+ }else if(input.expectedUrl!==originalUrl&&!initial)throw fail('custom_address');
+ if(initial){
+  // First contact starts with no plugin credential. A live listener must
+  // prove it owns the local file and supports the bundled login flow.
+  try{
+   if(await health(originalUrl)){
+    const token=await readToken(primary.tokenFile);
+    if(await health(originalUrl,token,true))return {type:'ready',url:originalUrl,token,started:false};
+   }
+   await reserve(primary.port,primary.host);
+  }catch(error){
+   if(!['port_occupied','pairing_file'].includes(error.setupCode)&&!['EADDRINUSE','EACCES'].includes(error.code))throw error;
+   privateRoute=true;
+  }
+ }
+ const privateRoot=join(primary.dataRoot,'desktop-private-v1');
+ const port=privateRoute?await privatePort(join(privateRoot,'desktop-owner-v1.json'),input.mode==='restore'):0;
  // A foreign Bridge may still own all of its state and pending requests.
  // Keep every writable path (including lock, bindings and API settings) apart.
  const config=privateRoute?resolveBridgeConfig({
-  SIYUAN_BRIDGE_PROJECT_ROOT:defaultProjectRoot,SIYUAN_BRIDGE_DATA_DIR:join(primary.dataRoot,'desktop-private-v1'),
-  SIYUAN_BRIDGE_HOST:'127.0.0.1',SIYUAN_BRIDGE_PORT:'18782',HERMES_STUDIO_TOKEN_FILE:primary.studioTokenFile
+  SIYUAN_BRIDGE_PROJECT_ROOT:defaultProjectRoot,SIYUAN_BRIDGE_DATA_DIR:privateRoot,
+  SIYUAN_BRIDGE_HOST:'127.0.0.1',SIYUAN_BRIDGE_PORT:String(port),HERMES_STUDIO_TOKEN_FILE:primary.studioTokenFile
  }):primary;
- const url=privateRoute?'http://127.0.0.1:18782':originalUrl;
- if(privateRoute&&(primary.host!=='127.0.0.1'||url===originalUrl))throw fail('custom_address');
- if(input.mode==='recover'&&!await health(originalUrl))throw fail('setup_failed');
+ const url=privateRoute?'http://127.0.0.1:'+port:originalUrl;
+ if(privateRoute&&(url===originalUrl||url===input.expectedUrl))throw fail('custom_address');
+ if(input.mode==='recover'&&!await health(input.expectedUrl))throw fail('setup_failed');
  const marker=join(config.dataRoot,'desktop-owner-v1.json');
- const ready=(token,started)=>({type:'ready',url,token,started,...(privateRoute?{recoveryId:digest(token)}:{})});
+ const ready=(token,started)=>({type:'ready',url,token,started,...(privateRoute?{recoveryId:digest(token),...(port!==18782?{allocated:true}:{})}:{})});
  if(input.mode==='restore'){
   if(!/^[a-f0-9]{64}$/.test(input.token||''))return {type:'skipped'};
   try{
@@ -136,7 +188,7 @@ async function start(input){
  send({type:'progress',stage:'checking'});
  if(await health(url)){
   const token=await readToken(config.tokenFile,privateRoute);
-  if(privateRoute&&(!await owned(marker,token)||!await health(url,token)))throw fail('port_occupied');
+  if(privateRoute&&!await owned(marker,token)||(privateRoute||initial)&&!await health(url,token,initial))throw fail('port_occupied');
   return ready(token,false);
  }
  send({type:'progress',stage:'pairing'});
@@ -216,13 +268,13 @@ async function start(input){
  const stop=()=>{if(control)control.postMessage('stop');else if(started&&!stopped)process.emit('SIGTERM');};
  const deadline=Date.now()+12000;
  try{
-  while((control&&!started&&!stopped)||!await health(url,privateRoute?token:undefined)){
+  while((control&&!started&&!stopped)||!await health(url,privateRoute||initial?token:undefined,initial)){
    if(stopped&&needsStandalone)return {type:'standalone'};
    if(stopped||Date.now()>deadline)throw fail('start_failed');
    await new Promise(resolve=>setTimeout(resolve,200));
   }
   if(started){
-   await rememberOwner(marker,token);
+   await rememberOwner(marker,token,privateRoute&&port!==18782?port:undefined);
    control?.postMessage('commit');
    const parentWatch=desktopPort?undefined:setInterval(()=>{
     try{process.kill(input.parentPid,0);}catch(error){if(error?.code==='ESRCH')stop();}

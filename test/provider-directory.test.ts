@@ -175,7 +175,7 @@ test('本机 Codex 的失败、空目录和不可信结果只显示安全提示�
     const value=replies.shift()!;if(value instanceof Error)throw value;return value;
   });
   f.button('add').click();f.choose('preset','codex');
-  for(const expected of [/codex login/,/安装.*Codex CLI/,/不兼容/,/超时/,/更新.*Bridge/,/配对/,/未能读取/,/没有可用/,/未能读取/,/gpt-retry/]){
+  for(const expected of [/用 ChatGPT 登录/,/未找到.*登录/,/不兼容/,/超时/,/更新.*Bridge/,/配对/,/未能读取/,/没有可用/,/未能读取/,/gpt-retry/]){
     f.button('codex-action').click();await tick();
     assert.match(f.field('codex-status').textContent!,expected);
     assert.doesNotMatch(f.root.outerHTML,/private-message/);

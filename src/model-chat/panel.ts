@@ -1,4 +1,5 @@
 import {MessageRenderer, escapeMessage, markdownMarkup} from '../message-renderer.ts';
+import {CodexConnection,type SubscriptionPort} from './subscription.ts';
 import {BridgeError} from '../bridge.ts';
 import {markPluginRoot} from '../plugin-identity.ts';
 import type {ModelChatMountContext, ModelChatTarget} from './contracts.ts';
@@ -8,7 +9,7 @@ import {pdfQuestionEvidence,pdfQuestionCitationSource,renderPdfQuestionAnswer,ty
 export interface ModelChatPanelOptions extends Partial<Omit<ModelChatMountContext,'scope'>> {
   element:HTMLElement;
   scope:ModelChatMountContext['scope'];
-  service:Pick<ModelChatService,'store'|'catalog'|'send'|'stop'|'busy'|'subscribe'|'changed'>;
+  service:SubscriptionPort & Pick<ModelChatService,'store'|'catalog'|'send'|'stop'|'busy'|'subscribe'|'changed'>;
   manageProviders?:(opener:HTMLElement,useCodex:()=>void)=>void|Promise<void>;
   pluginName?:string;
 }
@@ -21,7 +22,7 @@ const method:Record<ModelChatTarget['kind'],string>={
 };
 const methodHint:Record<ModelChatTarget['kind'],string>={
   api:'问题及所选资料将发送至这个服务商的 API 地址。',
-  codex:'使用本机 Codex CLI 的 ChatGPT 登录。可用模型与额度由当前账户决定。',
+  codex:'用 ChatGPT 登录，模型和额度由你的订阅决定。',
   openclaw:'本轮内容交给本机 OpenClaw。这个外部 Agent 的模型、套餐和工具由其宿主管理。',
 };
 function provider(target:ModelChatTarget) {
@@ -56,8 +57,9 @@ const layout=`<header class="mc-toolbar">
       <button type="button" data-mc-accounts aria-pressed="false">本机账户</button>
     </div>
     <div class="mc-account-logins" data-mc-local-logins hidden>
-      <button type="button" data-mc-codex aria-pressed="false">读取 Codex 的 ChatGPT 登录</button>
+      <button type="button" data-mc-codex aria-pressed="false">Codex · ChatGPT 订阅</button>
     </div>
+    <div class="mc-note" data-mc-subscription hidden></div>
     <div class="mc-fields" data-mc-fields><label>服务商<select data-mc-provider></select></label><label data-mc-auth-field>认证方式<select data-mc-auth></select></label>
       <label>模型或 Agent<select data-mc-model></select></label></div>
     <p class="mc-note" data-mc-method-hint></p><p class="mc-notice" data-mc-catalog-status role="status"></p>
@@ -115,6 +117,7 @@ export class ModelChatPanel {
   private mode:'active'|'archived'='active';
   private selected='';
   private picker=false;
+  private readonly subscription:CodexConnection;
   private actionBusy=false;
   private deleting='';
   private error='';
@@ -131,6 +134,9 @@ export class ModelChatPanel {
     const owner=this.root.closest<HTMLElement>('[data-hermes-plugin]')?.dataset.hermesPlugin;
     if(owner&&!options.pluginName)this.root.dataset.hermesPlugin=owner;else markPluginRoot(this.root,options.pluginName);
     this.root.dataset.modelChat='';this.root.classList.add('model-chat-panel');this.root.innerHTML=layout;
+    this.subscription=new CodexConnection(this.field('subscription'),options.service,()=>{
+      if(this.live()&&this.route==='codex')void this.readCatalog();
+    },busy=>{this.button('refresh').disabled=busy;});
     this.share=options.initialShare??'none';
     this.renderer=new MessageRenderer(this.field('log'),message);
     this.updateShares();
@@ -200,7 +206,7 @@ export class ModelChatPanel {
     const visible=this.live();if(visible===this.wasVisible)return;
     this.wasVisible=visible;this.viewVersion++;this.readTicket++;
     if(!visible){
-      this.probe?.abort();this.probe=undefined;return;
+      this.subscription.hide();this.probe?.abort();this.probe=undefined;return;
     }
     if(this.route==='api'){void this.refresh();return;}
     this.catalog=[];this.catalogRead=false;this.knownCatalog.delete('codex');
@@ -256,6 +262,7 @@ export class ModelChatPanel {
       this.input().value=chat.draft;this.editor.saved=chat.draft;this.editor.value=chat.draft;
     }
     this.field('picker').hidden=!showPicker;
+    if(!showPicker)this.subscription.hide();
     this.button('new').setAttribute('aria-expanded',String(showPicker));
     this.button('cancel-picker').hidden=!chat;
     this.field('confirm').hidden=!this.deleting||this.deleting!==chat?.id;
@@ -381,6 +388,7 @@ export class ModelChatPanel {
     this.route=kind;await this.readCatalog();
   }
   private async readCatalog(){
+    this.subscription.hide();
     this.probe?.abort();this.probe=undefined;
     const kind=this.route;
     if(kind==='accounts'){
@@ -392,7 +400,10 @@ export class ModelChatPanel {
       const result=await this.options.service.catalog(kind,probe.signal);
       if(!this.live()||this.probe!==probe)return;
       this.catalogRead=true;this.catalog=result.choices.filter(t=>(t.kind==='codex')===(kind==='codex'));
-      this.catalogNotice=result.notice||(!this.catalog.length?(kind==='codex'?'本机 Codex 尚未列出可用模型。请在本机登录后刷新。':'点「管理服务商」添加云端或本机模型服务，再选择模型。'):'');
+      if(kind==='codex'&&!this.catalog.length&&this.picker&&this.options.service.codexSubscription&&
+         ['chat_codex_unavailable','chat_codex_login','chat_codex_unsupported'].includes(result.issue??'')){
+        this.subscription.show(result.managed);this.catalogNotice=result.managed?'登录已失效，请退出后重新登录。':'';
+      }else this.catalogNotice=result.notice||(!this.catalog.length?(kind==='codex'?'本机 Codex 尚未列出可用模型。请在本机登录后刷新。':'点「管理服务商」添加云端或本机模型服务，再选择模型。'):'');
     } catch(error) {
       if(!this.live()||this.probe!==probe)return;
       this.catalogRead=true;this.catalogNotice=this.message(error,'无法读取模型目录。请核对本机 Bridge 和配对后刷新。');
@@ -543,7 +554,7 @@ export class ModelChatPanel {
     catch{if(this.live()){this.catalogNotice='未能打开服务商设置。请核对本机 Bridge 连接。';this.renderCatalog();}}
   }
   dispose(){
-    if(this.disposed)return;this.disposed=true;this.probe?.abort();clearTimeout(this.timer);this.unsubscribe?.();this.renderer.dispose();
+    if(this.disposed)return;this.disposed=true;this.subscription.hide();this.probe?.abort();clearTimeout(this.timer);this.unsubscribe?.();this.renderer.dispose();
     void this.flushDraft().catch(()=>{});
   }
 }

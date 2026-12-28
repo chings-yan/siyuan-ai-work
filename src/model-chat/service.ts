@@ -3,9 +3,11 @@ import {runModelConversation,type ModelStep} from './agent.ts';
 import type {ModelChatContext,ModelChatScope,ModelChatTarget} from './contracts.ts';
 import type {ModelChatStore} from './store.ts';
 
+import {subscriptionStep,type SubscriptionAction,type SubscriptionPort} from './subscription.ts';
+
 type Pairing={bridgeUrl:string;capabilityToken:string};
-type Client={
- modelChatCatalog(kind:'api'|'codex',signal?:AbortSignal):Promise<{choices:ModelChatTarget[];notice?:string}>;
+type Client=SubscriptionPort & {
+ modelChatCatalog(kind:'api'|'codex',signal?:AbortSignal):Promise<{choices:ModelChatTarget[];notice?:string;issue?:string;managed?:boolean}>;
  modelChatTurn(input:ModelStep&{target:ModelChatTarget},signal?:AbortSignal):Promise<string>;
 };
 interface Options{
@@ -40,6 +42,11 @@ export class ModelChatService {
   if(this.disposed||now.bridgeUrl!==origin.bridgeUrl||now.capabilityToken!==origin.capabilityToken)throw changed();
  }
  private client(config:Pairing,id?:string):Client{return this.options.client?.(config,id)??new HermesBridgeClient({...config,documentRootId:id});}
+ async codexSubscription(action:SubscriptionAction,signal:AbortSignal) {
+  const origin=this.pairing();this.connected(origin);
+  await subscriptionStep(origin,this.client(origin),action,signal);
+  this.connected(origin);
+ }
  async catalog(kind:'api'|'codex',signal?:AbortSignal){
   const origin=this.pairing();this.connected(origin);
   const catalog=await this.client(origin).modelChatCatalog(kind,signal);
