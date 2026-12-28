@@ -124,13 +124,13 @@ async function apiTurn(fetchImpl, { target, config }, { system, messages }, secr
   }
 }
 
-export function createModelChatRoutes({ apiSettings, capability, fetchImpl = fetch, timeoutMs = 180_000 }) {
+export function createModelChatRoutes({ apiSettings, capability, getCodexRuntime, fetchImpl = fetch, timeoutMs = 180_000 }) {
   let codexRuntime;
   async function codex(method, args) {
     const { createCodexChatRuntime, CodexChatFault } = await import('./chat-codex.mjs');
     args.signal.throwIfAborted();
     try {
-      codexRuntime ??= createCodexChatRuntime({ identityKey: capability });
+      codexRuntime ??= getCodexRuntime ? await getCodexRuntime() : createCodexChatRuntime({ identityKey: capability });
       return await codexRuntime[method](args);
     } catch (error) {
       if (error instanceof CodexChatFault) throw new ChatFault(error.code, [error.status, error.message]);
@@ -151,7 +151,8 @@ export function createModelChatRoutes({ apiSettings, capability, fetchImpl = fet
       if (!Array.isArray(result?.choices) || !result.choices.every(target => targetShape(target) && target.kind === 'codex' &&
           Object.values(target).every(field => safeReadingText(field, secrets))) ||
           result.notice !== undefined && (!textField(result.notice, 1024) || !safeReadingText(result.notice, secrets))) throw fault('model_chat_incomplete');
-      return { choices: result.choices, ...(result.notice ? { notice: result.notice } : {}) };
+      const issue = !result.choices.length && ['chat_codex_unavailable', 'chat_codex_login', 'chat_codex_unsupported', 'chat_codex_timeout', 'chat_codex_failed'].includes(result.issue) ? result.issue : undefined;
+      return { choices: result.choices, ...(result.notice ? { notice: result.notice } : {}), ...(issue ? {issue} : {}) };
     }
     if (![body.system, ...body.messages.map(message => message.content)].every(field => safeReadingText(field, secrets))) throw fault('model_chat_invalid');
     if (body.target.kind === 'codex') return { text: visibleText(await codex('complete', { ...body, signal }), secrets) };

@@ -11,7 +11,7 @@ import {pairedBridgeNamespace} from '../work/reply-sync.ts';
 import type {StoragePort} from '../work/store.ts';
 import type {ReaderPdfDocument} from './pdf-document.ts';
 import type {ReaderPdfTextService} from './pdf-text.ts';
-import {generationAgentMatches,generationReceiptId,hash,operation,readerRunSource,record,validateChoice,type WorkMapChoice} from './work-map-types.ts';
+import {generationFailure,generationAgentMatches,generationReceiptId,hash,operation,readerRunSource,record,validateChoice,type WorkMapChoice} from './work-map-types.ts';
 import {readReadingModelCatalog} from './generation-catalog.ts';
 
 type Client=Pick<ReturnType<typeof createBridgeClient>,'documentAgents'|'startDocumentRun'|'inspectDocumentRun'>;
@@ -396,7 +396,7 @@ export class ReaderDocumentAnalysisService {
     const preferred=await this.options.preferredAgent(doc.workId);
     if(!config.capabilityToken||!preferred)return {...planSize(analysisIndex(doc).batches().length),concurrency:1,legacy:false};
     const agent=validateChoice(preferred);
-    const reply=await retryAnalysisRead(()=>(this.options.client??createBridgeClient)({...config,signal:AbortSignal.any([this.lifetime.signal,AbortSignal.timeout(15000)])},doc.workId).documentAgents(),this.lifetime.signal,catalogInterrupted);
+    const reply=await retryAnalysisRead(()=>(this.options.client??createBridgeClient)({...config,signal:AbortSignal.any([this.lifetime.signal,AbortSignal.timeout(15000)])},doc.workId).documentAgents(agent.connectionId==='reader-codex'),this.lifetime.signal,catalogInterrupted);
     if(!record(reply)||!record(reply.data))throw invalid();
     const catalog=readReadingModelCatalog(reply.data);
     if(!catalog.agents.some(a=>JSON.stringify(a)===JSON.stringify(agent)))throw Error('阅读模型已变化，请重新选择。');
@@ -440,7 +440,7 @@ export class ReaderDocumentAnalysisService {
     const response=(v:unknown)=>{if(!record(v)||!record(v.data))throw Error('全文分析响应格式无效，请核对配套 Bridge。');return v.data;};
     const run=async()=>{
       await verify();
-      const catalog=response(await retryAnalysisRead(()=>client().documentAgents(),signal,catalogInterrupted));check();
+      const catalog=response(await retryAnalysisRead(()=>client().documentAgents(agent.connectionId==='reader-codex'),signal,catalogInterrupted));check();
       if(!Array.isArray(catalog.documentVersions)||!catalog.documentVersions.includes(version(doc)))throw Error('请更新配套 Bridge，当前连接尚不支持此资料的分批分析。');
       const models=readReadingModelCatalog(catalog);
       if(!models.agents.some(a=>JSON.stringify(a)===JSON.stringify(agent)))throw Error('阅读模型已变化，请重新选择。');
@@ -543,7 +543,7 @@ export class ReaderDocumentAnalysisService {
           }else reply=await submit();
         }catch(error){
           check();
-          if(error instanceof BridgeError&&['reader_api_auth','reader_api_rejected','reader_api_unverified','reader_hermes_auth','reader_hermes_rejected','reader_hermes_unverified','reader_hermes_unsupported','reader_map_task_failed'].includes(error.code??'')){
+          if(error instanceof BridgeError&&(generationFailure(agent,error.code)||error.code==='reader_map_task_failed')){
             entry.state='rejected';await this.write(storageKey,entry);
           }
           throw error;

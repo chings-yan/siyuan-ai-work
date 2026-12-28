@@ -12,7 +12,7 @@ import type {WorkMapChoice} from './work-map-types.ts';
 
 export type GenerationPurpose='map'|'review';
 export interface GenerationAgentSettingsPort {
-  settingsSnapshot?(workId:string):Promise<ReadingSettingsSnapshot>;
+  settingsSnapshot?(workId:string,codex?:boolean,signal?:AbortSignal,afterSave?:boolean):Promise<ReadingSettingsSnapshot>;
   agents(workId:string):Promise<WorkMapChoice[]>;
   modelCatalog?(workId:string):Promise<ReadingModelCatalog>;
   preferredAgent?(workId:string):Promise<WorkMapChoice|null>;
@@ -36,18 +36,19 @@ export interface ReaderGenerationSettingsOptions {
 }
 
 export function generationSource(agent:WorkMapChoice):GenerationSource {
+  if(agent.connectionId==='reader-codex')return 'codex';
   return agent.connectionId==='reader-model-api'?'api':'hermes';
 }
 export function generationTarget(agent:WorkMapChoice):string {
   if(generationSource(agent)==='api')return `${agent.name} · 模型 ${agent.profile}`;
-  if(agent.connectionId==='reader-hermes')return `${agent.name} · ${agent.profile}`;
+  if(agent.connectionId==='reader-hermes'||agent.connectionId==='reader-codex')return `${agent.name} · ${agent.profile}`;
   return `Hermes · ${agent.name} · ${agent.profile} · ${agent.agentId}`;
 }
 export function generationDestination(agent:WorkMapChoice,material:string):string {
   return `生成时将${material}发送至 ${generationTarget(agent)}。`;
 }
 function modelLabel(agent:WorkMapChoice){
-  if(generationSource(agent)==='api')return agent.name+' · '+agent.profile;
+  if(generationSource(agent)!=='hermes')return agent.name+' · '+agent.profile;
   return agent.connectionId==='reader-hermes'?agent.name:'Hermes · '+agent.name;
 }
 
@@ -72,10 +73,10 @@ const effortNames:Record<ReadingEffort,string>={
   none:'关闭',minimal:'最低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最大',ultra:'超高',
 };
 interface SettingsRead extends Partial<ReadingSettingsSnapshot> {catalogIssue?:GenerationReadIssue}
-async function readSettings(service:GenerationAgentSettingsPort,id:string):Promise<SettingsRead>{
+async function readSettings(service:GenerationAgentSettingsPort,id:string,codex:boolean|undefined,signal:AbortSignal,afterSave:boolean):Promise<SettingsRead>{
   const failure=(error:unknown)=>generationReadIssue(error,'未能读取阅读模型目录。请核对连接后刷新。');
   if(service.settingsSnapshot){
-    try{return await service.settingsSnapshot(id);}
+    try{return await service.settingsSnapshot(id,codex,signal,afterSave);}
     catch(error){return {catalogIssue:failure(error)};}
   }
   // Older ports expose two independent reads. Retain the saved label when only the catalog failed.
@@ -107,9 +108,10 @@ const dialog=`<section class="reader-generation-dialog" role="dialog" aria-modal
       <form data-reader-generation-choice novalidate>
         <fieldset class="reader-generation-methods"><legend>接入方式</legend><div>
           <label><input type="radio" name="reader-generation-source" value="hermes" checked data-reader-generation-source="hermes">Hermes</label>
+          <label><input type="radio" name="reader-generation-source" value="codex" data-reader-generation-source="codex">Codex</label>
           <label><input type="radio" name="reader-generation-source" value="api" data-reader-generation-source="api">直接 API</label>
         </div></fieldset>
-        <label data-reader-generation-hermes>Agent 或模型<select data-reader-generation-agent></select></label>
+        <label data-reader-generation-hermes><span data-reader-generation-agent-label>Agent 或模型</span><select data-reader-generation-agent></select></label>
         <div class="reader-generation-api" data-reader-generation-api hidden>
           <div class="reader-generation-provider-label"><label>API 服务商<select data-reader-generation-provider></select></label>
             <button type="button" data-reader-provider-manage>管理服务商</button></div>
@@ -129,7 +131,7 @@ const dialog=`<section class="reader-generation-dialog" role="dialog" aria-modal
         <p data-reader-generation-effort-hint></p>
         <div class="reader-generation-summary">
           <p data-reader-generation-current aria-live="polite"></p>
-          <p>用于本工作区的全文分析、AI 导图和复习题卡。</p>
+          <p>本工作区的导读、全文分析、AI 导图和题卡共用此模型。</p>
           <p data-reader-generation-destination></p>
         </div>
         <p data-reader-generation-status role="status" tabindex="-1"></p>
@@ -156,7 +158,8 @@ export class ReaderGenerationSettings {
   private readonly pending=new Map<string,Promise<void>>();
   private readonly unconfirmed=new Map<string,WorkMapChoice>();
   private work?:WorkSelection;
-  private source:'hermes'|'api'='hermes';
+  private source:GenerationSource='hermes';
+  private probe?:AbortController;
   private providerId='';
   private draft:WorkMapChoice|null=null;
   private touched=false;
@@ -185,10 +188,12 @@ export class ReaderGenerationSettings {
     this.unmount=mountModelDialog(this.root,options.pluginName,options.host);
     const manager=this.root.querySelector<HTMLElement>('[data-reader-provider-manager]')!;
     this.editor=new ReaderProviderEditor(manager,options.modelProviders,()=>this.active(),()=>this.render(),()=>{
-      if(this.work)void this.load(this.work);
+      if(this.work&&this.source!=='codex')void this.load(this.work);
       this.options.onModelApiSaved?.();
-    },()=>this.closeProviders());
-    for(const source of ['hermes','api'] as const){
+    },()=>this.closeProviders(),()=>{
+      this.closeProviders();this.changeSource('codex');this.radio('codex').focus();
+    },'在阅读模型中使用');
+    for(const source of ['hermes','codex','api'] as const){
       this.radio(source).onchange=()=>{if(this.radio(source).checked)this.changeSource(source);};
     }
     this.select('work').onchange=()=>{
@@ -223,13 +228,14 @@ export class ReaderGenerationSettings {
     this.button('done').onclick=()=>this.dispose();
     this.button('refresh').onclick=()=>{
       if(!this.home())return;
-      void this.editor.reload();if(this.work)void this.load(this.work);else void this.list();
+      if(this.source!=='codex')void this.editor.reload();
+      if(this.work)void this.load(this.work);else void this.list();
     };
     this.button('hermes-help').onclick=()=>{
       const help=this.field('help');
       if(!this.home()||this.field('hermes-actions').hidden)return;
       if(!help.hidden){this.hideHelp();return;}
-      help.innerHTML=`<p>Hermes 聊天和 EKKO 房间分别检查会话连接。这里列出 Bridge 已核验、可用于导图和题卡的 Agent 或模型。</p>
+      help.innerHTML=`<p>Hermes 聊天和 EKKO 房间分别检查会话连接。这里列出 Bridge 已核验、可用于导读、导图和题卡的 Agent 或模型。</p>
         <p><strong>Studio 或 Serve</strong>　打开「${hermesConnectionLabel}」，核对本机 Bridge 配对和 Hermes 服务。返回后选择目录中的模型或 Agent。</p>
         <p><strong>专用阅读 Agent</strong>　在启动 Bridge 的环境设置本机阅读服务地址（HERMES_READER_A2A_URL）和 Agent 名单（HERMES_READER_A2A_AGENTS）。服务要求认证时，还需设置对应的 HERMES_READER_A2A_TOKEN。重启 Bridge 后点「刷新」。</p>`;
       help.hidden=false;this.button('hermes-help').setAttribute('aria-expanded','true');
@@ -261,7 +267,7 @@ export class ReaderGenerationSettings {
   private field<T extends HTMLElement=HTMLElement>(name:string):T {return this.root.querySelector<T>('[data-reader-generation-'+name+']')!;}
   private select(name:string){return this.field<HTMLSelectElement>(name);}
   private button(name:string){return this.field<HTMLButtonElement>(name);}
-  private radio(source:'hermes'|'api'){return this.root.querySelector<HTMLInputElement>('[data-reader-generation-source="'+source+'"]')!;}
+  private radio(source:GenerationSource){return this.root.querySelector<HTMLInputElement>('[data-reader-generation-source="'+source+'"]')!;}
   private manage(){return this.root.querySelector<HTMLButtonElement>('[data-reader-provider-manage]')!;}
   private hideHelp(){
     const help=this.field('help');help.hidden=true;help.replaceChildren();
@@ -304,19 +310,25 @@ export class ReaderGenerationSettings {
     }catch{if(this.active()&&ticket===this.listing)status.textContent='未能读取工作区，请刷新后重试。';}
   }
   private chooseWork(id:string){
-    if(this.work||!this.touched)this.source='hermes';
-    this.touched=false;this.draft=null;this.providerId='';
+    this.probe?.abort();
+    if(this.work||!this.touched){this.source='hermes';this.touched=false;}
+    this.draft=null;this.providerId='';
     this.work=id?{id,ticket:0,agents:[],catalogReady:false,loading:true,message:''}:undefined;
     this.render();if(this.work)void this.load(this.work);
   }
   private async load(work:WorkSelection,justSaved?:WorkMapChoice){
-    const ticket=++work.ticket,current=()=>this.current(work)&&work.ticket===ticket;
+    this.probe?.abort();
+    const probe=this.probe=new AbortController();
+    const ticket=++work.ticket,current=()=>this.current(work)&&work.ticket===ticket&&!probe.signal.aborted;
     work.loading=true;work.message='';this.render();
     const service=this.options.models;
     if(!service){work.loading=false;work.catalogReady=false;this.render();return;}
     const writing=this.pending.get(work.id);
     if(writing){await writing.catch(()=>{});if(!current())return;}
-    const {catalog,catalogIssue,preference,preferenceIssue}=await readSettings(service,work.id);
+    // On initial open the saved Work decides. A deliberate source change
+    // reads only the requested directory, with no implicit subscription use.
+    const codex=this.touched||work.preference||justSaved?this.source==='codex':undefined;
+    const {catalog,catalogIssue,preference,preferenceIssue}=await readSettings(service,work.id,codex,probe.signal,!!justSaved);
     if(!current())return;
     work.loading=false;work.catalogReady=!!catalog;work.agents=catalog?.agents??[];
     work.sources=catalog?.sources;work.diagnostics=catalog?.diagnostics;
@@ -349,11 +361,14 @@ export class ReaderGenerationSettings {
     }
   }
   private clearMessage(){if(this.work)this.work.message='';}
-  private changeSource(source:'hermes'|'api'){
+  private changeSource(source:GenerationSource){
     if(!this.home()||this.radio(source).disabled)return;
-    const saved=this.work?.preference?.agent;
+    const saved=this.work?.preference?.agent??this.work?.preference?.unavailable;
+    const switchCatalog=(source==='codex')!==(this.source==='codex');
     this.source=source;this.touched=!saved||generationSource(saved)!==source;this.draft=null;this.providerId='';
-    this.clearMessage();this.render();
+    this.clearMessage();
+    if(this.work&&(switchCatalog||this.work.loading))void this.load(this.work);
+    else this.render();
   }
   private providerFor(agent:WorkMapChoice){
     return this.editor.snapshot?.providers.find(p=>p.models.some(model=>model.identity===this.modelIdentity(agent)&&model.model===agent.profile));
@@ -367,17 +382,17 @@ export class ReaderGenerationSettings {
   }
   private pick(field:'agent'|'model'){
     const select=this.select(field);
-    if(!this.home()||select.disabled||(field==='agent')!==(this.source==='hermes'))return;
-    const choices=field==='agent'?this.work?.agents.filter(agent=>generationSource(agent)==='hermes'):
+    if(!this.home()||select.disabled||(field==='agent')!==(this.source!=='api'))return;
+    const choices=field==='agent'?this.work?.agents.filter(agent=>generationSource(agent)===this.source):
       this.optionsFor(this.editor.snapshot?.providers.find(p=>p.id===this.providerId)).map(item=>item.agent);
     this.touched=true;this.draft=choices?.find(agent=>agent?.identity===select.value)??null;
-    if(field==='agent'&&!this.draft&&this.work?.preference?.agent&&generationSource(this.work.preference.agent)==='hermes')this.touched=false;
+    if(field==='agent'&&!this.draft&&this.work?.preference?.agent&&generationSource(this.work.preference.agent)===this.source)this.touched=false;
     this.clearMessage();this.render();
   }
   private verified(candidate:WorkMapChoice|null|undefined):WorkMapChoice|undefined {
     if(!candidate)return;
     const agent=this.work?.agents.find(item=>sameReviewChoice(item,candidate));
-    if(agent&&(generationSource(agent)==='hermes'||this.providerFor(agent)))return agent;
+    if(agent&&(generationSource(agent)!=='api'||this.providerFor(agent)))return agent;
   }
   private canVerify(work:WorkSelection,agent:WorkMapChoice){
     if(work.loading||!work.catalogReady)return false;
@@ -395,8 +410,8 @@ export class ReaderGenerationSettings {
     if(pref.needsSelection)return '已保留原连接的模型选择。';
     if(pref.conflict)return '原导图使用 '+modelLabel(pref.conflict.map)+'，原题卡使用 '+modelLabel(pref.conflict.review)+'。请选择一个共用模型。';
     const saved=pref.agent??pref.unavailable;
-    if(!saved)return '尚未选择模型。';
-    const suffix=this.verified(saved)||work.loading?'':this.canVerify(work,saved)?'（当前不可用）':'（暂时无法核验）';
+    if(!saved)return '';
+    const suffix=generationSource(saved)!==this.source||this.verified(saved)||work.loading?'':this.canVerify(work,saved)?'（当前不可用）':'（暂时无法核验）';
     return '当前模型 · '+choiceLabel(work,saved)+suffix;
   }
   private renderEffort(work:WorkSelection|undefined,choice:WorkMapChoice|undefined,canChoose:boolean){
@@ -418,7 +433,7 @@ export class ReaderGenerationSettings {
     this.field('effort-levels').textContent=!local?'':(value===undefined?'服务未报告阅读任务的当前档位。':'')+
       (details?.unsupported?model+'未提供推理能力。':levelsText?model+'声明的档位为'+levelsText+'。':'服务未报告具体可用档位。');
     this.button('effort-api').disabled=!canChoose;
-    this.field('effort-hint').textContent=!choice||local?'':levels.length?
+    this.field('effort-hint').textContent=!choice||local||this.source==='codex'?'':levels.length?
       '选择越高，等待可能越久。是否生效取决于服务和模型支持。':
       '此接入方式未提供可调力度，沿用服务默认。';
   }
@@ -427,9 +442,11 @@ export class ReaderGenerationSettings {
     const previously=pref?.agent??pref?.unavailable;
     const focusedRadio=this.root.ownerDocument.activeElement===this.radio(this.source);
     if(!this.touched&&previously)this.source=generationSource(previously);
-    const api=this.source==='api',busy=!!work&&this.pending.has(work.id);
-    this.radio('api').checked=api;this.radio('hermes').checked=!api;
-    this.radio('api').disabled=busy;this.radio('hermes').disabled=busy;
+    const api=this.source==='api',codex=this.source==='codex',busy=!!work&&this.pending.has(work.id);
+    for(const method of ['hermes','codex','api'] as const){
+      const radio=this.radio(method);radio.checked=this.source===method;radio.disabled=busy;
+    }
+    this.field('agent-label').textContent=codex?'订阅模型 · ChatGPT':'Agent 或模型';
     if(focusedRadio&&!this.touched&&!busy&&this.home())this.radio(this.source).focus();
     this.field('api').hidden=!api;this.field('hermes').hidden=api;
     const desired=this.touched?this.draft:pref?.agent,choice=this.verified(desired);
@@ -440,10 +457,11 @@ export class ReaderGenerationSettings {
     const providers=this.editor.snapshot?.providers??[];
     const provider=providers.find(item=>item.id===this.providerId);
     if(this.editor.state==='ready'&&!provider)this.providerId='';
-    const available=work?.agents.filter(agent=>generationSource(agent)==='hermes'&&this.modelIdentity(agent)===agent.identity)??[];
+    const available=api?[]:work?.agents.filter(agent=>generationSource(agent)===this.source&&this.modelIdentity(agent)===agent.identity)??[];
     const targets=this.optionsFor(provider);
     const agentSelect=this.select('agent'),providerSelect=this.select('provider'),modelSelect=this.select('model');
-    agentSelect.replaceChildren(this.option('',work?.loading?'正在读取模型…':available.length?'选择 Hermes Agent 或模型':'暂无可用阅读模型',!!choice),...available.map(agent=>{
+    agentSelect.replaceChildren(this.option('',work?.loading?'正在读取模型…':available.length?(codex?'选择 Codex 模型':'选择 Hermes Agent 或模型'):'暂无可用阅读模型',!!choice),...available.map(agent=>{
+      if(codex)return this.option(agent.identity,agent.profile);
       const duplicate=available.some(item=>item!==agent&&item.name===agent.name);
       return this.option(agent.identity,duplicate?generationTarget(agent):work&&agent.identity===work.localAgentIdentity?choiceLabel(work,agent):agent.name);
     }));
@@ -462,34 +480,37 @@ export class ReaderGenerationSettings {
     this.button('save').disabled=!canChoose||!work?.preference||!this.options.models?.setPreferredAgent||!choice||
       !this.touched||!!this.unconfirmed.get(work.id)||applied;
     this.field('current').textContent=work?this.currentLabel(work):'';
-    this.field('current').hidden=applied&&choice?.identity===work?.localAgentIdentity;
+    this.field('current').hidden=applied;
     const destination=this.field('destination');
-    destination.textContent=choice?'生成时将所选原文及复习时选用的阅读笔记发送至 '+
+    destination.textContent=choice?'所选原文和复习时选用的阅读笔记将发送至 '+
       (applied&&choice.identity===work?.localAgentIdentity?'本机 Hermes 配置的模型':work?choiceLabel(work,choice):modelLabel(choice))+
-      (api&&provider?'（'+provider.baseUrl+'）':'')+'。':'';
+      (api&&provider?'（'+provider.baseUrl+'）':'')+(codex?'，使用订阅额度。':'。'):'';
     const sourceState=work?.sources?.[this.source],issue=work?.catalogIssue;
-    const connectionIssue=!api&&work?readingConnectionIssue(work,work.preference?.unavailable):undefined;
-    const blockedHermes=!!work&&!api&&!busy&&!work.loading&&!available.length&&(!issue||issue.source==='hermes');
+    const connectionIssue=this.source==='hermes'&&work?readingConnectionIssue(work,work.preference?.unavailable):undefined;
+    const blockedHermes=!!work&&this.source==='hermes'&&!busy&&!work.loading&&!available.length&&(!issue||issue.source==='hermes');
     this.field('hermes-actions').hidden=!blockedHermes;
     if(!blockedHermes&&!this.field('help').hidden)this.hideHelp();
     this.button('connection').disabled=busy;
+    this.button('connection').hidden=!this.options.openConnectionSettings||(codex&&!issue);
     const status=this.field('status');
     if(busy)status.textContent='正在保存模型选择…';
     else if(work&&this.unconfirmed.has(work.id))status.textContent='保存结果尚未确认，请刷新核对。';
     else if(work?.message)status.textContent=work.message;
     else if(work?.loading)status.textContent='正在读取模型…';
     else if(issue&&(!issue.source||issue.source===this.source))status.textContent=issue.message;
+    else if(issue&&codex)status.textContent=issue.source==='api'?'本机 Bridge 未能核验已保存的服务配置，请检查「模型服务商」后刷新。':'无法从本机 Bridge 读取 Codex，请检查配对后刷新。';
     else if(work?.preferenceIssue)status.textContent=work.preferenceIssue;
     else if(api&&this.editor.state!=='ready')status.textContent=this.editor.availabilityMessage;
     else if(connectionIssue)status.textContent=connectionIssue.message;
     else if(sourceState&&sourceState!=='ready')status.textContent=sourceIssueMessage(this.source,sourceState);
     else if(api&&!providers.length)status.textContent=sourceIssueMessage('api','unconfigured');
-    else if(!work)status.textContent='选择工作区后，可为导图和题卡设置模型。';
+    else if(!work)status.textContent='先选择要设置阅读模型的工作区。';
     else if(!work.catalogReady)status.textContent=issue?.source?sourceIssueMessage(this.source,'unknown'):'未能读取阅读模型目录。请核对连接后刷新。';
-    else if(!api&&!available.length)status.textContent=sourceIssueMessage('hermes',sourceState?'empty':'unknown');
+    else if(!api&&!available.length)status.textContent=sourceIssueMessage(this.source,sourceState?'empty':'unknown');
     else if(api&&provider&&!targets.some(target=>target.agent))status.textContent='此服务商的模型在当前工作区暂不可用。请核对模型标识后刷新。';
     else if(!work.preference)status.textContent='未能核实本工作区当前的模型选择。请刷新后再保存。';
     else if(work.preference.needsSelection)status.textContent='当前连接与原连接不同。请选择模型，点击「使用此模型」后仅对当前连接和工作区生效。';
+    else if(!choice&&codex)status.textContent='选择模型后，生成将使用 Codex 订阅额度。';
     else if(!choice)status.textContent=api?(provider?'请选择模型，再点「使用此模型」。':'请选择 API 服务商和模型，再点「使用此模型」。'):'请选择一个 Agent 或模型，再点「使用此模型」。';
     else status.textContent='';
   }
@@ -537,6 +558,7 @@ export class ReaderGenerationSettings {
   }
   private openConnection(button:HTMLElement){
     if(!this.options.openConnectionSettings||!this.home()||this.connection)return;
+    this.probe?.abort();
     const ticket=this.connection={};this.root.hidden=true;this.editor.suspend();
     const back=()=>{
       if(this.disposed||this.connection!==ticket)return;
@@ -559,7 +581,7 @@ export class ReaderGenerationSettings {
     this.disposed=true;this.connection=undefined;this.root.ownerDocument.removeEventListener('keydown',this.bodyKey,true);
     this.root.ownerDocument.defaultView?.removeEventListener('blur',this.onBlur);
     this.root.ownerDocument.defaultView?.removeEventListener('focus',this.onFocus);
-    this.editor.suspend();this.unmount();this.work=undefined;
+    this.probe?.abort();this.editor.suspend();this.unmount();this.work=undefined;
     if(restoreFocus&&this.options.source.isConnected)this.options.source.focus();
     this.options.onClose?.();
   }

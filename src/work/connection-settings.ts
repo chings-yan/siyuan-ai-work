@@ -26,21 +26,42 @@ export const validConnectionId=(value:unknown):value is string=>typeof value==='
 export function localHermes(view:Pick<ConnectionView,'kind'> & {id?:string}):boolean{
  return view.kind==='serve'&&view.id==='hermes-local';
 }
+export const oldBridgeGuidance=[
+ '本机连接组件版本较旧，未找到 Hermes Agent 的命令行入口',
+ '请保存工作，从系统托盘完全退出思源，再重新打开，插件会自动连接。若单独运行过 Bridge，请同步更新。'
+] as const;
+// Compare only known discovery changes. Unknown or prerelease versions are
+// not enough evidence to ask the user to restart a working desktop.
+function launcherGeneration(version:string|null|undefined):number|undefined {
+ if(typeof version!=='string'||version.length>64||!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version))return;
+ const [major,minor,patch]=version.split('.').map(Number);
+ if(major>0||minor>4||minor===4&&patch>=59)return 2;
+ return minor===4&&patch>=52?1:0;
+}
+export function outdatedLocalBridge(views:ConnectionView[],bridgeVersion:string|null|undefined,pluginVersion:string,recoveryIssue?:LocalHermesIssue):boolean {
+ const bridge=launcherGeneration(bridgeVersion),plugin=launcherGeneration(pluginVersion);
+ if(bridge===undefined||plugin===undefined||bridge>=plugin)return false;
+ // A private recovery report retains the safe local issue, never the service list.
+ if(!views.length)return recoveryIssue==='launcher_missing';
+ return views.some(v=>localHermes(v)&&v.state==='offline'&&v.localIssue==='launcher_missing');
+}
+export function unconfiguredDefaultServe(view:ConnectionView|undefined):boolean {
+ return view?.id==='serve-local'&&view.kind==='serve'&&view.profile==='default'&&view.state==='auth_missing'&&view.installId===null;
+}
 /** Only new chats can use this automatic route. A pinned conversation always resolves by its own binding. */
 export function automaticHermes(views:ConnectionView[],savedId?:string):ConnectionView|undefined{
  const saved=views.find(view=>view.id===savedId);
  // Older installs stored the untouched default Serve even without a token.
  // It is not a verified identity. Never switch a denied or custom account.
- const unconfigured=saved?.id==='serve-local'&&saved.kind==='serve'&&saved.profile==='default'&&saved.state==='auth_missing'&&saved.installId===null;
- if(savedId&&!unconfigured&&(!saved||saved.kind!=='studio'||!['offline','auth_missing'].includes(saved.state)))return;
+ if(savedId&&!unconfiguredDefaultServe(saved)&&(!saved||saved.kind!=='studio'||!['offline','auth_missing'].includes(saved.state)))return;
  return views.find(view=>localHermes(view)&&view.state==='ready'&&view.profile==='default'&&Boolean(view.installId?.trim()));
 }
 export function connectionLabel(view:Pick<ConnectionView,'kind'> & {id?:string}):string{return localHermes(view)?'本机 Hermes':view.kind==='serve'?'Hermes 服务':view.kind==='studio'?'Hermes Studio 服务':'旧会话服务';}
 export const STUDIO_PARTIAL_READ_NOTICE='部分会话归属尚未核验，无法关联；已核验归属的会话可继续使用。';
 const localGuidance:Record<LocalHermesIssue,readonly [string,string]>={
- package_alias_missing:['已找到 Hermes Agent，命令行入口不可用','请在 Windows 设置中搜索「应用执行别名」，打开 Hermes Agent 的 hermes.exe，回到思源点「自动连接」。'],
- package_query_failed:['无法读取 Windows 的应用安装信息','请稍后点「自动连接」重试。也可以在 Windows 设置中搜索「应用执行别名」，检查 Hermes Agent 的 hermes.exe 是否已启用。'],
- launcher_missing:['未找到 Hermes Agent 的命令行入口','请确认当前 Windows 账号已安装完整版 Hermes Agent。打开后点「自动连接」。如果仍找不到，请在 Windows 的「应用执行别名」中检查 hermes.exe。'],
+ package_alias_missing:['已找到 Hermes Agent，命令行入口不可用','请在 Windows 设置的「应用执行别名」中打开 Hermes Agent 的 hermes.exe，然后回到思源。'],
+ package_query_failed:['无法读取 Windows 的应用安装信息','请稍后再试，或在 Windows 设置的「应用执行别名」中检查 Hermes Agent 的 hermes.exe 是否启用。'],
+ launcher_missing:['未找到 Hermes Agent 的命令行入口','请确认当前 Windows 账号已安装完整版 Hermes Agent，并在「应用执行别名」中启用 hermes.exe。打开 Hermes 后回到思源，插件会自动连接。'],
  launcher_failed:['Hermes 客户端未能启动','请确认能正常打开本机 Hermes，并检查系统是否阻止了它的运行。'],
  gateway_elevated:['Hermes 正在以管理员权限运行','请用普通权限打开 Hermes，和思源保持一致。'],
  gateway_other_session:['Hermes 在另一个系统会话中运行','请在打开思源的同一登录会话中打开 Hermes。'],

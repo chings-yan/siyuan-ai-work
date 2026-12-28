@@ -134,7 +134,7 @@ const safeNewError:Record<string,string> = {
   model_chat_rejected:'服务商拒绝了请求，请核对模型、输入与当前额度。',
   model_chat_timeout:'等待模型答复超时，请核对本轮状态。',model_chat_unavailable:'模型服务或本机 Bridge 暂不可用。',
   model_chat_incomplete:'未能核对完整的文字答复。请在服务商设置中确认模型 ID，并选用支持文本对话的模型。',model_chat_unsupported:'请先更新本机配套 Bridge。',
-  chat_codex_unavailable:'本机 Bridge 找不到可用的 Codex CLI。',chat_codex_unsupported:'请核对本机 Codex CLI 版本与配置，本版适配 0.173.0 的文本采样接口。',
+  chat_codex_unavailable:'本机 Bridge 找不到可用的 Codex CLI。',chat_codex_unsupported:'请核对本机 Codex CLI 版本与配置，本版支持 0.173.0 和 0.180.0。',
   chat_codex_login:'请在 Bridge 所在机器上用 ChatGPT 账号登录官方 Codex CLI。',chat_codex_target:'Codex 账户或模型已变化，请重新选择。',
   chat_codex_input:'本轮输入超出 Codex 支持范围。',chat_codex_interrupted:'本次 Codex 调用已中断。',
   chat_codex_timeout:'等待 Codex 超时。',chat_codex_failed:'本次 Codex 调用未完成，请核对本机登录与额度。',
@@ -261,7 +261,7 @@ async function readerResponseJson(response:Response,botRoom=false,catalog=false)
 }
 
 interface ReaderRunIdentity {
-  operationId:string;sourceId:string;sourceDigest:string;agentId:string;agentIdentity:string;connectionId?:'reader-model-api'|'reader-hermes';
+  operationId:string;sourceId:string;sourceDigest:string;agentId:string;agentIdentity:string;connectionId?:'reader-model-api'|'reader-hermes'|'reader-codex';codexModel?:string;
 }
 
 function readerApiSummary(value:unknown,submittedKey?:string):ReaderApiSettings{
@@ -456,13 +456,24 @@ export class HermesBridgeClient {
       throw new BridgeError('未收到本机 Bridge 的完整答复，请核对连接。',503,'model_chat_unavailable');
     }
   }
-  async modelChatCatalog(kind:'api'|'codex',signal?:AbortSignal):Promise<{choices:ModelChatTarget[];notice?:string}>{
+  async modelChatCatalog(kind:'api'|'codex',signal?:AbortSignal):Promise<{choices:ModelChatTarget[];notice?:string;issue?:string}>{
     const response=await this.modelChatRequest('/model-chat/catalog'+(kind==='codex'?'?kind=codex':''),signal);
     const choices:unknown=response?.data?.choices,notice:unknown=response?.data?.notice;
     if(!Array.isArray(choices)||choices.length>512||!choices.every(t=>isModelChatTarget(t)&&(kind==='codex'?t.kind==='codex':t.kind!=='codex'))||
       new Set(choices.map(t=>t.identity)).size!==choices.length||notice!==undefined&&(typeof notice!=='string'||notice.length>512))
       throw new BridgeError('模型目录无法核验，请重新读取。',502,'model_chat_incomplete');
-    return {choices,...(typeof notice==='string'?{notice}:{})};
+    let issue:unknown=response?.data?.issue;
+    // Earlier companions returned only fixed notices. Never forward arbitrary
+    // diagnostic text to the provider form or infer an account from it.
+    if(kind==='codex'&&!choices.length&&issue===undefined){
+      if(notice==='请在本机终端运行 codex login，使用 ChatGPT 登录，然后刷新模型列表。')issue='chat_codex_login';
+      if(notice==='找不到可用的本机 Codex。请安装官方 Codex CLI，并让 Bridge 能从 PATH 找到它。')issue='chat_codex_unavailable';
+      if(notice==='当前 Codex 版本或本机配置不支持独立文本采样。此版工作台已核验官方 Codex CLI 0.173.0。'){
+        throw new BridgeError('当前 Bridge 只支持 Codex CLI 0.173.0，请更新本机 Bridge 后重试。',409,'model_chat_unsupported');
+      }
+    }
+    const known=kind==='codex'&&!choices.length&&typeof issue==='string'&&issue.startsWith('chat_codex_')&&Object.hasOwn(safeNewError,issue)?issue:undefined;
+    return {choices,...(typeof notice==='string'?{notice}:{}),...(known?{issue:known}:{})};
   }
   async modelChatTurn(input:{target:ModelChatTarget;system:string;messages:{role:'user'|'assistant';content:string}[]},signal?:AbortSignal):Promise<string>{
     const data=(await this.modelChatRequest('/model-chat/turn',signal,input))?.data;
@@ -538,12 +549,23 @@ export class HermesBridgeClient {
     const response=await this.readerApiRequest(readerModelsRoute,input,signal);
     return {data:discoveredModels(response,[this.config.capabilityToken,input.apiKey])};
   }
-  mapAgents(modelDetails=false):Promise<unknown>{
+  private async readingCodexModels(fresh:boolean,signal?:AbortSignal):Promise<unknown>{
+    // An old Bridge can ignore Accept and return its default catalog. Never
+    // present that response as a Codex subscription or send it any material.
+    const headers={Accept:'application/vnd.hermes-workbench.reader-codex+json, application/vnd.hermes-workbench.reader-document+json'+
+      (fresh?', application/vnd.hermes-workbench.reader-model-details+json':'')};
+    const result=await this.request<{data?:{codexVersion?:number}}>('/reader/map-agents',{headers,
+      signal:signal&&this.config.signal?AbortSignal.any([signal,this.config.signal]):signal});
+    if(result?.data?.codexVersion!==1)throw new BridgeError('请更新本机 Bridge 以使用 Codex 阅读模型。',409,'reader_generation_unsupported');
+    return result;
+  }
+  mapAgents(modelDetails=false,codex=false,signal?:AbortSignal):Promise<unknown>{
+    if(codex)return this.readingCodexModels(modelDetails,signal);
     // Older companions ignore Accept; older readers keep their Hermes-only catalog.
     const details=modelDetails?'application/vnd.hermes-workbench.reader-model-details+json, ':'';
     return this.request('/reader/map-agents',{headers:{Accept:details+'application/vnd.hermes-workbench.reader-reasoning+json, application/vnd.hermes-workbench.reader-generation+json, application/vnd.hermes-workbench.reader-model-providers+json, application/vnd.hermes-workbench.reader-model-api+json, application/json'}});
   }
-  documentAgents():Promise<unknown>{return this.request('/reader/map-agents',{headers:{Accept:'application/vnd.hermes-workbench.reader-reasoning+json, application/vnd.hermes-workbench.reader-document+json, application/vnd.hermes-workbench.reader-generation+json, application/json'}});}
+  documentAgents(codex=false):Promise<unknown>{if(codex)return this.readingCodexModels(false);return this.request('/reader/map-agents',{headers:{Accept:'application/vnd.hermes-workbench.reader-reasoning+json, application/vnd.hermes-workbench.reader-document+json, application/vnd.hermes-workbench.reader-generation+json, application/json'}});}
   startDocumentRun(body:ReaderDocumentRunInput):Promise<unknown>{return this.request('/reader/document-runs',{method:'POST',body:JSON.stringify(body)});}
   inspectDocumentRun(body:ReaderDocumentRunKey):Promise<unknown>{return this.request('/reader/document-runs/inspect',{method:'POST',body:JSON.stringify(body)});}
   startMapRun(body:ReaderMapRunInput):Promise<unknown>{return this.request('/reader/map-runs',{method:'POST',body:JSON.stringify(body)});}

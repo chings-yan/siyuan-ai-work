@@ -289,3 +289,28 @@ test('Hermes startup verdicts distinguish a runtime update, different profile an
   }
  }finally{gateway.close();await rm(folder,{recursive:true,force:true});}
 });
+
+test('an old paired Bridge missing the launcher gives one restart instruction without a redundant save and resumes on upgrade',async()=>{
+ const f=await fixture({confirmed:false}),previous=globalThis.fetch;
+ let reads=0,updated=false;
+ const before=structuredClone(f.data.get('settings'));
+ f.p.threads=[];f.p.activeThreadId='';
+ globalThis.fetch=async u=>{
+  const path=new URL(String(u),'http://127.0.0.1:6806').pathname;
+  if(path==='/health')return Response.json({ok:true,service:'siyuan-ai-collab-bridge'});
+  if(path!=='/connections')return Response.json({code:0,data:{notebooks:[]}});
+  reads++;
+  return Response.json({data:[original,updated?local:{...local,state:'offline',installId:null,localIssue:'launcher_missing'}],
+   meta:{schemaVersion:1,bridgeVersion:updated?'0.4.59':'0.4.31',capabilities:[]}});
+ };
+ try{
+  await assert.rejects(f.p.syncHermesSessions(),{code:'local_bridge_outdated',status:409,message:/完全退出思源/});
+  assert.equal(reads,1);
+  assert.equal(f.p.unavailableService(original,true).code,'service_unavailable');
+  const report=await f.p.autoConnectDesktop({url:f.p.bridgeUrl,token:'',detect:false},()=>true,()=>{});
+  assert.equal(reads,2);assert.equal(report.saveOutcome,'not-requested');
+  assert.equal(report.hermesReady,false);assert.deepEqual(f.data.get('settings'),before);
+  updated=true;
+  assert.equal(await f.p.syncHermesSessions(),true);assert.equal(reads,3);
+ }finally{globalThis.fetch=previous;f.close();}
+});

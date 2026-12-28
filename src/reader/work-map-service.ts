@@ -91,7 +91,7 @@ export class WorkMapService implements WorkMapPort {
   constructor(private readonly options:Options){
     this.models=new ReaderGenerationModelService<Session>({
       storage:options.storage,work:id=>this.work(id),session:()=>this.session(),assertSession:s=>this.assertSession(s),
-      catalog:(id,s)=>this.catalog(id,s),withWriter:options.withWriter,
+      catalog:(id,s,details,codex,signal)=>this.catalog(id,s,undefined,codex,details,signal),withWriter:options.withWriter,
     });
   }
   dispose(){this.lifetime.abort();for(const w of this.watchers.values())clearTimeout(w.timer);this.watchers.clear();this.observers.clear();}
@@ -135,13 +135,13 @@ export class WorkMapService implements WorkMapPort {
     catch(e){
       if(e instanceof BridgeError){
         if(e.status===404&&!e.code||e.code==='not_found')throw new BridgeError('当前 Bridge 未提供此 AI 导图接口，请更新配套 Bridge',404,'reader_generation_unsupported');
-        if(e.code==='reader_map_unconfigured')throw new BridgeError('请在阅读模型中选择 Hermes 或直接 API',e.status,e.code);
+        if(e.code==='reader_map_unconfigured')throw new BridgeError('请在「阅读模型」中选择可用的模型',e.status,e.code);
       }
       throw e;
     }
   }
-  private async catalog(workId:string,s:Session,kind:ReaderMapScope['kind']='full-document'){
-    const v=await this.request(workId,s,20000,b=>(kind==='pdf-document'||kind==='article-document')?b.documentAgents?b.documentAgents():Promise.reject(Error('请更新配套 Bridge。')):b.mapAgents());
+  private async catalog(workId:string,s:Session,kind:ReaderMapScope['kind']='full-document',codex=false,details=false,signal?:AbortSignal){
+    const v=await this.request(workId,s,20000,b=>(kind==='pdf-document'||kind==='article-document')?b.documentAgents?b.documentAgents(codex):Promise.reject(Error('请更新配套 Bridge。')):b.mapAgents(details,codex,signal));
     if(!Array.isArray(v.qualityVersions)||!v.qualityVersions.includes(2))throw new BridgeError('请更新配套 Bridge 以生成带原文依据的 AI 导图，然后刷新 Agent 目录',404,'reader_generation_unsupported');
     if(kind!=='full-document'&&(!Array.isArray(v.mapSourceKinds)||!v.mapSourceKinds.includes(kind)))throw new BridgeError('请更新配套 Bridge 以生成所选范围导图，然后刷新生成来源。',404,'reader_generation_unsupported');
     return readReadingModelCatalog(v);
@@ -260,7 +260,7 @@ export class WorkMapService implements WorkMapPort {
     isCurrent();const s=await this.session();
     await this.models.checkGeneration(workId,s,agent);
     assertCanStart(await this.entry(workId));
-    const live=(await this.catalog(workId,s,request.kind)).agents.find(a=>sameGenerationChoice(a,agent));if(!live)throw Error('所选 Agent 身份已变化，请刷新目录');
+    const live=(await this.catalog(workId,s,request.kind,agent.connectionId==='reader-codex')).agents.find(a=>sameGenerationChoice(a,agent));if(!live)throw Error('所选 Agent 身份已变化，请刷新目录');
     progress('source');await this.options.workspace(workId,sourceId,workspaceId);await options.beforeCapture?.();isCurrent();
     const snap=await this.snapshot(workId,sourceId,request);isCurrent();
     const e:Entry={workId,workspaceId,sourceDocumentId:sourceId,sourceTitle:snap.title,sourceDigest:snap.digest,
@@ -273,7 +273,7 @@ export class WorkMapService implements WorkMapPort {
       try{
         await this.write(workId,e);
         return await this.models.dispatch(workId,s,agent,async()=>{
-          if(!(await this.catalog(workId,s,snap.scope.kind)).agents.some(a=>sameGenerationChoice(a,live)))throw Error('所选阅读模型已变化，请刷新目录。');
+          if(!(await this.catalog(workId,s,snap.scope.kind,live.connectionId==='reader-codex')).agents.some(a=>sameGenerationChoice(a,live)))throw Error('所选阅读模型已变化，请刷新目录。');
           await this.boundSource(e);isCurrent();
           progress('waiting');
           const response=this.request(workId,s,210000,b=>b.startMapRun({...this.runKey(e),sourceTitle:snap.title,text:snap.text,focus,

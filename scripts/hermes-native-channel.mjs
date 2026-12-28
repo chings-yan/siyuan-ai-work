@@ -42,14 +42,11 @@ const windowsPublishers = new Map([
   ['NousResearchInc.HermesAgent','CN=EE6D86E4-606F-4E38-B940-AD7248C9D519'],
 ]);
 const packagedCli = 'app\\resources\\agent-payload\\bin\\hermes.exe';
-async function windowsPackages(env) {
-  if (!localDrive(env.SYSTEMROOT)) return [];
-  const system = win32.join(env.SYSTEMROOT,'System32');
-  const ps = win32.join(system,'WindowsPowerShell','v1.0');
+export function windowsPackageQuery() {
   // Only fixed product constants enter this command. No user input, package
   // path, application arguments or service credentials cross the shell boundary.
   const names = [...windowsPublishers.keys()].map(name=>"'"+name+"'").join(',');
-  const query = [
+  return [
     "$ErrorActionPreference='Stop'",
     "$ProgressPreference='SilentlyContinue'",
     '[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false)',
@@ -72,12 +69,30 @@ async function windowsPackages(env) {
     '    $xml=Appx\\Get-AppxPackageManifest -Package $pkg.PackageFullName',
     '    $id=$xml.Package.Identity',
     '    if ($id.Name -cne $name -or $id.Publisher -ine $pkg.Publisher) {continue}',
-    "    $cli=@($xml.Package.Applications.Application | Where-Object { $_.Executable -ieq '"+packagedCli+"' })",
+    // Stable Hermes declares the CLI on an extension of the GUI. Other
+    // builds put it on a dedicated Application. Verify the effective target
+    // and alias on the very same extension, never unrelated siblings.
+    '    $cli=@(foreach ($app in $xml.Package.Applications.Application) {',
+    '      foreach ($ext in $app.SelectNodes("./*[local-name()=\'Extensions\']/*[local-name()=\'Extension\' and @Category=\'windows.appExecutionAlias\']")) {',
+    "        $target=if ($ext.HasAttribute('Executable')) {$ext.GetAttribute('Executable')} else {$app.GetAttribute('Executable')}",
+    "        if ($target -ine '"+packagedCli+"') {continue}",
+    '        foreach ($alias in $ext.SelectNodes("./*[local-name()=\'AppExecutionAlias\']/*[local-name()=\'ExecutionAlias\']")) {',
+    "          if ($alias.GetAttribute('Alias') -ieq 'hermes.exe') {$true}",
+    '        }',
+    '      }',
+    '    })',
     "    $active=$running -contains ([IO.Path]::Combine($pkg.InstallLocation,'app','Hermes Agent.exe'))",
     '    [pscustomobject]@{name=$name;publisher=$pkg.Publisher;signature=[string]$pkg.SignatureKind;status=[string]$pkg.Status;development=$pkg.IsDevelopmentMode;declaresCli=($cli.Count -eq 1);family=$pkg.PackageFamilyName;running=$active}',
     '}',
     '[Console]::Write((ConvertTo-Json -InputObject @($rows) -Compress))',
   ].join('\n');
+}
+
+async function windowsPackages(env) {
+  if (!localDrive(env.SYSTEMROOT)) return [];
+  const system = win32.join(env.SYSTEMROOT,'System32');
+  const ps = win32.join(system,'WindowsPowerShell','v1.0');
+  const query=windowsPackageQuery();
   const output = await new Promise((resolve,reject) => {
     execFile(win32.join(ps,'powershell.exe'),['-NoLogo','-NoProfile','-NonInteractive','-Command',query],
       {windowsHide:true,shell:false,timeout:3500,maxBuffer:16384,encoding:'utf8',

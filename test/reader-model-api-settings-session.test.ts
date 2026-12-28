@@ -145,3 +145,27 @@ test('a pairing change after sending a write leaves the outcome unconfirmed',asy
   await assert.rejects(session.save(input));
   session.close();
 });
+
+test('Codex 只在点击后读取模型名，未保存 API 配置，重新配对或关闭后丢弃迟到目录',async()=>{
+ const config={...local},calls:string[]=[];
+ let finish!:(v:any)=>void;
+ const session=new ReaderModelApiSettingsSession(()=>config,()=>({
+  readerApiProviders:async()=>({data:initial}),
+  saveReaderApiProviders:async()=>assert.fail('no save'),
+  discoverReaderModels:async()=>assert.fail('no API discovery'),
+  modelChatCatalog:async(kind:string)=>{calls.push(kind);return new Promise<any>(r=>{finish=r;});}
+ }));
+ const result={choices:[{model:'available',kind:'codex',identity:'not-for-display'}]};
+ await session.read();assert.deepEqual(calls,[]);
+ const signal=new AbortController().signal;
+ const one=session.codex(signal);
+ finish(result);assert.deepEqual(await one,['available']);
+ const two=session.codex(signal);
+ finish({choices:[],issue:'chat_codex_login',notice:'private'});await assert.rejects(two,{code:'chat_codex_login'});
+ const late=session.codex(signal);
+ config.capabilityToken='other';finish(result);
+ await assert.rejects(late,{code:'reader_api_pairing_changed'});
+ await session.read();const next=session.codex(signal);
+ session.close();finish(result);await assert.rejects(next);
+ assert.deepEqual(calls,['codex','codex','codex','codex']);
+});

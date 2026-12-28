@@ -2,9 +2,11 @@ import { createHmac, randomUUID } from 'node:crypto';
 import { MapFault, configuration, discover, rpc, mapPrompt, mapSourceKinds, reviewPrompt, checkTask, taskOutput, digest, sha256, isObject, slug, taskKey } from './reader-map-a2a-protocol.mjs';
 import { operationFiles } from './reader-map-a2a-store.mjs';
 import { checkedPdfMapScope, checkedPdfPageSpans, mapPassages, isReviewVersion, reviewUsesNotes, reviewVersions } from './reader-map-passages.mjs';
+import { codexConnection, codexId, codexMedia, createReadingCodex, ReaderCodexFault, validCodexModel } from './reader-codex.mjs';
+import { loopbackAddress } from './model-api-wire.mjs';
 import { apiConnectionId } from './reader-api-identity.mjs';
 import {analysisPlans,checkedAnalysisInput,documentAnalysisPrompt,checkedWholeContext} from './reader-document-analysis.mjs';
-import { apiCatalogChoices, readApiCatalog, readCompletionResult, ReaderApiFault, ReaderHermesFault, safeReadingText, selectApiAgent, sendCompletion } from './reader-model-completions.mjs';
+import { apiCatalogChoices, readApiCatalog, readApiSecrets, readCompletionResult, ReaderApiFault, ReaderHermesFault, safeReadingText, selectApiAgent, sendCompletion } from './reader-model-completions.mjs';
 
 const AGENTS = '/reader/map-agents';
 const apiCatalogMedia = 'application/vnd.hermes-workbench.reader-model-api+json';
@@ -80,7 +82,10 @@ async function requestBody(req, { review, submit, document=false }) {
   if (Object.hasOwn(body, 'connectionId')) {
     const api = body.connectionId === apiConnectionId && (body.agentId === 'reader-api' ||
       sha256(body.agentIdentity) && body.agentId === 'reader-api-' + body.agentIdentity.slice(0, 32));
-    if (!api && !(body.connectionId === hermesConnection && validNativeId(body.agentId, body.agentIdentity))) throw new MapFault('reader_map_invalid');
+    if (body.connectionId === codexConnection) {
+      if (!sha256(body.agentIdentity) || body.agentId !== codexId(body.agentIdentity) || !validCodexModel(body.codexModel)) throw new MapFault('reader_map_invalid');
+      fields.push('codexModel');
+    } else if (!api && !(body.connectionId === hermesConnection && validNativeId(body.agentId, body.agentIdentity))) throw new MapFault('reader_map_invalid');
     fields.push('connectionId');
   }
   if(document){
@@ -156,7 +161,8 @@ function boundCredential(intent, config, capability) {
   // The local journal never stores a bridge or A2A credential.
   // A native choice includes its verified service, account/installation, profile and route in agentIdentity.
   // Its signed completion is local and remains inspectable when the native service is offline.
-  const route = intent.connectionId === hermesConnection ? [hermesConnection, intent.installId] : [config.origin, config.token];
+  const route = intent.connectionId === codexConnection ? [codexConnection, null] :
+    intent.connectionId === hermesConnection ? [hermesConnection, intent.installId] : [config.origin, config.token];
   const identity = [...route, intent.contextId, intent.workId, ...idFields.map(k => intent[k]), intent.profile];
   // Preserve the shipped review and map MAC layouts when opening an older journal.
   if (intent.reviewVersion !== undefined) identity.push('review', intent.reviewVersion);
@@ -179,11 +185,13 @@ function checkIntent(intent, body, workId, config, capability) {
   const invalidDocument=document&&(![1,2].includes(intent.documentVersion)||!['section','merge'].includes(intent.documentStage)||!sha256(intent.documentDigest)||hasQuality||Object.hasOwn(intent,'reviewVersion')||scoped);
   if (intent.version !== 1 || !taskKey(intent.contextId) || typeof intent.profile !== 'string' || !sha256(intent.binding) || invalidReview || invalidNotes || invalidPdf || invalidDocument ||
       scoped && (intent.qualityVersion !== 2 || !((mapSourceKinds.includes(intent.sourceKind)||intent.sourceKind==='article-document')||intent.sourceKind==='pdf-document') || !sha256(intent.scopeDigest)) ||
-      Object.hasOwn(intent, 'connectionId') && ![apiConnectionId, hermesConnection].includes(intent.connectionId) ||
+      Object.hasOwn(intent, 'connectionId') && ![apiConnectionId, hermesConnection, codexConnection].includes(intent.connectionId) ||
+      intent.connectionId === codexConnection && (!sha256(intent.agentIdentity) || intent.agentId!==codexId(intent.agentIdentity) || !validCodexModel(intent.profile)) ||
       (intent.connectionId === hermesConnection ? !validNativeId(intent.agentId, intent.agentIdentity) ||
         (nativeKind(intent.agentId) === 'studio' ? intent.installId !== null : typeof intent.installId !== 'string' || !intent.installId) : Object.hasOwn(intent, 'installId')) ||
       hasQuality && (intent.qualityVersion !== 2 || !sha256(intent.focusDigest))) throw new MapFault('reader_map_storage');
-  if (intent.workId !== workId || idFields.some(k => intent[k] !== body[k]) || intent.connectionId !== body.connectionId || intent.reviewVersion !== body.reviewVersion ||
+  if (intent.workId !== workId || idFields.some(k => intent[k] !== body[k]) || intent.connectionId !== body.connectionId ||
+      intent.connectionId === codexConnection && intent.profile !== body.codexModel || intent.reviewVersion !== body.reviewVersion ||
       !sameEvidence(intent, body) || intent.qualityVersion !== body.qualityVersion || intent.focusDigest !== body.focusDigest ||
       boundCredential(intent, config, capability) !== intent.binding) throw new MapFault('reader_map_scope');
 }
@@ -197,10 +205,11 @@ async function bindTask(files, intent, taskId) {
   if (value.contextId !== intent.contextId || value.taskId !== taskId || !sameEvidence(value,intent)) throw new MapFault('reader_map_unverified');
 }
 
-export function createReaderRunRoutes({ directory, capability, fetchImpl, timeoutMs = 5000, env = process.env, apiSettings, apiTimeoutMs = 180_000,
+export function createReaderRunRoutes({ directory, capability, fetchImpl, timeoutMs = 5000, env = process.env, apiSettings, apiTimeoutMs = 180_000, getCodexRuntime,
   nativeCatalog = async () => ({ state: 'unconfigured', agents: [] }) }) {
   const rawUrl = env.HERMES_READER_A2A_URL, agentList = env.HERMES_READER_A2A_AGENTS, token = env.HERMES_READER_A2A_TOKEN;
   const privateCredentials = [capability, token];
+  const codexReader = createReadingCodex(getCodexRuntime);
   const protectedAgent = (descriptor, secrets) => [descriptor.agentId, descriptor.name, descriptor.profile].some(s => hasSecret(s, secrets));
   const checkedAgent = async (config, body, secrets) => {
     const [agent] = await discover(config, fetchImpl, body.agentId, timeoutMs);
@@ -238,15 +247,16 @@ export function createReaderRunRoutes({ directory, capability, fetchImpl, timeou
     if (!known) await bindTask(files, intent, candidate.id);
     return readback(config, agent, intent, files, candidate.id, secrets);
   }
-  async function run(config, body, workId, submit, apiCatalog, secrets) {
+  async function run(config, body, workId, submit, apiCatalog, secrets, signal) {
+    const codex = body.connectionId === codexConnection;
     const native = body.connectionId === hermesConnection;
-    if (!native && !apiCatalog && !config) throw new MapFault('reader_map_unconfigured');
-    if (!native && !apiCatalog && !config.allowed.has(body.agentId)) throw new MapFault('reader_map_agent_denied');
+    if (!codex && !native && !apiCatalog && !config) throw new MapFault('reader_map_unconfigured');
+    if (!codex && !native && !apiCatalog && !config.allowed.has(body.agentId)) throw new MapFault('reader_map_agent_denied');
     if (submit && [body.operationId, body.sourceTitle, body.text, body.focus ?? '', body.notesText ?? ''].some(s => !safeReadingText(s, secrets))) throw new MapFault('reader_map_invalid');
     const files = operationFiles(directory, body.operationId);
     let intent = await files.read('intent');
     if (!intent && submit && (await files.read('ack') || await files.read('task') || await files.read('receipt') ||
-        await files.read('api-result') || await files.read('hermes-result'))) {
+        await files.read('api-result') || await files.read('hermes-result') || await files.read('codex-result'))) {
       // A concurrent first caller may have published the intent since our initial read.
       intent = await files.read('intent');
       if (!intent) throw new MapFault('reader_map_storage');
@@ -256,8 +266,9 @@ export function createReaderRunRoutes({ directory, capability, fetchImpl, timeou
     if (intent) checkIntent(intent, body, workId, config, capability);
     else if (!submit) throw new MapFault('reader_map_not_found');
     const localResult = original => readCompletionResult(files, original, capability, pending(original), secrets);
-    if (intent && native) return localResult(intent);
-    let agent = apiAgent;
+    if (intent && (native || codex)) return localResult(intent);
+    if (codex && (hasSecret(body.codexModel,secrets) || !safeReadingText(body.documentContext ?? '',secrets))) throw new MapFault('reader_map_invalid');
+    let agent = codex ? { descriptor:{profile:body.codexModel} } : apiAgent;
     if (native) {
       const catalog = await nativeCatalog(nativeKind(body.agentId), secrets);
       agent = catalog.agents.find(item => item.descriptor.agentId === body.agentId && item.identity === body.agentIdentity);
@@ -271,13 +282,13 @@ export function createReaderRunRoutes({ directory, capability, fetchImpl, timeou
       if ([body.operationId, body.sourceTitle, body.text, body.focus ?? '', body.notesText ?? ''].some(s => !safeReadingText(s, secrets))) throw new MapFault('reader_map_invalid');
     }
     if (!agent) agent = await checkedAgent(config, body, secrets);
-    const recover = original => native || apiAgent ? localResult(original) : inspect(config, agent, original, files, secrets);
+    const recover = original => codex || native || apiAgent ? localResult(original) : inspect(config, agent, original, files, secrets);
     if (intent) return recover(intent);
 
     const review = body.reviewVersion !== undefined;
     intent = { version: 1, workId, ...Object.fromEntries(idFields.map(k => [k, body[k]])), ...runScope(body),
-      ...(native ? { connectionId: hermesConnection, installId: agent.descriptor.installId } : apiAgent ? { connectionId: apiConnectionId } : {}),
-      profile: agent.descriptor.profile, contextId: (native ? 'reader-hermes-' : apiAgent ? 'reader-api-' : '') +
+      ...(codex ? {connectionId:codexConnection} : native ? { connectionId: hermesConnection, installId: agent.descriptor.installId } : apiAgent ? { connectionId: apiConnectionId } : {}),
+      profile: agent.descriptor.profile, contextId: (codex ? 'reader-codex-' : native ? 'reader-hermes-' : apiAgent ? 'reader-api-' : '') +
         (body.documentVersion!==undefined?'reader-document-':review ? 'reader-review-' : 'reader-map-') + randomUUID() };
     intent.binding = boundCredential(intent, config, capability);
     const claim = await files.publish('intent', intent);
@@ -285,7 +296,7 @@ export function createReaderRunRoutes({ directory, capability, fetchImpl, timeou
       checkIntent(claim.value, body, workId, config, capability);
       return recover(claim.value);
     }
-    if (native || apiAgent) return sendCompletion({ files, intent, capability, pending: pending(intent), fetchImpl, agent, body, timeoutMs: apiTimeoutMs, secrets });
+    if (codex || native || apiAgent) return sendCompletion({ files, intent, codexReader, signal, capability, pending: pending(intent), fetchImpl, agent, body, timeoutMs: apiTimeoutMs, secrets });
 
     let sent;
     try {
@@ -320,17 +331,31 @@ export function createReaderRunRoutes({ directory, capability, fetchImpl, timeou
     const readAgent = await checkedAgent(config, body, secrets);
     return readback(config, readAgent, intent, files, taskId, secrets);
   }
-  return async (req, url, workId, reply) => {
+  return async (req, url, workId, reply, res) => {
     const path = url.pathname;
     const route = runRoutes.get(path);
     if (path !== AGENTS && !route) return false;
+    let cancel;
+    const abort = () => cancel.abort();
     try {
       if (url.search || req.method !== (path === AGENTS ? 'GET' : 'POST')) throw new MapFault('reader_map_invalid');
       const body = route ? await requestBody(req, route) : null;
-      let apiCatalog, apiFailure;
-      try { apiCatalog = await readApiCatalog(apiSettings, privateCredentials, true); }
-      catch (error) { apiFailure = error; }
-      const secrets = apiCatalog?.secrets ?? privateCredentials;
+      const codex = body?.connectionId === codexConnection || (path === AGENTS && acceptsCatalog(codexMedia,req.headers.accept));
+      if (codex) {
+        if (!getCodexRuntime || !loopbackAddress(req.socket.remoteAddress)) throw new MapFault('reader_map_agent_denied');
+        if (res?.destroyed) return true;
+        cancel = new AbortController();
+        res?.once('close',abort);
+      }
+      let apiCatalog, apiFailure, secrets;
+      if (codex) {
+        secrets = await readApiSecrets(apiSettings, privateCredentials);
+        if (cancel.signal.aborted) return true;
+      } else {
+        try { apiCatalog = await readApiCatalog(apiSettings, privateCredentials, true); }
+        catch (error) { apiFailure = error; }
+        secrets = apiCatalog?.secrets ?? privateCredentials;
+      }
       const hermes = () => configuration(rawUrl, agentList, token, capability);
       let data;
       if (path === AGENTS) {
@@ -341,7 +366,7 @@ export function createReaderRunRoutes({ directory, capability, fetchImpl, timeou
         const allProviders = withNative || acceptsCatalog(providersCatalogMedia, req.headers.accept);
         const includeApi = allProviders || acceptsCatalog(apiCatalogMedia, req.headers.accept);
         let apiChoices = [];
-        if (includeApi && apiCatalog) {
+        if (!codex && includeApi && apiCatalog) {
           try { apiChoices = apiCatalogChoices(apiCatalog, allProviders, withReasoning); } catch (error) { apiFailure = error; }
         }
         const a2aChoices = async () => {
@@ -353,7 +378,10 @@ export function createReaderRunRoutes({ directory, capability, fetchImpl, timeou
           });
         };
         let agents = [], sources, diagnostics, localAgentIdentity, localModel;
-        if (withNative) {
+        if (codex) {
+          // Explicit Codex requests never probe Hermes, A2A or API models.
+          ({agents,sources} = await codexReader.catalog(secrets,withDetails,cancel.signal));
+        } else if (withNative) {
           const [a2a, native] = await Promise.allSettled([a2aChoices(), nativeCatalog(null, secrets, withDetails)]);
           let a2aState = rawUrl || agentList || token ? 'invalid' : 'unconfigured';
           if (a2a.status === 'fulfilled') {
@@ -377,7 +405,7 @@ export function createReaderRunRoutes({ directory, capability, fetchImpl, timeou
           if (includeApi && !agents.length && apiFailure) throw apiFailure;
         }
         agents.push(...apiChoices);
-        data = { agents, defaultAgentId: agents.some(a => a.agentId === 'default') ? 'default' : null, qualityVersions: [2], mapSourceKinds:withDocument?[...mapSourceKinds,'pdf-document','article-document']:mapSourceKinds, reviewVersions,
+        data = { agents, ...(codex?{codexVersion:1}:{}), defaultAgentId: agents.some(a => a.agentId === 'default') ? 'default' : null, qualityVersions: [2], mapSourceKinds:withDocument?[...mapSourceKinds,'pdf-document','article-document']:mapSourceKinds, reviewVersions,
           ...(withDocument?{documentVersions:[1,2],analysisPlans,guideDiscussion:1}:{}),
           ...(localAgentIdentity ? { localAgentIdentity } : {}), ...(localModel ? { localModel } : {}),
           ...(sources ? { sources } : {}), ...(diagnostics ? { diagnostics } : {}) };
@@ -385,13 +413,13 @@ export function createReaderRunRoutes({ directory, capability, fetchImpl, timeou
         if (apiFailure) throw apiFailure;
         data = await run(null, body, workId, route.submit, apiCatalog, secrets);
       } else {
-        data = await run(body.connectionId === hermesConnection ? null : hermes(), body, workId, route.submit, null, secrets);
+        data = await run(codex || body.connectionId === hermesConnection ? null : hermes(), body, workId, route.submit, null, secrets, cancel?.signal);
       }
-      reply(200, { data });
+      if (!cancel?.signal.aborted) reply(200, { data });
     } catch (err) {
-      const failure = err instanceof MapFault || err instanceof ReaderApiFault || err instanceof ReaderHermesFault ? err : new MapFault('reader_map_unavailable');
-      reply(failure.status, { error: { code: failure.code, message: failure.message } });
-    }
+      const failure = err instanceof MapFault || err instanceof ReaderApiFault || err instanceof ReaderHermesFault || err instanceof ReaderCodexFault ? err : new MapFault('reader_map_unavailable');
+      if (!cancel?.signal.aborted) reply(failure.status, { error: { code: failure.code, message: failure.message } });
+    } finally { if (cancel) res?.off('close', abort); }
     return true;
   };
 }

@@ -20,6 +20,11 @@ export const customPreset:ProviderPreset={
   id:'custom',label:'自定义服务',name:'',group:'自定义',baseUrl:'',
   help:'选择服务支持的接口协议，填写其公布的 API 基础地址。',keywords:'兼容 OpenAI Anthropic Responses 本机',
 };
+// A directory shortcut to an existing local login, never an API provider.
+export const codexPreset:ProviderPreset={
+  id:'codex',label:'Codex · ChatGPT 登录',group:'订阅套餐',baseUrl:'',keywords:'OpenAI 本机账户 ChatGPT Plus Pro',
+  help:'使用本机 Codex CLI 的 ChatGPT 登录，无需填写 API 密钥。阅读时在「阅读模型 → Codex」选择模型，供导读、导图和题卡使用。',
+};
 const openaiDoc='https://developers.openai.com/api/docs/guides/migrate-to-responses';
 const qwen={
   group:'云端 API',doc:'https://help.aliyun.com/zh/model-studio/base-url',keywords:'阿里巴巴 Alibaba Aliyun DashScope 通义千问',
@@ -74,6 +79,7 @@ export const providerPresets:readonly ProviderPreset[]=[
     doc:'https://openrouter.ai/docs/quickstart',help:'使用 OpenRouter API 密钥，保留模型标识中的发布者前缀。'},
   {id:'siliconflow',label:'硅基流动 · SiliconFlow（中国）',group:'聚合服务',baseUrl:'https://api.siliconflow.cn/v1',
     doc:'https://docs.siliconflow.cn/docs/userguide/quickstart',help:'使用硅基流动中国站的 API 密钥，保留完整模型标识。'},
+  codexPreset,
   {...minimaxPlan,id:'minimax-plan-cn',label:'MiniMax M Plan / Token Plan（中国）',baseUrl:'https://api.minimax.cn/v1',
     doc:'https://platform.minimax.cn/docs/m-plan/other-tools'},
   {...minimaxPlan,id:'minimax-plan',label:'MiniMax M Plan / Token Plan（国际）',baseUrl:'https://api.minimax.io/v1',

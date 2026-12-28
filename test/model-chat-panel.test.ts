@@ -236,3 +236,21 @@ test('an archive change from another window keeps an unsaved local question avai
   f.field<HTMLButtonElement>('discard-draft').click();await until(()=>f.field<HTMLSelectElement>('chat').value===secondChat.id);
   assert.equal(editor.value,'');assert.deepEqual((await service.store.read(scope)).chats.map(c=>c.draft),['','']);
 });
+
+test('订阅套餐跳转只在发起新对话的面板读取一次 Codex，退出选择后不再响应旧回调',async t=>{
+ const {root,field,dom}=view(),probes:string[]=[];
+ const target:ModelChatTarget={...api,kind:'codex',label:'Codex · sample',model:'sample'};
+ const service=localService(t,async kind=>{probes.push(kind);return {choices:kind==='api'?[api]:[target]};});
+ let use:(()=>void)|undefined;
+ const panel=new ModelChatPanel({element:root,scope,service,manageProviders:(_opener,select)=>{use=select;}});
+ try{
+  await panel.open();field<HTMLButtonElement>('manage').click();
+  assert.deepEqual(probes,['api']);assert.ok(use);use();use();await tick();
+  assert.deepEqual(probes,['api','codex']);
+  assert.equal(field<HTMLSelectElement>('model').selectedOptions[0].textContent,'sample');
+  assert.equal(field<HTMLButtonElement>('create').disabled,false);
+  assert.equal((await service.store.read(scope)).chats.length,0);
+  field<HTMLButtonElement>('api').click();await tick();use();await tick();
+  assert.deepEqual(probes,['api','codex','api']);
+ }finally{panel.dispose();dom.window.close();}
+});

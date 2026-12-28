@@ -37,7 +37,7 @@ export function operationFiles(directory, operationId) {
       const target = file(kind);
       const info = await lstat(target);
       // Single-call transports keep a private local result. A2A tasks keep metadata and fetch the result upstream.
-      const storesOutput = kind === 'api-result' || kind === 'hermes-result';
+      const storesOutput = kind === 'api-result' || kind === 'hermes-result' || kind === 'codex-result';
       const limit = storesOutput ? 800 * 1024 : 4096;
       if (!info.isFile() || info.isSymbolicLink() || info.size > limit ||
           storesOutput && process.platform !== 'win32' && (info.mode & 0o077)) throw new Error();

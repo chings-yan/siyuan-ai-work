@@ -6,6 +6,7 @@ import {
 
 type Pairing = Pick<BridgeConfig,'bridgeUrl'|'capabilityToken'>;
 type Client = {
+  modelChatCatalog?(kind:'codex',signal:AbortSignal):Promise<{choices:{kind:string;model:string}[];issue?:string}>;
   readerApiProviders(): Promise<{data:ReaderApiProviders}>;
   saveReaderApiProviders(input:ReaderApiProviderChange): Promise<{data:ReaderApiProviders}>;
   discoverReaderModels(input:ReaderModelsQuery,signal?:AbortSignal): Promise<{data:ReaderDiscoveredModels}>;
@@ -95,6 +96,24 @@ export class ReaderModelApiSettingsSession {
     verifyReply();
     this.loaded={pairing:loaded.pairing,revision:data.revision};
     return data;
+  }
+
+  // Login stays in the official CLI. Only the initiating dialog may use the
+  // catalog, and only display names leave this read-only operation.
+  async codex(signal:AbortSignal):Promise<string[]> {
+    const loaded=this.loaded,ticket=this.readTicket;
+    if(!loaded)throw changed();
+    const check=()=>{
+      signal.throwIfAborted();
+      this.check(loaded.pairing,ticket);
+      if(this.loaded!==loaded)throw changed();
+    };
+    check();
+    const client=this.request(loaded.pairing);
+    if(!client.modelChatCatalog)throw new BridgeError('请更新本机 Bridge。',404,'model_chat_unsupported');
+    const catalog=await client.modelChatCatalog('codex',signal).finally(check);
+    if(catalog.issue)throw new BridgeError('暂时无法读取 Codex 模型。',409,catalog.issue);
+    return [...new Set(catalog.choices.filter(target=>target.kind==='codex').map(target=>target.model))];
   }
 
   async discover(input:ReaderModelsQuery,signal?:AbortSignal):Promise<ReaderDiscoveredModels> {

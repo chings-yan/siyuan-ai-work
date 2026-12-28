@@ -156,13 +156,13 @@ class ScopedReviews implements ReviewPort {
       this.assertSession(s);
       if(error instanceof BridgeError){
         if(error.code==='not_found'||error.status===404&&!error.code)throw updateBridge(version);
-        if(error.code==='reader_map_unconfigured')throw new BridgeError('请在阅读模型中选择 Hermes 或直接 API',error.status,error.code);
+        if(error.code==='reader_map_unconfigured')throw new BridgeError('请在「阅读模型」中选择可用的模型',error.status,error.code);
       }
       throw error;
     }
   }
-  private async catalog(workId:string,s:Session,version:CatalogRequirement,details=false){
-    const data=await this.request(workId,s,version,20000,c=>c.mapAgents(details));
+  private async catalog(workId:string,s:Session,version:CatalogRequirement,details=false,codex=false,signal?:AbortSignal){
+    const data=await this.request(workId,s,version,20000,c=>c.mapAgents(details,codex,signal));
     const versions=data.reviewVersions;
     const reviews=Array.isArray(versions)&&versions.length<=32?versions:[];
     const supported=version==='work-preference'?
@@ -172,14 +172,14 @@ class ScopedReviews implements ReviewPort {
     return readReadingModelCatalog(data);
   }
   private async confirmAgent(workId:string,s:Session,agent:WorkMapChoice,version:CatalogRequirement){
-    const live=(await this.catalog(workId,s,version)).agents.find(a=>sameReviewChoice(a,agent));
+    const live=(await this.catalog(workId,s,version,false,agent.connectionId==='reader-codex')).agents.find(a=>sameReviewChoice(a,agent));
     if(!live)throw Error('所选阅读模型当前不可用，请刷新目录后重新选择');
     return live;
   }
   protected modelSettings(version:CatalogRequirement){
     return new ReaderGenerationModelService<Session>({
       storage:this.options.storage,work:id=>this.work(id),session:()=>this.session(),assertSession:s=>this.assertSession(s),
-      catalog:(id,s,details)=>this.catalog(id,s,version,details),withWriter:this.options.withWriter,
+      catalog:(id,s,details,codex,signal)=>this.catalog(id,s,version,details,codex,signal),withWriter:this.options.withWriter,
     });
   }
   agents(workId:string){return this.models.agents(workId);}

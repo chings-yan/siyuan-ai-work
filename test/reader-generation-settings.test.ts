@@ -85,7 +85,7 @@ function fixture(extra:Partial<ReaderGenerationSettingsOptions>={}) {
   const select=(name:string)=>control<HTMLSelectElement>(name);
   const action=(name:string)=>provider<HTMLButtonElement>(name);
   const field=(name:string)=>provider<HTMLInputElement|HTMLTextAreaElement>(name);
-  const sourceType=(value:'hermes'|'api')=>el<HTMLInputElement>('[data-reader-generation-source="'+value+'"]');
+  const sourceType=(value:'hermes'|'codex'|'api')=>el<HTMLInputElement>('[data-reader-generation-source="'+value+'"]');
   const change=(name:string,value:string)=>{const elem=select(name);elem.value=value;elem.dispatchEvent(new dom.window.Event('change',{bubbles:true}));};
   const enter=(name:string,value:string)=>{const input=field(name);input.value=value;input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));return input;};
   const visible=(element:HTMLElement)=>!element.closest('[hidden]');
@@ -95,7 +95,7 @@ function fixture(extra:Partial<ReaderGenerationSettingsOptions>={}) {
     writes,reads,stored,changes,providerWrites,view,get closed(){return closed;},get providerChanges(){return providerChanges;},dispose(){view.dispose(false);dom.window.close();}};
 }
 
-test('the home offers two access methods and one explicitly applied model for a named Work',async()=>{
+test('the home offers three access methods and one explicitly applied model for a named Work',async()=>{
   const f=fixture();try{
     await tick();assert.equal(f.doc.activeElement,f.select('work'));assert.deepEqual(f.reads,[]);
     assert.equal(f.doc.querySelectorAll('[data-reader-generation-save]').length,1,'one Work has one model selection');
@@ -702,4 +702,70 @@ test('only opening settings requests optional model metadata',async()=>{
   });
   await service.modelCatalog(A);await service.settingsSnapshot(A);await service.preferredAgent(A);
   assert.deepEqual(modes,[false,true,false]);
+});
+
+const subId='9'.repeat(64);
+const subscription:WorkMapChoice={agentId:'reader-codex-'+subId.slice(0,32),name:'Codex',profile:'model-a',connectionId:'reader-codex',identity:subId,installId:null};
+test('订阅模型从阅读设置保存、切换工作区和重新打开都与导图和题卡一致，不会自动改投其他模型',async()=>{
+ const data=new Map<string,unknown>(),calls:boolean[]=[];
+ let login=true;
+ const models=new ReaderGenerationModelService({
+  storage:{loadData:async k=>structuredClone(data.get(k)),saveData:async(k,v)=>{data.set(k,structuredClone(v));}},
+  session:async()=>({pairing:'bridge:'+'8'.repeat(64)}),assertSession:()=>{},work:async()=>{},withWriter:async(_k,fn)=>fn(),
+  catalog:async(_work,_s,details,codex)=>{
+   if(!codex)return {agents:[alpha]};
+   calls.push(!!details);
+   return {agents:login?[subscription]:[],sources:{hermes:'unknown',api:'unknown',codex:login?'ready':'unauthorized'}};
+  }
+ });
+ const f=fixture({models});
+ try{
+  await tick();f.change('work',A);await tick();assert.equal(calls.length,0);
+  f.sourceType('codex').click();await tick();
+  assert.deepEqual(calls,[true]);assert.ok(f.visible(f.select('agent')));assert.ok(!f.visible(f.select('provider')));
+  assert.equal(f.select('agent').options[1].textContent,'model-a');
+  assert.ok(f.button('save').disabled);f.change('agent',subId);
+  assert.match(f.control('destination').textContent!,/Codex · model-a/);
+  assert.ok(!f.visible(f.select('effort')));assert.equal(data.size,0);
+  f.button('save').click();await tick();
+  assert.deepEqual(f.changes,[A]);assert.equal(data.size,1);
+  assert.deepEqual(calls,[true,true,false],'保存实时复核，确认回读复用本机目录');
+  assert.ok(f.visible(f.button('done')));
+  f.change('work',B);await tick();assert.ok(f.sourceType('hermes').checked);
+  assert.equal(calls.length,3);assert.equal(await models.preferredAgent(B),null);
+  f.change('work',A);await tick();assert.ok(f.sourceType('codex').checked);
+  assert.equal(f.select('agent').value,subId);
+  f.sourceType('hermes').click();await tick();assert.equal(f.select('agent').options[1].textContent,alpha.name);
+  assert.match(f.control('current').textContent!,/Codex · model-a$/);
+  f.sourceType('codex').click();await tick();assert.equal(f.select('agent').value,subId);
+  for(const kind of ['导图','题卡'] as const)assert.deepEqual((await resolveReadingModel(models,A,kind)).agent,subscription);
+  login=false;f.button('refresh').click();await tick();
+  assert.match(f.control('status').textContent!,/codex login/);assert.ok(f.button('save').disabled);
+  assert.match(f.control('current').textContent!,/Codex · model-a/);
+  await assert.rejects(models.preferredAgent(A),/不可用/);
+  assert.match((await resolveReadingModel(models,A,'题卡')).issue,/尚未登录 Codex.*阅读模型/);
+  login=true;
+ }finally{f.dispose();}
+ const reopened=fixture({workId:A,models});try{
+  await tick();assert.ok(reopened.sourceType('codex').checked);assert.equal(reopened.select('agent').value,subId);
+ }finally{reopened.dispose();}
+});
+
+test('从服务商预设回到唯一的 Codex 选择器，切换接入方式和关闭会取消探测',async()=>{
+ const pending=gate<any>(),signals:AbortSignal[]=[];
+ const f=fixture({workId:A,models:{agents:async()=>[],settingsSnapshot:async(_id,codex,signal)=>{
+  if(codex){signals.push(signal!);return pending.promise;}
+  return {catalog:{agents:[alpha]},preference:{agent:alpha,inherited:false}};
+ }}});
+ try{
+  await tick();f.navigateToProviders();f.action('add').click();f.enter('preset','codex');
+  f.field('preset').dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));
+  assert.equal(f.action('codex-action').textContent,'在阅读模型中使用');
+  f.action('codex-action').click();await tick();
+  assert.ok(f.sourceType('codex').checked);assert.equal(signals.length,1);
+  f.sourceType('hermes').click();await tick();assert.ok(signals[0].aborted);
+  assert.equal(f.select('agent').value,alpha.identity);
+  f.sourceType('codex').click();await tick();f.button('close').click();assert.ok(signals[1].aborted);
+  pending.resolve({catalog:{agents:[subscription]}});await tick();assert.equal(f.closed,1);
+ }finally{f.dispose();}
 });

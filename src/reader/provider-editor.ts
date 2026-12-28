@@ -5,12 +5,29 @@ import {
 import {generationReadIssue,sourceIssueMessage} from './generation-catalog-status.ts';
 import {providerAccessIssue} from './model-api-settings-session.ts';
 import {ProviderModelPicker,providerModelLimit} from './provider-model-picker.ts';
-import {customPreset,providerGroups,providerPresets,type ProviderPreset} from './provider-presets.ts';
+import {codexPreset,customPreset,providerGroups,providerPresets,type ProviderPreset} from './provider-presets.ts';
 
 export interface ReaderModelProvidersPort {
   read():Promise<ReaderApiProviders>;
   save(change:ReaderApiProviderChange):Promise<ReaderApiProviders>;
   discover?(query:ReaderModelsQuery,signal?:AbortSignal):Promise<ReaderDiscoveredModels>;
+  codex?(signal:AbortSignal):Promise<string[]>;
+}
+
+function codexReadIssue(error:unknown):string{
+  if(error instanceof BridgeError){
+    switch(error.code){
+      case 'chat_codex_login':return '请在本机终端运行 codex login，使用 ChatGPT 登录后再读取。';
+      case 'chat_codex_unavailable':return '本机暂时无法使用 Codex CLI。请确认已安装官方 Codex CLI，且终端能运行 codex。';
+      case 'chat_codex_unsupported':return '本机 Codex CLI 版本或配置不兼容。本版支持 0.173.0 和 0.180.0。';
+      case 'chat_codex_timeout':return '读取 Codex 模型超时，请稍后重试。';
+      case 'model_chat_unsupported':return '请更新本机 Bridge 后再读取 Codex 模型。';
+      case 'reader_api_conflict':return '服务商设置已变化，请重新打开服务商。';
+      case 'auth_failed':case 'reader_api_pairing_changed':case 'reader_bridge_unpaired':
+        return '请在「全局设置 → Hermes 连接」中核对本机配对，再重新打开服务商。';
+    }
+  }
+  return '未能读取本机 Codex 模型，请核对登录和连接后重试。';
 }
 
 const fields = `
@@ -31,6 +48,12 @@ const fields = `
         <button type="button" data-reader-provider-clear-search>清除搜索</button>
         <button type="button" data-reader-provider-use-custom hidden>使用自定义服务</button>
       </div>
+    </div>
+    <div class="reader-generation-help" data-reader-provider-codex hidden>
+      <p data-reader-provider-codex-help></p>
+      <p>模型对话 → 新建对话 → 本机账户 → 读取 Codex 的 ChatGPT 登录</p>
+      <p>任务 → AI 与提醒 → AI 写入，选择 Codex。每日提醒可选「清单与 Codex 简报」。</p>
+      <p class="reader-provider-model-list" data-reader-provider-codex-status role="status"></p>
     </div>
     <fieldset class="reader-provider-draft" data-reader-provider-draft aria-label="连接及模型">
     <p class="reader-provider-guide"><span data-reader-provider-preset-help></span>
@@ -55,6 +78,7 @@ const fields = `
     <label>模型标识（每行一个，最多 32 个）<textarea rows="3" data-reader-provider-models spellcheck="false" placeholder="服务商公布的模型标识"></textarea></label>
     </fieldset>
     <div class="reader-generation-actions"><button type="button" data-reader-provider-cancel>取消</button>
+      <button type="button" class="reader-generation-primary" data-reader-provider-codex-action hidden>读取本机 Codex 模型</button>
       <button type="submit" class="reader-generation-primary" data-reader-provider-save>保存服务商</button></div>
   </form>
   <div data-reader-provider-removal hidden>
@@ -78,12 +102,17 @@ export class ReaderProviderEditor {
   private removing?:ReaderApiProvider;
   private message='';
   private preset=customPreset;
+  private codexRead?:AbortController;
   private readonly picker:ProviderModelPicker;
 
   constructor(private readonly root:HTMLElement, private readonly port:ReaderModelProvidersPort|undefined,
     private readonly active:()=>boolean, private readonly updated:()=>void,
-    private readonly catalogChanged:()=>void, private readonly back:()=>void) {
+    private readonly catalogChanged:()=>void, private readonly back:()=>void, private readonly useCodex?:()=>void,codexActionLabel='在模型对话中使用') {
     root.innerHTML=fields;
+    this.field('codex-help').textContent=codexPreset.help;
+    const codexAction=this.button('codex-action');
+    if(useCodex)codexAction.textContent=codexActionLabel;
+    codexAction.onclick=()=>void this.openCodex();
     this.picker=new ProviderModelPicker(root,port,()=>this.discoveryQuery(),()=>this.canEdit(),error=>{
       const issue=providerAccessIssue(error);
       if(!issue)return false;
@@ -141,7 +170,36 @@ export class ReaderProviderEditor {
   private input(name:string){return this.field<HTMLInputElement>(name);}
   private models(){return this.field<HTMLTextAreaElement>('models');}
   private visible(){return this.active()&&!this.root.hidden;}
-  private canEdit(){return !!this.editing&&this.visible()&&!this.writing&&!this.field<HTMLFieldSetElement>('draft').disabled;}
+  private canEdit(){return !!this.editing&&this.preset!==codexPreset&&this.visible()&&!this.writing&&!this.field<HTMLFieldSetElement>('draft').disabled;}
+  private resetCodex(){
+    this.codexRead?.abort();this.codexRead=undefined;
+    const button=this.button('codex-action');
+    button.removeAttribute('aria-busy');button.removeAttribute('aria-disabled');
+    this.field('codex-status').textContent='';
+  }
+  private async openCodex(){
+    const available=()=>this.visible()&&this.editing==='new'&&this.preset===codexPreset&&!this.field('codex').hidden;
+    if(!available()||this.codexRead)return;
+    if(this.useCodex){this.useCodex();return;}
+    const status=this.field('codex-status'),button=this.button('codex-action');
+    if(!this.port?.codex){status.textContent='当前连接无法读取 Codex 模型，请在模型对话中查看。';return;}
+    const request=this.codexRead=new AbortController();
+    button.setAttribute('aria-busy','true');button.setAttribute('aria-disabled','true');
+    status.textContent='正在读取本机 Codex 模型…';
+    try{
+      const models=await this.port.codex(request.signal);
+      if(this.codexRead!==request||!available())return;
+      if(!Array.isArray(models)||models.length>512||!models.every(name=>typeof name==='string'&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(name)))throw Error();
+      status.textContent=models.length?'可用模型 · '+[...new Set(models)].join('、'):'没有可用的 Codex 文本模型。请核对本机登录和 Bridge 版本。';
+    }catch(error){
+      if(this.codexRead===request&&available())status.textContent=codexReadIssue(error);
+    }finally{
+      if(this.codexRead===request){
+        this.codexRead=undefined;
+        button.removeAttribute('aria-busy');button.removeAttribute('aria-disabled');
+      }
+    }
+  }
   private status(message:string){this.field('status').textContent=message;}
   private protocol(){return this.field<HTMLSelectElement>('protocol').value as ReaderApiProtocol;}
   private choosePreset(preset:ProviderPreset){
@@ -172,12 +230,16 @@ export class ReaderProviderEditor {
     select.disabled=!matches.length;
     if(term&&matches.length)select.size=Math.min(8,Math.max(2,matches.length+select.childElementCount));
     else select.removeAttribute('size');
-    const draft=this.field<HTMLFieldSetElement>('draft');
+    const draft=this.field<HTMLFieldSetElement>('draft'),codex=this.preset===codexPreset;
+    const showCodex=codex&&!other;
+    if(!showCodex&&!this.field('codex').hidden)this.resetCodex();
+    this.field('codex').hidden=this.button('codex-action').hidden=!showCodex;
+    this.button('cancel').textContent=codex?'返回':'取消';
     if(other&&!draft.disabled)this.picker.reset();
-    draft.disabled=other;draft.hidden=other;
-    this.button('save').disabled=other;this.button('save').hidden=other;
+    draft.disabled=draft.hidden=other||codex;
+    this.button('save').disabled=this.button('save').hidden=other||codex;
     this.field('search-actions').hidden=!term;
-    this.button('clear-search').textContent=other?'返回「'+this.preset.label+'」草稿':'清除搜索';
+    this.button('clear-search').textContent=other?'返回「'+this.preset.label+'」'+(codex?'':'草稿'):'清除搜索';
     this.button('use-custom').hidden=!!matches.length||this.preset===customPreset;
     this.field('search-status').textContent=term?(matches.length?'找到 '+matches.length+' 个预设。':'没有匹配的预设。'):'';
   }

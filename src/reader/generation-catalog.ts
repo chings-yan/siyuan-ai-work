@@ -40,7 +40,7 @@ export interface ReadingModelCatalog {
   localAgentIdentity?:string;
   localModel?:LocalReadingModel;
   reasoning?:{identity:string;modelIdentity:string;effort:string}[];
-  sources?: {hermes: GenerationSourceState; api: GenerationSourceState};
+  sources?: {hermes: GenerationSourceState; api: GenerationSourceState; codex?:GenerationSourceState};
   diagnostics?:ReadingDiagnostics;
 }
 
@@ -54,7 +54,15 @@ function reportedState(value: unknown, hasChoice: boolean): GenerationSourceStat
 
 /** Older paired Bridges only return the agent array. Health of a chat connection never grants a reading capability. */
 export function readReadingModelCatalog(data: Record<string,unknown>): ReadingModelCatalog {
+  const codex=data.codexVersion===1;
+  if(codex&&(!Array.isArray(data.agents)||data.agents.length>512))throw Error('Codex 阅读目录无法核验。');
   const agents=readGenerationCatalog(data.agents);
+  if(agents.some(a=>(a.connectionId==='reader-codex')!==codex))throw Error('Codex 阅读目录无法核验。');
+  if(codex){
+    if(!record(data.sources)||(data.agents as Record<string,unknown>[]).some(row=>Object.hasOwn(row,'reasoning'))||
+       (agents.length>0&&data.sources.codex!=='ready'))throw Error('Codex 阅读目录无法核验。');
+    return {agents,sources:{hermes:'unknown',api:'unknown',codex:reportedState(data.sources.codex,!!agents.length)}};
+  }
   const reasoning=(data.agents as Record<string,unknown>[]).flatMap(row=>{
     if(!Object.hasOwn(row,'reasoning'))return [];
     const r=row.reasoning,base=record(r)&&agents.find(a=>a.identity===r.modelIdentity),choice=agents.find(a=>a.identity===row.identity);

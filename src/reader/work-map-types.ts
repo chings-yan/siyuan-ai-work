@@ -67,6 +67,10 @@ const only=(v:Record<string,unknown>,keys:string[])=>Object.keys(v).every(k=>key
 function agent(v:unknown,identity?:string):v is WorkMapAgent&Record<string,unknown> {
   if(!record(v)||!label(v.profile,256)||!label(v.agentId,128))return false;
   if(v.connectionId==='hermes-a2a-local')return v.installId===null;
+  if(v.connectionId==='reader-codex'){
+    return v.installId===null&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(v.profile)&&
+      /^reader-codex-[a-f0-9]{32}$/.test(v.agentId)&&(identity===undefined||v.agentId==='reader-codex-'+identity.slice(0,32));
+  }
   if(v.connectionId==='reader-model-api'){
     return v.installId===null&&(v.agentId==='reader-api'||/^reader-api-[a-f0-9]{32}$/.test(v.agentId)&&
       (identity===undefined||v.agentId==='reader-api-'+identity.slice(0,32)));
@@ -77,7 +81,7 @@ function agent(v:unknown,identity?:string):v is WorkMapAgent&Record<string,unkno
   return route[1]==='studio'?v.installId===null:label(v.installId,256);
 }
 export function validateChoice(v:unknown):WorkMapChoice {
-  if(!record(v)||!hash(v.identity)||!agent(v,v.identity)||!label(v.name))throw Error('阅读生成目录缺少可核验的来源身份');
+  if(!record(v)||!hash(v.identity)||!agent(v,v.identity)||!label(v.name)||v.connectionId==='reader-codex'&&v.name!=='Codex')throw Error('阅读生成目录缺少可核验的来源身份');
   return {agentId:v.agentId,profile:v.profile,connectionId:v.connectionId,installId:v.installId,name:v.name,identity:v.identity};
 }
 export function readGenerationCatalog(value:unknown):WorkMapChoice[] {
@@ -91,10 +95,11 @@ export function generationAgentMatches(value:unknown,choice:WorkMapAgent):boolea
   return agent(value)&&value.connectionId===choice.connectionId&&value.agentId===choice.agentId&&value.profile===choice.profile&&value.installId===choice.installId;
 }
 export function usesBridgeReceipt(choice:WorkMapAgent):boolean {
-  return choice.connectionId==='reader-model-api'||choice.connectionId==='reader-hermes';
+  return choice.connectionId==='reader-model-api'||choice.connectionId==='reader-hermes'||choice.connectionId==='reader-codex';
 }
-export function readerRunSource(choice:WorkMapChoice):{connectionId?:'reader-model-api'|'reader-hermes'} {
+export function readerRunSource(choice:WorkMapChoice):{connectionId?:'reader-model-api'|'reader-hermes'|'reader-codex';codexModel?:string} {
   const {connectionId}=choice;
+  if(connectionId==='reader-codex')return {connectionId,codexModel:choice.profile};
   return connectionId==='reader-model-api'||connectionId==='reader-hermes'?{connectionId}:{};
 }
 const apiFailures=new Map([
@@ -108,7 +113,19 @@ const nativeFailures=new Map([
   ['reader_hermes_unverified','Hermes 的模型响应无法核验，请核对所选模型后重新生成。'],
   ['reader_hermes_unsupported','此 Hermes 版本未提供所选模型的阅读生成接口，请核对版本后重新生成。'],
 ]);
+const codexFailures=new Map([
+  ['chat_codex_login','请用 ChatGPT 登录本机 Codex，再刷新阅读模型。'],
+  ['chat_codex_unavailable','本机 Codex CLI 不可用，请确认已安装并能运行 codex。'],
+  ['chat_codex_unsupported','本机 Codex CLI 版本或配置不兼容，请核对后再试。'],
+  ['chat_codex_target','Codex 账号、工作区或模型已变化，请重新选择阅读模型。'],
+  ['chat_codex_input','本次材料过长或无法发送，请缩小阅读范围。'],
+  ['chat_codex_timeout','Codex 等待超时，原请求未自动重发。'],
+  ['chat_codex_interrupted','Codex 生成已停止，原请求未自动重发。'],
+  ['chat_codex_failed','Codex 未完成生成，请核对登录、网络和订阅额度。'],
+  ['chat_codex_incomplete','Codex 返回的阅读结果不完整或无法核验。'],
+]);
 function failuresFor(choice:WorkMapAgent){
+  if(choice.connectionId==='reader-codex')return codexFailures;
   if(choice.connectionId==='reader-model-api')return apiFailures;
   if(choice.connectionId==='reader-hermes')return nativeFailures;
 }

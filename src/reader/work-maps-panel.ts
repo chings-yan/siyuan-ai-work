@@ -447,7 +447,7 @@ export class ReaderWorkMapsPanel {
     }
   }
   private draw(map: WorkMapPreview | SavedWorkMap, preview: boolean) {
-    const name = preview ? this.draft?.agent.name : map.generatedBy.agent.connectionId === 'reader-model-api' ? '直接 API · ' + map.generatedBy.agent.profile : undefined;
+    const name = map.generatedBy.agent.connectionId==='reader-codex'?undefined:preview ? this.draft?.agent.name : map.generatedBy.agent.connectionId === 'reader-model-api' ? '直接 API · ' + map.generatedBy.agent.profile : undefined;
     const {select,unreferenced} = this.evidence.show(map,this.options.workspace.sourceDocumentId,this.options.locate,name);
     this.options.draw(map,preview,select,unreferenced);
   }

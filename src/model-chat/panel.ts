@@ -9,7 +9,7 @@ export interface ModelChatPanelOptions extends Partial<Omit<ModelChatMountContex
   element:HTMLElement;
   scope:ModelChatMountContext['scope'];
   service:Pick<ModelChatService,'store'|'catalog'|'send'|'stop'|'busy'|'subscribe'|'changed'>;
-  manageProviders?:(opener:HTMLElement)=>void|Promise<void>;
+  manageProviders?:(opener:HTMLElement,useCodex:()=>void)=>void|Promise<void>;
   pluginName?:string;
 }
 
@@ -21,7 +21,7 @@ const method:Record<ModelChatTarget['kind'],string>={
 };
 const methodHint:Record<ModelChatTarget['kind'],string>={
   api:'问题及所选资料将发送至这个服务商的 API 地址。',
-  codex:'使用本机官方 Codex CLI 0.173.0 的 ChatGPT 登录。可用模型与额度由当前账户决定。',
+  codex:'使用本机 Codex CLI 的 ChatGPT 登录。可用模型与额度由当前账户决定。',
   openclaw:'本轮内容交给本机 OpenClaw。这个外部 Agent 的模型、套餐和工具由其宿主管理。',
 };
 function provider(target:ModelChatTarget) {
@@ -62,7 +62,7 @@ const layout=`<header class="mc-toolbar">
       <label>模型或 Agent<select data-mc-model></select></label></div>
     <p class="mc-note" data-mc-method-hint></p><p class="mc-notice" data-mc-catalog-status role="status"></p>
     <details class="mc-plans" data-mc-plans><summary>我的订阅如何接入？</summary>
-      <p>MiniMax M Plan 可在「管理服务商」中用套餐专用密钥添加。GLM Coding Plan 和阿里云编程套餐可在套餐允许的交互场景使用已获授权的本机 OpenClaw。使用 ChatGPT 登录的 Codex 请选「本机账户」。</p></details>
+      <p>MiniMax M Plan 可在「管理服务商」中用套餐专用密钥添加。GLM Coding Plan 和阿里云编程套餐可在套餐允许的交互场景使用已获授权的本机 OpenClaw。使用 ChatGPT 登录的 Codex 可在「订阅套餐」或「本机账户」中选择。</p></details>
     <div class="mc-actions"><button type="button" data-mc-manage>管理服务商</button><button type="button" data-mc-refresh>刷新目录</button>
       <button type="button" data-mc-create class="mc-primary" disabled>开始对话</button><button type="button" data-mc-cancel-picker hidden>返回对话</button></div>
   </section>
@@ -531,7 +531,15 @@ export class ModelChatPanel {
     catch(error){if(current()){this.error=this.message(error,'PDF 原件或页码无法核验，请重新打开资料。');this.controls();}}
   }
   private async manage(){
-    try{await this.options.manageProviders?.(this.button('manage'));}
+    const version=this.viewVersion;
+    let used=false;
+    const useCodex=()=>{
+      if(used||!this.live()||version!==this.viewVersion||!this.picker||this.route!=='api')return;
+      used=true;
+      void this.switchRoute('codex');
+      this.button('codex').focus({preventScroll:true});
+    };
+    try{await this.options.manageProviders?.(this.button('manage'),useCodex);}
     catch{if(this.live()){this.catalogNotice='未能打开服务商设置。请核对本机 Bridge 连接。';this.renderCatalog();}}
   }
   dispose(){

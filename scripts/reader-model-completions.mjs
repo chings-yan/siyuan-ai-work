@@ -2,6 +2,7 @@ import { createHmac } from 'node:crypto';
 import { digest, isObject, MapFault, readingGenerationPrompt, taskKey } from './reader-map-a2a-protocol.mjs';
 import { apiConnectionId, apiModelTarget, defaultApiProtocol } from './reader-api-identity.mjs';
 import { postModelText, readModelText, restrictedModelApiBase } from './model-api-wire.mjs';
+import { codexConnection, codexFailures, ReaderCodexFault } from './reader-codex.mjs';
 import {readerReasoningChoices} from './reader-reasoning.mjs';
 
 const responseLimit = 524288;
@@ -46,16 +47,33 @@ function apiAgent(profile, model) {
   return { descriptor, identity, config };
 }
 
-export async function readApiCatalog(settings, privateCredentials, withReasoning = false) {
+async function protectedProfiles(settings, privateCredentials) {
   try {
     const profiles = settings ? await settings.readProfiles() : [];
     const secrets = [...new Set([...privateCredentials, ...profiles.map(p => p.apiKey)].filter(Boolean))];
-    const agents = [];
     for (const profile of profiles) {
       if (profile.apiKey && privateCredentials.includes(profile.apiKey) ||
           [profile.baseUrl, profile.name, ...profile.models].some(field => secrets.some(secret => field.includes(secret)))) {
         throw new ReaderApiFault('reader_api_config');
       }
+    }
+    return { profiles, secrets };
+  } catch {
+    throw new ReaderApiFault('reader_api_config');
+  }
+}
+
+// Redact saved credentials on Codex reads without constructing API agents
+// or the reasoning variants for every provider and model on each section.
+export async function readApiSecrets(settings, privateCredentials) {
+  return (await protectedProfiles(settings,privateCredentials)).secrets;
+}
+
+export async function readApiCatalog(settings, privateCredentials, withReasoning = false) {
+  try {
+    const { profiles, secrets } = await protectedProfiles(settings,privateCredentials);
+    const agents = [];
+    for (const profile of profiles) {
       for (const model of profile.models) {
         const base=apiAgent(profile,model);
         agents.push(...(withReasoning?readerReasoningChoices(base):[base]));
@@ -176,25 +194,26 @@ export async function requestModelCompletion(fetchImpl, agent, body, timeoutMs, 
 
 function signature(record, intent, capability) {
   const fields = record.state === 'complete' ? [record.taskId, record.generatedAt, digest(record.output)] : [record.code];
-  const domain = intent.connectionId === 'reader-hermes' ? 'reader-hermes-result' : 'reader-api-result';
+  const domain = intent.connectionId === codexConnection ? 'reader-codex-result' : intent.connectionId === 'reader-hermes' ? 'reader-hermes-result' : 'reader-api-result';
   return createHmac('sha256', capability).update(JSON.stringify([domain, intent.binding, record.state, ...fields])).digest('hex');
 }
 
-const resultFile = intent => intent.connectionId === 'reader-hermes' ? 'hermes-result' : 'api-result';
+const resultFile = intent => intent.connectionId === codexConnection ? 'codex-result' : intent.connectionId === 'reader-hermes' ? 'hermes-result' : 'api-result';
 function verified(record, intent, capability, pending, secrets) {
   if (!record) return pending;
+  const codex = intent.connectionId === codexConnection;
   const native = intent.connectionId === 'reader-hermes';
   const terminalErrors = native ? ['reader_hermes_auth', 'reader_hermes_rejected', 'reader_hermes_unverified', 'reader_hermes_unsupported'] :
     ['reader_api_auth', 'reader_api_rejected', 'reader_api_unverified'];
-  const Fault = native ? ReaderHermesFault : ReaderApiFault;
-  if (!isObject(record) || (record.state === 'error' ? !terminalErrors.includes(record.code) :
+  const Fault = codex ? ReaderCodexFault : native ? ReaderHermesFault : ReaderApiFault;
+  if (!isObject(record) || (record.state === 'error' ? !(codex ? codexFailures.has(record.code) : terminalErrors.includes(record.code)) :
       record.state !== 'complete' || !taskKey(record.taskId) || typeof record.output !== 'string' || Buffer.byteLength(record.output) > outputLimit ||
       typeof record.generatedAt !== 'string' || !Number.isFinite(Date.parse(record.generatedAt))) || record.signature !== signature(record, intent, capability)) {
     throw new MapFault('reader_map_storage');
   }
   if (record.state === 'error') throw new Fault(record.code);
   if (!safeReadingText(record.output, secrets, true) || secrets.some(s => s && record.taskId.includes(s))) {
-    throw new Fault(native ? 'reader_hermes_unverified' : 'reader_api_unverified');
+    throw new Fault(codex ? 'chat_codex_incomplete' : native ? 'reader_hermes_unverified' : 'reader_api_unverified');
   }
   return { ...pending, state: 'complete', taskId: record.taskId, generatedAt: record.generatedAt, output: record.output };
 }
@@ -203,9 +222,28 @@ export async function readCompletionResult(files, intent, capability, pending, s
   return verified(await files.read(resultFile(intent)), intent, capability, pending, secrets);
 }
 
-export async function sendCompletion({ files, intent, capability, pending, fetchImpl, agent, body, timeoutMs, secrets }) {
+async function requestCodex(codexReader, body, secrets, signal, timeoutMs) {
+  try {
+    const { instructions, material } = readingGenerationPrompt(body);
+    if (!safeReadingText(material, secrets, true)) return {state:'error',code:'chat_codex_input'};
+    const output = await codexReader.complete({
+      identity:body.agentIdentity, model:body.codexModel, system:instructions, material,
+      signal:AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+    });
+    if (typeof output !== 'string' || !output.isWellFormed() || Buffer.byteLength(output)>outputLimit ||
+        !safeReadingText(output,secrets,true)) return {state:'error',code:'chat_codex_incomplete'};
+    return {state:'complete',taskId:'local-'+digest(body.operationId),generatedAt:new Date().toISOString(),output};
+  } catch (error) {
+    // Never resubmit a lost or interrupted sample. Bind the failure to this operation.
+    return {state:'error',code:codexFailures.has(error?.code) ? error.code : 'chat_codex_failed'};
+  }
+}
+
+export async function sendCompletion({ files, intent, capability, pending, fetchImpl, agent, body, timeoutMs, secrets, codexReader, signal }) {
   let result;
-  if (intent.connectionId === 'reader-hermes') {
+  if (intent.connectionId === codexConnection) {
+    result = await requestCodex(codexReader, body, secrets, signal, timeoutMs);
+  } else if (intent.connectionId === 'reader-hermes') {
     try { result = await agent.send(body, timeoutMs, secrets); }
     catch { return pending; }
     if (result?.state === 'complete' && (!taskKey(result.taskId) || secrets.some(s => s && result.taskId.includes(s)) ||

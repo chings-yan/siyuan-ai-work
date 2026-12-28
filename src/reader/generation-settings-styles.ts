@@ -46,16 +46,24 @@ export const READER_GENERATION_SETTINGS_CSS = `
 .reader-generation-body [data-reader-generation-work-name]{font-weight:600;color:var(--b3-theme-on-background)}
 .reader-generation-methods{min-width:0;padding:0;border:0}
 .reader-generation-methods legend{padding:0 0 5px}
-.reader-generation-methods>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.reader-generation-methods>div{
+  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px;padding:3px;
+  border-radius:9px;background:var(--b3-list-hover)
+}
 .reader-generation-methods label{
-  display:flex;align-items:center;gap:7px;min-width:0;min-height:36px;padding:5px 10px;
-  cursor:pointer;border:1px solid var(--b3-border-color);border-radius:6px
+  position:relative;display:grid;place-items:center;min-width:0;min-height:30px;
+  padding:4px 2px;cursor:pointer;border-radius:6px;color:var(--b3-theme-on-surface)
 }
 .reader-generation-methods label:has(input:checked){
-  border-color:var(--b3-theme-primary);background:var(--b3-list-hover);
-  color:var(--b3-theme-on-background)
+  background:var(--b3-theme-background);color:var(--b3-theme-on-background);font-weight:600;
+  box-shadow:0 1px 3px color-mix(in srgb,var(--b3-theme-on-background) 12%,transparent)
 }
-.reader-generation-methods input[type=radio]{accent-color:var(--b3-theme-primary);margin:0;flex:none}
+.reader-generation-methods label:has(input:focus-visible){outline:2px solid var(--b3-theme-primary);outline-offset:1px}
+.reader-generation-methods label:has(input:disabled){opacity:.62;cursor:default}
+.reader-generation-methods input[type=radio]{
+  position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:inherit
+}
+@media(forced-colors:active){.reader-generation-methods label:has(input:checked){border:1px solid Highlight}}
 .reader-generation-dialog select,.reader-generation-dialog input:not([type=radio],[type=checkbox]),.reader-generation-dialog textarea,
 .reader-generation-dialog button{
   min-width:0;max-width:100%;min-height:32px;padding:5px 9px;border:1px solid var(--b3-border-color);

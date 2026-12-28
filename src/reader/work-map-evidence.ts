@@ -65,7 +65,7 @@ export class WorkMapEvidence {
     const scope=map.scope,position=scope?.kind==='selection'?'\n生成时的原文块 '+scope.blockId+' · 起始偏移 '+scope.offset+' · '+scope.length+' 字符':
       scope?.kind==='chapter'?'\n生成时的原文标题块 '+scope.headingId:
       scope?.kind==='article-document'?'\n结合全部章节的分析概要与原文引句生成；概要不能代替引文。':scope?.kind==='pdf-document'?'\n结合全文分段分析概要与原页引文生成。OCR 文字可能有误，图表视觉含义未验证。':scope?.kind==='pdf-pages'?'\n生成范围为 PDF 文件物理页，仅使用已取得的文字层或 OCR 文字；图表视觉含义未验证。':'';
-    const nativeService=proof.agent.connectionId==='reader-hermes'
+    const nativeService=proof.agent.connectionId==='reader-codex'?'Codex · '+proof.agent.profile:proof.agent.connectionId==='reader-hermes'
       ? (proof.agent.agentId.startsWith('hermes-studio-')?'Hermes Studio':'Hermes Serve')+' · '+proof.agent.profile : '';
     this.field('source').textContent = (sameSource ? '当前原文' : '其他资料') + ' · ' + map.sourceTitle + ' · ' + mapScopeLabel(map.scope) + ' · ' + (name || nativeService || proof.agent.agentId);
     this.field('provenance').textContent = '生成来源标识 ' + proof.agent.agentId + ' · Profile ' + proof.agent.profile +

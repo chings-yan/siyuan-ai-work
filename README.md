@@ -12,6 +12,14 @@
 
 ## 版本更新
 
+### 0.4.60 用 Codex 辅助阅读
+
+- **选一次模型，读完整本书。** 在工作区打开「阅读模型 → Codex」，选好模型后点「使用此模型」。从章节导读、全文分析到 AI 导图和复习题卡，都沿用这次选择。长书分批处理，重新打开已有结果无需再次生成。
+- **用 ChatGPT 订阅连接。** 在「模型服务商 → 添加服务商 → 订阅套餐」选择「Codex · ChatGPT 登录」，就能查看本机可用模型。模型对话、任务提取和每日简报也能单独选用 Codex。
+- **更容易找到本机 Hermes。** 改进了 Windows 桌面整合版和微软商店版的识别。若连接组件需要更新，设置里会提示处理方法。
+
+使用 Codex 需要在本机安装官方 Codex CLI 并用 ChatGPT 登录，无需填写 API 密钥。生成时会将选定的内容发送给 Codex，并使用订阅额度。切换账号或团队后，请重新选择模型。
+
 ### 0.4.58 任务、专注与常用筛选
 
 - **把「本周要读的书」存成常用筛选。** 在「任务 → 未完成」或「收集箱」里选好日期、分类和关键词，点「保存筛选」。下周再打开，「本周」会自动换成新一周的日期。各工作区、分组和收集箱分别保存。
@@ -92,6 +100,6 @@
 
 支持 Windows 桌面版思源 3.8.4 及以上，Reader 需要 3.8.10 及以上。更新前请保存草稿，等生成和写入结束，并备份工作空间和插件数据。在思源「设置 → 集市 → 已下载」中更新，按提示重新载入插件。
 
-使用内置连接无需另装组件。单独运行 Bridge 的用户请同步更新 [0.4.58 配套组件](https://github.com/chings-yan/siyuan-ai-work/releases/download/v0.4.58/bridge-companion.zip)，保留原有配置、配对和启动方式。旧组件无法核对群成员时，相应群聊不会出现在提醒列表中。
+使用内置连接无需另装组件。单独运行 Bridge 的用户请同步更新 [0.4.60 配套组件](https://github.com/chings-yan/siyuan-ai-work/releases/download/v0.4.60/bridge-companion.zip)，保留原有配置、配对和启动方式。旧组件无法核对群成员时，相应群聊不会出现在提醒列表中。
 
-[完整使用指南](https://github.com/chings-yan/siyuan-ai-work/blob/v0.4.58/docs/WORKBENCH-GUIDE.md) · [链滴反馈帖](https://ld246.com/article/1794189009556)
+[完整使用指南](https://github.com/chings-yan/siyuan-ai-work/blob/v0.4.60/docs/WORKBENCH-GUIDE.md) · [链滴反馈帖](https://ld246.com/article/1794189009556)

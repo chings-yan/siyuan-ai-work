@@ -5,7 +5,7 @@ import {trapDialogKey} from '../work/dialog-focus.ts';
 import {hermesConnectionLabel} from '../work/destinations.ts';
 
 export function openModelChatProviders(opener:HTMLElement,pluginName:string,
- config:()=>{bridgeUrl:string;capabilityToken?:string},onClose:(changed:boolean)=>void,pair:()=>void){
+ config:()=>{bridgeUrl:string;capabilityToken?:string},onClose:(changed:boolean,openingCodex?:boolean)=>void,pair:()=>void,useCodex?:()=>void){
  const doc=opener.ownerDocument,root=doc.createElement('div');
  root.dataset.modelChatProviders='';
  root.innerHTML=`<section class="reader-generation-dialog" role="dialog" aria-modal="true" aria-label="模型服务商">
@@ -16,14 +16,15 @@ export function openModelChatProviders(opener:HTMLElement,pluginName:string,
  const unmount=mountModelDialog(root,pluginName);
  const session=new ReaderModelApiSettingsSession(config),area=root.querySelector<HTMLElement>('[data-editor]')!;
  const dismiss=root.querySelector<HTMLButtonElement>('[data-close]')!;
- let disposed=false,changed=false;
+ let disposed=false,changed=false,openingCodex=false;
  function close(){
   if(disposed)return;
   disposed=true;session.close();editor.hide();unmount();
   if(opener.isConnected)opener.focus({preventScroll:true});
-  onClose(changed);
+  onClose(changed,openingCodex);
  }
- const editor=new ReaderProviderEditor(area,session,()=>!disposed&&root.isConnected,()=>{},()=>{changed=true;},close);
+ const editor=new ReaderProviderEditor(area,session,()=>!disposed&&root.isConnected,()=>{},()=>{changed=true;},close,
+   useCodex?()=>{if(!disposed&&opener.isConnected){openingCodex=true;close();useCodex();}}:undefined);
  area.querySelector<HTMLButtonElement>('[data-reader-provider-back]')!.hidden=true;
  area.querySelector<HTMLButtonElement>('[data-reader-provider-add]')!.classList.add('reader-generation-primary');
  dismiss.onclick=close;

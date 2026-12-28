@@ -11,11 +11,12 @@ const saved:ReaderApiProviders={revision:9,providers:[{
 }]};
 const tick=()=>new Promise<void>(done=>setImmediate(done));
 
-async function openEditor(t:{after(fn:()=>void):void},discover?:ReaderModelProvidersPort['discover'],snapshot:ReaderApiProviders=saved,save?:ReaderModelProvidersPort['save']){
+async function openEditor(t:{after(fn:()=>void):void},discover?:ReaderModelProvidersPort['discover'],snapshot:ReaderApiProviders=saved,save?:ReaderModelProvidersPort['save'],
+  codex?:ReaderModelProvidersPort['codex'],useCodex?:()=>void){
   const dom=new JSDOM('<section></section>'), doc=dom.window.document, root=doc.querySelector('section')!;
   const saves:ReaderApiProviderChange[]=[];
-  const editor=new ReaderProviderEditor(root,{read:async()=>snapshot,save:async input=>{saves.push(input);return save?save(input):snapshot;},discover},
-    ()=>root.isConnected,()=>{},()=>{},()=>editor.hide());
+  const editor=new ReaderProviderEditor(root,{read:async()=>snapshot,save:async input=>{saves.push(input);return save?save(input):snapshot;},discover,codex},
+    ()=>root.isConnected,()=>{},()=>{},()=>editor.hide(),useCodex);
   editor.open();await editor.reload();
   t.after(()=>{editor.hide();dom.window.close();});
   const field=<T extends HTMLElement=HTMLElement>(name:string)=>{
@@ -97,6 +98,99 @@ test('standard API and subscription presets present the corresponding credential
     assert.equal(f.input('url').value,'http://127.0.0.1:18789/v1');
     assert.equal(f.input('models').value,'openclaw/default');assert.match(f.field('key-label').textContent!,/网关/);
   }
+});
+
+test('订阅套餐中的 Codex 可搜索，按需读取，不复用密钥、不写入 API 服务商',async t=>{
+  let api=0,codex=0;
+  const f=await openEditor(t,async()=>{api++;return {models:[],truncated:false};},saved,undefined,
+    async()=>{codex++;return ['gpt-fixture','gpt-fixture','codex-other'];});
+  f.button('add').click();f.choose('preset','openai');f.enter('key','old-key');f.enter('models','api-only');
+  for(const term of ['Codex','ＣｈａｔＧＰＴ','OpenAI','订阅']){
+    f.enter('search',term);
+    const option=f.select('preset').querySelector('optgroup[label="订阅套餐"] option[value="codex"]');
+    assert.equal(option?.textContent,'Codex · ChatGPT 登录');
+  }
+  f.choose('preset','codex');
+  assert.equal(f.field('codex').hidden,false);
+  assert.match(f.field('codex').textContent!,/模型对话.*AI 写入.*每日提醒.*简报/s);
+  assert.match(f.field('codex').textContent!,/阅读模型.*Codex.*导读.*导图.*题卡/);
+  for(const key of ['key','url','models'])assert.equal(f.input(key).value,'');
+  for(const key of ['draft','save']){
+    assert.ok(f.field(key).hidden);assert.ok(f.field<HTMLFieldSetElement>(key).disabled);
+  }
+  f.button('discover').click();f.submit();f.button('save').click();await tick();
+  assert.equal(api,0);assert.equal(codex,0);
+  const action=f.button('codex-action');
+  assert.equal(action.textContent,'读取本机 Codex 模型');
+  action.click();action.click();await tick();assert.equal(codex,1);
+  assert.match(f.field('codex-status').textContent!,/gpt-fixture、codex-other/);
+  assert.equal(f.input('models').value,'');assert.equal(f.saves.length,0);
+  f.choose('preset','anthropic');
+  assert.equal(f.field('codex').hidden,true);assert.equal(f.field('codex-status').textContent,'');
+  assert.ok(!f.field('draft').hidden&&!f.button('save').disabled&&!f.button('save').hidden);
+  assert.equal(f.input('key').value,'');
+  f.enter('models','api-only');f.enter('key','new-key');f.submit();await tick();
+  assert.equal(f.saves.length,1);assert.equal(f.saves[0].action,'save');
+  if(f.saves[0].action==='save')assert.equal(f.saves[0].apiKey,'new-key');
+});
+
+test('切换到 Codex 会中断之前 API 草稿的模型读取，迟到的 API 结果不会写回',async t=>{
+  let signal:AbortSignal|undefined,finish!:(value:ReaderDiscoveredModels)=>void;
+  const f=await openEditor(t,(_query,s)=>{signal=s;return new Promise(resolve=>{finish=resolve;});},saved,undefined,async()=>['codex-id']);
+  f.button('add').click();f.choose('preset','openai');f.enter('key','dummy-api-key');
+  f.button('discover').click();f.choose('preset','codex');
+  assert.equal(signal?.aborted,true);
+  f.button('codex-action').click();await tick();
+  finish({models:['previous-api-model'],truncated:false});await tick();
+  assert.match(f.field('codex-status').textContent!,/codex-id/);
+  assert.doesNotMatch(f.root.outerHTML,/previous-api-model|dummy-api-key/);
+  assert.deepEqual(f.choices(),[]);assert.deepEqual(f.saves,[]);
+});
+
+test('更换预设、离开搜索结果、返回或关闭后取消 Codex 读取，迟到的结果不污染下一次读取',async t=>{
+  const pending:{signal:AbortSignal;finish:(models:string[])=>void}[]=[];
+  const f=await openEditor(t,undefined,saved,undefined,signal=>new Promise(finish=>pending.push({signal,finish})));
+  const action=f.button('codex-action');
+  f.button('add').click();f.choose('preset','codex');action.click();
+  for(const leave of [()=>f.choose('preset','openai'),()=>f.enter('search','ollama'),()=>f.editor.escape(),()=>f.editor.hide()]){
+    const last=pending.at(-1)!;
+    leave();assert.equal(last.signal.aborted,true);assert.equal(f.field('codex').hidden,true);
+    action.click();assert.equal(pending.at(-1),last);
+    if(f.root.hidden)f.editor.open();
+    if(f.field('form').hidden)f.button('add').click();
+    f.enter('search','');f.choose('preset','codex');action.click();
+    assert.notEqual(pending.at(-1),last);
+    last.finish(['stale-model']);await tick();
+    assert.doesNotMatch(f.root.textContent!,/stale-model/);assert.equal(action.getAttribute('aria-busy'),'true');
+  }
+  pending.at(-1)!.finish(['current-model']);await tick();assert.match(f.root.textContent!,/current-model/);
+  assert.deepEqual(f.saves,[]);
+});
+
+test('本机 Codex 的失败、空目录和不可信结果只显示安全提示，可直接重试',async t=>{
+  const replies=[...['chat_codex_login','chat_codex_unavailable','chat_codex_unsupported','chat_codex_timeout','model_chat_unsupported','reader_api_pairing_changed']
+    .map(code=>new BridgeError('private-message',409,code)),new Error('private-message'),[],
+    ['<img src=private-message>'],['gpt-retry']];
+  const f=await openEditor(t,undefined,saved,undefined,async()=>{
+    const value=replies.shift()!;if(value instanceof Error)throw value;return value;
+  });
+  f.button('add').click();f.choose('preset','codex');
+  for(const expected of [/codex login/,/安装.*Codex CLI/,/不兼容/,/超时/,/更新.*Bridge/,/配对/,/未能读取/,/没有可用/,/未能读取/,/gpt-retry/]){
+    f.button('codex-action').click();await tick();
+    assert.match(f.field('codex-status').textContent!,expected);
+    assert.doesNotMatch(f.root.outerHTML,/private-message/);
+    assert.ok(!f.button('codex-action').disabled);
+  }
+  assert.deepEqual(f.saves,[]);
+});
+
+test('从模型对话进入时，用户点击后才交由对话面板读取 Codex，避免重复探测',async t=>{
+  let jumps=0,reads=0;
+  const f=await openEditor(t,undefined,saved,undefined,async()=>{reads++;return [];},()=>{jumps++;f.editor.hide();});
+  f.button('add').click();f.choose('preset','codex');
+  assert.equal(jumps,0);assert.equal(f.button('codex-action').textContent,'在模型对话中使用');
+  f.button('codex-action').click();f.button('codex-action').click();await tick();
+  assert.equal(jumps,1);assert.equal(reads,0);assert.deepEqual(f.saves,[]);
 });
 
 test('model discovery explicitly queries the draft, preserves concurrent edits, and merges checkbox and manual selections',async t=>{

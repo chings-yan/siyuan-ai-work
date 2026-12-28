@@ -6,9 +6,11 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+// thread/sample is experimental. Keep the protocol check and the help text on the same exact releases.
+const supportedCliVersions = ['0.173.0', '0.180.0'];
 const errors = {
   chat_codex_unavailable: [503, '找不到可用的本机 Codex。请安装官方 Codex CLI，并让 Bridge 能从 PATH 找到它。'],
-  chat_codex_unsupported: [409, '当前 Codex 版本或本机配置不支持独立文本采样。此版工作台已核验官方 Codex CLI 0.173.0。'],
+  chat_codex_unsupported: [409, '当前 Codex 版本或本机配置不支持独立文本采样。支持官方 Codex CLI ' + supportedCliVersions.join(' 和 ') + '。'],
   chat_codex_login: [409, '请在本机终端运行 codex login，使用 ChatGPT 登录，然后刷新模型列表。'],
   chat_codex_target: [409, 'Codex 登录账号、工作区或模型已变化，请刷新并重新选择模型。'],
   chat_codex_input: [400, 'Codex 对话内容或模型选择无效，请检查消息长度和对话记录。'],
@@ -260,8 +262,8 @@ async function prepare(rpc, cwd, signal) {
     // Older binaries can exit before initialize when they cannot parse strict settings.
     throw error.code === 'chat_codex_incomplete' ? fault('chat_codex_unsupported') : error;
   });
-  // These experimental contracts were verified against this public release. Unknown binaries fail before thread creation.
-  if (typeof init?.userAgent !== 'string' || !/^hermes_workbench\/0\.173\.0(?:\s|$)/.test(init.userAgent)) throw fault('chat_codex_unsupported');
+  const version = typeof init?.userAgent === 'string' && /^hermes_workbench\/(\S+)/.exec(init.userAgent)?.[1];
+  if (!supportedCliVersions.includes(version)) throw fault('chat_codex_unsupported');
   rpc.send({ method: 'initialized', params: {} });
   await rpc.call('thread/sample/cancel', { requestId: 'unissued-capability-check' }, signal, 'chat_codex_unsupported');
   const owner = await account(rpc, signal);
@@ -306,7 +308,7 @@ function promptOf(system, messages) {
   return JSON.stringify({ system, messages: history });
 }
 
-async function sampleText(rpc, cwd, signal, info, target, prompt) {
+async function sampleText(rpc, cwd, signal, info, target, prompt, maxBytes = 65_536) {
   const chosen = info.choices.find(choice => target?.kind === 'codex' && choice.id === target.id &&
     choice.model === target.model && choice.identity === target.identity && choice.label === target.label);
   if (!chosen) throw fault('chat_codex_target');
@@ -336,8 +338,8 @@ async function sampleText(rpc, cwd, signal, info, target, prompt) {
     const reply = await rpc.call('thread/sample', { threadId: thread.id, expectedTurnId: seed.id, prompt,
       model: chosen.model, disableMcp: true, interruptOnCancel: true }, signal);
     await sameOwner();
-    if (reply?.sourceTurnId !== seed.id || !protocolId(reply.responseId) || !text(reply.text, 65_536) ||
-        !reply.text.trim() || Buffer.byteLength(reply.text) > 65_536) throw fault('chat_codex_incomplete');
+    if (reply?.sourceTurnId !== seed.id || !protocolId(reply.responseId) || !text(reply.text, maxBytes) ||
+        !reply.text.trim() || Buffer.byteLength(reply.text) > maxBytes) throw fault('chat_codex_incomplete');
     return reply.text;
   } finally {
     // The root contains only built-in setup. Even after client cancellation finish its bounded cleanup.
@@ -350,16 +352,16 @@ async function sampleText(rpc, cwd, signal, info, target, prompt) {
 }
 
 export function createCodexChatRuntime({ env = process.env, platform = process.platform, arch = process.arch, identityKey = randomBytes(32),
-  spawnImpl = spawn, timeoutMs = 50_000 } = {}) {
+  spawnImpl = spawn, timeoutMs = 150_000 } = {}) {
   let active = 0;
-  async function run(signal, catalogOnly, perform) {
+  async function run(signal, mode, perform) {
     if (signal?.aborted) throw fault('chat_codex_interrupted');
     if (active >= 4) throw fault('chat_codex_unavailable');
     active++;
     const controller = new AbortController();
     const abort = () => controller.abort(fault('chat_codex_interrupted'));
     signal?.addEventListener('abort', abort, { once: true });
-    const timer = setTimeout(() => controller.abort(fault('chat_codex_timeout')), Math.min(timeoutMs, catalogOnly ? 12_000 : 50_000));
+    const timer = setTimeout(() => controller.abort(fault('chat_codex_timeout')), Math.min(timeoutMs, mode === 'catalog' ? 12_000 : mode === 'reading' ? 150_000 : 50_000));
     let cwd, rpc;
     try {
       const guard = controller.signal;
@@ -400,16 +402,28 @@ export function createCodexChatRuntime({ env = process.env, platform = process.p
   return {
     async catalog({ signal } = {}) {
       try {
-        return await run(signal, true, (_rpc, _cwd, _guard, info) => info.choices.length ? { choices: info.choices } :
+        return await run(signal, 'catalog', (_rpc, _cwd, _guard, info) => info.choices.length ? { choices: info.choices } :
           { choices: [], notice: '当前 Codex 登录没有列出可用文本模型。' });
       } catch (error) {
-        if (error.code === 'chat_codex_interrupted') throw error;
-        return { choices: [], notice: error.message };
+        const issue = error instanceof CodexChatFault && Object.hasOwn(errors, error.code) ? error.code : 'chat_codex_unavailable';
+        if (issue === 'chat_codex_interrupted') throw error;
+        return { choices: [], issue, notice: errors[issue][1] };
       }
+    },
+    // Re-resolve the opaque account/workspace/model identity inside the
+    // same isolated process that will sample. A cached picker is never authority.
+    async completeReading({ identity, model, system, material, signal }) {
+      const prompt = promptOf(system, [{ role: 'user', content: material }]);
+      return run(signal, 'reading', (rpc, cwd, guard, info) => {
+        const target = info.choices.find(item => item.identity === identity && item.model === model);
+        if (!target) throw fault('chat_codex_target');
+        // The Reader contract permits 32k characters of multilingual JSON.
+        return sampleText(rpc, cwd, guard, info, target, prompt, 131_072);
+      });
     },
     async complete({ target, system, messages, signal }) {
       const prompt = promptOf(system, messages);
-      return run(signal, false, (rpc, cwd, guard, info) => sampleText(rpc, cwd, guard, info, target, prompt));
+      return run(signal, 'chat', (rpc, cwd, guard, info) => sampleText(rpc, cwd, guard, info, target, prompt));
     },
   };
 }

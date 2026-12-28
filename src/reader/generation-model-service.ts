@@ -35,10 +35,10 @@ interface Options<S> {
   work(workId: string): Promise<void>;
   session(): Promise<S>;
   assertSession(session: S): void;
-  catalog(workId: string, session: S, details?:boolean): Promise<ReadingModelCatalog | WorkMapChoice[]>;
+  catalog(workId: string, session: S, details?:boolean,codex?:boolean,signal?:AbortSignal): Promise<ReadingModelCatalog | WorkMapChoice[]>;
   withWriter?<T>(key: string, run: () => Promise<T>): Promise<T>;
 }
-interface Offer {pairing: string; agents: WorkMapChoice[]; baseline: string}
+interface Offer {pairing: string; baseline: string}
 const selectionKey = (workId: string) => 'reader-generation-model-v1-' + workId;
 const exact = (value: Record<string,unknown>, keys: string[]) =>
   Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value,key));
@@ -75,8 +75,10 @@ const unavailableError = (target: WorkMapChoice) => Error('已选阅读模型“
 
 /** All map and review scopes share one Work record and Web Lock, with scope-specific live catalogs. */
 export class ReaderGenerationModelService<S extends {pairing: string}> {
-  private readonly offers = new Map<string,Offer>();
-  private readonly baselines = new WeakMap<WorkMapChoice,{workId:string;offer:Offer}>();
+  // A retained selection must not pin the rest of a large model directory.
+  // Keep a small fallback for callers passing copies instead of the offered object.
+  private readonly offers = new Map<string,Offer & {agents: WorkMapChoice[]}>();
+  private readonly baselines = new WeakMap<WorkMapChoice,{workId:string;offer:Offer;original:WorkMapChoice}>();
   private readonly catalogReads = new Map<string,Promise<ReadingModelCatalog>>();
 
   constructor(private readonly options: Options<S>) {}
@@ -120,15 +122,18 @@ export class ReaderGenerationModelService<S extends {pairing: string}> {
     return this.forConnection(workId,session.pairing,await this.read(workId));
   }
 
-  private async catalog(workId: string, session: S, mode:'ordinary'|'settings'|'fresh'='ordinary'): Promise<ReadingModelCatalog> {
-    const key = workId + '/' + session.pairing + '/' + mode;
-    let request = this.catalogReads.get(key);
+  private async catalog(workId: string, session: S, mode:'ordinary'|'settings'|'fresh'='ordinary',codex=false,signal?:AbortSignal): Promise<ReadingModelCatalog> {
+    signal?.throwIfAborted();
+    const key = workId + '/' + session.pairing + '/' + mode + (codex?'/codex':'');
+    // A dialog owns its abort signal. Shared probes are coalesced by the
+    // companion, which knows whether another reader still needs the result.
+    let request = signal ? undefined : this.catalogReads.get(key);
     if (!request) {
       request = Promise.resolve().then(async () => {
-        const value = await this.options.catalog(workId,session,mode==='settings');
+        const value = await this.options.catalog(workId,session,mode==='settings'||codex&&mode==='fresh',codex,signal);
         return Array.isArray(value) ? {agents:value} : value;
       });
-      if (mode!=='fresh') this.catalogReads.set(key,request);
+      if (!signal && mode!=='fresh') this.catalogReads.set(key,request);
     }
     try {
       const catalog = await request;
@@ -146,33 +151,46 @@ export class ReaderGenerationModelService<S extends {pairing: string}> {
   async modelCatalog(workId: string): Promise<ReadingModelCatalog> {
     await this.options.work(workId);
     const session = await this.options.session();
-    const catalog = await this.catalog(workId,session);
     const state = await this.stateFor(workId,session);
-    effective(state,session.pairing);
+    const choice = state.selected?.agent;
     this.check(session);
+    const catalog = await this.catalog(workId,session,'ordinary',choice?.connectionId==='reader-codex');
+    this.check(session);
+    effective(state,session.pairing);
     this.remember(workId,session,state,catalog);
     return catalog;
   }
 
   private remember(workId:string,session:S,state:SavedState,{agents}:ReadingModelCatalog) {
-    const offer = {pairing:session.pairing,agents:structuredClone(agents),baseline:JSON.stringify(state)};
-    this.offers.set(workId,offer);
-    for (const agent of agents) this.baselines.set(agent,{workId,offer});
+    const offer = {pairing:session.pairing,baseline:JSON.stringify(state)};
+    const originals = agents.map(agent=>{
+      const original = {...agent};
+      this.baselines.set(agent,{workId,offer,original});
+      return original;
+    });
+    this.offers.delete(workId);
+    if (this.offers.size >= 8) this.offers.delete(this.offers.keys().next().value!);
+    this.offers.set(workId,{...offer,agents:originals});
   }
 
   /** The picker reads one live catalog for both the list and the saved label.
    * A bad local record is never authority to send, or a reason to hide a good catalog. */
-  async settingsSnapshot(workId:string):Promise<ReadingSettingsSnapshot> {
+  async settingsSnapshot(workId:string,codex?:boolean,signal?:AbortSignal,afterSave=false):Promise<ReadingSettingsSnapshot> {
     await this.options.work(workId);
     const session=await this.options.session();
-    const catalog=await this.catalog(workId,session,'settings');
     let state:SavedState;
     try { state=await this.stateFor(workId,session); }
     catch {
       this.check(session);
+      const catalog=await this.catalog(workId,session,'settings',codex,signal);
       return {catalog,preferenceIssue:'已读取可用模型，但未能核实工作区的选择记录。原记录已保留，请刷新后重试。'};
     }
     this.check(session);
+    const useCodex=codex??(state.selected?.agent.connectionId==='reader-codex');
+    // Saving already ran a live identity check. Rebind the UI to the new
+    // revision using the companion's short-lived directory when possible.
+    const catalog=await this.catalog(workId,session,useCodex&&afterSave?'ordinary':'settings',useCodex,signal);
+    signal?.throwIfAborted();
     const preference=state.previousConnection && !state.selected
       ? {agent:null,inherited:false,needsSelection:true}
       : this.resolve(effective(state,session.pairing),catalog.agents);
@@ -195,7 +213,7 @@ export class ReaderGenerationModelService<S extends {pairing: string}> {
     const preference = effective(await this.forConnection(workId,session.pairing,state),session.pairing);
     this.check(session);
     if (!preference.agent) return preference;
-    const {agents:catalog} = await this.catalog(workId,session);
+    const {agents:catalog} = await this.catalog(workId,session,'ordinary',preference.agent.connectionId==='reader-codex');
     this.check(session);
     return this.resolve(preference,catalog);
   }
@@ -217,8 +235,12 @@ export class ReaderGenerationModelService<S extends {pairing: string}> {
 
   private offered(workId: string, session: S, choice: WorkMapChoice) {
     const earlier = this.baselines.get(choice);
-    if (earlier && earlier.workId !== workId) throw staleCatalog();
-    const offer = earlier?.offer ?? this.offers.get(workId);
+    if (earlier) {
+      if (earlier.workId !== workId || earlier.offer.pairing !== session.pairing ||
+          !sameGenerationChoice(earlier.original,choice)) throw staleCatalog();
+      return earlier.offer;
+    }
+    const offer = this.offers.get(workId);
     if (!offer || offer.pairing !== session.pairing || !offer.agents.some(item => sameGenerationChoice(item,choice))) {
       throw staleCatalog();
     }
@@ -238,7 +260,7 @@ export class ReaderGenerationModelService<S extends {pairing: string}> {
     const session = await this.options.session(), offer = this.offered(workId,session,agent);
     await this.locked(workId,'exclusive',async () => {
       this.check(session,isCurrent);
-      const {agents:catalog} = await this.catalog(workId,session,'fresh');
+      const {agents:catalog} = await this.catalog(workId,session,'fresh',choice.connectionId==='reader-codex');
       const live = catalog.find(item => sameGenerationChoice(item,choice));
       if (!live) throw staleCatalog();
       await this.options.work(workId);

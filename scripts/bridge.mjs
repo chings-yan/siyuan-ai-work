@@ -180,7 +180,7 @@ function lazyRoute(load) {
   };
 }
 
-export function createBridgeServer({ localGateway, fetchImpl = fetch, capability = loadCapability(), hermesBase = (process.env.HERMES_API_URL || 'http://127.0.0.1:8642').replace(/\/$/, ''), studioBase = (process.env.HERMES_STUDIO_URL || 'http://127.0.0.1:8748').replace(/\/$/, ''), studioToken, tokenProvider, probeTimeoutMs = 5_000, snapshotTimeoutMs = 10_000, modelSettingsTimeoutMs = 10_000, modelDiscoveryTimeoutMs = 10_000, modelChatTimeoutMs = 180_000, studioRun = runStudioSocket, bindingsFile = resolveBridgeConfig().bindingsFile, bindingsV2File = process.env.SIYUAN_BRIDGE_BINDINGS_V2_FILE || join(dirname(bindingsFile), 'siyuan-ai-collab-bindings-v2.json'), origins = DEFAULT_ORIGINS, ekko = {}, connections = connectionRegistry(), gatewayFactory = ({ connection, token }) => ({ ...createGatewayClient({ baseUrl: connection.baseUrl, token, profile: connection.profile, fetchImpl }), ping: ({ signal } = {}) => pingServe(connection, token, signal) }) } = {}) {
+export function createBridgeServer({ localGateway, codexRuntime, fetchImpl = fetch, capability = loadCapability(), hermesBase = (process.env.HERMES_API_URL || 'http://127.0.0.1:8642').replace(/\/$/, ''), studioBase = (process.env.HERMES_STUDIO_URL || 'http://127.0.0.1:8748').replace(/\/$/, ''), studioToken, tokenProvider, probeTimeoutMs = 5_000, snapshotTimeoutMs = 10_000, modelSettingsTimeoutMs = 10_000, modelDiscoveryTimeoutMs = 10_000, modelChatTimeoutMs = 180_000, studioRun = runStudioSocket, bindingsFile = resolveBridgeConfig().bindingsFile, bindingsV2File = process.env.SIYUAN_BRIDGE_BINDINGS_V2_FILE || join(dirname(bindingsFile), 'siyuan-ai-collab-bindings-v2.json'), origins = DEFAULT_ORIGINS, ekko = {}, connections = connectionRegistry(), gatewayFactory = ({ connection, token }) => ({ ...createGatewayClient({ baseUrl: connection.baseUrl, token, profile: connection.profile, fetchImpl }), ping: ({ signal } = {}) => pingServe(connection, token, signal) }) } = {}) {
   const ekkoOptions = { fetchImpl, ...ekko };
   const ekkoRoutes = lazyRoute(async () => (await import('./ekko-routes.mjs')).createEkkoRouteHandler(ekkoOptions));
   const registry = () => localGateway ? [...connections.connections,localGateway.connection] : connections.connections;
@@ -192,8 +192,16 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
   const apiSettings = createReaderApiSettings(join(dirname(bindingsFile), 'reader-api'), () => [capability, process.env.HERMES_READER_A2A_TOKEN].filter(Boolean));
   const providerModelDiscovery = lazyRoute(async () => (await import('./provider-model-discovery.mjs'))
     .createProviderModelDiscovery({ apiSettings, fetchImpl, timeoutMs: modelDiscoveryTimeoutMs }));
+  // One lazy, bounded CLI runtime per paired Bridge across chat, tasks and reading.
+  const getCodexRuntime = async () => {
+    if (!codexRuntime) {
+      const { createCodexChatRuntime } = await import('./chat-codex.mjs');
+      codexRuntime ??= createCodexChatRuntime({ identityKey: capability });
+    }
+    return codexRuntime;
+  };
   const modelChatRoutes = lazyRoute(async () => (await import('./chat-model-routes.mjs'))
-    .createModelChatRoutes({ apiSettings, capability, fetchImpl, timeoutMs: modelChatTimeoutMs }));
+    .createModelChatRoutes({ apiSettings, capability, getCodexRuntime, fetchImpl, timeoutMs: modelChatTimeoutMs }));
   const { HERMES_READER_A2A_URL, HERMES_READER_A2A_AGENTS, HERMES_READER_A2A_TOKEN } = process.env;
   const readerRunRoutes = lazyRoute(async () => {
     const { createReaderRunRoutes, readerCatalogState } = await import('./reader-map-a2a.mjs');
@@ -213,7 +221,7 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
     };
     return createReaderRunRoutes({ directory: join(dirname(bindingsFile), 'reader-map-runs'),
       env: { HERMES_READER_A2A_URL, HERMES_READER_A2A_AGENTS, HERMES_READER_A2A_TOKEN },
-      capability, fetchImpl, timeoutMs: probeTimeoutMs, apiSettings, nativeCatalog });
+      capability, fetchImpl, timeoutMs: probeTimeoutMs, apiSettings, nativeCatalog, getCodexRuntime });
   });
   const activeChats = new Set();
   const sessionRuntime = new Map();
@@ -386,7 +394,7 @@ export function createBridgeServer({ localGateway, fetchImpl = fetch, capability
       if (!documentRootId) { json(res, 403, { error: { code: 'document_scope_required', message: 'Document scope required' } }, origin, origins); return; }
       if (!/^\d{14}-[a-z0-9]{7}$/.test(documentRootId)) { json(res, 403, { error: { code: 'invalid_document_root', message: 'Invalid document root' } }, origin, origins); return; }
       if (p === '/model-chat/turn') { await modelChatRoutes(req, res, p, (status, body) => json(res, status, body, origin, origins)); return; }
-      if (p.startsWith('/reader/') && await readerRunRoutes(req, u, documentRootId, (status, body) => json(res, status, body, origin, origins))) return;
+      if (p.startsWith('/reader/') && await readerRunRoutes(req, u, documentRootId, (status, body) => json(res, status, body, origin, origins), res)) return;
       const forward = async (path, init = {}) => {
         const headers = { 'Content-Type': 'application/json', ...(init.headers || {}) };
                 const apiKey = process.env.API_SERVER_KEY || '';

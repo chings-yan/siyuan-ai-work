@@ -385,3 +385,113 @@ test('maintenance cannot offer Bridge-only confirmation without authenticated re
   }finally{f.close();}
  }
 });
+
+const unusedDefault=[
+ {id:'serve-local',kind:'serve',state:'auth_missing',profile:'default',installId:null,displayName:'private-title'},
+ {id:'studio-default',kind:'studio',state:'auth_missing',profile:'default',installId:null,displayName:'private-title'},
+ {id:'legacy-api',kind:'legacy-api',state:'auth_missing',profile:'default',installId:null,displayName:'private-title'}
+];
+const missingLauncher={...unusedDefault[0],id:'hermes-local',kind:'serve' as const,state:'offline',localIssue:'launcher_missing' as const};
+const localCheck=(connections:unknown[],bridgeVersion='0.4.31')=>result({
+  connections,selectedConnectionId:undefined,hermesReady:false,
+  evidence:{...result().evidence,companion:{schemaVersion:1,bridgeVersion,capabilities:['hermes-shared-session-v1']}}
+});
+test('only older official builds missing the local launcher suggest restarting the desktop Bridge',async()=>{
+ const {outdatedLocalBridge}=await import('../src/work/connection-settings.ts');
+ for(const [version,current,expected] of [
+  ['0.4.31','0.4.59',true],['0.3.99','0.4.52',true],['0.4.52','0.4.58',false],['0.4.52','0.4.100',true],
+  ['0.4.31','0.4.51',false],['0.4.59','0.4.59',false],['0.4.58','0.4.59',true],
+  [null,'0.4.59',false],['0.4.31-draft','0.4.59',false],['0.4.31','unknown',false],['0.4.59','0.5.0',false]
+ ] as const)assert.equal(outdatedLocalBridge([missingLauncher],version,current),expected);
+ for(const override of [{id:'serve-local'},{state:'ready'},{state:'auth_failed'},{localIssue:'package_alias_missing' as const},{kind:'studio' as const}]){
+   assert.equal(outdatedLocalBridge([{...missingLauncher,...override}],'0.4.31','0.4.59'),false);
+ }
+});
+test('outdated Bridge instructions take precedence over unselected credentials and preserve exact diagnostic evidence',async()=>{
+ let bridge='0.4.31';
+ const f=ui({pluginVersion:()=> '0.4.58',pairingPresent:()=>true,autoConnectBridge:async()=>{throw Error('unexpected write');},
+   inspectBridge:async()=>localCheck([...unusedDefault,missingLauncher],bridge)});
+ try{
+  f.click('detect-bridge');await tick();
+  const status=f.doc.querySelector('[data-bridge-status]')!,next=f.doc.querySelector<HTMLElement>('[data-connection-next]')!;
+  assert.match(status.textContent!,/旧版|版本较旧/);
+  assert.ok(shownOutsideFold(next));assert.match(next.textContent!,/托盘.*退出思源.*自动连接/);
+  const results=f.doc.querySelector('[data-hermes-results]')!;
+  assert.equal(results.children.length,2);
+  assert.match(results.firstElementChild!.textContent!,/本机 Hermes.*命令行.*托盘/);
+  assert.match(results.lastElementChild!.textContent!,/可选.*无需/);
+  assert.doesNotMatch(results.textContent!,/缺少服务授权|private-title|应用执行别名/);
+  const details=f.doc.querySelector('[data-settings-help="diagnostics"]')!.textContent!;
+  assert.match(details,/0\.4\.58/);assert.match(details,/0\.4\.31/);
+  assert.equal(details.split(checkedAt).length,2);
+  assert.deepEqual(primaryActions(f),['重新检查']);
+  f.click('view-diagnostic');
+  const summary=JSON.parse(f.doc.querySelector('[data-diagnostic-preview]')!.textContent!);
+  assert.deepEqual(summary.services.map((s:any)=>s.state),['auth_missing','auth_missing','auth_missing','offline']);
+  assert.equal(summary.localIssue,'launcher_missing');
+  bridge='0.4.58';f.click('detect-bridge');await tick();
+  assert.match(status.textContent!,/命令行/);assert.doesNotMatch(results.textContent!,/托盘|点击「自动连接」|点「自动连接」/);
+  assert.equal(f.writes(),0);
+ }finally{f.close();}
+});
+test('an explicit service, custom profile or rejected authorization remains visible alongside local failure',async()=>{
+ for(const selected of ['studio-default','custom-serve','']){
+  const connections=[{...unusedDefault[0],profile:'personal'}, {...unusedDefault[1],state:selected?'auth_missing':'auth_failed'},
+   {...unusedDefault[0],id:'custom-serve'},unusedDefault[2],missingLauncher];
+  const f=ui({pluginVersion:()=> '0.4.58',currentConnection:()=>selected,autoConnectBridge:async()=>{},
+   inspectBridge:async()=>localCheck(connections)});
+  try{
+   f.click('detect-bridge');await tick();
+   const results=f.doc.querySelector('[data-hermes-results]')!,status=f.doc.querySelector('[data-bridge-status]')!;
+   assert.equal(results.children.length,selected==='custom-serve'?4:5);
+   assert.equal(results.textContent!.match(/缺少服务授权/g)?.length,selected==='studio-default'?3:2);
+   assert.match(status.textContent!,selected?/缺少服务授权/:/拒绝/);
+   assert.match(results.textContent!,/托盘/);
+   assert.doesNotMatch(results.textContent!,/private-title|custom-serve|personal/);
+  }finally{f.close();}
+ }
+});
+
+test('a working selected Studio is unaffected when the unused local launcher is missing on an older Bridge',async()=>{
+ const selected={...unusedDefault[1],state:'ready'};
+ const f=ui({pluginVersion:()=> '0.4.59',currentConnection:()=>selected.id,autoConnectBridge:async()=>{},
+   inspectBridge:async()=>localCheck([unusedDefault[0],selected,unusedDefault[2],missingLauncher],'0.4.58')});
+ try{
+  f.click('detect-bridge');await tick();
+  assert.match(f.doc.querySelector('[data-bridge-status]')!.textContent!,/已连接/);
+  assert.doesNotMatch(f.doc.querySelector('[data-settings-pane="hermes"]')!.textContent!,/退出思源|缺少服务授权凭证/);
+  assert.match(f.doc.querySelector('[data-hermes-results]')!.textContent!,/当前服务不受影响/);
+ }finally{f.close();}
+});
+
+test('the untouched Serve preference keeps its authorization status while showing how to recover the local launcher',async()=>{
+ const f=ui({pluginVersion:()=> '0.4.59',currentConnection:()=> 'serve-local',autoConnectBridge:async()=>{},
+   inspectBridge:async()=>localCheck([...unusedDefault,missingLauncher])});
+ try{
+  f.click('detect-bridge');await tick();
+  assert.match(f.doc.querySelector('[data-bridge-status]')!.textContent!,/版本较旧/);
+  assert.match(f.doc.querySelector('[data-current-service]')!.textContent!,/缺少服务授权.*保留/);
+  assert.match(f.doc.querySelector('[data-connection-next]')!.textContent!,/退出思源/);
+  assert.equal(f.writes(),0);
+ }finally{f.close();}
+});
+
+test('private recovery keeps the original authorization failure distinct from evidence of an older launcher',async()=>{
+ for(const [reason,version,old] of [['launcher_missing','0.4.31',true],['launcher_missing','0.4.59',false],['authorization','0.4.31',false]] as const){
+  const previous=localCheck([],version);
+  const f=ui({pluginVersion:()=> '0.4.59',currentConnection:()=> 'serve-local',autoConnectBridge:async()=>{},
+   lastInspection:()=>({...previous,bridgeAuthenticated:false,saveOutcome:'failed',connections:undefined,
+    evidence:{...previous.evidence,code:'recovery_offline',localIssue:reason}})});
+  try{
+   const status=f.doc.querySelector('[data-bridge-status]')!.textContent!;
+   assert.match(status,old?/版本较旧/:reason==='authorization'?/未允许本机访问/:/未找到.*命令行/);
+   assert.equal(f.doc.querySelector('[data-connection-next]')!.textContent!.includes('退出思源'),old);
+   assert.equal(f.doc.querySelector('[data-settings-help="diagnostics"]')!.textContent!.includes('退出思源'),old);
+   assert.equal(f.doc.querySelector('[data-hermes-results]')!.children.length,0);
+   f.click('view-diagnostic');
+   const summary=JSON.parse(f.doc.querySelector('[data-diagnostic-preview]')!.textContent!);
+   assert.equal(summary.bridgeAuthenticated,false);assert.equal(summary.localIssue,reason);
+   assert.deepEqual(summary.services,[]);assert.equal(f.writes(),0);
+  }finally{f.close();}
+ }
+});

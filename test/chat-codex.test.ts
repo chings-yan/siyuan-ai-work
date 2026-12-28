@@ -86,7 +86,7 @@ for await (const line of createInterface({input:process.stdin})) {
     if (state.approve) {emit({id:'acquire',method:'item/commandExecution/requestApproval',params:{}});continue;}
     if (state.oversize) {process.stdout.write('x'.repeat(3*1024*1024));continue;}
     if (state.accountEvent) notify('account/updated',{authMode:'apiKey',reason:null});
-    answer({sourceTurnId:state.wrongTurn?'other':'local-compaction',responseId:'synthetic-id',text:'本机模型回答'});continue;
+    answer({sourceTurnId:state.wrongTurn?'other':'local-compaction',responseId:'synthetic-id',text:state.output??'本机模型回答'});continue;
   }
   if (method === 'thread/delete') {answer({});continue;}
   fail();
@@ -106,7 +106,7 @@ async function setup(t: TestContext, config: Any = {}, windows = false) {
     const vendor = join(pkg,'node_modules','@openai','codex-win32-x64','vendor','x86_64-pc-windows-msvc','bin');
     await mkdir(vendor,{recursive:true});
     await writeFile(join(pkg,'package.json'),JSON.stringify({name:'@openai/codex',bin:{codex:'bin/codex.js'}}));
-    await writeFile(join(pkg,'node_modules','@openai','codex-win32-x64','package.json'),JSON.stringify({name:'@openai/codex',version:'0.173.0-win32-x64'}));
+    await writeFile(join(pkg,'node_modules','@openai','codex-win32-x64','package.json'),JSON.stringify({name:'@openai/codex',version:(config.version||'0.173.0')+'-win32-x64'}));
     await writeFile(join(bin,'codex.cmd'),'exit 93');
     native = join(vendor,'codex.exe');
   }
@@ -174,6 +174,45 @@ test('Windows npm installs use the packaged native executable without evaluating
   assert.equal(f.invocations[0].exe,f.native);assert.equal(f.invocations[0].opts.shell,false);
 });
 
+test('0.180.0 accepts the checked Windows npm layout and keeps the isolated sample and workspace checks',async t=>{
+  const version='0.180.0';
+  const f=await setup(t,{version},true);
+  const catalog=await f.runtime.catalog();
+  assert.equal(catalog.choices.length,2);
+  assert.equal(catalog.issue,undefined);
+  assert.equal(f.invocations[0].exe,f.native);
+  const target=catalog.choices[0];
+  assert.equal(await f.runtime.complete(turn(target)),'本机模型回答');
+  await f.change({version,space:'two'});
+  await assert.rejects(f.runtime.complete(turn(target)),errorCode('chat_codex_target'));
+  await f.change({version,config:{web_search:'live'}});
+  assert.equal((await f.runtime.catalog()).issue,'chat_codex_unsupported');
+  const frames=await f.trace();
+  assert.equal(frames.filter(x=>x.method==='thread/start').length,1);
+  const samples=frames.filter(x=>x.method==='thread/sample');
+  assert.equal(samples.length,1);
+  assert.equal(samples[0].params.disableMcp,true);
+  assert.equal(samples[0].params.stream??false,false);
+  assert.ok(!frames.some(x=>x.method==='turn/start'));
+});
+
+test('catalog distinguishes missing login, unsupported versions and unavailable binary with safe issue codes',async t=>{
+  const f=await setup(t,{version:'0.180.0',auth:'none'});
+  assert.equal((await f.runtime.catalog()).issue,'chat_codex_login');
+  for(const version of ['0.180.0-alpha.1','0.180.01','0.180.1','0.179.0','0.181.0','0.173.0-rc.1']){
+    await f.change({version});
+    const result=await f.runtime.catalog();
+    assert.deepEqual(result.choices,[]);
+    assert.equal(result.issue,'chat_codex_unsupported');
+    assert.match(result.notice,/0\.180\.0/);
+  }
+  const broken=f.create({...f.options,spawnImpl:()=>{throw Object.assign(Error('private detail'),{code:'private code'});}});
+  const result=await broken.catalog();
+  assert.equal(result.issue,'chat_codex_unavailable');
+  assert.doesNotMatch(JSON.stringify(result),/private/);
+  assert.ok(!(await f.trace()).some(x=>x.method==='thread/start'));
+});
+
 test('unavailable binary, incompatible CLI, external tools and non-ChatGPT accounts produce actionable static notices',async t=>{
   const f=await setup(t);
   for(const config of [{version:'0.159.0-alpha.3'},{auth:'apiKey'},{auth:'none'},{config:{web_search:'live'}},{config:{otel:{exporter:'statsig'}}},{config:{mcp_servers:{untrusted:{enabled:true}}},managedMcp:true},{failAt:'model/list'}]){
@@ -222,4 +261,190 @@ test('rejects invalid history before launching and cancels or times out an in-fl
   await f.change({hangAt:'initialize'});
   const short=f.create({...f.options,timeoutMs:200});
   await assert.rejects(short.complete(turn(target)),errorCode('chat_codex_timeout'));
+});
+
+// @ts-expect-error Bridge is Node ESM.
+import {createBridgeServer} from '../scripts/bridge.mjs';
+import {createBridgeClient} from '../src/bridge.ts';
+import {CAP,WORK,SOURCE,OTHER,hash,listen,close,TITLE,TEXT,OUTPUT} from './helpers/reader-a2a-fixture.ts';
+import {readReadingModelCatalog} from '../src/reader/generation-catalog.ts';
+import {readerRunSource} from '../src/reader/work-map-types.ts';
+import {randomUUID} from 'node:crypto';
+
+async function reading(t:TestContext){
+ const f=await setup(t,{version:'0.180.0',output:OUTPUT},true);
+ const dir=await mkdtemp(join(tmpdir(),'reading-codex-'));
+ const {server}=createBridgeServer({capability:CAP,bindingsFile:join(dir,'bindings.json'),
+  connections:{connections:[]},codexRuntime:f.runtime,fetchImpl:()=>assert.fail('no route fallback')});
+ const bridgeUrl=await listen(server);
+ t.after(async()=>{await close(server);await rm(dir,{recursive:true,force:true});});
+ const client=(id=WORK,signal?:AbortSignal)=>createBridgeClient({bridgeUrl,capabilityToken:CAP,signal},id);
+ const c=client();
+ const catalog=async(fresh=false)=>readReadingModelCatalog((await c.mapAgents(fresh,true) as any).data);
+ const key=(agent:any)=>({operationId:randomUUID(),sourceId:SOURCE,sourceDigest:hash(TEXT),
+   agentId:agent.agentId,agentIdentity:agent.identity,...readerRunSource(agent)});
+ return {...f,client,c,catalog,key,bridgeUrl};
+}
+
+test('阅读模型按需读取订阅，导读、AI 导图、含笔记题卡使用同一账号和模型，重复请求只读本地回执',async t=>{
+ const f=await reading(t);
+ await f.c.mapAgents();await f.c.documentAgents();
+ assert.equal(f.invocations.length,0);
+ const [catalog,again]=await Promise.all([f.catalog(),f.catalog()]);
+ const a=catalog.agents[1];
+ assert.equal(catalog.sources?.codex,'ready');assert.deepEqual(again,catalog);
+ assert.equal(a.connectionId,'reader-codex');assert.equal(a.profile,'model-beta');
+ assert.equal(f.invocations.length,1);
+ const map=f.key(a),body={...map,text:TEXT,sourceTitle:TITLE};
+ const [first,duplicate]=await Promise.all([f.c.startMapRun(body),f.c.startMapRun(body)]);
+ const done:any=await f.c.inspectMapRun(map);
+ assert.ok([first,duplicate].some(r=>JSON.stringify(r)===JSON.stringify(done)));
+ assert.equal(done.data.output,OUTPUT);assert.equal(done.data.agent.profile,'model-beta');
+ assert.equal(done.data.agent.connectionId,'reader-codex');
+ await assert.rejects(f.client(OTHER).inspectMapRun(map),{code:'reader_map_scope'});
+ const notesText='我的推测';
+ await f.c.startReviewRun({...f.key(a),reviewVersion:5,notesText,notesDigest:hash(notesText),text:TEXT,sourceTitle:TITLE});
+ const documentDigest=hash('article'),text=JSON.stringify({version:2,plan:'outline-v5',kind:'section',documentDigest,totalSections:1,
+  outline:[{unit:1,depth:1,title:TITLE}],passages:[{id:'D1',section:TITLE,sectionIndex:1,text:TEXT}]});
+ await f.c.startDocumentRun({...f.key(a),documentVersion:2,documentStage:'section',sourceDigest:hash(text),documentDigest,text,sourceTitle:TITLE});
+ const trace=await f.trace(),samples=trace.filter(x=>x.method==='thread/sample').map(x=>x.params);
+ assert.equal(samples.length,3);
+ assert.ok(samples.every(p=>p.model==='model-beta'&&p.disableMcp===true));
+ const prompts=samples.map(p=>JSON.parse(p.prompt));
+ assert.ok(prompts.every(p=>p.messages.length===1&&p.messages[0].content.includes('雨落下来')));
+ assert.deepEqual(prompts.map(p=>p.messages[0].content.includes(notesText)),[false,true,false]);
+ assert.equal(new Set(prompts.map(p=>p.system)).size,3);
+ assert.equal(trace.filter(x=>x.method==='thread/delete').length,3);
+ assert.equal(f.invocations.length,4,'目录只启动一次，每个生成请求再启动一次');
+ await f.change({auth:'none'});
+ assert.deepEqual(await f.c.inspectMapRun(map),done);
+ assert.equal(f.invocations.length,4);
+ assert.equal((await f.catalog(true)).sources?.codex,'unauthorized');
+});
+test('Codex 切换账号、伪造模型和异常文本均拒绝，失败可核对且不补发',async t=>{
+ const f=await reading(t),a=(await f.catalog()).agents[0];
+ const key=f.key(a),body={...key,text:TEXT,sourceTitle:TITLE};
+ await f.change({owner:'another',output:OUTPUT});
+ await assert.rejects(f.c.startMapRun(body),{code:'chat_codex_target'});
+ await assert.rejects(f.c.inspectMapRun(key),{code:'chat_codex_target'});
+ await f.change({output:OUTPUT});
+ await assert.rejects(f.c.startMapRun({...body,...f.key(a),codexModel:'model-beta'}),{code:'chat_codex_target'});
+ assert.equal((await f.trace()).some(x=>x.method==='thread/sample'),false);
+ await assert.rejects(f.c.startMapRun({...body,agentId:'reader-codex-'+ 'f'.repeat(32)}),{code:'reader_map_invalid'});
+ for(const output of ['bad json',JSON.stringify({private:CAP})]){
+  await f.change({output});
+  const bad={...body,...f.key(a)};
+  await assert.rejects(f.c.startMapRun(bad),{code:'chat_codex_incomplete'});
+  await assert.rejects(f.c.startMapRun(bad),{code:'chat_codex_incomplete'});
+ }
+ assert.equal((await f.trace()).filter(x=>x.method==='thread/sample').length,2);
+});
+
+import {ReaderDocumentAnalysisService} from '../src/reader/document-analysis-service.ts';
+import {assembleDocument} from '../src/reader/pdf-document.ts';
+import {analysisWorkers} from '../src/reader/analysis-schedule.ts';
+import {ReviewService} from '../src/reader/review-service.ts';
+import {WorkMapService} from '../src/reader/work-map-service.ts';
+import type {ReaderWorkspace} from '../src/reader/contracts.ts';
+
+test('工作区只选一次 Codex，真实阅读服务从 Bridge 获取带引文的导读、导图预览和可复习题卡',async t=>{
+ const f=await reading(t),data=new Map<string,unknown>();
+ const ws:ReaderWorkspace={schemaVersion:1,sourceDocumentId:SOURCE,workspaceId:OTHER,title:'阅读',sourceTitle:TITLE,
+  containerId:'20261130000000-folder1',notesDocumentId:'20261130000000-notes01',outlineMapDocumentId:'20261130000000-map0001',defaultAgent:null,state:'ready'};
+ const quote='甲组把水放在阴凉处。',text=quote+'乙组在阳光下放置同样多的水。三小时后乙组剩余的水较少。';
+ const shared={
+  storage:{loadData:async(k:string)=>structuredClone(data.get(k)),saveData:async(k:string,v:unknown)=>{data.set(k,structuredClone(v));}},
+  config:()=>({bridgeUrl:f.bridgeUrl,capabilityToken:CAP}),checkWork:async()=>{},workspace:async()=>ws,
+  withWriter:async<T>(_name:string,run:()=>Promise<T>)=>run(),
+  context:{capture:async()=>({kind:'document' as const,documentId:SOURCE,title:TITLE,text,digest:hash(text)}),revalidate:async()=>{}}
+ };
+ const review=new ReviewService(shared);
+ const map=new WorkMapService({...shared,archive:{listWorkMaps:async()=>[],saveWorkMap:async()=>assert.fail(),loadWorkMap:async()=>assert.fail()}});
+ const doc=await assembleDocument({workId:WORK,sourceDocumentId:SOURCE,attachmentDocumentId:OTHER,assetPath:'assets/demo.pdf',fileName:'demo.pdf',
+  primary:true,sha256:hash('demo'),bytes:100,pageCount:1},[{page:1,text,textDigest:hash(text),method:'text'}]);
+ const analysis=new ReaderDocumentAnalysisService({...shared,preferredAgent:id=>map.preferredAgent(id),
+  pdf:{readPreparedDocument:async()=>doc,checkDocumentBinding:async()=>{}}});
+ t.after(()=>{review.dispose();map.dispose();analysis.dispose();});
+ const models=review.generationSettings(),{catalog}=await models.settingsSnapshot(WORK,true),agent=catalog.agents[0];
+ await models.setPreferredAgent(WORK,agent);
+ assert.equal(analysisWorkers(agent,catalog,['outline-v5']),1);
+ const support=[{id:'D1',quote}],question='哪一组放在阴凉处？',answer='甲组被用作对照。';
+ await f.change({output:JSON.stringify({version:1,summary:'比较放置条件',claims:[{text:answer,kind:'claim',support}],unresolved:[],
+  guides:[{unit:1,questions:[{question,answer,support}]}]})});
+ const job=await analysis.analyze(doc,{prepareGuides:true});
+ assert.equal(job.state,'complete');assert.equal(job.plan,'outline-v5');
+ assert.match(JSON.stringify(await analysis.study(doc)),/哪一组放在阴凉处/);
+ const tree={version:2,title:'蒸发',root:{text:'甲组的环境',role:'claim',passage:'P1',quote,children:[]}};
+ await f.change({output:JSON.stringify(tree)});
+ const [chosen]=await map.agents(WORK);
+ const draft=await map.generate(WORK,ws,chosen);
+ assert.equal(draft.state,'preview',draft.issue);
+ assert.equal((await map.current(WORK))?.preview?.generatedBy.agent.profile,agent.profile);
+ const cards=[{kind:'recall',takeaway:'甲组提供阴凉环境下的对照观测。',format:'choice',choices:['甲组','乙组','两组'],correctIndex:0,question,answer,passage:'P1',quote}];
+ await f.change({output:JSON.stringify({version:4,cards})});
+ const deck=await review.generate(WORK,ws,(await review.agents(WORK))[0]);
+ assert.equal(deck.state,'ready');assert.deepEqual((await review.read(WORK,SOURCE))?.cards,cards);
+ assert.equal(deck.generatedBy?.agent.connectionId,'reader-codex');
+ assert.equal((await analysis.analyze(doc,{prepareGuides:true})).jobId,job.jobId);
+ assert.equal((await f.trace()).filter(x=>x.method==='thread/sample').length,3);
+ assert.equal(f.invocations.length,5,'初次目录、保存核对和三次生成。重复读取不再启动 CLI');
+});
+
+test('中途关闭生成请求会停止 Codex 并回收临时线程，重查同一操作不会再次发送',async t=>{
+ const f=await reading(t),a=(await f.catalog()).agents[0],key=f.key(a);
+ await f.change({hangAt:'thread/sample'});
+ const ctl=new AbortController(),c=f.client(WORK,ctl.signal);
+ const stopped=assert.rejects(c.startMapRun({...key,text:TEXT,sourceTitle:TITLE}));
+ for(let i=0;i<250&&!(await f.trace()).some(x=>x.method==='thread/sample');i++)await new Promise(r=>setTimeout(r,10));
+ assert.ok((await f.trace()).some(x=>x.method==='thread/sample'));
+ ctl.abort();await stopped;
+ for(let i=0;i<150;i++){
+  try{await f.c.inspectMapRun(key);}catch(error){assert.equal((error as Any).code,'chat_codex_interrupted');break;}
+  await new Promise(r=>setTimeout(r,20));
+ }
+ await assert.rejects(f.c.inspectMapRun(key),{code:'chat_codex_interrupted'});
+ const trace=await f.trace();
+ assert.ok(trace.some(x=>x.method==='thread/delete'));
+ assert.equal(trace.filter(x=>x.method==='thread/sample').length,1);
+ assert.equal(f.invocations.length,2);
+});
+
+test('长中文阅读结果沿用阅读上限，不放宽普通对话限制',async t=>{
+ const f=await setup(t),target=(await f.runtime.catalog()).choices[0];
+ const text=JSON.stringify({summary:'例'.repeat(27000)});
+ await f.change({output:text});
+ await assert.rejects(f.runtime.complete(turn(target)),errorCode('chat_codex_incomplete'));
+ const args={...target,system,material:'测试长文'};
+ assert.equal(await f.runtime.completeReading(args),text);
+ await f.change({output:'例'.repeat(45000)});
+ await assert.rejects(f.runtime.completeReading(args),errorCode('chat_codex_incomplete'));
+});
+
+test('只合并读取中的目录，最后一个订阅者离开才取消，登录失败不缓存',async()=>{
+ // @ts-expect-error Bridge is Node ESM.
+ const {createReadingCodex}=await import('../scripts/reader-codex.mjs');
+ const probes:AbortSignal[]=[];
+ const reader=createReadingCodex(async()=>({catalog:({signal}:{signal:AbortSignal})=>{
+  probes.push(signal);
+  if(probes.length>1)return {issue:'chat_codex_login',choices:[]};
+  return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+ }}));
+ const a=new AbortController(),b=new AbortController();
+ const p1=reader.catalog([],false,a.signal),p2=reader.catalog([],true,b.signal);
+ await new Promise(resolve=>setImmediate(resolve));assert.equal(probes.length,1);
+ a.abort();assert.equal(probes[0].aborted,false);
+ b.abort();assert.equal(probes[0].aborted,true);await Promise.all([p1,p2]);
+ for(let i=0;i<2;i++)assert.equal((await reader.catalog([],false,new AbortController().signal)).sources.codex,'unauthorized');
+ assert.equal(probes.length,3);
+});
+
+test('旧 Bridge 只回传默认目录或混合目录时拒绝作为 Codex 使用',async t=>{
+ const {createServer}=await import('node:http');
+ const server=createServer((_req,res)=>res.end(JSON.stringify({data:{agents:[],reviewVersions:[4]}})));
+ const bridgeUrl=await listen(server);t.after(()=>close(server));
+ const c=createBridgeClient({bridgeUrl,capabilityToken:CAP},WORK);
+ await assert.rejects(c.mapAgents(false,true),{code:'reader_generation_unsupported'});
+ await assert.rejects(c.documentAgents(true),{code:'reader_generation_unsupported'});
+ const hermes={name:'example',agentId:'sample',profile:'example',installId:null,connectionId:'hermes-a2a-local',identity:'a'.repeat(64)};
+ assert.throws(()=>readReadingModelCatalog({codexVersion:1,agents:[hermes],sources:{codex:'ready'}}),/Codex/);
 });

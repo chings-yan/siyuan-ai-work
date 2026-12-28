@@ -32,7 +32,7 @@ import { FOCUS_PANEL_CSS } from './work/focus-panel.ts';
 import { WorkFocusShortcut, FOCUS_SHORTCUT_CSS } from './work/focus-shortcut.ts';
 import {askDecision,chooseDecision,editDecision,cancelDecision} from './decision.ts';
 import { documentLinkConfirmation } from './work/document-link.ts';
-import { automaticHermes,localHermes,localProblem,STUDIO_PARTIAL_READ_NOTICE,BridgeInspectionError,inspectLocalBridge,detectLocalBridge,EkkoSettingsConnection,validatedConnections,validConnectionId,connectionLabel,connectionAdvice,type BridgeInspection,type BridgeSettingsInput } from './work/connection-settings.ts';
+import { automaticHermes,localHermes,localProblem,oldBridgeGuidance,outdatedLocalBridge,unconfiguredDefaultServe,STUDIO_PARTIAL_READ_NOTICE,BridgeInspectionError,inspectLocalBridge,detectLocalBridge,EkkoSettingsConnection,validatedConnections,validConnectionId,connectionLabel,connectionAdvice,type BridgeInspection,type BridgeSettingsInput } from './work/connection-settings.ts';
 import {parseCompanionMetadata,type CompanionMetadata} from './work/connection-report.ts';
 import { bindDismissibleMenu } from './work/dismissible-menu.ts';
 import { SettingsDialog } from './work/settings-dialog.ts';
@@ -1226,6 +1226,11 @@ export default class HermesWorkbench extends Plugin {
  };
  private unavailableService(service:ConnectionView|undefined,bound:boolean){
   if(!service)return new BridgeError(bound?'原会话的服务已变更，请核对原连接':'请选择可用的 Hermes 服务',409,'service_missing');
+  const meta=this.companionEvidence;
+  if((localHermes(service)||!bound&&unconfiguredDefaultServe(service)&&!this.connectionViews.some(v=>v.state==='ready'))&&
+     meta?.url===this.bridgeUrl&&meta.token===this.bridgeToken&&outdatedLocalBridge(this.connectionViews,meta.metadata?.bridgeVersion,pluginManifest.version)){
+   return new BridgeError(oldBridgeGuidance.join('。'),409,'local_bridge_outdated');
+  }
   const transient=service.state==='offline'&&(!localHermes(service)||
    ['gateway_offline','gateway_read','timeout','launcher_missing','launcher_failed','package_query_failed','package_alias_missing'].includes(localProblem(service)));
   return new BridgeError(connectionAdvice(service),transient?503:409,transient?'service_offline':'service_unavailable');
@@ -1822,7 +1827,7 @@ export default class HermesWorkbench extends Plugin {
  }
  private openOrdinaryChat(element:HTMLElement,context:ModelChatMountContext){
   const panel=new ModelChatPanel({...context,element,pluginName:this.identity.name,service:this.ordinaryChatService(),
-   current:()=>!this.disposed&&context.current(),manageProviders:opener=>this.openChatProviders(opener)});
+   current:()=>!this.disposed&&context.current(),manageProviders:(opener,useCodex)=>this.openChatProviders(opener,useCodex)});
   this.modelChatPanels.add(panel);
   void panel.open().catch(()=>{if(element.isConnected&&context.current())element.textContent='未能打开模型对话，请重开后核对本机记录。';});
   return {flushDraft:()=>panel.flushDraft(),dispose:()=>{this.modelChatPanels.delete(panel);panel.dispose();},
@@ -1831,14 +1836,14 @@ export default class HermesWorkbench extends Plugin {
  private refreshModelChatPanels(){
   if(!this.disposed)for(const panel of this.modelChatPanels)void panel.refresh().catch(()=>{});
  }
- private openChatProviders(opener:HTMLElement){
+ private openChatProviders(opener:HTMLElement,useCodex?:()=>void){
   this.modelChatProviders?.close();
-  this.modelChatProviders=openModelChatProviders(opener,this.identity.name,()=>({bridgeUrl:this.bridgeUrl,capabilityToken:this.bridgeToken}),changed=>{
+  this.modelChatProviders=openModelChatProviders(opener,this.identity.name,()=>({bridgeUrl:this.bridgeUrl,capabilityToken:this.bridgeToken}),(changed,openingCodex)=>{
    this.modelChatProviders=undefined;
    if(this.disposed)return;
-   this.refreshModelChatPanels();
+   if(!openingCodex||changed)this.refreshModelChatPanels();
    if(changed)this.readerFeature?.modelProvidersChanged();
-  },()=>this.openSettings(opener,'hermes',()=>{if(opener.isConnected&&!this.disposed)this.openChatProviders(opener);}));
+  },()=>this.openSettings(opener,'hermes',()=>{if(opener.isConnected&&!this.disposed)this.openChatProviders(opener,useCodex);}),useCodex);
  }
  private dockChatScope(doc:Document):ModelChatScope|null{
   const panel=foregroundNativeTabPanel(doc);
@@ -2749,7 +2754,8 @@ export default class HermesWorkbench extends Plugin {
     const retryable=report.connections?.some(v=>v.state==='offline'&&v.kind!=='legacy-api'&&
       (!this.confirmedConnectionId||v.id===this.confirmedConnectionId||localHermes(v)));
     const offered=this.verifiedLocal(report)?.installId||undefined;
-    this.waitForDesktop(result,local.recoveryId,retryable&&!offered?retry?.attempt||0:4,offered);
+    const oldBridge=outdatedLocalBridge(report.connections||[],report.evidence?.companion?.bridgeVersion,pluginManifest.version);
+    this.waitForDesktop(result,local.recoveryId,retryable&&!offered&&!oldBridge?retry?.attempt||0:4,offered);
    }
    return result;
   }
@@ -2845,6 +2851,13 @@ export default class HermesWorkbench extends Plugin {
   if(!inspected)throw new DesktopBridgeError('setup_failed');
   if(!inspected.bridgeAuthenticated)return failure(inspected,!input.token&&!inspected.evidence?.reads.some(r=>r.httpStatus===403));
   const ready=inspected.connections?.filter(view=>view.kind!=='legacy-api'&&view.state==='ready')||[];
+  // An already paired instance cannot upgrade its launcher by saving the same pairing again.
+  const saved=inspected.connections?.find(v=>v.id===this.confirmedConnectionId);
+  if(!input.token&&this.bridgeToken&&candidate.url===this.bridgeUrl&&candidate.token===this.bridgeToken&&
+    !ready.length&&this.lastSettingsSaveOutcome!=='unknown'&&(!this.confirmedConnectionId||unconfiguredDefaultServe(saved)||saved&&localHermes(saved))&&
+    outdatedLocalBridge(inspected.connections||[],inspected.evidence?.companion?.bridgeVersion,pluginManifest.version)){
+   return this.rememberSettingsInspection(async()=>inspected,isCurrent);
+  }
   // Never silently switch an existing service or choose between multiple accounts.
   const connectionId=this.confirmedConnectionId|| (ready.length===1?ready[0].id:undefined);
   const next={...candidate,connectionId,bridgeOnly:!connectionId||!ready.some(view=>view.id===connectionId)};
