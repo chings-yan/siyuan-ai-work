@@ -127,14 +127,14 @@ test('拖动带时间待办保留起止分钟，可取消和撤销。拖入无�
   await f.drag('[data-event=a]',leap,true);
   assert.equal(f.writes.length,0);
   await f.drag('[data-event=a]',next);
-  assert.deepEqual(f.writes[0],{due:next+'T09:17',endTime:'10:59'});
+  assert.deepEqual(f.writes[0],{due:next+'T09:17',endTime:'10:59',deadline:today+'T09:17'});
   assert.ok(f.el(f.column(next)+' [data-event=a]'));
   await f.click('[data-agenda-action=undo]');
-  assert.deepEqual(f.writes[1],{due:today+'T09:17',endTime:'10:59'});
+  assert.deepEqual(f.writes[1],{due:today+'T09:17',endTime:'10:59',deadline:undefined});
   await f.drag('[data-agenda-source=c]',next);
   assert.equal(f.writes[2].due,next);
   await f.click('[data-agenda-action=undo]');
-  assert.deepEqual(f.writes[3],{});
+  assert.deepEqual(f.writes[3],{deadline:undefined});
   assert.equal(f.counts.history,0);
   assert.equal(f.counts.journal,5);
   assert.equal(f.counts.catalog,1);
@@ -273,9 +273,9 @@ test('月视图复用新增、改期、撤销和日程溢出入口，切换热�
   await f.click(f.column(next)+' .ha-slots');
   assert.deepEqual(f.opens.pop(),[next,true,{kind:'new'}]);
   await f.drag('[data-event=a]',next);
-  assert.deepEqual(f.writes[0],{due:next+'T09:17',endTime:'10:59'});
+  assert.deepEqual(f.writes[0],{due:next+'T09:17',endTime:'10:59',deadline:today+'T09:17'});
   await f.click('[data-agenda-action=undo]');
-  assert.deepEqual(f.writes[1],{due:today+'T09:17',endTime:'10:59'});
+  assert.deepEqual(f.writes[1],{due:today+'T09:17',endTime:'10:59',deadline:undefined});
   await f.click('[data-trend-action=fold]');
   assert.equal(f.root.querySelector('[data-month-day]'),null);
   await f.click('[data-trend-action=fold]');
@@ -315,4 +315,18 @@ test('月视图键盘逐周跨月，今天和周月切换都保持焦点可达',
   await f.click('[data-trend-action=today]');
   assert.ok(f.el('[data-today][data-selected]'));
   assert.equal(f.doc.activeElement,f.el('[data-trend-action=today]'));
+});
+
+test('首页日历显示进行中与独立截止，拖动及撤销不改已有截止',async t=>{
+  const f=fixture(t);
+  f.tasks[0].marker='/';
+  const deadline=next+'T17:00';
+  f.data.items.a.deadline=deadline;
+  await f.show();
+  assert.match(f.el('[data-event=a]').textContent!,/进行中.*截止 2028-03-02 17:00/);
+  await f.drag('[data-event=a]',leap);
+  assert.equal(f.data.items.a.deadline,deadline);
+  await f.click('[data-agenda-action=undo]');
+  assert.equal(f.data.items.a.due,today+'T09:17');
+  assert.equal(f.data.items.a.deadline,deadline);
 });

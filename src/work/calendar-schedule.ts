@@ -2,6 +2,7 @@ import type {TodoService,TodoMeta} from '../todos/service.ts';
 import type {NativeTodo,WorkGroupScope} from '../todos/types.ts';
 import {dayOffset,todayKey} from '../todos/date.ts';
 import {projectTodos} from '../todos/projection.ts';
+import {deadlineOf,minutes,timeString} from '../todos/timing.ts';
 import {periodBounds} from './calendar-trends.ts';
 import {visitDue} from './calendar-due.ts';
 
@@ -13,13 +14,17 @@ export interface ScheduleRow {task:NativeTodo; meta?:TodoMeta}
 export interface Slot {day:string;start?:number;end?:number}
 export interface Scheduled extends ScheduleRow {slot:Slot}
 export interface Placement {row:Scheduled;start:number;end:number;lane:number;lanes:number}
-export const timeString=(minutes:number)=>String(Math.floor(minutes/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');
-export const minutes=(s:string)=>Number(s.slice(0,2))*60+Number(s.slice(3,5));
+export {minutes,timeString};
 export const clockRange=({start,end}:Slot)=>start===undefined?'全天':timeString(start)+(end!==undefined?'–'+timeString(end):'');
 export const fieldsFor=(slot?:Slot)=>slot?{
   due:slot.day+(slot.start===undefined?'':'T'+timeString(slot.start)),
   endTime:slot.end===undefined?undefined:timeString(slot.end),
 }:{};
+// Only the first move of a legacy row needs to pin the original deadline.
+// An explicit empty deadline means that a plan alone is never overdue.
+export function moveDeadline(meta?:TodoMeta){
+  return meta?.deadline===undefined?{deadline:deadlineOf(meta)??''}:{};
+}
 export const fromMeta=(m:TodoMeta):Slot=>({
   day:m.due!.slice(0,10),
   start:m.due!.length>10?minutes(m.due!.slice(11)):undefined,
@@ -100,17 +105,14 @@ export async function readSchedule(api:ReadPort,start:string,end:string,current:
 }
 
 // Only enumerate the selected collection when the user asks for the tray.
-// Advance one bounded page at a time, even if all its tasks were already dated.
+// Filtering in the shared query lets it skip fully scheduled batches within
+// the same three-call budget as the task list, without a second journal read.
 export async function readUnscheduled(api:ReadPort,current:()=>boolean,cursor?:string,category?:string,group?:WorkGroupScope){
   if(!current())return;
   const state=await api.read();
   if(!current())return;
-  const page=await projectTodos(api.kernel,state,{view:'all',cursor,limit:32,category,group},current);
+  const page=await projectTodos(api.kernel,state,{view:'unscheduled',cursor,limit:32,category,group},current);
   if(!current())return;
-  const rows:ScheduleRow[]=[];
-  for(const task of page.rows){
-    const meta=state.items[task.id];
-    if(!meta?.due&&!task.done&&(!meta||(meta.rootId===task.rootId&&meta.box===task.box)))rows.push({task,meta});
-  }
+  const rows:ScheduleRow[]=page.rows.map(task=>({task,meta:state.items[task.id]}));
   return {rows,next:page.next};
 }

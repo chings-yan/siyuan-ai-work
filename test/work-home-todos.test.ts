@@ -11,7 +11,7 @@ import type {NativeTodo, TodoKernel, TodoSeed, TodoQuery} from '../src/todos/typ
 const id=(n:number)=>'20261220000000-'+String(n).padStart(7,'0');
 const tick=()=>new Promise(r=>setTimeout(r,0));
 const noop=async()=>{};
-function fixture(t:TestContext){
+function fixture(t:TestContext,taskFocus?:import('../src/work/task-focus-controls.ts').TaskFocusPort){
   const dom=new JSDOM('<main></main>',{pretendToBeVisual:true});
   const root=dom.window.document.querySelector('main')!;
   const works:CatalogWork[]=[1,2].map(n=>({id:id(n),record:{value:{id:id(n),title:'工作区 '+n,goal:'',status:'active'}},
@@ -29,7 +29,7 @@ function fixture(t:TestContext){
     counters.writes++;const i=tasks.findIndex(r=>r.id===task.id);return tasks[i]={...task,done:!task.done};
   }};
   const page=new WorkPage(root,{taskIntegration:false,context:null,
-    homeTodos:{service,open:seed=>opened.push(seed),openBlock:async id=>{blocks.push(id);}},
+    homeTodos:{service,taskFocus,open:seed=>opened.push(seed),openBlock:async id=>{blocks.push(id);}},
     actions:{enter:noop,resume:noop,openDocument:noop,create:noop,linkDocument:noop},
     catalog:{load:async()=>{counters.catalog++;return {works,continueWorks:[],recentTasks:{kind:'found',value:[]}};}}});
   const click=(selector:string)=>{const b=root.querySelector<HTMLButtonElement>(selector);assert.ok(b,selector);b.click();};
@@ -126,4 +126,43 @@ test('首页一批记录都已完成时，提示指向实际可用的「查看�
     preview.handle(all);
     assert.equal(opened[0]?.view,'today');
   }
+});
+
+test('首页的来源和任务块是两个独立目标，旧计划不标红，进行中仍可完成',async t=>{
+  const f=fixture(t);
+  const m=f.state.items[id(8)];
+  m.source=id(25);m.due='2020-01-01T08:00';m.deadline='';
+  f.tasks[0].marker='/';
+  await f.page.refresh();await tick();
+  const first=f.root.querySelector('[data-home-todo]')!;
+  assert.equal(first.querySelector('[data-overdue]'),null);
+  assert.match(first.textContent!,/进行中/);
+  f.act('todo-origin');f.act('todo-source');assert.deepEqual(f.blocks,[id(25),id(8)]);
+});
+
+test('首页重复点击专注只提交一次，保留焦点与撤销，下次更新不重查列表',async t=>{
+  const listeners=new Set<()=>void>();
+  let running=false,presses=0;
+  const f=fixture(t,{
+    getState:key=>running&&key===id(8)?'running':undefined,
+    subscribe(cb){listeners.add(cb);return ()=>listeners.delete(cb);},
+    async press(task,workId){
+      assert.equal(task.id,id(8));assert.equal(workId,id(1));
+      presses++;running=true;listeners.forEach(cb=>cb());return '已开始专注';
+    },async finish(){return '';}
+  });
+  await f.page.refresh();await tick();
+  f.click('[data-home-todo="'+id(7)+'"] [data-page-action=todo-toggle]');await tick();
+  const undo=f.root.querySelector('[data-page-action=todo-undo]');assert.ok(undo);
+  const b=f.root.querySelector<HTMLButtonElement>('[data-page-action=todo-focus]')!;
+  const reads=f.requests.length;
+  b.focus();b.click();b.click();await tick();
+  assert.equal(presses,1);assert.equal(b.dataset.taskFocus,'running');
+  assert.equal(f.requests.length,reads);
+  assert.equal(f.dom.window.document.activeElement,b);
+  assert.equal(undo.isConnected,true);
+  running=false;listeners.forEach(cb=>cb());
+  assert.equal(b.dataset.taskFocus,'idle');
+  assert.equal(f.requests.length,reads);
+  f.page.dispose();assert.equal(listeners.size,0);
 });

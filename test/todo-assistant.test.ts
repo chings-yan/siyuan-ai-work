@@ -111,7 +111,8 @@ test('extract treats model output as untrusted, never partially accepts or leaks
   const {ai,state,signal}=fixture(t);
   const [choice]=await ai.catalog('api',signal);
   for(const bad of [{title:'a\nb'},{title:'x'.repeat(501)},{title:'a',due:'2026-02-29'},{title:'a',due:'2026-02-28T24:01'},
-    {title:'a',important:'false'},{title:'a',workId:root},{title:'a',done:true},{title:token},null]){
+    {title:'a',deadline:'2026-02-29'},{title:'a',deadline:'2026-03-01T24:00'},
+    {title:'a',deadline:null},{title:'a',deadline:''},{title:'a',important:'false'},{title:'a',workId:root},{title:'a',done:true},{title:token},null]){
     state.answer=JSON.stringify([{title:'private'},bad]);
     await assert.rejects(ai.extract(choice,'整理',today,signal),e=>!String(e).includes('private')&&!String(e).includes(token));
   }
@@ -146,4 +147,23 @@ test('long captions fit persisted reminders while the complete target identity r
   assert.ok(choice.label.length<=256&&choice.label.endsWith(target.model));
   await ai.extract(choice,'开会',today,signal);
   assert.deepEqual(JSON.parse(String(calls.at(-1)?.init.body)).target,target);
+});
+
+
+test('AI 可分开提取计划和截止，简报仍只接收当天要展示的时间和用途',async t=>{
+  const {ai,state,signal,calls}=fixture(t);
+  const [choice]=await ai.catalog('api',signal);
+  const text='明天起草报告，最晚后天 17:00 交。周五前提交报销单。明天读书。';
+  const tasks=[{title:'起草报告',due:'2026-03-01',deadline:'2026-03-02T17:00'},{title:'提交报销单',deadline:'2026-03-06'},{title:'读书',due:'2026-03-01'}];
+  state.answer=JSON.stringify(tasks);
+  assert.deepEqual(await ai.extract(choice,text,today,signal),tasks);
+  const req=JSON.parse(String(calls.at(-1)!.init.body));
+  assert.deepEqual(JSON.parse(req.messages[0].content),{today,text});
+  assert.match(req.system,/deadline/);
+  assert.match(req.system,/截止/);
+  const planned={...tasks[0],planned:true as const,source:'禁止发送原文',reminder:'deadline-15'};
+  state.answer='先起草报告。';
+  await ai.brief(choice,[planned],today,signal);
+  const brief=JSON.parse(String(calls.at(-1)!.init.body));
+  assert.deepEqual(JSON.parse(brief.messages[0].content),{today,tasks:[{title:'起草报告',due:'2026-03-01',planned:true}]});
 });

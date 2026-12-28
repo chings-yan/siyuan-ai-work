@@ -11,12 +11,14 @@ const tick=()=>new Promise<void>(r=>setImmediate(r));
 const day='2028-02-29',tomorrow='2028-03-01';
 const key=(n:number)=>'20280229080000-'+String(n).padStart(7,'0');
 const box=key(20),rootId=key(21),id=key(1),workId=key(22);
-function fixture(t:TestContext,plan=true,first=false,intent?:PlanIntent,initialDay?:string,works?:ConstructorParameters<typeof CalendarPanel>[0]['works']){
+type Options=ConstructorParameters<typeof CalendarPanel>[0];
+function fixture(t:TestContext,plan=true,first=false,intent?:PlanIntent,initialDay?:string,works?:Options['works'],
+    focus:Pick<Options,'taskFocus'|'verifyGroupWork'>={}){
   const dom=new JSDOM('<!doctype html><button id="home">日历</button>',{pretendToBeVisual:true});
   const doc=dom.window.document;
   const get=<T extends HTMLElement=HTMLElement>(s:string)=>doc.querySelector<T>(s)!;
   get('#home').focus();
-  const stats={reads:0,writes:0,creates:0,refresh:0,history:0,closed:0,opened:''};
+  const stats={reads:0,writes:0,creates:0,refresh:0,history:0,closed:0,opened:'',source:''};
   const queries:TodoQuery[]=[];
   const disk:{state:TodoState}={state:{schema:1,items:{[id]:{box,rootId,due:day+'T10:00',endTime:'11:00',workId,important:true}},
     scopes:[],inbox:{id:rootId,title:'待办收集箱',box}}};
@@ -41,10 +43,10 @@ function fixture(t:TestContext,plan=true,first=false,intent?:PlanIntent,initialD
     loadData(){stats.reads++;return structuredClone(disk.state);},
     saveData(_,v){stats.writes++;disk.state=structuredClone(v) as TodoState;}
   },kernel,()=>rootId);
-  const panel=new CalendarPanel({name:'test',doc,plan,intent,initialDay,works,now:()=>new Date(day+'T08:00'),todos:api,
+  const panel=new CalendarPanel({name:'test',doc,plan,intent,initialDay,works,...focus,now:()=>new Date(day+'T08:00'),todos:api,
     history:{async month(){stats.history++;return [];},async clearMonth(){}},
     usage:{enabled:true,setEnabled(){},stop(){}},addTask(){},async open(){},
-    async openTask(id){stats.opened=id;},tasksChanged(){stats.refresh++;},closed(){stats.closed++;}});
+    async openTask(id){stats.opened=id;},async openSource(id){stats.source=id;},tasksChanged(){stats.refresh++;},closed(){stats.closed++;}});
   t.after(()=>{panel.dispose();dom.window.close();});
   const click=async(s:string)=>{const b=get(s);assert.ok(b,s);b.click();await tick();};
   const act=(v:string)=>click('[data-plan="'+v+'"]');
@@ -180,7 +182,7 @@ test('主页快速编辑仅读当日目标待办，保持原生待办关联，Es
   assert.equal(f.get('img'),null);assert.match(f.get('.plan-title').textContent!,/<img>/);
   assert.equal(f.input('start').value,'10:00');assert.equal(f.input('end').value,'11:00');
   f.change('date',tomorrow);f.change('start','12:45');await f.act('save');
-  assert.deepEqual(f.disk.state.items[id],{box,rootId,due:tomorrow+'T12:45',endTime:'13:45',workId,important:true});
+  assert.deepEqual(f.disk.state.items[id],{box,rootId,due:tomorrow+'T12:45',endTime:'13:45',deadline:day+'T10:00',workId,important:true});
   assert.equal(f.stats.writes,1);assert.equal(f.stats.closed,1);assert.equal(f.stats.refresh,1);
   const cancelled=fixture(t,true,false,{kind:'edit',id},day);
   await tick();cancelled.escape();
@@ -290,7 +292,7 @@ test('日历新增与快录共享任务详情，归属按需读取并复核，�
   await f.act('save');
   assert.deepEqual(calls,[undefined,workId]);
   assert.equal(f.rows[2].title,'阅读');
-  assert.deepEqual(f.disk.state.items[key(3)],{rootId,box,workId,due:day+'T09:00',endTime:'10:00',important:true,note:'归纳\n两个框架'});
+  assert.deepEqual(f.disk.state.items[key(3)],{rootId,box,workId,due:day+'T09:00',endTime:'10:00',deadline:'',important:true,note:'归纳\n两个框架'});
   const inbox=fixture(t,true,false,{kind:'new'},day,works);await tick();
   inbox.input('title').value='直接添加';
   await inbox.act('save');
@@ -355,4 +357,304 @@ test('日历点开已有任务只查询本条所属工作区，标题以文本�
   assert.deepEqual(calls,[workId]);
   f.input('note').value='改好';await f.act('save');
   assert.equal(f.disk.state.items[id].workId,workId);
+});
+
+test('日历改期固定旧截止，撤销保持旧日期含义；单独改截止、提醒及重复也可撤销',async t=>{
+  const f=fixture(t);await tick();
+  const old=structuredClone(f.disk.state.items[id]);
+  await f.click('[data-event]');
+  assert.equal(f.input('deadlineDay').value,day);
+  assert.equal(f.input('deadlineClock').value,'10:00');
+  f.change('date',tomorrow);await f.act('save');
+  assert.equal(f.disk.state.items[id].deadline,day+'T10:00');
+  assert.match(f.get('[data-event]').title,/截止 2028-02-29 10:00/);
+  await f.act('undo');
+  assert.deepEqual(f.disk.state.items[id],old);
+  await f.click('[data-event]');
+  f.change('deadlineDay',tomorrow);f.change('deadlineClock','18:00');
+  f.change('reminder','deadline-15');f.change('repeat','weekly');
+  await f.act('save');
+  assert.deepEqual(f.disk.state.items[id],{...old,deadline:tomorrow+'T18:00',reminder:'deadline-15',repeat:'weekly'});
+  f.disk.state.items[id].note='保留我的笔记';
+  await f.act('undo');
+  assert.deepEqual(f.disk.state.items[id],{...old,note:'保留我的笔记'});
+});
+
+test('移出日历保留截止与来源，移除依赖计划的提醒，撤销可恢复',async t=>{
+  const f=fixture(t);
+  const source=key(29);
+  const old={...f.disk.state.items[id],deadline:tomorrow,reminder:'plan-15' as const,source,repeat:'weekly' as const};
+  f.disk.state.items[id]=old;
+  f.rows[0].marker='/';await tick();
+  assert.match(f.get('[data-event]').title,/进行中/);
+  await f.click('[data-event]');
+  assert.match(f.get('.plan-title').textContent!,/进行中/);
+  assert.equal(f.get('[data-plan=original]').textContent,'打开任务块');
+  assert.equal(f.get('[data-plan=source]').textContent,'查看来源');
+  await f.act('unschedule');
+  const {due,endTime,reminder,...withoutPlan}=old;
+  assert.deepEqual(f.disk.state.items[id],withoutPlan);
+  await f.act('undo');
+  assert.deepEqual(f.disk.state.items[id],old);
+  await f.click('[data-event]');await f.act('source');
+  assert.equal(f.stats.source,source);assert.equal(f.stats.opened,'');
+});
+
+test('使用记录中打开来源与任务分离，计划没有截止时不显示到期',async t=>{
+  const f=fixture(t,false);
+  const source=key(25);
+  Object.assign(f.disk.state.items[id],{source,deadline:''});
+  await tick();
+  assert.match(f.get('[data-item]').textContent!,/计划/);
+  assert.doesNotMatch(f.get('[data-item]').textContent!,/到期|截止/);
+  await f.click('[data-source]');
+  assert.equal(f.stats.source,source);assert.equal(f.stats.opened,'');
+});
+
+test('从日历和首页完成本次都保留原任务，撤销只退回本次日期',async t=>{
+  for(const quick of [false,true]){
+    const f=fixture(t,true,false,quick?{kind:'edit',id}:undefined,day);
+    const base={...f.disk.state.items[id],deadline:tomorrow,repeat:'daily' as const};
+    f.disk.state.items[id]=base;
+    await tick();
+    if(!quick)await f.click('[data-event]');
+    assert.equal(f.get('[data-plan=toggle]').textContent,'完成本次');
+    await f.act('toggle');
+    assert.equal(f.disk.state.items[id].due,tomorrow+'T10:00');
+    assert.equal(f.disk.state.items[id].deadline,'2028-03-02');
+    assert.equal(f.rows[0].done,false);assert.equal(f.stats.creates,0);
+    assert.match(f.get('.plan-bottom').textContent!,/下次 2028-03-01/);
+    await f.act('undo');
+    assert.deepEqual(f.disk.state.items[id],base);
+    if(quick)assert.equal(f.stats.closed,1);
+  }
+});
+
+test('日历新建可分别填写计划和截止日期，错误组合保留输入',async t=>{
+  const f=fixture(t,true,false,{kind:'new'},day);await tick();
+  f.input('title').value='读书会';
+  f.change('reminder','deadline');await f.act('save');
+  assert.match(f.get('.plan-error').textContent!,/截止/);assert.equal(f.stats.creates,0);
+  assert.equal(f.input('title').value,'读书会');
+  assert.equal(f.get<HTMLDetailsElement>('.to-time-options').open,true);
+  f.change('deadlineDay',tomorrow);f.change('deadlineClock','17:00');f.change('repeat','monthly');
+  await f.act('save');
+  assert.deepEqual(f.disk.state.items[key(3)],{box,rootId,due:day+'T09:00',endTime:'10:00',deadline:tomorrow+'T17:00',reminder:'deadline',repeat:'monthly'});
+});
+
+test('无截止的计划移出并撤销后仍无截止，同时恢复提醒和重复设置',async t=>{
+  const f=fixture(t);
+  const base={box,rootId,due:day+'T10:00',deadline:'',reminder:'plan' as const,repeat:'weekly' as const};
+  f.disk.state.items[id]=base;
+  await tick();
+  await f.click('[data-event]');await f.act('unschedule');
+  assert.equal(f.disk.state.items[id],undefined);
+  await f.act('undo');
+  assert.deepEqual(f.disk.state.items[id],base);
+});
+
+test('月末重复任务撤销移除计划或改期后保留上次完成记录与原始日期',async t=>{
+  const f=fixture(t);
+  const base={box,rootId,due:day,deadline:'',repeat:'monthly' as const,repeatDay:31,
+    lastDay:'2028-01-31',lastAction:'complete' as const,occurrence:1};
+  f.disk.state.items[id]=base;
+  await tick();
+  await f.click('[data-event]');f.change('date',tomorrow);await f.act('save');
+  assert.equal(f.disk.state.items[id].due,tomorrow);
+  await f.act('undo');
+  assert.deepEqual(f.disk.state.items[id],base);
+  await f.click('[data-event]');await f.act('unschedule');await f.act('undo');
+  assert.deepEqual(f.disk.state.items[id],base);
+  await f.click('[data-event]');await f.act('toggle');
+  assert.equal(f.disk.state.items[id].due,'2028-03-31');
+});
+
+test('只撤销备注时保留另一窗口在保存前已经完成的重复次数',async t=>{
+  const f=fixture(t);
+  const base={box,rootId,due:day,deadline:'',repeat:'daily' as const,occurrence:1};
+  f.disk.state.items[id]=base;await tick();
+  await f.click('[data-event]');
+  f.input('note').value='临时备注';
+  const advanced={...base,due:tomorrow,lastDay:day,lastAction:'complete' as const,occurrence:2};
+  f.disk.state.items[id]=advanced;
+  await f.act('save');
+  assert.deepEqual(f.disk.state.items[id],{...advanced,note:'临时备注'});
+  await f.act('undo');
+  assert.deepEqual(f.disk.state.items[id],advanced);
+});
+
+test('主页仅更新提醒时保存即返回，移出日历可撤销，原截止不变',async t=>{
+  const edit=fixture(t,true,false,{kind:'edit',id},day);await tick();
+  edit.change('reminder','deadline');await edit.act('save');
+  assert.equal(edit.disk.state.items[id].reminder,'deadline');
+  assert.equal(edit.stats.closed,1);
+  const move=fixture(t,true,false,{kind:'edit',id},day);await tick();
+  const base=structuredClone(move.disk.state.items[id]);
+  await move.act('unschedule');
+  assert.equal(move.disk.state.items[id].due,undefined);
+  assert.equal(move.disk.state.items[id].deadline,base.due);
+  await move.act('undo');
+  assert.deepEqual(move.disk.state.items[id],base);
+  assert.equal(move.stats.closed,1);
+});
+
+test('撤销取消完成时，另一窗口新加的重复规则不会意外推进',async t=>{
+  const f=fixture(t);
+  f.rows[0].done=true;
+  await tick();await f.click('[data-event]');await f.act('toggle');
+  assert.equal(f.rows[0].done,false);
+  f.disk.state.items[id].repeat='daily';
+  await f.act('undo');
+  assert.equal(f.disk.state.items[id].due,day+'T10:00');
+  assert.match(f.get('.plan-bottom').textContent!,/变化/);
+});
+
+function dummyFocus(){
+  const listeners=new Set<()=>void>();
+  const calls:[string,string|undefined][]=[];
+  let state:'running'|'paused'|undefined;
+  const set=(next:typeof state)=>{state=next;for(const listener of listeners)listener();};
+  const taskFocus:NonNullable<Options['taskFocus']>={
+    subscribe(listener){listeners.add(listener);return ()=>listeners.delete(listener);},
+    getState(){return state;},
+    async press(task,work){
+      calls.push([task.id,work]);
+      set(state==='running'?'paused':'running');
+      return state==='running'?'已开始专注':'已暂停专注';
+    },
+    async finish(){throw Error('unexpected');}
+  };
+  return {taskFocus,set,calls,listeners};
+}
+
+test('日历与首页快编在原任务上开始和暂停专注，不重建表单、不保存草稿，关闭即解除订阅',async t=>{
+  for(const quick of [false,true]){
+    const focus=dummyFocus();
+    const f=fixture(t,true,false,quick?{kind:'edit',id}:undefined,day,undefined,focus);
+    await tick();
+    if(!quick){
+      assert.equal(focus.listeners.size,0);
+      await f.click('[data-event]');
+    }
+    assert.equal(focus.listeners.size,1);
+    const button=f.get<HTMLButtonElement>('[data-task-focus]');
+    const note=f.input('note');
+    assert.equal(button.type,'button');
+    assert.equal(button.getAttribute('aria-label'),'开始专注');
+    f.change('date',tomorrow);f.change('note','草稿');
+    const reads=f.stats.reads;
+    button.focus();button.click();await tick();
+    assert.equal(f.doc.activeElement,button);
+    assert.equal(button.textContent,'暂停专注');
+    assert.equal(f.get('[data-plan-focus-status]').textContent,'');
+    button.dispatchEvent(new f.dom.window.MouseEvent('click',{bubbles:true,detail:2}));
+    assert.deepEqual(focus.calls,[[id,workId]]);
+    await f.click('[data-task-focus]');
+    assert.equal(button.textContent,'继续专注');
+    focus.set(undefined);
+    assert.equal(button.textContent,'开始专注');
+    assert.equal(f.get('[data-plan-focus-status]').textContent,'');
+    assert.equal(f.input('note'),note);
+    assert.equal(note.value,'草稿');assert.equal(f.input('date').value,tomorrow);
+    assert.equal(f.stats.writes,0);assert.equal(f.stats.reads,reads);
+    assert.equal(f.rows[0].done,false);
+    f.escape();assert.equal(focus.listeners.size,0);
+    f.panel.dispose();assert.equal(f.stats.refresh,0);
+  }
+});
+
+test('待安排任务可直接专注且保留无计划，新增和已完成任务不显示专注',async t=>{
+  const focus=dummyFocus();
+  const f=fixture(t,true,false,undefined,day,undefined,focus);
+  f.rows[0].done=true;await tick();
+  await f.click('[data-event]');
+  assert.equal(f.get('[data-task-focus]'),null);assert.equal(focus.listeners.size,0);
+  await f.act('cancel');await f.act('new');
+  assert.equal(f.get('[data-task-focus]'),null);assert.equal(focus.listeners.size,0);
+  await f.act('cancel');await f.act('backlog');
+  await f.click('.plan-tray [data-event]');await f.click('[data-task-focus]');
+  assert.deepEqual(focus.calls,[[key(2),undefined]]);
+  assert.equal(f.disk.state.items[key(2)],undefined);
+  assert.equal(f.stats.writes,0);
+  f.panel.dispose();assert.equal(focus.listeners.size,0);
+});
+
+test('重新核对分组后再专注，过期任务、迟到响应和多次按键不触发排期',async t=>{
+  const focus=dummyFocus();
+  let available=false;
+  const f=fixture(t,true,false,{kind:'edit',id,group:{name:'读书',works:new Map([[workId,'读书会']])}},day,undefined,
+    {taskFocus:focus.taskFocus,verifyGroupWork:async work=>work===workId&&available});
+  await tick();f.change('note','还没保存');
+  await f.click('[data-task-focus]');
+  assert.equal(focus.calls.length,0);
+  assert.match(f.get('[data-plan-focus-status]').textContent!,/工作区已移组/);
+  available=true;
+  focus.taskFocus.press=async()=>{throw Error('任务或归属已变化，请刷新后重试。');};
+  await f.click('[data-task-focus]');
+  assert.match(f.get('[data-plan-focus-status]').textContent!,/任务或归属已变化/);
+  assert.equal(f.input('note').value,'还没保存');
+  let resolve!:(msg:string)=>void;
+  let presses=0;
+  focus.taskFocus.press=()=>{presses++;return new Promise(r=>{resolve=r;});};
+  await f.click('[data-task-focus]');await f.click('[data-task-focus]');await f.act('save');
+  assert.equal(presses,1);assert.equal(f.stats.writes,0);
+  f.panel.dispose();
+  resolve('已开始专注');await tick();
+  assert.equal(f.stats.refresh,0);assert.equal(focus.listeners.size,0);
+  assert.equal(f.get('[data-plan-focus-status]'),null);
+});
+
+test('日历切换专注提示原计时已暂停，完成后进入撤销提示时同步释放编辑器订阅',async t=>{
+  const focus=dummyFocus();
+  const f=fixture(t,true,false,{kind:'edit',id},day,undefined,focus);
+  focus.taskFocus.press=async()=>{
+    focus.set('running');
+    return '已暂停上一轮计时，已开始专注，可在顶部番茄钟查看。';
+  };
+  await tick();await f.click('[data-task-focus]');
+  assert.match(f.get('[data-plan-focus-status]').textContent!,/已暂停上一轮/);
+  await f.act('toggle');
+  assert.ok(f.get('[data-plan=undo]'));
+  assert.equal(focus.listeners.size,0);
+  await f.act('undo');
+  assert.equal(f.stats.closed,1);
+});
+
+test('主页与日历的重复任务同样可以跳过、撤销，不会勾选原文或生成下一条任务',async t=>{
+  for(const quick of [false,true]){
+    const f=fixture(t,true,false,quick?{kind:'edit',id}:undefined,day);
+    const base={...f.disk.state.items[id],deadline:'2028-03-01T17:30',repeat:'week-135' as const,reminder:'deadline-60' as const};
+    f.disk.state.items[id]=base;
+    await tick();
+    if(!quick){
+      assert.match(f.get('[data-event]').title,/每周一、三、五 · 截止前 1 小时提醒/);
+      await f.click('[data-event]');
+    }
+    assert.equal(f.input('repeat').value,'week-custom');
+    assert.equal(f.doc.querySelectorAll('[name=repeatWeekday]:checked').length,3);
+    assert.match(f.get('[data-time-preview]').textContent!,/03-01 16:30.*03-01 周三/);
+    assert.equal(f.get('[data-plan=skip-repeat]').textContent,'跳过本次');
+    await f.act('skip-repeat');
+    const next=f.disk.state.items[id];
+    assert.equal(next.due,tomorrow+'T10:00');assert.equal(next.endTime,'11:00');
+    assert.equal(next.lastAction,'skip');assert.equal(next.occurrence,1);assert.equal(next.deadline,'2028-03-02T17:30');
+    assert.equal(f.stats.creates,0);assert.equal(f.stats.writes,1);assert.equal(f.rows[0].done,false);
+    assert.match(f.get('.plan-bottom').textContent!,/已跳过本次，下次 2028-03-01 10:00/);
+    await f.act('undo');assert.deepEqual(f.disk.state.items[id],base);
+  }
+});
+test('日历中编辑草稿后操作本期不会丢失输入，改成自定义间隔时按需呈现并校验',async t=>{
+  const f=fixture(t,true,false,{kind:'edit',id},day);
+  const meta=f.disk.state.items[id];meta.repeat='weekly';meta.deadline='';
+  await tick();f.change('note','讨论后再整理');
+  for(const key of ['skip-repeat','toggle','unschedule']){
+    await f.act(key);
+    assert.match(f.get('.plan-error').textContent!,/请先保存/);assert.equal(f.input('note').value,'讨论后再整理');assert.equal(f.stats.writes,0);
+  }
+  f.change('repeat','after-custom');f.change('repeatInterval','366');await f.act('save');
+  assert.equal(f.stats.writes,0);assert.equal(f.doc.activeElement,f.input('repeatInterval'));
+  f.change('repeatInterval','12');f.change('reminder','plan-1440');
+  assert.match(f.get('[data-time-preview]').textContent!,/02-28 10:00/);
+  await f.act('save');assert.equal(f.disk.state.items[id].repeat,'after-12');
+  assert.equal(f.disk.state.items[id].note,'讨论后再整理');assert.equal(f.disk.state.items[id].reminder,'plan-1440');
 });

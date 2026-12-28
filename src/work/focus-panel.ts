@@ -1,5 +1,5 @@
 import {isValidDocumentRootId} from '../core.ts';
-import {FOCUS_MINUTES, REST_MINUTES, focusDurations, projectFocus, type FocusAction, type FocusPort, type FocusSnapshot} from './focus-timer.ts';
+import {FOCUS_MINUTES, REST_MINUTES, UNASSIGNED_CLOCK, focusDurations, projectFocus, type FocusAction, type FocusPort, type FocusSnapshot} from './focus-timer.ts';
 
 // Both the original standalone work page and the shared navigation host use this timer.
 export function workspaceScreenSelector(withNavigation:boolean){
@@ -10,10 +10,11 @@ const feedback = '<span data-focus-feedback role="status"></span><button type="b
 export const focusSummary = `<div class="sac-focus-summary"><span>所有工作区累计专注时长</span><strong data-focus-total tabindex="-1">读取中…</strong>${feedback}</div>`;
 
 export function focusDetail(workId: string, {compact = false}: {compact?: boolean} = {}): string {
-  if (!isValidDocumentRootId(workId)) return '';
+  if (!isValidDocumentRootId(workId) && !(compact && workId === UNASSIGNED_CLOCK)) return '';
   const total = `<span class="sac-focus-cumulative">本工作区累计专注时长 <span data-focus-work-total="${workId}">读取中…</span></span>`;
   return `<section data-focus-work="${workId}" class="sac-work-focus${compact ? ' sac-focus-compact' : ''}" aria-label="工作区番茄钟">
     <div class="sac-focus-face">${compact ? '' : '<h3>番茄钟</h3>'}<strong data-focus-clock role="timer" aria-label="本轮时间，分和秒">--:--</strong><span data-focus-phase role="status">读取中…</span></div>
+    <span data-focus-task hidden><span data-focus-task-name></span><span data-focus-task-total></span></span>
     <div data-focus-choices class="sac-focus-choices"></div>
     <div data-focus-controls class="sac-focus-controls"></div>
     ${compact ? '' : total}${feedback}</section>`;
@@ -61,7 +62,7 @@ function actionLabel(action: FocusAction, phase: Phase, other: string): string {
   }
 }
 
-function duration(ms: number): string {
+export function focusDurationText(ms: number): string {
   if (ms > 0 && ms < 1000) return '不足 1 秒';
   const seconds = Math.floor(ms / 1000), minutes = Math.floor(seconds / 60), hours = Math.floor(minutes / 60);
   if (hours) return `${hours} 小时 ${minutes % 60} 分 ${seconds % 60} 秒`;
@@ -142,7 +143,7 @@ export class WorkFocusPanel {
       ':scope > '+workspaceScreenSelector(!!this.root.firstElementChild?.hasAttribute('data-scene')));
     const workId = this.boundWorkId ? this.boundWorkId() : screen?.dataset.workspaceScreen;
     const detail = screen?.querySelector<HTMLElement>(':scope > section.sac-work-focus[data-focus-work]') ?? null;
-    return {detail, workId: isValidDocumentRootId(workId) && detail?.dataset.focusWork === workId ? workId : undefined};
+    return {detail, workId: (isValidDocumentRootId(workId) || (this.boundWorkId && workId === UNASSIGNED_CLOCK)) && detail?.dataset.focusWork === workId ? workId : undefined};
   }
 
   paint(): void {
@@ -158,11 +159,11 @@ export class WorkFocusPanel {
     const now = Date.now();
     const snapshot = this.snapshot, state = snapshot && projectFocus(snapshot, now, workId);
     const unavailable = this.error ? '暂不可用' : '读取中…';
-    setText(summary, state ? duration(state.totalMs) : unavailable);
+    setText(summary, state ? focusDurationText(state.totalMs) : unavailable);
     for (const total of totals) {
       const id = total.dataset.focusWorkTotal;
       const view = id === workId ? state : snapshot && projectFocus(snapshot, now, id);
-      setText(total, view ? duration(view.workMs) : unavailable);
+      setText(total, view ? focusDurationText(view.workMs) : unavailable);
       // Keep the accessible description and the detail timer, without repeating zero on every card.
       const label=total.parentElement;
       if(!detail && label && label.hasAttribute('data-zero-focus')!==(view?.workMs===0)){
@@ -171,9 +172,17 @@ export class WorkFocusPanel {
     }
     if (detail) {
       const view = workId ? state : undefined;
+      const label = detail.querySelector<HTMLElement>('[data-focus-task]');
+      if (label) {
+        const task = view?.task;
+        if (label.hidden === !!task) label.hidden = !task;
+        if (label.title !== (task?.title ?? '')) label.title = task?.title ?? '';
+        setText(label.querySelector('[data-focus-task-name]'),task?.title ?? '');
+        setText(label.querySelector('[data-focus-task-total]'),task ? ' · 已专注 ' + focusDurationText(task.totalMs) : '');
+      }
       const preview = this.paintChoices(detail.querySelector('[data-focus-choices]')!, view, workId);
       setText(detail.querySelector('[data-focus-clock]'), view ? countdown(preview ?? view.remainingMs) : '--:--');
-      setText(detail.querySelector('[data-focus-phase]'), view ? phases[view.phase].label : unavailable);
+      setText(detail.querySelector('[data-focus-phase]'), view ? workId === UNASSIGNED_CLOCK && view.phase === 'idle' ? '本轮已结束' : phases[view.phase].label : unavailable);
       this.paintActions(detail.querySelector('[data-focus-controls]')!, view, workId);
       if (view && focusedControl && !detail.contains(this.root.ownerDocument.activeElement)) {
         detail.querySelector<HTMLElement>('[data-focus-action]')?.focus({preventScroll: true});
@@ -193,12 +202,14 @@ export class WorkFocusPanel {
   }
 
   private otherLabel(id: string): string {
+    if (id === UNASSIGNED_CLOCK) return '未分配任务';
     const title = this.workTitle(id);
     return title ? '「' + title + '」' : '另一工作区';
   }
 
   private paintChoices(choices: HTMLElement, state: FocusView | undefined, workId?: string): number | undefined {
     const available: Period[] = state?.phase === 'idle' ? ['focus'] : state?.phase === 'rest-ready' ? ['rest', 'focus'] : [];
+    if (workId === UNASSIGNED_CLOCK && available.at(-1) === 'focus') available.pop();
     const key = available.join(' ');
     if (choices.dataset.periods !== key) {
       choices.dataset.periods = key;
@@ -229,7 +240,8 @@ export class WorkFocusPanel {
   }
 
   private paintActions(controls: HTMLElement, state: FocusView | undefined, workId?: string): void {
-    const actions = state ? phases[state.phase].actions : [];
+    const available = state ? phases[state.phase].actions : [];
+    const actions = workId === UNASSIGNED_CLOCK ? available.filter(a => a !== 'start') : available;
     const document = this.root.ownerDocument;
     const active = document.activeElement as HTMLElement | null;
     const focusedAction = active && controls.contains(active) ? active.dataset.focusAction : undefined;
@@ -345,6 +357,7 @@ export class WorkFocusPanel {
     this.disposed = true;
     this.stopTicking();
     this.unsubscribe();
+    this.snapshot = undefined;
     this.root.removeEventListener('click', this.click);
     this.root.removeEventListener('input', this.durationEdited);
     this.root.removeEventListener('change', this.durationEdited);
@@ -354,6 +367,10 @@ export class WorkFocusPanel {
 }
 
 export const FOCUS_PANEL_CSS = `
+.sac-work-focus [data-focus-task]{display:inline-flex;min-width:0;max-width:min(32em,100%);white-space:nowrap;overflow:hidden;color:var(--b3-theme-on-surface);font-size:12px}
+.sac-work-focus [data-focus-task-name]{overflow:hidden;text-overflow:ellipsis}
+.sac-work-focus [data-focus-task-total]{flex:none;white-space:pre;font-variant-numeric:tabular-nums}
+.sac-focus-popover [data-focus-task]{order:-1;flex-basis:100%}
 .sac-work-focus .sac-focus-choices,.sac-work-focus .sac-focus-choice,.sac-focus-choice label{
   display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px 6px;min-width:0;max-width:100%;
 }

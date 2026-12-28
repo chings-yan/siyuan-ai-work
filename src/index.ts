@@ -1,3 +1,4 @@
+import {SavedFilters} from './todos/saved-filters.ts';
 import {taskLabels} from './todos/labels.ts';
 import { focusLabel, hermesConnectionLabel, hermesGroupLabel, linkHermesSessionLabel, manageHermesGroupsLabel, openGroupLabel, readingWorkLabel, shelfRoute, workListLabel, workListRoute, workPlanRoute } from './work/destinations.ts';
 import type {PlanIntent} from './work/calendar-schedule.ts';
@@ -26,6 +27,7 @@ import {MODEL_SETTINGS_CAPABILITY,readSessionModelSettings,updateSessionModelSet
 import {resolveThreadRoute} from './bridge.ts';
 import { CheckedPluginStorage } from './work/plugin-storage.ts';
 import { WorkFocusTimer } from './work/focus-timer.ts';
+import { TaskFocusController } from './work/focus-task.ts';
 import { FOCUS_PANEL_CSS } from './work/focus-panel.ts';
 import { WorkFocusShortcut, FOCUS_SHORTCUT_CSS } from './work/focus-shortcut.ts';
 import {askDecision,chooseDecision,editDecision,cancelDecision} from './decision.ts';
@@ -37,6 +39,7 @@ import { SettingsDialog } from './work/settings-dialog.ts';
 import { WorkQuickPicker } from './work/quick-picker.ts';
 import {WorkbenchActionCenter,type Shortcut,type CenterTask,type CenterView} from './work/action-center.ts';
 import { bindTodoCapture, selectedTodoSeed } from './todos/capture.ts';
+import { TodoAlarms } from './todos/alarms.ts';
 import { TodoDaily } from './todos/daily.ts';
 import { TodoAssistant } from './todos/assistant.ts';
 import { TodoHermes } from './todos/hermes.ts';
@@ -297,9 +300,9 @@ export default class HermesWorkbench extends Plugin {
   }
   add(taskLabels.tasks,'查看任务列表',()=>this.openTaskList(),'全部待办 任务管理');
   add(taskLabels.inbox,'未分配工作区的未完成任务',()=>this.openTodos(),'待办收集箱');
-  add(taskLabels.todayTasks,'含逾期',()=>this.openTaskList('today'),'今日待办 今日任务');
+  add(taskLabels.todayTasks,taskLabels.todayHint,()=>this.openTaskList('today'),'今日待办 今日任务');
   add('日历','安排任务和查看使用记录',()=>this.openCalendar(),'排期 日程 阅读记录 时间 字数 活动 读书 月历');
-  add(taskLabels.laterTasks,'明天及以后到期',()=>this.openTaskList('later'),'未来待办 待办计划');
+  add(taskLabels.laterTasks,taskLabels.laterHint,()=>this.openTaskList('later'),'未来待办 待办计划');
   if(work){
    add(taskLabels.work,'当前工作区',()=>this.openTodos({workId:work}),'任务');
    add('继续工作对话','Hermes',()=>this.openReaderWorkChat(work,current),'会话 私聊');
@@ -351,8 +354,12 @@ export default class HermesWorkbench extends Plugin {
   if(this.disposed||attrs['custom-ai-work-v0']!=='1'||(Object.hasOwn(attrs,'id')&&attrs.id!==id))return false;
   return group.name ? readGroup(attrs)===group.name : !attrs[groupAttribute];
  };
- private calendarOptions(doc:Document):Pick<ConstructorParameters<typeof CalendarPanel>[0],'doc'|'name'|'usage'|'todos'|'history'|'works'|'verifyGroupWork'|'openTask'|'open'>{
-  return {name:this.name,doc,usage:this.calendarUsage!,todos:this.todoService,history:this.calendarHistory,works:id=>this.selectableWorks(id),verifyGroupWork:this.verifyGroupWork,
+ private calendarOptions(doc:Document):Pick<ConstructorParameters<typeof CalendarPanel>[0],'doc'|'name'|'usage'|'todos'|'history'|'works'|'verifyGroupWork'|'taskFocus'|'openTask'|'openSource'|'open'>{
+  return {name:this.name,doc,usage:this.calendarUsage!,todos:this.todoService,taskFocus:this.taskFocus,history:this.calendarHistory,works:id=>this.selectableWorks(id),verifyGroupWork:this.verifyGroupWork,
+   openSource:async(id,current)=>{
+    if(!await this.todoService.kernel.document(id))throw Error('来源已移动或暂时无法访问。');
+    if(!this.disposed&&current())await openTab({app:this.app,doc:{id,action:['cb-get-focus']}});
+   },
    openTask:async(id,current)=>{
     if(!await this.todoService.kernel.get(id))throw Error('任务已移除');
     if(!this.disposed&&current())await openTab({app:this.app,doc:{id,action:['cb-get-focus']}});
@@ -394,7 +401,10 @@ export default class HermesWorkbench extends Plugin {
  }
  private todoPanel?:TodoPanel;
  private todoDaily?:TodoDaily;
+ private savedTodoFilters?:SavedFilters;
+ private todoAlarms?:TodoAlarms;
  private readonly todoService=new TodoService(this.workflowStorage,new SiyuanTodoKernel());
+ private readonly taskFocus=new TaskFocusController(this.focusTimer,this.todoService);
  private todoConnection(){
   return {bridgeUrl:this.bridgeUrl,capabilityToken:this.disposed||this.settingsSaving||this.lastSettingsSaveOutcome==='unknown'?undefined:this.bridgeToken};
  }
@@ -417,7 +427,17 @@ export default class HermesWorkbench extends Plugin {
     brief:(root,model,rows,today,signal)=>this.todoAssistant(root).brief(model,rows,today,signal),
     send:(target,message,signal)=>this.todoHermes.send(target,message,signal),
   });
-  if(storage)daily.start(window);
+  if(storage){
+   this.savedTodoFilters=new SavedFilters(storage,'hwb-todo-filters-'+scope);
+   daily.start(window);
+   this.todoAlarms=new TodoAlarms({key:'hermes-todo-alarms-'+scope,name:this.name,storage,api:this.todoService,
+    listen:this.listenTaskBlocks,
+    openBlock:async id=>{if(!this.disposed)await openTab({app:this.app,doc:{id,action:['cb-get-focus']}});}
+   });
+   this.todoService.onCompleted=(id,old)=>this.todoAlarms?.completed(id,old);
+   this.todoService.onChanged=state=>this.todoAlarms?.changed(state);
+   this.todoAlarms.start(window);
+  }
   return this.todoDaily=daily;
  }
  private unbindTodos?:()=>void;
@@ -434,12 +454,19 @@ export default class HermesWorkbench extends Plugin {
   if(view==='all'&&this.workTab?.focusScene?.('tasks'))return;
   this.openTodos({view,...home?.group&&{group:home.group},...home?.category!==undefined&&{category:home.category}});
  }
+ private readonly listenTaskBlocks=(fn:(event:CustomEvent)=>void)=>{
+  this.eventBus.on('ws-main',fn);
+  return ()=>this.eventBus.off('ws-main',fn);
+ };
  private todoOptions(doc:Document):ConstructorParameters<typeof TodoPanel>[1]{
   return {
+   taskFocus:this.taskFocus,
+   taskFocusMs:id=>this.focusTimer.taskFocusMs(id),
    tools:{daily:this.dailyReminders(),hermes:this.todoHermes,assistant:root=>this.todoAssistant(root)},
+   savedFilters:this.savedTodoFilters,
    name:this.name,doc,works:id=>this.selectableWorks(id),verifyGroupWork:this.verifyGroupWork,
    openBlock:async id=>{await openTab({app:this.app,doc:{id,action:['cb-get-focus']}});},
-   listen:fn=>{this.eventBus.on('ws-main',fn);return ()=>this.eventBus.off('ws-main',fn);}
+   listen:this.listenTaskBlocks
   };
  }
  private openTodos(seed:TodoSeed={}):void {
@@ -559,6 +586,17 @@ export default class HermesWorkbench extends Plugin {
  private readonly onEditorActivity = (event: Event) => { this.calendarUsage?.activity(event.target);const editor=(event.target as Element)?.closest?.('.protyle');if(editor&&!editor.closest('.hermes-reader')){this.observer?.watch(editor);this.workController.noteFocus();} };
  onload():void {
   this.setupCalendar();
+  this.todoService.captureCompletion=id=>{
+   const finish=this.taskFocus.captureCompletion(id);
+   if(!finish)return;
+   return async()=>{
+    try{await finish();}
+    catch{
+     if(!this.disposed&&typeof showMessage==='function')
+      showMessage('任务已更新，专注状态可能已变化，请核对顶部番茄钟。',5000,'info');
+    }
+   };
+  };
   try {
    this.readerFeature=new ReaderFeature({
     openShelf:this.supportsReaderKernel()?()=>this.openWorkPage(shelfRoute):undefined,
@@ -665,6 +703,9 @@ export default class HermesWorkbench extends Plugin {
   if(typeof document!=='undefined')cancelDecision(document);
   const modelDrafts=Promise.allSettled([...this.modelChatPanels].map(panel=>panel.flushDraft()));
   this.actionCenter?.dispose();this.roomTasks.dispose();
+  this.todoService.captureCompletion=undefined;this.taskFocus.dispose();
+  this.todoService.onCompleted=undefined;
+  this.todoService.onChanged=undefined;this.todoAlarms?.dispose();this.todoAlarms=undefined;
   this.todoDaily?.dispose();this.todoDaily=undefined;
   this.unbindTodos?.();this.unbindTodos=undefined;
   this.calendarPanel?.dispose(false);this.calendarUsage?.dispose();this.calendarUsage=undefined;
@@ -1989,7 +2030,7 @@ export default class HermesWorkbench extends Plugin {
    homeCalendar:{history:this.calendarHistory,agenda:{...preview,verifyGroupWork:this.verifyGroupWork,reschedule:(...args)=>this.todoService.reschedule(...args)},
     enabled:()=>this.calendarUsage?.enabled??false,
     dueDays:(start,end,current,group,category)=>dueDays(preview,start,end,current,group,category)},
-   homeTodos:{service:preview,verifyGroupWork:this.verifyGroupWork,open:seed=>this.openTodos(seed),
+   homeTodos:{service:preview,taskFocus:this.taskFocus,verifyGroupWork:this.verifyGroupWork,open:seed=>this.openTodos(seed),
     openBlock:async id=>{if(!this.disposed)await openTab({app:this.app,doc:{id,action:['cb-get-focus']}});}},
    pluginName:this.name,botRooms:(workId,pageCurrent,signal)=>this.hermesRoomPort({workId},pageCurrent,signal),
    shelf:this.canReadInWorkbench()?{

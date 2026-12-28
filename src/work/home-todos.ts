@@ -1,8 +1,10 @@
-import {taskLabels} from '../todos/labels.ts';
+import {rowTime,sameOccurrence} from '../todos/timing.ts';
+import {repeatReceipt,scheduleRules,taskLabels} from '../todos/labels.ts';
 import {todayKey} from '../todos/date.ts';
 import {projectTodos,scopesOf,within} from '../todos/projection.ts';
 import type {TodoMeta,TodoService} from '../todos/service.ts';
 import type {NativeTodo, TodoSeed, VerifyGroupWork, WorkGroupScope} from '../todos/types.ts';
+import {taskFocusButton,updateTaskFocusButton,taskFocusError,type TaskFocusPort} from './task-focus-controls.ts';
 import {pageIcon} from './page-icons.ts';
 
 const views = {all:'最近', today:taskLabels.today, inbox:taskLabels.inbox};
@@ -11,13 +13,14 @@ type Preview = {task: NativeTodo;meta?:TodoMeta};
 export interface HomeTodoPort {
   service:Pick<TodoService,'read'|'kernel'|'toggle'>;
   verifyGroupWork?:VerifyGroupWork;
+  taskFocus?:TaskFocusPort;
   open(seed:TodoSeed):void;
   openBlock(id:string):Promise<void>;
 }
 const limit=3;
 const allTasksLabel='查看全部';
 const escape=(s:string)=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]!);
-const empty={all:'暂时没有未完成的任务。',today:'今天没有到期或逾期的任务。',inbox:'收集箱已清空。未分配工作区的任务会显示在这里。'};
+const empty={all:'暂时没有未完成的任务。',today:taskLabels.emptyToday+'。',inbox:'收集箱已清空。未分配工作区的任务会显示在这里。'};
 
 // The Home preview is independent of the legacy task integration. It never
 // retains a copy of the journal, or starts a query for each workspace.
@@ -32,6 +35,8 @@ export class HomeTodos {
   private status='';
   private undo?:{task:NativeTodo;workId?:string};
   private writing=false;
+  private focusing=false;
+  private unwatchFocus?:()=>void;
   private version=0;
   private reading=false;
   private readGeneration=0;
@@ -68,12 +73,25 @@ export class HomeTodos {
     return this.rows.find(row=>row.task.id===id);
   }
 
+  private watchFocus(visible:boolean){
+    if(visible)this.unwatchFocus??=this.port.taskFocus?.subscribe(this.paintFocus);
+    else{this.unwatchFocus?.();this.unwatchFocus=undefined;}
+  }
+  private readonly paintFocus=()=>{
+    const port=this.port.taskFocus;
+    if(!port||this.disposed||!this.visible())return;
+    for(const button of this.root.querySelectorAll<HTMLButtonElement>('[data-page-action=todo-focus]')){
+      const id=button.closest<HTMLElement>('[data-home-todo]')?.dataset.homeTodo;
+      if(id)updateTaskFocusButton(button,port.getState(id));
+    }
+  };
   park(){
+    this.watchFocus(false);
     this.invalidateFilter();this.rows=[];this.loading=true;this.failure=false;
   }
   markup(compact=false):string {
     const tabs=Object.entries(views).filter(([key])=>!compact||key!=='inbox').map(([key,title])=>
-      `<button type="button" data-page-action="todo-filter" data-todo-view="${key}" aria-pressed="${key===this.view}" title="${key==='all'?'最近创建的未完成任务':key==='today'?'今天到期及已逾期':'未分配工作区'}">${title}</button>`).join('');
+      `<button type="button" data-page-action="todo-filter" data-todo-view="${key}" aria-pressed="${key===this.view}" title="${key==='all'?'最近创建的未完成任务':key==='today'?taskLabels.todayHint:'未分配工作区'}">${title}</button>`).join('');
     return `<section data-home-todos aria-label="${taskLabels.tasks}">
       <div class="sac-todo-bar"><h2>${taskLabels.tasks}</h2>
         <div class="sac-todo-views" role="group" aria-label="筛选任务">${tabs}</div>
@@ -94,17 +112,19 @@ export class HomeTodos {
     const message=this.more?`点「${allTasksLabel}」查找更早的任务。`:this.category!==undefined?'没有符合分类的任务。':this.group&&this.view==='all'?'本组没有未完成的任务。':empty[this.view];
     const today=todayKey();
     const rows=this.rows.map(({task,meta})=>{
-      const {workId,due,endTime,important,category}=meta??{};
+      const {workId,important,category}=meta??{};
+      const clock=rowTime(meta,this.view,today),due=clock?.value;
       const title=escape(task.title),name=workId&&this.name(workId),date=due?.slice(0,10);
-      const overdue=date && date<today;
       const day=date===today?'今天':date?.startsWith(today.slice(0,4))?date.slice(5):date;
-      const when=due?`<time datetime="${escape(due)}" ${overdue?'data-overdue':''}>${overdue?'逾期 ':''}${escape(day!)}${due.length>10?' '+escape(due.slice(11))+(endTime?'–'+escape(endTime):''):''}</time>`:'';
+      const rules=escape(scheduleRules(meta));
+      const when=due&&clock?`<time datetime="${escape(due)}" ${rules?'title="'+rules+'"':''} ${clock.late?'data-overdue':''}>${clock.prefix}${escape(day!)}${due.length>10?' '+escape(due.slice(11))+escape(clock.end):''}</time>`:'';
       const owner=name?`<button type="button" data-page-action="work-todos" data-work-id="${escape(workId!)}" aria-haspopup="dialog" title="查看工作区任务 · ${escape(name)}">${pageIcon('layers')}<span>${escape(name)}</span></button>`
         :workId?'<span>工作区暂不可用</span>':'<span>收集箱</span>';
       return `<div data-home-todo="${escape(task.id)}">
-        <button type="button" data-page-action="todo-toggle" aria-label="完成任务 ${title}" title="${taskLabels.complete}" ${this.writing?'disabled':''}><span></span></button>
-        <button type="button" data-page-action="todo-source" ${this.changed?'data-agenda-source="'+escape(task.id)+'"':''} title="在思源打开 · ${title}">${important?'<span aria-label="重要">★</span> ':''}${title}${category?'<span class="sac-todo-category">'+escape(category)+'</span>':''}</button>
-        ${when}<div class="sac-todo-owner">${owner}</div>
+        <button type="button" data-page-action="todo-toggle" aria-label="${meta?.repeat?taskLabels.completeOnce:'完成任务'} ${title}" title="${meta?.repeat?taskLabels.completeOnce+' · '+rules:taskLabels.complete}" ${this.writing?'disabled':''}><span></span></button>
+        <button type="button" data-page-action="todo-source" ${this.changed?'data-agenda-source="'+escape(task.id)+'"':''} title="在思源打开 · ${title}">${important?'<span aria-label="重要">★</span> ':''}${task.marker==='/'?'<span>进行中 · </span>':''}${title}${category?'<span class="sac-todo-category">'+escape(category)+'</span>':''}</button>
+        ${this.port.taskFocus?taskFocusButton(this.port.taskFocus.getState(task.id),true,'home'):''}
+        ${when}<div class="sac-todo-owner">${meta?.source?'<button type="button" data-page-action="todo-origin" aria-label="查看来源" title="查看来源">来源</button>':''}${owner}</div>
       </div>`;
     }).join('');
     return status+(rows || (status&&!this.more?'':'<div class="sac-todo-empty">'+message+'</div>'));
@@ -133,6 +153,7 @@ export class HomeTodos {
       chip.hidden=this.category===undefined;
       chip.textContent=(this.category||'未分类')+' ×';
     }
+    this.watchFocus(this.rows.length>0&&this.visible());
     area.innerHTML=this.results();
     if(focus){
       const match=Array.from(area.querySelectorAll<HTMLButtonElement>('button:enabled')).find(btn=>
@@ -164,7 +185,7 @@ export class HomeTodos {
         const {task,workId}=this.undo,meta=state.items[task.id];
         // The preview only returns open tasks. A matching ID disproves our
         // completion receipt even when it is just the lookahead row.
-        if(page.rows.some(row=>row.id===task.id) || meta?.workId!==workId ||
+        if((task.undoRepeat?!sameOccurrence(meta,task.undoRepeat.after):page.rows.some(row=>row.id===task.id)) || meta?.workId!==workId ||
           (meta && (meta.rootId!==task.rootId || meta.box!==task.box)) ||
           (!meta?.manual && !within(scopesOf(state),task)))this.clearReceipt();
       }
@@ -214,15 +235,44 @@ export class HomeTodos {
       const id=target.closest<HTMLElement>('[data-home-todo]')?.dataset.homeTodo;
       const row=this.rows.find(row=>row.task.id===id);
       const task=row?.task;
-      if(action==='todo-source'&&task){
-        void this.port.openBlock(task.id).catch(()=>{this.status='暂时无法打开任务原文，请刷新后重试。';this.undo=undefined;this.paint();});
-      }else if(action==='todo-toggle'&&task)void this.toggle(task,row?.meta?.workId);
+      if((action==='todo-source'||action==='todo-origin'&&row?.meta?.source)&&task){
+        void this.port.openBlock(action==='todo-origin'?row!.meta!.source!:task.id).catch(()=>{this.status='暂时无法打开任务原文，请刷新后重试。';this.undo=undefined;this.paint();});
+      }else if(action==='todo-focus'&&row)void this.pressFocus(row);
+      else if(action==='todo-toggle'&&task)void this.toggle(task,row?.meta?.workId,row?.meta??null);
       else if(action==='todo-undo'&&this.undo)void this.toggle(this.undo.task,this.undo.workId);
     }
     return true;
   }
-  private async toggle(task:NativeTodo,workId?:string) {
-    if(this.writing)return;
+  private async pressFocus(row:Preview){
+    const focus=this.port.taskFocus;
+    if(!focus||this.focusing||this.writing||this.loading)return;
+    this.focusing=true;
+    const {task,meta}=row,group=this.group;
+    const current=()=>!this.disposed&&this.visible()&&this.rows.includes(row);
+    try{
+      const state=focus.getState(task.id);
+      if(group&&(!meta?.workId||!await this.port.verifyGroupWork?.(meta.workId,group)))
+        throw Error('工作区已移组或暂不可用，请刷新。');
+      if(!current())return;
+      if(state!==focus.getState(task.id))throw Error('专注状态已变化，请重新操作。');
+      const message=await focus.press(task,meta?.workId);
+      if(current())this.focusResult(message.startsWith('已暂停上一轮')?message:'');
+    }catch(error){
+      if(current())this.focusResult(taskFocusError(error));
+    }finally{this.focusing=false;}
+  }
+  private focusResult(message:string){
+    // Separate transient feedback from the completion receipt and its Undo.
+    const area=this.root.querySelector('[data-home-todo-results]');
+    if(!area)return;
+    area.querySelector('[data-focus-result]')?.remove();
+    if(!message)return;
+    const feedback=this.root.ownerDocument.createElement('div');
+    feedback.dataset.focusResult='';feedback.className='sac-todo-status';
+    feedback.setAttribute('role','status');feedback.textContent=message;area.append(feedback);
+  }
+  private async toggle(task:NativeTodo,workId?:string,expected?:TodoMeta|null) {
+    if(this.writing||this.focusing)return;
     const generation=this.readGeneration,group=this.group;
     const current=()=>!this.disposed&&generation===this.readGeneration;
     this.writing=true;this.paint();
@@ -231,10 +281,10 @@ export class HomeTodos {
         if(!workId||!await this.port.verifyGroupWork(workId,group))throw Error();
         if(!current())return;
       }
-      const updated=await this.port.service.toggle(task,group);
+      const updated=await this.port.service.toggle(task,group,expected);
       if(!current())return;
-      this.undo=updated.done?{task:updated,workId}:undefined;
-      this.status=updated.done?'已完成「'+updated.title+'」':'已标记为未完成';
+      this.undo=updated.done||updated.advancedTo?{task:updated,workId}:undefined;
+      this.status=task.undoRepeat?'已撤销本次完成':updated.advancedTo?repeatReceipt(updated.advancedTo,false):updated.done?'已完成「'+updated.title+'」':'已标记为未完成';
       this.rows=this.rows.filter(row=>row.task.id!==task.id);
     }catch{
       if(!current())return;
@@ -244,5 +294,5 @@ export class HomeTodos {
       if(!this.disposed){this.paint();this.refresh();this.changed?.();}
     }
   }
-  dispose(){this.disposed=true;this.invalidateFilter();this.rows=[];this.undo=undefined;this.group=undefined;}
+  dispose(){this.disposed=true;this.watchFocus(false);this.invalidateFilter();this.rows=[];this.undo=undefined;this.group=undefined;}
 }

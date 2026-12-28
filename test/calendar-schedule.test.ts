@@ -6,6 +6,7 @@ import {
 } from '../src/work/calendar-schedule.ts';
 import type {TodoState} from '../src/todos/service.ts';
 import type {NativeTodo,TodoQuery} from '../src/todos/types.ts';
+import {trayView} from '../src/work/calendar-plan-view.ts';
 
 const day='2028-02-29',next='2028-03-01',current=()=>true;
 const origin={rootId:'doc',box:'box'};
@@ -118,26 +119,43 @@ test('跨月排期只按可见日期内的已收集 ID 核实，全天在前，�
   assert.deepEqual(rows[2].meta,state.items.planned);
 });
 
-test('待排期列表仅按需查询一页，整页已有日期仍保留继续查询的游标，排除已完成和已移动任务',async()=>{
+test('待安排仅按需查询，跳过首批已排期任务，排除已完成和已移动任务',async()=>{
   const dated=Array.from({length:32},(_,i)=>task('dated'+i));
   const {api,state,queries}=fixture(q=>q.cursor?
     [task('new'),{...task('done'),done:true},task('moved'),task('withMeta')]:dated);
   for(const t of dated)state.items[t.id]={...origin,due:'2028-07-02'};
   state.items.moved={...origin,rootId:'old'};
-  state.items.withMeta={...origin,important:true};
+  state.items.withMeta={...origin,important:true,deadline:day};
   await readSchedule(api,day,next,current);
   assert.equal(Number(queries.length),0);
   const first=await readUnscheduled(api,current);
-  assert.deepEqual(first,{rows:[],next:'dated31'});
-  assert.equal(Number(queries.length),1);
+  assert.equal(Number(queries.length),2);
   assert.equal(queries[0].limit,32);
   assert.deepEqual(queries[0].scopes,state.scopes);
-  const second=await readUnscheduled(api,current,first?.next);
-  assert.equal(Number(queries.length),2);
   assert.equal(queries[1].cursor,'dated31');
-  assert.deepEqual(second?.rows.map(r=>r.task.id),['new','withMeta']);
-  assert.deepEqual(second?.rows[1].meta,state.items.withMeta);
-  assert.equal(second?.next,undefined);
+  assert.deepEqual(first?.rows.map(r=>r.task.id),['new','withMeta']);
+  assert.deepEqual(first?.rows[1].meta,state.items.withMeta);
+  assert.equal(first?.next,undefined);
+});
+
+test('待安排最多连查三批，超出时明确提示继续查找，切走时立即停止',async()=>{
+  const tasks=Array.from({length:97},(_,i)=>task('row'+i));
+  const {api,state,queries}=fixture(q=>{
+    const start=q.cursor?Number(q.cursor.slice(3))+1:0;
+    return tasks.slice(start,start+q.limit);
+  });
+  for(const t of tasks.slice(0,96))state.items[t.id]={...origin,due:day};
+  const first=await readUnscheduled(api,current);
+  assert.equal(queries.length,3);
+  assert.deepEqual(first,{rows:[],next:'row95'});
+  const hint=trayView([],first!.next);
+  assert.match(hint,/继续查找/);
+  assert.doesNotMatch(hint,/没有待安排|已安排/);
+  const second=await readUnscheduled(api,current,first!.next);
+  assert.deepEqual(second?.rows.map(r=>r.task.id),['row96']);
+  assert.equal(queries.length,4);
+  assert.equal(await readUnscheduled(api,()=>queries.length<5),undefined);
+  assert.equal(queries.length,5);
 });
 
 test('未设置收集范围不扫描文档，关掉待排期列表时忽略未完成的查询',async()=>{

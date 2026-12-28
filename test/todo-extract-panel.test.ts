@@ -8,7 +8,7 @@ import {ExtractPanel} from '../src/todos/extract-panel.ts';
 
 const box='20261014090000-box0001',workId='20261014090000-wrk0001',source='20261014090000-doc0001';
 const tick=()=>new Promise<void>(r=>setImmediate(r));
-function setup(t:TestContext,inbox=true){
+function setup(t:TestContext,inbox=true,proposals?:Awaited<ReturnType<TodoAssistant['extract']>>){
  const dom=new JSDOM('<main></main>'),root=dom.window.document.querySelector('main')!,ctl=new AbortController();
  t.after(()=>{ctl.abort();dom.window.close();});
  const sends:string[]=[],writes:Parameters<TodoService['add']>[0][]=[],busy:boolean[]=[],saved:number[]=[];
@@ -16,7 +16,7 @@ function setup(t:TestContext,inbox=true){
  const assistant={catalog:async(kind:AiChoice['kind']):Promise<AiChoice[]>=>[{kind,key:kind,label:kind+' model'}],
   extract:async(choice:AiChoice,text:string,_today:string,signal:AbortSignal)=>{
    sends.push(choice.key+' '+text);signal.throwIfAborted();
-   return [{title:'<img src=x>',due:'2026-08-01T16:45',important:true},{title:'第二条'},{title:'第三条'}];
+   return proposals??[{title:'<img src=x>',due:'2026-08-01T16:45',important:true},{title:'第二条'},{title:'第三条'}];
   }};
  const api={read:async()=>inbox?{inbox:{id:source,title:'旧待办 <img src=x>'}}:{},kernel:{notebooks:async()=>{notebooks++;return [{id:box,title:'私有笔记本'}];}},
   add:async(input:Parameters<TodoService['add']>[0]):Promise<{warning?:string}>=>{writes.push(input);return {};}};
@@ -41,7 +41,7 @@ test('nothing sent on mount or selection, sends only edited preview, saves selec
  h.click('[data-choose]');h.set('[data-title-edit]','改标题');h.set('[data-day]','2026-08-02');
  h.click('[data-save]');h.click('[data-save]');await tick();
  assert.equal(h.writes.length,1);assert.equal(h.writes[0].title,'改标题');
- assert.equal(h.writes[0].fields.due,'2026-08-02T16:45');assert.equal(h.writes[0].fields.important,true);
+ assert.equal(h.writes[0].fields.due,'2026-08-02T16:45');assert.equal(h.writes[0].fields.deadline,'');assert.equal(h.writes[0].fields.important,true);
  assert.equal(h.writes[0].source,undefined);assert.equal(h.writes[0].fields.workId,undefined);
  assert.deepEqual(h.busy,[true,false]);assert.deepEqual(h.saved,[1]);
 });
@@ -119,4 +119,37 @@ test('keyboard focus survives hiding input and disabling completed proposals',as
  assert.equal(f.root.ownerDocument.activeElement,f.get('[data-choose]'));
  f.click('[data-all]');f.get('[data-save]').focus();f.click('[data-save]');await tick();
  assert.equal(f.root.ownerDocument.activeElement,f.get('output'));
+});
+
+
+test('提取预览中已有截止可修改或移除，无截止默认收起，可补充后确认',async t=>{
+ const h=setup(t,true,[{title:'交稿',due:'2026-08-01',deadline:'2026-08-03T17:00'},{title:'约会',deadline:'2026-08-06'},{title:'读书'}]);
+ await h.load();
+ const row=(n:number)=>'[data-entry]:nth-child('+n+') ';
+ assert.equal(h.root.querySelectorAll('[data-deadline-day]').length,2);
+ assert.equal(h.get(row(1)+'[data-deadline-time]').value,'17:00');
+ assert.equal(h.get(row(2)+'[data-day]').value,'');
+ h.click('[data-all]');
+ h.set(row(1)+'[data-day]','2026-08-02');
+ h.set(row(1)+'[data-deadline-time]','18:45');
+ h.click(row(2)+'[data-remove-deadline]');
+ h.click(row(3)+'[data-add-deadline]');
+ h.set(row(3)+'[data-deadline-time]','17:00');
+ h.click('[data-save]');await tick();
+ assert.equal(h.writes.length,0);
+ assert.match(h.get('output').textContent!,/截止日期/);
+ h.set(row(3)+'[data-deadline-day]','2026-08-07');
+ h.click('[data-save]');await tick();
+ assert.deepEqual(h.writes.map(r=>[r.fields.due,r.fields.deadline]),[['2026-08-02','2026-08-03T18:45'],[undefined,''],[undefined,'2026-08-07T17:00']]);
+ assert.equal(h.sends.length,1);
+});
+
+test('同一任务名和计划有不同的截止日时可分别确认，完全重复仍会拦截',async t=>{
+ const h=setup(t,true,[{title:'核对账单',deadline:'2026-08-03'},{title:'核对账单',deadline:'2026-08-04'}]);
+ await h.load();h.click('[data-all]');h.set('[data-deadline-day]','2026-08-04');
+ h.click('[data-save]');await tick();
+ assert.equal(h.writes.length,0);
+ assert.match(h.get('output').textContent!,/重复/);
+ h.set('[data-deadline-day]','2026-08-03');h.click('[data-save]');await tick();
+ assert.deepEqual(h.writes.map(r=>r.fields.deadline),['2026-08-03','2026-08-04']);
 });

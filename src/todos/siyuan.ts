@@ -167,7 +167,7 @@ export class SiyuanTodoKernel implements TodoKernel {
     } catch { throw new UnconfirmedAppend(); }
   }
 
-  async toggle(task: NativeTodo, done: boolean, strict=false): Promise<NativeTodo> {
+  async toggle(task: NativeTodo, done: boolean, strict=false,restoreMarker?:'/'): Promise<NativeTodo> {
     if (typeof done !== 'boolean') throw Error('无效的任务状态');
     const read = async () => {
       const [current] = await this.list({ids:[task.id], limit:1});
@@ -180,10 +180,10 @@ export class SiyuanTodoKernel implements TodoKernel {
     if(strict && (task.updated!==current.updated || task.done!==current.done || task.marker!==current.marker ||
         task.parentId!==current.parentId))throw Error('原任务已变化，请刷新后再操作。');
     if (current.done === done) return current;
-    await this.post('/api/block/updateTaskListItemMarker', {id:task.id, marker:done ? 'X' : ' '});
+    await this.post('/api/block/updateTaskListItemMarker', {id:task.id, marker:done ? 'X' : restoreMarker==='/'?'/':' '});
     await this.post('/api/sqlite/flushTransaction');
     const saved = await read();
-    if (saved.done !== done) throw Error('任务状态未确认，请先检查原文');
+    if (saved.done !== done || (!done&&restoreMarker&&saved.marker!==restoreMarker)) throw Error('任务状态未确认，请先检查原文');
     return saved;
   }
 }

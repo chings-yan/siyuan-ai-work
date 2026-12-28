@@ -80,6 +80,8 @@ export const calendarStyles=`
 .hwb-calendar [data-item] b{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-weight:500}
 .hwb-calendar [data-item] small,.hwb-calendar h3 small,.hwb-calendar [data-item] svg{color:var(--hwb-label);font-size:12px}
 .hwb-calendar [data-item] svg:last-child{width:14px}
+.hwb-calendar .cal-linked{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
+.hwb-calendar .cal-linked [data-source]{font-size:12px;color:var(--hwb-link)}
 .hwb-calendar [data-done] b{text-decoration:line-through;color:var(--hwb-label)}
 .hwb-calendar .cal-empty{display:grid;justify-items:center;gap:6px;text-align:center;padding:70px 16px}
 .hwb-calendar .cal-empty small{max-width:19em;font-size:13px;color:var(--hwb-label)}

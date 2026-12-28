@@ -97,7 +97,7 @@ export class DailyPanel{
         <select data-daily-model aria-label="简报模型"></select>
         <button type="button" data-daily-refresh-model>刷新模型</button>
       </div>
-      <p>按到期时间列出逾期和今天到期的未完成任务，最多 24 条。使用你的收集范围，不受当前工作区和筛选影响。</p>
+      <p>列出已逾期、今天截止和今天计划的未完成任务，最多 24 条。使用你的收集范围，不受当前工作区和筛选影响。</p>
       <p data-daily-privacy hidden></p>
       <label class="to-permission" data-daily-approval hidden>
         <input type="checkbox" data-daily-consent><span data-daily-recipient></span>
@@ -142,7 +142,7 @@ export class DailyPanel{
       el('outside').hidden=!external;el('ai').hidden=!ai;
       el('approval').hidden=el('privacy').hidden=!external&&!ai;
       el('privacy').textContent=!external&&!ai?'':[
-        '只发送任务名称、到期时间和重要标记，不含笔记正文。',
+        '只发送任务名称、计划或截止时间和重要标记，不含笔记正文。',
         ai?'所选模型将据此生成简报，可能产生用量。':'',
         external?'Hermes 会话成员可见清单'+(ai?'和简报':'')+'。普通消息可能触发机器人回复并产生用量。':'',
       ].join('');

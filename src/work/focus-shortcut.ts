@@ -1,7 +1,7 @@
 import {isValidDocumentRootId} from '../core.ts';
 import {markPluginRoot} from '../plugin-identity.ts';
 import {focusDetail,WorkFocusPanel} from './focus-panel.ts';
-import {focusWorksInProgress,projectFocus,type FocusPort,type FocusSnapshot} from './focus-timer.ts';
+import {UNASSIGNED_CLOCK,focusWorksInProgress,projectFocus,type FocusPort,type FocusSnapshot} from './focus-timer.ts';
 
 interface FocusWork {id:string;title:string;unavailable?:boolean}
 interface ShortcutOptions {
@@ -72,7 +72,7 @@ export class WorkFocusShortcut {
       const current=projectFocus(this.snapshot,now,id);
       const seconds=Math.ceil(current.remainingMs/1000);
       badge=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
-      label='番茄钟 · '+(current.phase==='rest'?'休息':'专注')+'剩余 '+badge;
+      label='番茄钟 · '+(current.task?current.task.title+' · ':'')+(current.phase==='rest'?'休息':'专注')+'剩余 '+badge;
     }
     if(this.badge.textContent!==badge)this.badge.textContent=badge;
     this.badge.hidden=!badge;
@@ -130,7 +130,9 @@ export class WorkFocusShortcut {
       const works=new Map(rows.filter(row=>isValidDocumentRootId(row.id)).map(row=>[row.id,row]));
       const current=this.snapshot&&this.snapshot.revision>snapshot.revision?this.snapshot:snapshot;
       const now=Date.now();
-      const progress=focusWorksInProgress(current,now).filter(id=>works.has(id)&&!works.get(id)!.unavailable);
+      const ids=focusWorksInProgress(current,now);
+      if(ids.includes(UNASSIGNED_CLOCK))works.set(UNASSIGNED_CLOCK,{id:UNASSIGNED_CLOCK,title:'未分配任务'});
+      const progress=ids.filter(id=>works.has(id)&&!works.get(id)!.unavailable);
       const running=projectFocus(current,now).runningWorkId;
       const candidate=[running,this.context,progress.length===1?progress[0]:null].find(id=>id&&works.has(id)&&!works.get(id)!.unavailable);
       const option=(id:string,title:string,disabled=false)=>{
@@ -197,7 +199,7 @@ export class WorkFocusShortcut {
   dispose(){
     if(this.disposed)return;
     this.disposed=true;
-    this.close(false);this.stopTicker();this.unsubscribe();
+    this.close(false);this.stopTicker();this.unsubscribe();this.snapshot=undefined;
     this.doc.removeEventListener('visibilitychange',this.refreshIndicator);
     this.doc.defaultView?.removeEventListener('focus',this.refreshIndicator);
     this.launcher.removeEventListener('keydown',this.activateLauncher);

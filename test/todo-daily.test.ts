@@ -6,7 +6,7 @@ import type {TodoService,TodoState} from '../src/todos/service.ts';
 import type {NativeTodo} from '../src/todos/types.ts';
 const key='a'.repeat(64);
 const plan:DailyPlan={time:'08:30',channel:'both',target:{key,label:'测试房间',kind:'room'},model:{kind:'api',key,label:'测试模型'}};
-function fixture(){
+function fixture(deadline?:string){
   const now=new Date(2026,11,27,8,20);
   const db=new Map<string,string>(),called:string[]=[],seen:string[]=[];
   const storage={getItem:(k:string)=>db.get(k)??null,setItem:(k:string,v:string)=>{db.set(k,v);},removeItem:(k:string)=>{db.delete(k);}};
@@ -14,7 +14,7 @@ function fixture(){
   const row:NativeTodo={id,rootId:id,box:id,done:false,title:'复核合同里的待办',updated:'abc'};
   let enabled=true,failure:Error|undefined;
   const api={
-    async read():Promise<TodoState>{called.push('read');return {schema:1,scopes:[],items:{[id]:{rootId:id,box:id,due:'2026-12-27',manual:true}}};},
+    async read():Promise<TodoState>{called.push('read');return {schema:1,scopes:[],items:{[id]:{rootId:id,box:id,due:'2026-12-27',deadline,manual:true}}};},
     async page(){return {rows:enabled?[row]:[]};},
   } as unknown as TodoService;
   const make=()=>new TodoDaily({storage,key:'fixture',api,now:()=>new Date(now),
@@ -61,8 +61,8 @@ test('已过设定时间次日起生效，丢失回执不重发，失效范围�
   f.lost();f.now.setDate(28);await daily.check();await f.make().check();
   assert.equal(f.called.filter(t=>t==='send').length,1);assert.ok(f.called.includes('local'));
   f.off();f.now.setDate(29);await daily.check();
-  assert.equal(await daily.preview(),'今天没有到期或逾期的任务。');
-  assert.equal(daily.current().status,'2026-12-29 · 没有到期或逾期的任务。');
+  assert.equal(await daily.preview(),'今天没有计划、到期或逾期的任务。');
+  assert.equal(daily.current().status,'2026-12-29 · 今天没有计划、到期或逾期的任务。');
   assert.equal(f.called.filter(t=>t==='send').length,1);
   assert.equal(f.called.filter(t=>t==='ai').length,1);
 });
@@ -140,4 +140,16 @@ test('拒发显示可操作原因，未知回执不泄露错误内容，二者�
     }
     assert.doesNotMatch(daily.current().status!,/复核合同/);
   }
+});
+
+test('今天的计划和截止合并一条，后天截止的事项今天只报计划，漏做的计划不报逾期',async()=>{
+  const f=fixture('2026-12-29T12:00'),daily=f.make();
+  assert.match(await daily.preview(),/今天计划/);
+  f.now.setDate(28);
+  assert.equal(await daily.preview(),'今天没有计划、到期或逾期的任务。');
+  f.now.setDate(29);
+  assert.match(await daily.preview(),/今天截止 12:00/);
+  const sameDay=await fixture('2026-12-27T15:00').make().preview();
+  assert.match(sameDay,/今天截止 15:00/);
+  assert.equal(sameDay.split('复核合同').length,2);
 });

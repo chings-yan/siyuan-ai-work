@@ -1,11 +1,13 @@
+import {isTodoPeriod,periodDate,periodWindow} from './period.ts';
+import {laterTime,todayTime} from './timing.ts';
 import {todayKey} from './date.ts';
 import type {TodoState} from './service.ts';
-import {inWorkGroup,type WorkGroupScope,type NativeTodo,type TodoKernel,type TodoScope} from './types.ts';
+import {inWorkGroup,type WorkGroupScope,type NativeTodo,type TodoFilters,type TodoKernel,type TodoScope} from './types.ts';
 
-export type TodoView = 'inbox' | 'today' | 'later' | 'all' | 'done';
+export type TodoView = 'inbox' | 'today' | 'later' | 'unscheduled' | 'all' | 'done';
 // Missing filter includes all categories. The empty string includes native
 // tasks with no local metadata at all, so it must also query selected scopes.
-export interface TodoFilter {group?:WorkGroupScope; source?:string; important?:boolean; day?:string; category?:string}
+export interface TodoFilter extends TodoFilters {group?:WorkGroupScope; category?:string}
 export interface TodoPage {rows:NativeTodo[]; next?:string}
 export interface TodoRequest extends TodoFilter {
   view:TodoView;
@@ -28,9 +30,11 @@ export const sourceKey=(scope:TodoScope)=>scope.kind+':'+scope.id;
 // This is a view over the latest explicitly collected sources. Never turn a
 // stale filter into a broader query and never let it grant a new scope.
 export async function projectTodos(kernel:TodoKernel,state:TodoState,request:TodoRequest,current?:()=>boolean):Promise<TodoPage>{
-  const {view,workId,cursor,search,source,important,day,category,group}=request;
+  const {view,workId,cursor,search,source,important,day,category,group,hasReminder,repeating,period}=request;
   const size=request.limit??PAGE;
   if(!Number.isSafeInteger(size)||size<1||size>PAGE)throw Error("无效的任务页大小");
+  if(current&&!current())return {rows:[]};
+  if(period!==undefined && (!isTodoPeriod(period) || (view!=='all'&&view!=='inbox') || day!==undefined))return {rows:[]};
   const manual=!source || source==='manual';
   const scopes=scopesOf(state).filter(s=>!source || sourceKey(s)===source);
   const {items}=state;
@@ -43,31 +47,46 @@ export async function projectTodos(kernel:TodoKernel,state:TodoState,request:Tod
     if(meta && (meta.rootId!==task.rootId || meta.box!==task.box))return false;
     return manual && meta?.manual || within(scopes,task);
   };
-  const byDue=workId || important || day || view==='today' || view==='later';
+  const pending=view==='unscheduled';
+  const byDue=workId || important || hasReminder || repeating || day || period || view==='today' || view==='later';
   if(byDue || category || group){
     const today=todayKey();
-    const ids:string[]=[];
-    // Applying a category alone must preserve the order of the recent list.
-    const compare=(a:string,b:string)=>byDue
-      ? (items[a].due||'~').localeCompare(items[b].due||'~')
-        || Number(!!items[b].important)-Number(!!items[a].important) || b.localeCompare(a)
-      : b.localeCompare(a);
-    const after=cursor && Object.hasOwn(items,cursor) ? cursor : undefined;
-    // Keep only the next three batches plus one lookahead. Even a large
-    // journal doesn't require a sorted copy of all eligible IDs per page.
+    const span=period&&periodWindow(period,today);
+    const when=(id:string)=>{
+      const m=items[id];
+      if(period&&span)return periodDate(m,period,span);
+      if(view==='today')return todayTime(m,today);
+      if(view==='later')return laterTime(m,today,day);
+      return m.due||m.deadline;
+    };
+    // Keep sort keys only for the bounded page. Comparing strings here
+    // avoids re-parsing two dates on every comparison of the same task.
+    type Candidate={id:string;date:string;star:number};
+    const key=(id:string,date?:string):Candidate=>({id,date:date||'~',star:Number(!!items[id].important)});
+    const candidates:Candidate[]=[];
+    // Valid block IDs are ASCII. Match SQLite ORDER BY id DESC without starting a locale collator.
+    const compare=(a:Candidate,b:Candidate)=>byDue && a.date!==b.date ? (a.date<b.date?-1:1)
+      : (byDue && b.star-a.star) || (a.id===b.id?0:a.id<b.id?1:-1);
+    const after=cursor && Object.hasOwn(items,cursor) ? key(cursor,when(cursor)) : undefined;
     const cap=size*BATCHES+1;
-    const trim=()=>{ids.sort(compare);if(ids.length>cap)ids.length=cap;};
+    const trim=()=>{candidates.sort(compare);if(candidates.length>cap)candidates.length=cap;};
+    let worst:Candidate|undefined;
     for(const id in items){
-      const m=items[id],date=m.due?.slice(0,10);
+      const m=items[id];
       if(!inWorkGroup(group,m.workId) || (workId && m.workId!==workId) || (view==='inbox' && m.workId) ||
           (category!==undefined && (m.category??'')!==category) ||
-          (important && !m.important) || (day && date!==day) ||
-          (view==='today' && (!date || date>today)) || (view==='later' && (!date || date<=today)) ||
-          (!(manual && m.manual) && !within(scopes,m)) || (after && compare(id,after)<=0)) continue;
-      ids.push(id);
-      if(ids.length>=2*cap)trim();
+          (important && !m.important) || (hasReminder && !m.reminder) || (repeating && !m.repeat) || (pending && m.due) ||
+          (day && view!=='later' && m.due?.slice(0,10)!==day) ||
+          (!(manual && m.manual) && !within(scopes,m)))continue;
+      const date=when(id);
+      if((period||view==='today'||view==='later') && !date)continue;
+      const entry=key(id,date);
+      if((after&&compare(entry,after)<=0)||(worst&&compare(entry,worst)>=0))continue;
+      candidates.push(entry);
+      if(candidates.length>=2*cap){trim();worst=candidates[cap-1];}
     }
     trim();
+    const ids=candidates.map(c=>c.id);
     let end=0;
     for(let i=0;i<BATCHES && end<ids.length && rows.length<size;i++){
       const batch=ids.slice(end,end+size-rows.length);
@@ -76,7 +95,7 @@ export async function projectTodos(kernel:TodoKernel,state:TodoState,request:Tod
       const byId=new Map(found.map(t=>[t.id,t]));
       for(const id of batch){
         const task=byId.get(id);
-        if(task && accepts(task))rows.push(task);
+        if(task && task.done===done && accepts(task))rows.push(task);
       }
       end+=batch.length;
     }
@@ -91,7 +110,7 @@ export async function projectTodos(kernel:TodoKernel,state:TodoState,request:Tod
     const limit=size-rows.length;
     const batch=await kernel.list({ids,scopes,cursor:next,limit,done,search});
     if(current&&!current())return {rows:[]};
-    for(const t of batch)if(accepts(t) && (view!=='inbox' || !items[t.id]?.workId)
+    for(const t of batch)if(t.done===done && accepts(t) && (!pending||!items[t.id]?.due) && (view!=='inbox' || !items[t.id]?.workId)
       && (category===undefined || !items[t.id]?.category))rows.push(t);
     next=batch.length===limit ? batch.at(-1)?.id : undefined;
     if(!next)break;

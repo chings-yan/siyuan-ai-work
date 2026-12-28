@@ -1,9 +1,9 @@
 import {taskLabels} from '../todos/labels.ts';
 import type {VerifyGroupWork,WorkGroupScope} from '../todos/types.ts';
-import type {TodoService} from '../todos/service.ts';
+import type {TodoMeta,TodoService} from '../todos/service.ts';
 import {CalendarDrag} from './calendar-drag.ts';
-import {safe} from './calendar-plan-view.ts';
-import {clockRange,dayKeys,fieldsFor,fromMeta,type Scheduled,type ScheduleRow,type Slot} from './calendar-schedule.ts';
+import {eventDetails,safe} from './calendar-plan-view.ts';
+import {clockRange,dayKeys,fieldsFor,fromMeta,moveDeadline,type Scheduled,type ScheduleRow,type Slot} from './calendar-schedule.ts';
 import {readAgenda,type AgendaDay} from './home-agenda-data.ts';
 import type {OpenCalendar} from './home-calendar.ts';
 
@@ -19,16 +19,19 @@ interface AgendaPort extends AgendaHost {
   select(day:string):void;
   visible():boolean;
 }
-type Undo={row:ScheduleRow;previous?:Slot};
+type Undo={row:ScheduleRow;previous?:TodoMeta};
 const weekdays='一二三四五六日';
 const label=(day:string)=>Number(day.slice(5,7))+'月'+Number(day.slice(8))+'日';
-const card=({task,slot,meta}:Scheduled)=>{
+const card=(row:Scheduled)=>{
+  const {task,slot,meta}=row;
   const time=clockRange(slot);
+  const {label:detail,progress,limit}=eventDetails(row);
   const name=safe(task.title);
   const category=meta?.category?safe(meta.category):'';
-  const title=label(slot.day)+' '+time+' · '+name+(category?' · '+category:'')+(task.done?' · 已完成':'');
+  const title=label(slot.day)+' '+time+' · '+name+(category?' · '+category:'')+detail;
+  const notes=[limit,category].filter(Boolean).join(' · ');
   return `<button type="button" data-event="${safe(task.id)}"${meta?.important?' data-important':''}${task.done?' data-finished':''}
-    title="${title}" aria-label="${taskLabels.edit} · ${title}" aria-haspopup="dialog"><time>${time.slice(0,5)}${time.length>5?'<span>'+time.slice(5)+'</span>':''}</time><b>${name}</b>${category?'<small>'+category+'</small>':''}</button>`;
+    title="${title}" aria-label="${taskLabels.edit} · ${title}" aria-haspopup="dialog"><time>${time.slice(0,5)}${time.length>5?'<span>'+time.slice(5)+'</span>':''}</time><b>${progress}${name}</b>${notes?'<small>'+notes+'</small>':''}</button>`;
 };
 
 // Only the visible period and the latest reversible move are retained. The
@@ -154,7 +157,11 @@ export class HomeAgenda {
     const cmd=button?.dataset.agendaAction;
     if(day&&!this.dates.includes(day))return;
     if(cmd==='retry'){this.port.changed();return;}
-    if(cmd==='undo'&&this.undo){void this.move(this.undo.row,this.undo.previous,true);return;}
+    if(cmd==='undo'&&this.undo){
+      const {row,previous}=this.undo;
+      void this.move(row,previous?.due?fromMeta(previous):undefined,previous??null);
+      return;
+    }
     if(day&&day!==this.selected)this.select(day);
     if(button?.dataset.agendaDate||this.group?.works.size===0)return;
     if(cmd==='day')this.port.open(this.selected,true,{kind:'day'});
@@ -164,8 +171,10 @@ export class HomeAgenda {
       if(row)this.port.open(row.slot.day,true,{kind:'edit',id:row.task.id});
     }
   }
-  private async move(row:ScheduleRow,slot?:Slot,undo=false){
-    const fields=fieldsFor(slot);
+  private async move(row:ScheduleRow,slot?:Slot,restore?:TodoMeta|null){
+    const undo=restore!==undefined;
+    const pin=undo?(restore?.deadline===undefined?{deadline:undefined}:{}):moveDeadline(row.meta);
+    const fields={...fieldsFor(slot),...pin};
     if(this.saving||this.disposed||this.loading||!this.port.visible()||
        (fields.due===row.meta?.due&&fields.endTime===row.meta?.endTime))return;
     const version=this.version;
@@ -177,10 +186,9 @@ export class HomeAgenda {
         if(!row.meta?.workId||!await this.api.verifyGroupWork(row.meta.workId,group))throw Error();
         if(this.disposed||this.version!==version)return;
       }
-      const state=await this.api.reschedule(row.task,row.meta,fields,group);
+      const state=await this.api.reschedule(row.task,row.meta,fields,group,restore);
       if(this.disposed||this.version!==version)return;
-      this.undo=undo?undefined:{row:{task:row.task,meta:state.items[row.task.id]},
-        previous:row.meta?.due?fromMeta(row.meta):undefined};
+      this.undo=undo?undefined:{row:{task:row.task,meta:state.items[row.task.id]},previous:row.meta};
       this.message=undo?'已撤销改期':'已安排到 '+label(slot!.day)+' · '+clockRange(slot!);
       if(slot&&this.dates.includes(slot.day))this.select(slot.day);
     }catch{

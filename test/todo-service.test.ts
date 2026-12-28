@@ -519,3 +519,248 @@ test('日历和任务对同一备注的冲突写入原子拒绝，独立星标�
   await service.reschedule(task,await item(),{note:undefined});
   assert.deepEqual(await item(),{rootId,box,source:id(537),workId});
 });
+
+import {advance,deadlineOf,rowTime} from '../src/todos/timing.ts';
+import {todayKey,dayOffset} from '../src/todos/date.ts';
+
+test('计划、截止与逾期共用同一个投影，双日期只列一次，旧日期继续有效',async()=>{
+  const today=todayKey(),tomorrow=dayOffset(1),yesterday=dayOffset(-1);
+  const rows=Array.from({length:7},(_,i)=>task(i+1));
+  const {service}=fixture(rows);
+  await service.setScope(scope,true);
+  const dates=[
+    {due:today,deadline:tomorrow},{due:yesterday,deadline:''},{due:yesterday,deadline:today},
+    {deadline:yesterday},{due:today,deadline:today},{due:yesterday},{due:tomorrow,deadline:dayOffset(2)}
+  ];
+  for(const [i,row] of rows.entries())await service.update(row,dates[i]);
+  const state=await service.read();
+  const ids=async(view:'today'|'later'|'unscheduled',day?:string)=>(await service.page(state,view,undefined,undefined,undefined,{day})).rows.map(t=>t.id).sort();
+  assert.deepEqual(await ids('today'),[1,3,4,5,6].map(id));
+  assert.deepEqual(await ids('later'),[1,7].map(id));
+  assert.deepEqual(await ids('later',dayOffset(2)),[id(7)]);
+  assert.deepEqual(await ids('unscheduled'),[id(4)]);
+  assert.equal(rowTime(dates[1],'all',today)?.prefix,'待改期 ');
+  assert.equal(deadlineOf(dates[1]),undefined);
+  assert.equal(deadlineOf(dates[5]),yesterday);
+});
+
+test('计划改期保留截止与提醒，移出后截止独立存在，丢失依赖的计划提醒不会再响',async()=>{
+  const row=task(2),{service}=fixture([row]);
+  await service.setScope(scope,true);
+  const deadline='2028-02-11T17:00';
+  const base=(await service.update(row,{due:'2028-02-09T14:00',deadline,reminder:'deadline-15'})).items[row.id];
+  const moved=(await service.reschedule(row,base,{due:'2028-02-10T09:00'})).items[row.id];
+  assert.equal(moved.deadline,deadline);assert.equal(moved.reminder,'deadline-15');
+  const unplanned=(await service.reschedule(row,moved,{})).items[row.id];
+  assert.equal(unplanned.due,undefined);assert.equal(unplanned.deadline,deadline);
+  assert.equal(unplanned.reminder,'deadline-15');
+  const planned=(await service.reschedule(row,unplanned,{due:'2028-02-10',reminder:'plan'})).items[row.id];
+  assert.equal((await service.reschedule(row,planned,{})).items[row.id].reminder,undefined);
+  await assert.rejects(service.add({title:'非法提醒',fields:{reminder:'plan'}}),/计划日期/);
+  await assert.rejects(service.add({title:'非法重复',fields:{repeat:'daily'}}),/日期/);
+});
+
+test('同一期只前进一次，保留原任务与子任务关系，跳过和撤销按发生次序核对',async()=>{
+  const row=task(2,{parentId:id(1)}),{service,storage,calls}=fixture([row]);
+  await service.setScope(scope,true);
+  const base=(await service.update(row,{repeat:'weekly',due:'2028-01-05T09:00',endTime:'10:30',deadline:'2028-01-07T17:00',note:'要点',reminder:'plan-15'})).items[row.id];
+  const other=new TodoService(storage,service.kernel);
+  const attempts=await Promise.allSettled([service.toggle(row,undefined,base),other.toggle(row,undefined,base)]);
+  const ok=attempts.filter(v=>v.status==='fulfilled');
+  assert.equal(ok.length,1);
+  const saved=ok[0].value;
+  assert.equal(saved.id,row.id);assert.equal(saved.parentId,id(1));assert.equal(saved.advancedTo,'2028-01-12T09:00');
+  const next=(await service.read()).items[row.id];
+  assert.deepEqual(next,{...base,occurrence:1,lastDay:todayKey(),lastAction:'complete',due:'2028-01-12T09:00',deadline:'2028-01-14T17:00'});
+  const skipped=await other.toggle(row,undefined,next,true);
+  assert.equal(skipped.advancedTo,'2028-01-19T09:00');
+  await assert.rejects(service.toggle(saved),/变化/);
+  await other.toggle(skipped);
+  assert.deepEqual((await service.read()).items[row.id],next);
+  await service.toggle(saved);
+  assert.deepEqual((await service.read()).items[row.id],base);
+  assert.ok(!calls.includes('create'));
+});
+
+test('月底重复可恢复原日期，重新安排后撤销恢复月末锚点，解除手动收集不回滚已完成的一期',async()=>{
+  const row=task(1),{service}=fixture([row]);
+  await service.setScope(scope,true);
+  const m=(await service.update(row,{due:'2028-01-31',deadline:'',repeat:'monthly'},{manual:true})).items[row.id];
+  await service.toggle(row,undefined,m);
+  const feb=(await service.read()).items[row.id];
+  assert.equal(feb.due,'2028-02-29');
+  const edit=(await service.reschedule(row,feb,{due:'2028-02-27'})).items[row.id];
+  const undo=(await service.reschedule(row,edit,{due:feb.due},undefined,feb)).items[row.id];
+  assert.deepEqual(undo,feb);
+  assert.equal((await service.toggle(row,undefined,undo)).advancedTo,'2028-03-31');
+  await service.unbind(row);
+  const after=(await service.read()).items[row.id];
+  assert.equal(after.due,'2028-03-31');assert.equal(after.manual,undefined);
+  assert.equal(advance({...after,repeat:'after-7'},false,'2028-04-01').due,'2028-04-08');
+});
+
+test('批量更新只核对本页、只写一次，支持跨窗口合并其他字段并原子拒绝并发改期',async()=>{
+  const rows=[task(2),task(1)],{service,disk,queries}=fixture(rows);
+  await service.setScope(scope,true);
+  await service.update(rows[0],{due:'2028-01-05T14:20',endTime:'14:50',important:true,reminder:'plan'});
+  const baseline=await service.read();
+  const saves=disk.saves;
+  const changed=await service.batch(rows,baseline,{kind:'date',day:'2028-01-04'});
+  assert.equal(queries.length,1);assert.equal(queries[0].limit,2);assert.equal(disk.saves,saves+1);
+  assert.equal(changed.items[id(2)].deadline,'2028-01-05T14:20');
+  assert.equal(changed.items[id(2)].due,'2028-01-04T14:20');assert.equal(changed.items[id(2)].endTime,'14:50');
+  assert.equal(changed.items[id(1)].deadline,'');
+  await assert.rejects(service.batch([...rows].reverse(),baseline,{kind:'date',day:'2028-01-06'}),/变化/);
+  assert.deepEqual(await service.read(),changed);
+  const named=await service.batch(rows,baseline,{kind:'category',category:'阅读'});
+  assert.equal(named.items[id(2)].due,changed.items[id(2)].due);
+  const assigned=await service.batch(rows,named,{kind:'work',workId});
+  assert.equal(assigned.items[id(1)].category,'阅读');assert.equal(assigned.items[id(2)].workId,workId);
+  await assert.rejects(service.batch(rows,named,{kind:'work'}),/变化/);
+  assert.deepEqual(await service.read(),assigned);
+});
+
+test('批量指定开始时间保留各自时长、提醒、截止和每月重复日，空时间只改日期',async()=>{
+  const rows=[task(1),task(2),task(3),task(4)],{service,queries,disk}=fixture(rows);
+  await service.setScope(scope,true);
+  const jan=(await service.update(rows[0],{due:'2028-01-31T08:05',endTime:'09:13',repeat:'monthly',reminder:'plan-15',deadline:''})).items[id(1)];
+  await service.toggle(rows[0],undefined,jan);
+  await service.update(rows[1],{due:'2028-02-12T23:15',endTime:'24:00',important:true});
+  await service.update(rows[2],{due:'2028-02-25',deadline:'2028-03-01T16:00',reminder:'deadline'});
+  const original=await service.read(),saves=disk.saves;
+  const aligned=await service.batch(rows,original,{kind:'date',day:'2028-02-29',clock:'22:52'});
+  assert.equal(disk.saves,saves+1);assert.equal(queries.length,1);
+  const item=(n:number)=>aligned.items[id(n)];
+  for(const row of rows)assert.equal(aligned.items[row.id].due,'2028-02-29T22:52');
+  assert.equal(item(1).endTime,'24:00');assert.equal(item(1).reminder,'plan-15');
+  assert.equal(advance(item(1),false).due,'2028-03-31T22:52');
+  assert.equal(item(2).endTime,'23:37');assert.equal(item(2).deadline,'2028-02-12T23:15');
+  assert.equal(item(3).endTime,undefined);assert.equal(item(3).deadline,'2028-03-01T16:00');
+  assert.equal(item(3).reminder,'deadline');assert.equal(item(4).deadline,'');
+  assert.equal(item(4).endTime,undefined);
+  const moved=await service.batch(rows,aligned,{kind:'date',day:'2028-03-03',clock:''});
+  assert.equal(moved.items[id(1)].due,'2028-03-03T22:52');
+  assert.equal(moved.items[id(1)].endTime,'24:00');
+  assert.equal(advance(moved.items[id(1)],false).due,'2028-04-03T22:52');
+});
+
+test('批量时间不完整时不查询内核，任一项跨天或被其他窗口改期时整批不写入',async()=>{
+  const rows=[task(1),task(2)],{service,disk,queries}=fixture(rows);
+  await service.setScope(scope,true);
+  const before=await service.update(rows[1],{due:'2028-02-03T12:00',endTime:'13:00',deadline:''});
+  const saves=disk.saves;
+  const align=(clock:string)=>service.batch(rows,before,{kind:'date',day:'2028-02-04',clock});
+  for(const clock of ['24:00','12:60','9:00','12:34:00'])await assert.rejects(align(clock),/开始时间/);
+  assert.equal(queries.length,0);
+  await assert.rejects(align('23:01'),/跨天/);
+  assert.equal(disk.saves,saves);
+  assert.deepEqual(await service.read(),before);
+  const after=await service.batch([rows[1]],before,{kind:'date',day:'2028-02-03',clock:'00:00'});
+  assert.equal(after.items[id(2)].endTime,'01:00');
+  await assert.rejects(align('15:30'),/变化/);
+  assert.equal(disk.saves,saves+1);
+  assert.deepEqual(await service.read(),after);
+});
+
+test('只有任务完成、推进或跳过本次写入成功后才结束原有专注，撤销和失败均不操作',async()=>{
+  const a=task(1);
+  const {service}=fixture([a]);
+  await service.setScope(scope,true);
+  let ends=0;
+  service.captureCompletion=key=>async()=>{assert.equal(key,a.id);ends++;};
+  await assert.rejects(service.toggle(a),/不应更改完成状态/);
+  assert.equal(ends,0);
+  service.kernel.toggle=async(row,done)=>({...row,done});
+  const done=await service.toggle(a);
+  assert.equal(ends,1);
+  await service.toggle(done);assert.equal(ends,1);
+  await service.update(a,{due:'2026-12-31',repeat:'weekly'});
+  const rolled=await service.toggle(a);
+  assert.equal(ends,2);
+  await service.toggle(rolled);assert.equal(ends,2);
+  await service.toggle(a,undefined,undefined,true);
+  assert.equal(ends,3);
+});
+
+test('两个窗口同时完成与跳过同一期，只写入一次，后来的不同操作不被旧撤销回滚',async()=>{
+  const row=task(1),{service,storage,disk,calls}=fixture([row]);
+  await service.setScope(scope,true);
+  const before=(await service.update(row,{due:'2026-12-25',deadline:'',repeat:'week-135',reminder:'plan-1440'})).items[row.id];
+  // Different adapters, same file and browser lock. No shared in-memory queue.
+  const other=new TodoService(globalThis.navigator?.locks?{...storage}:storage,service.kernel);
+  const completed:string[]=[];
+  service.onCompleted=other.onCompleted=(key,m)=>{completed.push(key);assert.deepEqual(m,before);};
+  const saves=disk.saves;
+  const results=await Promise.allSettled([service.toggle(row,undefined,before),other.toggle(row,undefined,before,true)]);
+  const ok=results.filter(v=>v.status==='fulfilled');
+  assert.equal(ok.length,1);
+  assert.equal(ok[0].value.advancedTo,'2026-12-28');
+  assert.equal(disk.saves,saves+1);
+  assert.deepEqual(completed,[row.id]);
+  await service.toggle(ok[0].value);
+  assert.deepEqual(completed,[row.id]);
+  const skip=results[0].status==='fulfilled';
+  const current=await other.toggle(row,undefined,before,skip);
+  assert.equal(current.advancedTo,'2026-12-28');
+  await assert.rejects(service.toggle(ok[0].value),/变化/);
+  assert.equal((await service.read()).items[row.id].lastAction,skip?'skip':'complete');
+  await service.toggle(current);
+  assert.deepEqual((await service.read()).items[row.id],before);
+  assert.deepEqual(completed,[row.id,row.id]);
+  assert.ok(!calls.includes('create'));
+});
+
+test('日期相同也不能跨期改规则和提醒，备注可以单独合并',async()=>{
+  const row=task(1),{service,disk}=fixture([row]);
+  await service.setScope(scope,true);
+  const due=dayOffset(3)+'T13:00';
+  const base=(await service.update(row,{repeat:'after-3',due,reminder:'plan-60',deadline:''})).items[row.id];
+  const advanced=await service.toggle(row,undefined,base);
+  assert.equal(advanced.advancedTo,due);
+  const saves=disk.saves;
+  await assert.rejects(service.saveDraft(row,base,{...base,repeat:'week-12345'}),/其他位置/);
+  await assert.rejects(service.reschedule(row,base,{due,reminder:'plan-1440'}),/其他位置/);
+  await assert.rejects(service.reschedule(row,base,{due:dayOffset(4)}),/其他位置/);
+  await assert.rejects(service.toggle(row,undefined,base),/变化/);
+  assert.equal(disk.saves,saves);
+  const merged=(await service.saveDraft(row,base,{...base,note:'下一次复习'})).items[row.id];
+  assert.equal(merged.occurrence,1);
+  assert.equal(merged.note,'下一次复习');
+  await service.toggle(advanced);
+  assert.deepEqual((await service.read()).items[row.id],{...base,note:merged.note});
+});
+
+test('固定星期任务改了提醒，旧日历、批量改期和跳过撤销都不会改动新设置',async()=>{
+  const row=task(1),{service,disk}=fixture([row]);
+  await service.setScope(scope,true);
+  const base=(await service.update(row,{repeat:'week-246',due:'2030-05-20',reminder:'plan'})).items[row.id];
+  const receipt=await service.toggle(row,undefined,base,true);
+  const older=await service.read(),m=older.items[row.id];
+  const updated=await service.reschedule(row,m,{due:m.due,reminder:'plan-60'});
+  const saves=disk.saves;
+  await assert.rejects(service.toggle(receipt),/变化/);
+  await assert.rejects(service.batch([row],older,{kind:'date',day:'2030-05-27'}),/变化/);
+  await assert.rejects(service.reschedule(row,m,{due:'2030-05-23'}),/其他位置/);
+  assert.equal(disk.saves,saves);
+  assert.deepEqual(await service.read(),updated);
+});
+
+test('只有提醒任务成功完成或跳过才取消本次稍后提醒，失败与撤销保持原状',async()=>{
+  const a=task(1),{service,disk}=fixture([a]);
+  await service.setScope(scope,true);
+  const cancellations:string[]=[];
+  service.onCompleted=(key,meta)=>cancellations.push(key+' '+meta.reminder);
+  await service.update(a,{due:'2030-06-01',reminder:'plan-60'});
+  await assert.rejects(service.toggle(a));
+  assert.deepEqual(cancellations,[]);
+  service.kernel.toggle=async(row,done)=>({...row,done});
+  const done=await service.toggle(a);
+  await service.toggle(done);
+  assert.deepEqual(cancellations,[a.id+' plan-60']);
+  await service.update(a,{due:'2030-06-01',repeat:'week-7',reminder:'deadline-1440'});
+  disk.failAt=disk.saves+1;
+  await assert.rejects(service.toggle(a),/写入失败/);
+  const skipped=await service.toggle(a,undefined,undefined,true);
+  await service.toggle(skipped);
+  assert.deepEqual(cancellations,[a.id+' plan-60',a.id+' deadline-1440']);
+});

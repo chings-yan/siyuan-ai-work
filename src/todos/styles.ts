@@ -48,13 +48,13 @@ export const TODO_CSS=`
 .hwb-inbox [data-tab=inbox],.hwb-inbox [data-view=inbox]{--tone:var(--to-accent)}
 .hwb-inbox [data-tab=today],.hwb-inbox [data-view=today]{--tone:var(--b3-card-info-color,var(--to-accent))}
 .hwb-inbox [data-tab=later],.hwb-inbox [data-view=later]{--tone:var(--b3-card-warning-color,var(--b3-theme-secondary,var(--to-accent)))}
-.hwb-inbox [data-tab=all],.hwb-inbox [data-view=all]{--tone:var(--hint)}
+.hwb-inbox [data-tab=unscheduled],.hwb-inbox [data-view=unscheduled],.hwb-inbox [data-tab=all],.hwb-inbox [data-view=all]{--tone:var(--hint)}
 .hwb-inbox [data-tab=done],.hwb-inbox [data-view=done]{--tone:var(--b3-card-success-color,var(--to-accent))}
 .hwb-inbox .to-symbol{display:grid;place-items:center;width:24px;height:24px;flex:none;border-radius:50%;background:color-mix(in srgb,var(--tone) 13%,transparent);color:color-mix(in srgb,var(--tone) 75%,var(--ink))}
 .hwb-inbox [aria-pressed=true] .to-symbol{background:var(--to-accent);color:var(--b3-theme-on-primary,var(--paper))}
 .hwb-inbox .to-symbol svg{width:16px;height:16px;stroke-width:1.9}
 .hwb-inbox .to-list{min-width:0;flex:1;display:flex;flex-direction:column;gap:12px;padding:0 var(--pad);overflow:auto}
-.hwb-inbox .to-list-heading{justify-content:space-between;color:color-mix(in srgb,var(--to-accent) 77%,var(--ink));font-size:27px;line-height:1.3;font-weight:500;font-variant-numeric:tabular-nums}
+.hwb-inbox .to-list-heading{flex-wrap:wrap;justify-content:space-between;color:color-mix(in srgb,var(--to-accent) 77%,var(--ink));font-size:27px;line-height:1.3;font-weight:500;font-variant-numeric:tabular-nums}
 .hwb-inbox [data-category-filter]{font:500 13px/1.4 var(--hwb-font,sans-serif);max-width:48%;margin-right:auto;color:var(--hint);padding:4px 7px;text-overflow:ellipsis}
 .hwb-inbox [data-category-filter].to-selected,.hwb-inbox [data-item-category]{color:var(--to-accent)}
 .hwb-inbox [data-view-title]{font:inherit;font-weight:700;letter-spacing:-.02em;margin:0;color:inherit}
@@ -83,7 +83,7 @@ export const TODO_CSS=`
 .hwb-inbox .to-star:has(:checked),.hwb-inbox .to-star:hover{color:var(--to-accent)}
 .hwb-inbox:not([data-compose]) .to-star span{display:none}
 .hwb-inbox [data-location]{font-size:12px;color:var(--hint);margin-top:8px;overflow-wrap:anywhere}
-.hwb-inbox [data-add-schedule]{display:grid;grid-template-columns:minmax(150px,1.35fr) repeat(2,minmax(108px,1fr));gap:6px 10px;max-width:520px;margin-top:12px}
+.hwb-inbox [data-add-schedule]{display:grid;grid-template-columns:minmax(150px,1.35fr) repeat(2,minmax(108px,1fr));gap:6px 10px;max-width:640px;margin-top:12px}
 .hwb-inbox :is(.to-note,.to-label),.hwb-inbox [data-add-schedule] label,
 .hwb-inbox[data-compose] :is([data-assign-controls],[data-add-category]){
   display:flex;flex-direction:column;align-items:stretch;gap:5px;font-size:13px;color:var(--hint)
@@ -131,6 +131,33 @@ export const TODO_CSS=`
 .to-row small,.to-row time,.hwb-inbox footer,.hwb-inbox [role=status]{font-size:12px;color:var(--hint)}
 .to-row time{white-space:nowrap;font-variant-numeric:tabular-nums}
 .to-row .to-late,.hwb-inbox [data-daily-stop]{color:var(--b3-theme-error,var(--b3-card-error-color,var(--ink)))}
+.hwb-inbox [data-batch]{padding-block:3px;container:task-batch / inline-size}
+.hwb-inbox [data-batch-value]{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0;max-width:100%}
+.hwb-inbox [data-batch-value] label{color:var(--hint);font-size:12px;white-space:nowrap;gap:2px}
+.hwb-inbox [data-batch-value] input[type=time]{color:var(--ink);font-size:14px}
+@container task-batch (max-width:650px){
+  .hwb-inbox [data-batch-value]{order:1;flex-basis:100%}
+  .hwb-inbox [data-to=batch-save]{margin-inline-start:auto}
+  .hwb-inbox [data-batch-value] :is(input,select){flex:1;padding-inline:5px}
+}
+@container task-batch (max-width:330px){
+  .hwb-inbox [data-batch]>label,.hwb-inbox [data-operation]{font-size:13px}
+  .hwb-inbox [data-to=batch-save]{padding-inline:8px}
+}
+.hwb-inbox [data-to=select]{margin-left:auto;padding-inline:6px}
+.hwb-inbox [data-mark]{width:17px;height:17px;margin:0 4px;cursor:pointer}
+.hwb-inbox [data-to=mark]{cursor:pointer}
+.hwb-inbox .to-row:has([data-mark]:checked){background:var(--mist);border-radius:8px}
+.hwb-inbox .to-quick-focus{color:var(--hint);padding:5px;min-height:28px}
+.hwb-inbox .to-quick-focus[data-task-focus=running]{color:var(--to-accent);background:color-mix(in srgb,var(--to-accent) 10%,transparent)}
+.hwb-inbox .to-quick-focus[data-task-focus=paused]{color:var(--to-accent)}
+.hwb-inbox .to-row:has([aria-expanded=true]) .to-quick-focus{display:none}
+.hwb-inbox .to-focus-actions:not(:has(button,small:not([hidden]))){display:none}
+.hwb-inbox .to-focus-actions small{color:var(--hint);font-size:12px}
+.hwb-inbox .to-focus-actions [data-to=finish-task]{color:var(--hint)}
+@media(hover:hover) and (pointer:fine){
+  .hwb-inbox .to-row:not(:hover,:focus-within) .to-quick-focus[data-task-focus=idle]{opacity:0}
+}
 .hwb-inbox [data-to=open]{display:grid;place-items:center;width:27px;height:27px;padding:0;color:var(--hint)}
 .hwb-inbox [data-edit]{padding:11px 12px;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;font-size:13px;background:var(--mist);border-radius:11px;margin:4px 0}
 .hwb-inbox footer{justify-content:center;padding:6px}
@@ -140,7 +167,19 @@ export const TODO_CSS=`
 .hwb-inbox[aria-busy=true] [data-todo-notice]:empty::before{content:'处理中…'}
 .hwb-inbox [role=status] button{padding-block:0}
 .hwb-inbox [data-filters]{font-size:13px}
-.hwb-inbox [data-filters] select{max-width:65%}
+.hwb-inbox [data-filters] select{flex:1 1 9em;min-width:0;max-width:100%}
+.hwb-inbox [data-filters] label{white-space:nowrap}
+.hwb-inbox .to-checks{display:flex;align-items:center;flex-wrap:wrap;gap:7px}
+.hwb-inbox [data-filters] :is(select,button){font-size:13px;text-overflow:ellipsis}
+.hwb-inbox [data-filters] [data-period]{flex:1 1 7em}
+.hwb-inbox [data-filters] [data-saved-filter]{flex:1 1 8em;color:var(--to-accent)}
+.hwb-inbox [data-filters] [data-to=reset-filter]{color:var(--hint)}
+.hwb-inbox [data-filters] [data-to=reset-filter]:disabled{display:none}
+.hwb-inbox [data-filters]:has([data-filter-editor])>:not([data-filter-editor]){display:none}
+.hwb-inbox [data-filter-editor]{width:100%}
+.hwb-inbox [data-filter-name]{flex:1 1 9em}
+.hwb-inbox [data-filter-summary]{padding:3px 8px;text-align:left;max-width:100%;font-size:12px;background:var(--mist);font-weight:500}
+.hwb-inbox [data-to=remove-filter]{color:var(--b3-theme-error,var(--hint))}
 .hwb-inbox [data-week] strong,.hwb-inbox .to-group{color:var(--hint);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums}
 .hwb-inbox .to-group:first-child{margin-top:0}
 .hwb-inbox .to-days{display:grid;grid-template-columns:24px repeat(7,minmax(0,1fr)) 24px;gap:2px}
@@ -183,6 +222,7 @@ export const TODO_CSS=`
   .hwb-inbox .to-row{display:grid;grid-template-columns:25px minmax(0,1fr) auto auto;row-gap:0;padding:6px 0}
   .hwb-inbox [data-settings] .to-row{display:flex}
   .hwb-inbox .to-task{padding:4px 0}
+  .hwb-inbox .to-row:has(.to-quick-focus){grid-template-columns:25px minmax(0,1fr) auto auto auto}
   .hwb-inbox .to-row time{grid-area:2/2/3/-1}
   .hwb-inbox article .to-row::after{left:29px}
   .hwb-inbox .to-days{gap:0}
@@ -242,7 +282,7 @@ export const INLINE_TODO_CSS=`
 .hwb-inbox[data-inline] [data-main]{flex-direction:column;gap:0}
 .hwb-inbox[data-inline] .to-list{gap:13px;padding:3px var(--pad) 10px;scrollbar-width:thin}
 .hwb-inbox[data-inline] .to-list-heading{gap:8px;flex-wrap:wrap}
-.hwb-inbox[data-inline] .to-list-heading:not(:has(nav:not([hidden]),select:not([hidden]))){display:none}
+.hwb-inbox[data-inline] .to-list-heading:not(:has(nav:not([hidden]),select:not([hidden]),[data-filter-summary]:not([hidden]),[data-to=select]:not([hidden]))){display:none}
 .hwb-inbox[data-inline] [data-main] nav{
   flex:none;max-width:100%;flex-direction:row;gap:1px;background:var(--mist);border-radius:9px;border:0;
   padding:3px;overflow:visible
@@ -268,6 +308,11 @@ export const INLINE_TODO_CSS=`
 .hwb-inbox[data-inline] .to-row{min-height:51px}
 .hwb-inbox[data-inline] .to-row .to-task{font-size:15px}
 @container task-panel (max-width: 640px){
+  .hwb-inbox[data-inline] [data-filters]{gap:5px}
+  .hwb-inbox[data-inline] [data-filters] select{flex:1 1 27%;padding:5px;font-size:12px}
+  .hwb-inbox[data-inline] [data-filters] :is(button,label){gap:3px;font-size:12px}
+  .hwb-inbox[data-inline] [data-filters] button:not(.to-primary){padding-inline:5px}
+  .hwb-inbox[data-inline] [data-filters] .to-checks{margin-inline-end:auto}
   .hwb-inbox[data-inline] header{padding-block:14px 10px;gap:2px}
   .hwb-inbox[data-inline] header button{padding-inline:6px;font-size:12px}
   .hwb-inbox[data-inline] header .to-icon{width:28px;padding:0}
@@ -276,6 +321,7 @@ export const INLINE_TODO_CSS=`
   .hwb-inbox[data-inline] [data-category-filter]{max-width:min(150px,100%);margin-inline-start:0}
   .hwb-inbox[data-inline] .to-row{gap:4px}
   .hwb-inbox[data-inline] article .to-row{display:grid;grid-template-columns:25px minmax(0,1fr) auto auto;row-gap:0;padding:6px 0}
+  .hwb-inbox[data-inline] article .to-row:has(.to-quick-focus){grid-template-columns:25px minmax(0,1fr) auto auto auto}
   .hwb-inbox[data-inline] .to-row time{grid-area:2/2/3/-1;margin-inline-end:0}
   .hwb-inbox[data-inline] article .to-row::after{left:29px}
   .hwb-inbox[data-inline] .to-task{padding:4px 0}

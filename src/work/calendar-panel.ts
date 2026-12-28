@@ -9,6 +9,7 @@ import type {CalendarEntry,CalendarHistory} from './calendar-history.ts';
 import type {CalendarUsage} from './calendar-usage.ts';
 import {pageIcon} from './page-icons.ts';
 import {CalendarPlan} from './calendar-plan.ts';
+import type {TaskFocusPort} from './task-focus-controls.ts';
 import type {PlanIntent,PlanView,ScheduleService} from './calendar-schedule.ts';
 import {planStyles} from './calendar-plan-styles.ts';
 import {calendarStyles} from './calendar-styles.ts';
@@ -19,11 +20,13 @@ interface CalendarPort {
   history:Pick<CalendarHistory,'month'|'clearMonth'>;
   usage:Pick<CalendarUsage,'enabled'|'setEnabled'|'stop'>;
   todos:Pick<TodoService,'read'|'kernel'>&Partial<ScheduleService>;
+  taskFocus?:TaskFocusPort;
   plan?:boolean; intent?:PlanIntent; tasksChanged?(activityChanged:boolean):void;
   works?(id?:string):Promise<{id:string;title:string;unavailable?:boolean}[]>;
   verifyGroupWork?(id:string,group:WorkGroupScope):Promise<boolean>;
   open(item:CalendarEntry,current:()=>boolean):Promise<void>;
   openTask(id:string,current:()=>boolean):Promise<void>;
+  openSource?(id:string,current:()=>boolean):Promise<void>;
   addTask(day:string,category?:string):void;
   closed(day:string,changed:boolean,category?:string,tasksDirty?:boolean):void;
 }
@@ -185,14 +188,15 @@ export class CalendarPanel {
         this.el.append(sheet);
       }
       this.plan=new CalendarPlan(root,this.day,{
-        api:this.port.todos as ScheduleService,today:()=>this.today,
+        api:this.port.todos as ScheduleService,today:()=>this.today,taskFocus:this.port.taskFocus,
         verifyGroupWork:this.port.verifyGroupWork,works:this.port.works,
         // Opening a single day's overflow is a one-off action. Remember only
         // the view chosen on Home or explicitly selected inside this dialog.
         selectView:view=>{this.planView=view;},
         close:()=>this.dispose(),
         changed:()=>{if(this.disposed)this.port.tasksChanged?.(false);else this.tasksDirty=true;},
-        open:async id=>{await this.port.openTask(id,()=>!this.disposed);if(!this.port.host)this.dispose(false);}
+        open:async id=>{await this.port.openTask(id,()=>!this.disposed);if(!this.port.host)this.dispose(false);},
+        openSource:this.port.openSource?async id=>{await this.port.openSource!(id,()=>!this.disposed);if(!this.port.host)this.dispose(false);}:undefined,
       },intent??{kind:'browse',view:this.planView,category:this.category,group});
       if(add)this.plan.addOnDay();
     }else{
@@ -284,9 +288,15 @@ export class CalendarPanel {
       for(const item of group.slice(0,this.limit)){
         const task=item.kind==='task';
         const icon=task?'checklist':item.kind==='reading'?'book':'document';
-        const info=task?(item.done?'已完成':'到期')+(item.time?' · '+item.time+(item.endTime?'–'+item.endTime:''):'')+(item.category?' · '+escape(item.category):''):total([item]);
-        output.push(`<button type="button" data-item="${indices.get(item)}" ${task&&item.done?'data-done':''}>
-          ${pageIcon(icon)}<span><b>${escape(item.title)}</b><small>${info}</small></span>${pageIcon('next')}</button>`);
+        const info=task?(item.done?'已完成':item.inProgress?'进行中':'计划')+
+          (item.time?' · '+item.time+(item.endTime?'–'+item.endTime:''):'')+
+          (item.deadline?' · 截止 '+escape(item.deadline.replace('T',' ')):'')+
+          (item.category?' · '+escape(item.category):''):total([item]);
+        const index=indices.get(item);
+        const main=`<button type="button" data-item="${index}" ${task?'title="打开任务块"':''} ${task&&item.done?'data-done':''}>
+          ${pageIcon(icon)}<span><b>${escape(item.title)}</b><small>${info}</small></span>${pageIcon('next')}</button>`;
+        output.push(task&&item.source&&this.port.openSource?
+          `<div class="cal-linked">${main}<button type="button" data-source="${index}">查看来源</button></div>`:main);
       }
     }
     if(more)output.push(button('more','显示更多','显示更多当日记录'));
@@ -298,7 +308,7 @@ export class CalendarPanel {
     if(on)this.get('[data-cal=cancel]').focus();
   }
   private async handle(b:HTMLButtonElement){
-    const {cal,date,filter,item}=b.dataset;
+    const {cal,date,filter,item,source}=b.dataset;
     if(this.plan?.blocked)return;
     if(cal==='close'){this.dispose();return;}
     if(this.opening)return;
@@ -341,12 +351,15 @@ export class CalendarPanel {
         catch{if(!this.disposed)this.status('记录未清除，请重试。');}finally{this.opening=false;}
         return;
     }
-    if(item===undefined)return;
-    const row=this.days.get(this.day)?.[Number(item)];if(!row)return;
+    if(item===undefined&&source===undefined)return;
+    const row=this.days.get(this.day)?.[Number(item??source)];if(!row)return;
     this.opening=true;this.status('正在打开…');
     const current=()=>!this.disposed;
     try{
-      if(row.kind==='task')await this.port.openTask(row.id,current);
+      if(source!==undefined){
+        if(row.kind!=='task'||!row.source||!this.port.openSource)throw Error();
+        await this.port.openSource(row.source,current);
+      }else if(row.kind==='task')await this.port.openTask(row.id,current);
       else await this.port.open(row,current);
       if(!this.port.host)this.dispose(false);
       else if(current())this.status();

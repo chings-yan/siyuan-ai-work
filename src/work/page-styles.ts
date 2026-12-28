@@ -322,6 +322,13 @@ ${periodStyles}
 .sac-todo-status button{flex:none}
 .sac-page-inner [data-home-todo]{display:grid;grid-template-columns:30px minmax(0,1fr) auto minmax(80px,24%);align-items:center;gap:0 5px;padding:2px 0;min-height:36px}
 .sac-page-inner [data-home-todo] button{text-align:start}
+.sac-page-inner [data-home-todo]:has([data-task-focus]){grid-template-columns:30px minmax(0,1fr) auto auto minmax(80px,24%)}
+.sac-page-inner [data-home-todo] .to-quick-focus{padding:5px;display:grid;place-items:center;min-width:28px;color:var(--hwb-label)}
+.sac-page-inner [data-home-todo] .to-quick-focus:not([data-task-focus=idle]){color:var(--hwb-link)}
+.sac-page-inner [data-task-focus=running]{background:var(--hwb-soft)}
+@media(hover:hover) and (pointer:fine){
+  .sac-page-inner [data-home-todo]:not(:hover,:focus-within) [data-task-focus=idle]{opacity:0}
+}
 .sac-page-inner [data-page-action=todo-toggle]{padding:6px;display:grid;place-items:center;color:var(--hwb-label)}
 .sac-page-inner [data-page-action=todo-toggle] span{display:block;width:17px;height:17px;border-radius:50%;border:1.5px solid currentColor}
 .sac-page-inner [data-page-action=todo-toggle]:enabled:hover{color:var(--hwb-link)}
@@ -330,7 +337,7 @@ ${periodStyles}
 .sac-page-inner [data-page-action=todo-source] span{color:var(--hwb-link)}
 .sac-page-inner [data-home-todo] time{font-size:12px;font-variant-numeric:tabular-nums}
 .sac-page-inner [data-home-todo] [data-overdue]{color:color-mix(in srgb,var(--b3-theme-error) 75%,var(--hwb-ink))}
-.sac-todo-owner{grid-column:4;justify-content:end}
+.sac-todo-owner{grid-column:-2;justify-content:end}
 .sac-todo-owner>span{padding-inline:8px;font-size:12px}
 .sac-todo-owner button{padding:4px 8px}
 .sac-todo-owner svg{height:15px;width:15px}
@@ -341,6 +348,9 @@ ${periodStyles}
   .sac-todo-bar .sac-todo-views{order:1;width:100%}
   .sac-todo-views button{flex:1}
   .sac-page-inner [data-home-todo]{grid-template-columns:27px minmax(0,1fr) auto;gap:0 3px}
+  .sac-page-inner [data-home-todo]:has([data-task-focus]){grid-template-columns:27px minmax(0,1fr) minmax(30px,auto)}
+  .sac-page-inner [data-home-todo]:has([data-task-focus]) [data-page-action=todo-source]{grid-area:1/2}
+  .sac-page-inner [data-home-todo] .to-quick-focus{grid-area:1/3;justify-self:end}
   .sac-page-inner [data-home-todo] time{grid-area:2/2;font-size:12px;padding-inline-start:3px}
   .sac-todo-owner{grid-area:2/3;max-width:42cqw}
   .sac-page-inner [data-home-todo] [data-page-action=todo-source]{grid-column:2/-1}

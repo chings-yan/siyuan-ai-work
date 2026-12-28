@@ -1168,6 +1168,7 @@ export class WorkPage {
       return;
     }
     if(action==='todo-source'&&this.homeCalendar?.ignore(event as MouseEvent))return;
+    if((action==='todo-focus'||action==='todo-toggle'||action==='todo-undo')&&(event as MouseEvent).detail>1)return;
     if(this.route.kind==='home' && (action==='work-todos'||action==='quick-todos'||target.closest('[data-home-todos]')) && this.homeTodos?.handle(target))return;
     if(action==='calendar'){
       this.options.actions.calendar?.();

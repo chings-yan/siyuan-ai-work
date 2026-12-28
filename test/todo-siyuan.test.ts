@@ -232,3 +232,15 @@ test('搜索仅在收集范围内按任务标题匹配，先搜索再分页，�
   assert.deepEqual(await kernel.list({...q,search:'子任务'}),[]);
   assert.deepEqual(await kernel.list({...q,ids:[uid(11)],search:'未授权'}),[]);
 });
+
+test('原生进行中勾选后撤销精确恢复斜杠标记',async t=>{
+  const {kernel,db,handlers}=fixture(t);
+  const mark=(marker:string)=>db.prepare('update blocks set markdown=substr(markdown,1,3) || ? || substr(markdown,5) where id=?').run(marker,task);
+  mark('/');
+  handlers['/api/block/updateTaskListItemMarker']=body=>{mark(body.marker);return [];};
+  const before=(await kernel.get(task))!;
+  const saved=await kernel.toggle(before,true,true);
+  assert.equal(saved.marker,'X');
+  const restored=await kernel.toggle(saved,false,true,'/');
+  assert.deepEqual(restored,before);
+});

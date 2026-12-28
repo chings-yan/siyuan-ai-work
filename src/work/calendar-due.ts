@@ -1,17 +1,21 @@
 import {categoryNames} from '../category.ts';
 import {scopesOf,within} from '../todos/projection.ts';
+import {deadlineOf} from '../todos/timing.ts';
 import {inWorkGroup,type WorkGroupScope,type NativeTodo} from '../todos/types.ts';
 import type {TodoService,TodoMeta} from '../todos/service.ts';
 
 type Source=Pick<TodoService,'read'|'kernel'>;
-export interface Due {kind:'task';day:string;id:string;title:string;time:string;endTime?:string;done:boolean;category?:string}
+export interface Due {
+  kind:'task';day:string;id:string;title:string;time:string;endTime?:string;done:boolean;category?:string;
+  inProgress?:boolean;deadline?:string;source?:string;
+}
 
 // The home agenda and calendar start together. Share that one read only.
 // Never keep a copy of the task journal for the lifetime of the page.
 export function homeTodoSource(service:Source & Pick<TodoService,'toggle'>):typeof service {
   let pending:ReturnType<Source['read']>|undefined;
   return {
-    kernel:service.kernel,toggle:(task,group)=>service.toggle(task,group),
+    kernel:service.kernel,toggle:(...args)=>service.toggle(...args),
     read(){
       if(!pending){
         pending=service.read();
@@ -65,7 +69,8 @@ export async function dueItems(service:Source,month:string,current:()=>boolean,g
   const items:Due[]=[];
   await visitDue(service,month+'-01',month+'-31',current,(t,m)=>items.push({
     kind:'task',id:t.id,title:t.title,done:t.done,day:m.due!.slice(0,10),time:m.due!.slice(11),
-    ...m.endTime&&{endTime:m.endTime},...m.category&&{category:m.category}
+    ...m.endTime&&{endTime:m.endTime},...m.category&&{category:m.category},
+    ...t.marker==='/'&&{inProgress:true},deadline:deadlineOf(m),...m.source&&{source:m.source}
   }),undefined,category,undefined,group);
   return items.sort((x,y)=>Number(x.done)-Number(y.done)||(x.time||'~').localeCompare(y.time||'~'));
 }

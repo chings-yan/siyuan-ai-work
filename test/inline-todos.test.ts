@@ -1,3 +1,4 @@
+import {SavedFilters} from '../src/todos/saved-filters.ts';
 import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
@@ -11,7 +12,7 @@ const rootId=key(1),box=key(2),work=key(3);
 const tick=()=>new Promise<void>(resolve=>setImmediate(resolve));
 const group={name:'读书',works:new Map([[work,'精读']])};
 
-function fixture(t:TestContext,seed:TodoSeed={},holds:{read?:Promise<void>;write?:Promise<void>}={}){
+function fixture(t:TestContext,seed:TodoSeed={},holds:{read?:Promise<void>;write?:Promise<void>;savedFilters?:SavedFilters}={}){
   const dom=new JSDOM('<body><button>任务</button><main data-scene-host></main><a href="#next">下一步</a></body>');
   const doc=dom.window.document;
   const origin=doc.querySelector('button')!;origin.focus();
@@ -44,7 +45,7 @@ function fixture(t:TestContext,seed:TodoSeed={},holds:{read?:Promise<void>;write
     saveData(_key,value){count.saved++;data=structuredClone(value) as TodoState;}
   },kernel);
   const panel=new TodoPanel(api,{
-    doc,host,name:'inline-todo-test',onSection:s=>changed.push(s),
+    doc,host,savedFilters:holds.savedFilters,name:'inline-todo-test',onSection:s=>changed.push(s),
     listen:()=>{count.listen++;return ()=>{count.listen--;};},
     async works(){return [{id:work,title:'精读'}];},
     async openBlock(id){opened.push(id);},
@@ -196,4 +197,66 @@ test('只有备注或星标的输入也会保护草稿，放弃后可立即回�
   await f.click('[data-to=discard-draft]');
   assert.equal(f.panel.canLeave(),true);
   assert.equal(f.count.saved,0);
+});
+
+test('内嵌任务恢复提醒和重复筛选，空集合时不请求内核，清除之后恢复原范围',async t=>{
+  const filters={hasReminder:true,repeating:true};
+  const f=fixture(t,{view:'all',filters});
+  await f.idle();
+  assert.equal(f.count.queries,0);assert.deepEqual(f.panel.snapshot(),{view:'all',filters});
+  assert.equal(f.get('[data-has-reminder]').checked,true);assert.equal(f.get('[data-repeating]').checked,true);
+  assert.equal(f.get('[data-filters]').hidden,false);
+  await f.click('[data-to=reset-filter]');
+  assert.equal(f.host.querySelectorAll('article').length,2);
+  assert.deepEqual(f.panel.snapshot(),{view:'all'});
+  const bad=fixture(t,{view:'all',filters:{hasReminder:'yes' as unknown as boolean}});
+  await bad.idle();assert.equal(bad.count.queries,0);assert.match(bad.get('[data-results]').textContent!,/已过期/);
+});
+
+test('常用筛选按分组隔离，未提交名称可取消，切换日期视图后不保留互斥条件',async t=>{
+  let data:string|null=null,writes=0;
+  const savedFilters=new SavedFilters({getItem:()=>data,setItem:(_,v)=>{data=v;writes++;}},'inline');
+  const f=fixture(t,{group,view:'all'},{savedFilters});await f.idle();
+  await f.click('[data-to=filter]');
+  f.type('[data-period]','nextWeek','change');await f.idle();
+  assert.deepEqual(f.panel.snapshot(),{view:'all',filters:{period:'nextWeek'}});
+  await f.click('[data-to=edit-filter]');
+  f.type('[data-filter-name]','下周读书');
+  assert.equal(f.panel.canLeave(true),false);
+  assert.ok(f.press('[data-filter-name]','Escape'));
+  assert.equal(f.panel.canLeave(true),true);
+  assert.equal(writes,0);
+  await f.click('[data-to=edit-filter]');
+  f.type('[data-filter-name]','下周读书');
+  await f.click('[data-filter-editor] [type=submit]');
+  assert.equal(writes,1);
+  assert.match(f.get('[data-saved-filter]').textContent!,/下周读书/);
+  const old=f.get('[data-saved-filter]');
+  await f.click('[data-tab=today]');
+  assert.equal(f.get('[data-period]').hidden,true);
+  assert.deepEqual(f.panel.snapshot(),{view:'today'});
+  f.type('[data-saved-filter]','1','change');await f.idle();
+  assert.deepEqual(f.panel.snapshot(),{view:'all',filters:{period:'nextWeek'}});
+  assert.equal(f.get('[data-period]').hidden,false);
+  const same=fixture(t,{group,view:'all'},{savedFilters});
+  await same.idle();await same.click('[data-to=filter]');
+  assert.match(same.get('[data-saved-filter]').textContent!,/下周读书/);
+  for(const seed of [{group:{...group,name:'另一个组'}},{view:'all' as const},{view:'inbox' as const}]){
+    const other=fixture(t,seed,{savedFilters});await other.idle();await other.click('[data-to=filter]');
+    assert.equal(other.get('[data-saved-filter]').hidden,true);
+    assert.doesNotMatch(other.host.textContent!,/下周读书/);
+  }
+  await f.panel.dispose();
+  const calls=f.count.queries;
+  old.dispatchEvent(new f.doc.defaultView!.Event('change',{bubbles:true}));
+  assert.equal(f.count.listen,0);assert.equal(f.count.queries,calls);assert.equal(writes,1);
+});
+
+test('损坏或与列表不兼容的动态日期条件不扩大任务范围',async t=>{
+  for(const seed of [{view:'today',filters:{period:'week'}},{view:'all',filters:{period:'unknown'}},
+    {view:'later',filters:{period:'week',day:dayOffset(1)}}] as TodoSeed[]){
+    const f=fixture(t,seed);await f.idle();
+    assert.equal(f.count.queries,0);
+    assert.match(f.get('[data-results]').textContent!,/已过期/);
+  }
 });

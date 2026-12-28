@@ -2,6 +2,7 @@ import { isValidDocumentRootId as validId } from '../core.ts';
 import { categoryName } from '../category.ts';
 import { changeLocal, readLocal } from '../work/local-journal.ts';
 import type { StoragePort } from '../work/store.ts';
+import {advance, minutes, sameOccurrence, timeString, timingError, validDate, type reminderNames, type RepeatRule} from './timing.ts';
 import { inboxId } from './inbox-id.ts';
 import { projectTodos, scopesOf, within, type TodoFilter, type TodoPage, type TodoView } from './projection.ts';
 import { inWorkGroup, inboxDocumentTitle, isInboxReservationTitle, type WorkGroupScope, type NativeTodo, type TodoKernel, type TodoRef, type TodoScope } from './types.ts';
@@ -11,9 +12,17 @@ export type { TodoView, TodoPage, TodoFilter } from './projection.ts';
 // Local wall-clock time. A date-only due is all day. An optional end belongs
 // to the same date and can reach the exclusive day boundary at 24:00.
 export interface TodoSchedule { due?:string; endTime?:string }
-export interface TodoPlan extends TodoSchedule { category?:string; important?:boolean; note?:string }
+export interface TodoPlan extends TodoSchedule {
+  deadline?:string;
+  reminder?:keyof typeof reminderNames;
+  repeat?:RepeatRule;
+  category?:string; important?:boolean; note?:string }
 export interface TodoFields extends TodoPlan { workId?:string }
 export interface TodoMeta extends TodoFields {
+  occurrence?:number;
+  repeatDay?:number;
+  lastAction?:'skip'|'complete';
+  lastDay?:string;
   source?:string;
   // Only a deliberate single-block import can opt a block into collection independently.
   manual?:boolean;
@@ -53,8 +62,7 @@ function validFields(value:TodoFields) {
   return (value.workId===undefined || validId(value.workId))
     && validEnd(value)
     && (value.important===undefined || typeof value.important==='boolean')
-    && (value.due===undefined || (typeof value.due==='string' && /^\d{4}-\d{2}-\d{2}(?:T(?:[01]\d|2[0-3]):[0-5]\d)?$/.test(value.due)
-      && Number.isFinite(Date.parse(value.due)) && new Date(value.due.slice(0,10)).toISOString().slice(0,10)===value.due.slice(0,10)));
+    && !timingError(value);
 }
 function decode(raw:unknown):TodoState {
   if(raw===undefined || raw==='') return {schema:1,scopes:[],items:{}};
@@ -68,6 +76,9 @@ function decode(raw:unknown):TodoState {
   for(const id in state.items){
     const m = state.items[id];
     if(!validId(id) || !m || !validId(m.rootId) || !validId(m.box) || !validFields(m) || !validNote(m.note) || !validCategory(m.category)
+      || (m.occurrence!==undefined && (!Number.isSafeInteger(m.occurrence)||m.occurrence<1))
+      || (m.lastDay!==undefined && !validDate(m.lastDay)) || (m.lastAction!==undefined && m.lastAction!=='skip' && m.lastAction!=='complete')
+      || (m.repeatDay!==undefined && (!Number.isInteger(m.repeatDay)||m.repeatDay<1||m.repeatDay>31))
       || (m.source!==undefined && !validId(m.source)) || (m.manual!==undefined && typeof m.manual!=='boolean')
       || (m.manual && ++manual>MAX_MANUAL)) throw invalid();
   }
@@ -78,21 +89,49 @@ function assertCollected(state:TodoState, task:NativeTodo) {
     throw Error('这项任务已移出收集范围，请刷新。');
 }
 function fields(input:TodoFields):TodoFields {
+  const error=timingError(input);
+  if(error)throw Error(error);
   if (!validFields(input)) throw new Error(validEnd(input)?'请检查日期和工作区。':'请选择开始时间，结束时间须晚于开始时间且不超过当天 24:00。');
   if(!validNote(input.note))throw Error('请填写不超过 500 字的有效备注。');
   const note=input.note?.trim();
   const category=categoryName(input.category);
   return {...note && {note},...category && {category},...input.due && {due:input.due},...input.endTime && {endTime:input.endTime},
+    ...input.deadline!==undefined && (input.due||input.deadline) && {deadline:input.deadline},
+    ...input.reminder && {reminder:input.reminder},...input.repeat && {repeat:input.repeat},
     ...input.workId && {workId:input.workId},...input.important && {important:true}};
 }
 
+function timeSettings(base:TodoMeta|undefined,patch:TodoPlan){
+  const deadline=Object.hasOwn(patch,'deadline')?patch.deadline:base?.deadline;
+  const canRemind=base?.reminder?.startsWith('plan')?patch.due:deadline??patch.due;
+  const reminder=Object.hasOwn(patch,'reminder')?patch.reminder:canRemind?base?.reminder:undefined;
+  const repeat=Object.hasOwn(patch,'repeat')?patch.repeat:patch.due||deadline?base?.repeat:undefined;
+  return {deadline,reminder,repeat};
+}
+function sameNative(a:NativeTodo,b?:NativeTodo|null){
+  return b && a.id===b.id && a.rootId===b.rootId && a.box===b.box && a.title===b.title &&
+    a.done===b.done && a.marker===b.marker && a.parentId===b.parentId && a.updated===b.updated;
+}
+function put(items:TodoState['items'],id:string,m:TodoMeta){
+  if(!m.note&&!m.source&&!m.manual&&!m.due&&!m.deadline&&!m.important&&!m.workId&&!m.category)delete items[id];
+  else items[id]=m;
+}
+export type BatchEdit={kind:'work';workId?:string}|{kind:'category';category?:string}|{kind:'date';day:string;clock?:string};
+
 // No index of document text, no cached completion status, no background sync.
-// The settings journal is opened only while the user is interacting with tasks.
+// The journal is read on demand. Only the reminder scheduler needs a startup check.
 export class TodoService {
   constructor(private readonly store:StoragePort, readonly kernel:TodoKernel,private readonly reserveId:()=>string=inboxId) {}
   async read() { return decode(await readLocal(this.store,TODO_KEY)); }
-  private change(mutator:(s:TodoState)=>TodoState) {
-    return changeLocal(this.store,TODO_KEY,raw=>decode(mutator(decode(raw))));
+  onChanged?:(state:TodoState)=>void;
+  onCompleted?:(id:string,old:TodoMeta)=>void;
+  // Capture the exact interval at the time of the user's action. The clock
+  // runs independently and can change while the native write is pending.
+  captureCompletion?:(id:string)=>(()=>Promise<void>)|undefined;
+  private async change(mutator:(s:TodoState)=>TodoState) {
+    const state=await changeLocal(this.store,TODO_KEY,raw=>decode(mutator(decode(raw))));
+    this.onChanged?.(state);
+    return state;
   }
   async setScope(scope:TodoScope,enable:boolean) {
     if(!ref(scope)) throw invalid();
@@ -136,21 +175,100 @@ export class TodoService {
     // serializing the journal itself. Never recreate a missing/closed inbox.
     return globalThis.navigator?.locks ? navigator.locks.request('hermes-todo-inbox-create',ensure) : ensure();
   }
-  async toggle(task:NativeTodo,group?:WorkGroupScope) {
+  async toggle(task:NativeTodo,group?:WorkGroupScope,expected?:TodoMeta|null,skip=false):Promise<NativeTodo> {
+    const finish=!task.done&&!task.undoRepeat&&!task.undoReopen?this.captureCompletion?.(task.id):undefined;
     const state=await this.read();
     assertCollected(state,task);
     const meta=state.items[task.id];
+    const stale=()=>Error('任务或重复日期已变化，请刷新后重试。');
     if(group && (!inWorkGroup(group,meta?.workId) || meta.rootId!==task.rootId || meta.box!==task.box))
       throw Error('任务归属已变化，请刷新后重试。');
-    return this.kernel.toggle(task,!task.done,true);
+    const undo=task.undoRepeat;
+    if(expected!==undefined && (expected?.repeat||meta?.repeat) && !sameOccurrence(meta,expected))throw stale();
+    if(undo || skip || (meta?.repeat && !task.done && !task.undoReopen)){
+      // One reusable native task. The latest occurrence is guarded inside
+      // the journal lock so even two windows cannot advance the same date.
+      if(!meta?.repeat || task.done || !sameNative(task,await this.kernel.get(task.id)))throw stale();
+      const result=await this.change(s=>{
+        assertCollected(s,task);
+        const m=s.items[task.id];
+        if(!m || m.rootId!==task.rootId || m.box!==task.box || m.workId!==meta.workId ||
+           !sameOccurrence(m,undo?.after??meta))throw stale();
+        const next={...m};
+        if(undo){
+          for(const k of ['due','deadline','repeatDay','lastDay','lastAction','occurrence'] as const){
+            const prev=undo.before[k];
+            if(prev===undefined)delete next[k];else Object.assign(next,{[k]:prev});
+          }
+        }else Object.assign(next,advance(m,skip));
+        return {...s,items:{...s.items,[task.id]:next}};
+      });
+      if(undo){const {undoRepeat,advancedTo,...rest}=task;return rest;}
+      if(meta.reminder)this.onCompleted?.(task.id,meta);
+      await finish?.();
+      const after=result.items[task.id];
+      return {...task,advancedTo:after.due||after.deadline,undoRepeat:{before:meta,after}};
+    }
+    const saved=await this.kernel.toggle(task,!task.done,true,task.restoreMarker);
+    this.onChanged?.(state);
+    if(saved.done&&!task.undoReopen){
+      if(meta?.reminder)this.onCompleted?.(task.id,meta);
+      await finish?.();
+    }
+    if(task.done&&meta?.repeat)return {...saved,undoReopen:true};
+    return !task.done && task.marker==='/'?{...saved,restoreMarker:'/'}:saved;
   }
-  async reschedule(task:NativeTodo,base:TodoMeta|undefined,next:TodoPlan,group?:WorkGroupScope):Promise<TodoState>{
+  async batch(rows:readonly NativeTodo[],base:TodoState,patch:BatchEdit,group?:WorkGroupScope){
+    const ids=rows.map(t=>t.id);
+    if(!ids.length||ids.length>48||ids.some(id=>!validId(id))||new Set(ids).size!==ids.length)throw Error('请在当前页选择任务。');
+    if(patch.kind==='date'){
+      if(!validDate(patch.day)||patch.day.length!==10)throw Error('请选择计划日期。');
+      if(patch.clock!==undefined&&patch.clock!==''&&(typeof patch.clock!=='string'||!validDate(patch.day+'T'+patch.clock)))
+        throw Error('请填写完整的开始时间，或留空保留原时段。');
+    }
+    if(patch.kind==='work'&&patch.workId!==undefined&&!validId(patch.workId))throw Error('请选择工作区。');
+    const category=patch.kind==='category'?categoryName(patch.category)||undefined:undefined;
+    const stale=()=>Error('所选任务已变化，本次未修改。请刷新后再选择。');
+    const current=await this.kernel.list({ids,limit:ids.length,done:rows[0].done});
+    const byId=new Map(current.map(t=>[t.id,t]));
+    if(rows.some(t=>!sameNative(t,byId.get(t.id))))throw stale();
+    // Validate the entire page first. Only the selected property changes and
+    // all edits commit together in a single local write.
+    return this.change(s=>{
+      const items={...s.items};
+      for(const task of rows){
+        const prev=base.items[task.id],m=s.items[task.id];
+        assertCollected(s,task);
+        if(!inWorkGroup(group,m?.workId) || m?.workId!==prev?.workId ||
+           (m&&(m.rootId!==task.rootId||m.box!==task.box)))throw stale();
+        const next:TodoMeta={...m,rootId:task.rootId,box:task.box};
+        if(patch.kind==='date'){
+          if(!sameOccurrence(prev,m))throw stale();
+          next.deadline=m?.deadline??m?.due??'';
+          next.due=patch.day+(patch.clock?'T'+patch.clock:m?.due?.slice(10)??'');
+          if(patch.clock&&m?.endTime&&m.due){
+            const end=minutes(patch.clock)+minutes(m.endTime)-minutes(m.due.slice(11));
+            if(end>1440)throw Error('部分任务会跨天，本次未修改。请选择更早的开始时间，或留空保留原时段。');
+            next.endTime=timeString(end);
+          }
+          if(patch.day!==(m?.due||m?.deadline)?.slice(0,10))delete next.repeatDay;
+        }else if(patch.kind==='category'){
+          if(prev?.category!==m?.category)throw stale();
+          if(category)next.category=category;else delete next.category;
+        }else if(patch.workId)next.workId=patch.workId;
+        else delete next.workId;
+        put(items,task.id,next);
+      }
+      return {...s,items};
+    });
+  }
+  async reschedule(task:NativeTodo,base:TodoMeta|undefined,next:TodoPlan,group?:WorkGroupScope,restore?:TodoMeta|null):Promise<TodoState>{
     // Date-only drags and old clients omit optional fields. An explicit
     // undefined from the editor clears one field without replacing the others.
     const category=Object.hasOwn(next,'category')?next.category:base?.category;
     const important=Object.hasOwn(next,'important')?next.important:base?.important;
     const note=Object.hasOwn(next,'note')?next.note:base?.note;
-    return this.edit(task,base,fields({due:next.due,endTime:next.endTime,category,important,note}),undefined,group);
+    return this.edit(task,base,fields({due:next.due,endTime:next.endTime,category,important,note,...timeSettings(base,next)}),undefined,group,restore);
   }
   async saveDraft(task:NativeTodo,base:TodoMeta|undefined,input:TodoFields,source?:string,group?:WorkGroupScope) {
     // Older callers may only know the start. Keep the end on a date-only move
@@ -158,12 +276,12 @@ export class TodoService {
     const keep=base?.endTime && !Object.hasOwn(input,'endTime') && base.due?.slice(11)===input.due?.slice(11);
     const category=Object.hasOwn(input,'category')?input.category:base?.category;
     const note=Object.hasOwn(input,'note')?input.note:base?.note;
-    const data=fields({...input,category,note,endTime:keep?base.endTime:input.endTime});
+    const data=fields({...input,...timeSettings(base,input),category,note,endTime:keep?base.endTime:input.endTime});
     return this.edit(task,base,data,{workId:data.workId,source},group);
   }
   // Keep the edit baseline in the dialog, never in the persisted document.
   private async edit(task:NativeTodo,base:TodoMeta|undefined,next:TodoPlan,
-      details?:Pick<TodoMeta,'workId'|'source'>,group?:WorkGroupScope) {
+      details?:Pick<TodoMeta,'workId'|'source'>,group?:WorkGroupScope,restore?:TodoMeta|null) {
     const current=await this.kernel.get(task.id);
     const moved=(m:TodoMeta|undefined)=>m && (m.rootId!==task.rootId || m.box!==task.box);
     const stale=()=>Error('原任务已变化，请刷新后再编辑。');
@@ -181,11 +299,17 @@ export class TodoService {
       if(group && (moved(latest) || !inWorkGroup(group,latest?.workId) || latest?.workId!==base?.workId))throw stale();
       const merged:TodoMeta={...latest,box:current.box,rootId:current.rootId};
       const conflict=()=>Error('该字段已在其他位置修改。请刷新后再编辑。');
+      // Dates and their rules form one occurrence. Never apply a stale
+      // reminder, rule or drag to a different occurrence, even if the
+      // resulting day happens to be the same (e.g. completion + N days).
+      if((base?.repeat||latest?.repeat||next.repeat||base?.reminder||latest?.reminder||next.reminder)
+          && (!sameSchedule(base,next)||base?.deadline!==next.deadline||base?.reminder!==next.reminder||base?.repeat!==next.repeat)
+          && !sameOccurrence(base,latest))throw conflict();
       // A changed note, star or category can merge with a concurrent
       // move. A same-field conflict rejects the entire edit before saving.
       let scheduleOnly=!details;
       const desired={...next,...details};
-      for(const key of ['note','important','category','workId','source'] as const){
+      for(const key of ['note','important','category','workId','source','deadline','reminder','repeat'] as const){
         if(!details && (key==='workId'||key==='source'))continue;
         const prev=base?.[key],want=desired[key],now=latest?.[key];
         if(prev===want)continue;
@@ -202,9 +326,20 @@ export class TodoService {
         if(next.due)merged.due=next.due;else delete merged.due;
         if(next.endTime)merged.endTime=next.endTime;else delete merged.endTime;
       }
+      if(merged.repeat!==latest?.repeat || (merged.due||merged.deadline)?.slice(0,10)!==(latest?.due||latest?.deadline)?.slice(0,10))delete merged.repeatDay;
+      if(merged.repeat!==latest?.repeat){
+        delete merged.lastDay;delete merged.lastAction;delete merged.occurrence;
+      }
+      if(restore!==undefined && (base?.repeat||restore?.repeat) && !sameOccurrence(base,restore)){
+        if(!sameOccurrence(base,latest))throw conflict();
+        for(const key of ['lastDay','lastAction','occurrence','repeatDay'] as const){
+          if(restore?.[key]===undefined)delete merged[key];
+          else Object.assign(merged,{[key]:restore[key]});
+        }
+      }
+      if(timingError(merged))throw conflict();
       const items={...state.items};
-      if(!merged.note && !merged.source && !merged.manual && !merged.due && !merged.important && !merged.workId && !merged.category)delete items[task.id];
-      else items[task.id]=merged;
+      put(items,task.id,merged);
       return {...state,items};
     });
   }
@@ -241,7 +376,18 @@ export class TodoService {
       const category=Object.hasOwn(input,'category')?extra.category:old?.category;
       const note=Object.hasOwn(input,'note')?extra.note:old?.note;
       if(!manual && !source && !category && !note && !Object.keys(extra).length) delete items[task.id];
-      else items[task.id]={rootId:task.rootId,box:task.box,...extra,...note && {note},...category && {category},...source && {source},...manual && {manual:true}};
+      else items[task.id]={rootId:task.rootId,box:task.box,
+        ...old?.repeat && old.repeat===extra.repeat && {occurrence:old.occurrence,lastDay:old.lastDay,lastAction:old.lastAction,repeatDay:old.repeatDay},...extra,...note && {note},...category && {category},...source && {source},...manual && {manual:true}};
+      return {...s,items};
+    });
+  }
+  async unbind(task:NativeTodo){
+    return this.change(s=>{
+      const old=s.items[task.id];
+      if(!old?.manual || old.box!==task.box || old.rootId!==task.rootId)throw Error('收集范围已变化，请刷新。');
+      const {manual,...meta}=old;
+      const items={...s.items};
+      put(items,task.id,meta);
       return {...s,items};
     });
   }

@@ -1,3 +1,6 @@
+import {SavedFilters} from '../src/todos/saved-filters.ts';
+import {journalId} from '../src/work/local-journal.ts';
+import {dayOffset,todayKey} from '../src/todos/date.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
@@ -10,7 +13,7 @@ import type {NativeTodo,TodoKernel,TodoSeed} from '../src/todos/types.ts';
 
 const id=(n:number)=>'20261219183000-'+String(n).padStart(7,'0');
 const box=id(3), rootId=id(4), work=id(5);
-type PanelOptions=Pick<ConstructorParameters<typeof TodoPanel>[1],'tools'|'works'>;
+type PanelOptions=Pick<ConstructorParameters<typeof TodoPanel>[1],'tools'|'works'|'taskFocus'|'taskFocusMs'|'savedFilters'>;
 function fixture(seed:TodoSeed={},gate?:Promise<void>,overrides:Partial<PanelOptions>={}){
   const dom=new JSDOM('<!doctype html><body><button id="from">open</button></body>');
   const doc=dom.window.document;
@@ -289,7 +292,7 @@ test('搜索请求未返回时按 Esc 仍回到新增草稿，输入法组合中
 test('日程单日创建、重要筛选、完成撤销和编辑改期共用一条原生任务',async t=>{
   const f=fixture();t.after(()=>f.dom.window.close());
   await f.idle();
-  assert.equal(f.el.querySelectorAll('[data-main] nav [data-tab]').length,5);
+  assert.equal(f.el.querySelectorAll('[data-main] nav [data-tab]').length,6);
   assert.ok(f.el.querySelector('[data-tools] nav [data-to=daily]'));
   await f.click('[data-tab=later]');
   assert.equal(f.el.querySelectorAll('[data-to=day]').length,7);
@@ -584,7 +587,7 @@ test('快捷添加处理时间冲突，不会在报错时写入原生块或丢�
   assert.equal(f.input.value,'会前讨论');
   field('[name=endTime]').value='14:30';
   await f.click('.to-submit');
-  assert.deepEqual((await f.service.read()).items[f.rows[0].id],{rootId,box,due:'2032-02-29T13:30',endTime:'14:30'});
+  assert.deepEqual((await f.service.read()).items[f.rows[0].id],{rootId,box,due:'2032-02-29T13:30',endTime:'14:30',deadline:''});
   assert.equal(f.counts().closed,1);
 });
 
@@ -614,7 +617,7 @@ test('首页展示任务名称、日期、起止时间、星标和备注，可�
     }
     await f.add('会议',true);
     const meta=(await f.service.read()).items[f.rows[0].id];
-    assert.deepEqual(meta,full?{rootId,box,note:'准备两页材料',important:true,due:'2030-01-02T08:00',endTime:'09:10'}:undefined);
+    assert.deepEqual(meta,full?{rootId,box,note:'准备两页材料',important:true,due:'2030-01-02T08:00',endTime:'09:10',deadline:''}:undefined);
     assert.equal(f.rows[0].title,'会议');
     assert.equal(f.counts().reads,0);assert.equal(f.counts().listeners,0);
   }
@@ -630,7 +633,7 @@ test('快录手动星标覆盖标题识别，备注仅在列表摘要和编辑�
   (f.query('[data-add] [name=note]') as HTMLTextAreaElement).value=note;
   await f.add(f.input.value,true);
   const current=async()=>(await f.service.read()).items[f.rows[0].id];
-  assert.deepEqual(await current(),{rootId,box,note,due:'2031-11-04T09:00'});
+  assert.deepEqual(await current(),{rootId,box,note,due:'2031-11-04T09:00',deadline:''});
   assert.match(f.query('[data-item-note]').textContent!,/第二行/);
   assert.equal(f.panel.canLeave(),true);
   assert.equal(flag.checked,false);
@@ -768,5 +771,445 @@ test('任务弹窗在切换收集箱和任务时同步标题、无障碍名称�
     assert.equal(f.query('[data-to=tools]').textContent,'返回'+title);
     await f.click('[data-to=tools]');
   }
+  await f.panel.dispose();
+});
+
+test('只在选择时显示批量栏，取消不更改完成状态，批量分配后保留每条任务的截止',async t=>{
+  const f=fixture({view:'all'});t.after(()=>f.dom.window.close());await f.idle();
+  await f.add('明天上午9点 核对提纲',true);
+  await f.add('补充引用');
+  const field=(key:string)=>f.query(key) as HTMLInputElement;
+  await f.click('[data-to=edit]');
+  field('[name=deadlineDay]').value='2030-01-01';
+  field('[name=deadlineClock]').value='17:00';
+  field('[name=reminder]').value='deadline-15';
+  field('[name=repeat]').value='weekly';
+  await f.click('[data-edit] [type=submit]');
+  await f.click('[data-to=select]');
+  assert.ok(f.el.querySelector('[data-batch]:not([hidden])'));
+  await f.click('[data-mark]');
+  await f.click('[data-to=select]');
+  assert.ok(f.rows.every(t=>!t.done));
+  await f.click('[data-to=select]');
+  await f.click('[data-all-page]');
+  const select=field('[data-operation]');
+  select.value='work';select.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));
+  await f.idle();
+  field('[data-batch-value] select').value=work;
+  await f.click('[data-to=batch-save]');
+  const state=await f.service.read();
+  assert.ok(f.rows.every(t=>state.items[t.id].workId===work&&!t.done));
+  assert.equal(state.items[f.rows[0].id].deadline,'2030-01-01T17:00');
+  assert.equal(state.items[f.rows[0].id].reminder,'deadline-15');
+  assert.equal(f.el.querySelector('[data-mark]'),null);
+  await f.click('[data-tab=unscheduled]');
+  assert.equal(f.el.querySelectorAll('article').length,1);
+  assert.match(f.query('article').textContent!,/补充引用/);
+  await f.panel.dispose();
+});
+
+test('批量安排时间只在选择时显示，切换操作清空时间，错误后保留勾选和已填日期',async t=>{
+  const f=fixture({view:'all'});t.after(()=>f.dom.window.close());await f.idle();
+  await f.add('明天上午9点 核对提纲',true);
+  await f.add('补充引用');
+  const field=(selector:string)=>f.query('[data-batch] '+selector) as HTMLInputElement;
+  await f.click('[data-to=edit]');
+  (f.query('[data-edit] [name=endTime]') as HTMLInputElement).value='10:30';
+  await f.click('[data-edit] [type=submit]');
+  const select=async(value:string)=>{
+    const operation=field('[data-operation]');
+    operation.focus();
+    operation.value=value;
+    operation.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));
+    await f.idle();
+  };
+  assert.equal(field('input[type=time]'),null);
+  await f.click('[data-to=select]');
+  await f.click('[data-all-page]');
+  field('input[type=time]').value='20:00';
+  await select('category');
+  assert.equal(field('input[type=time]'),null);
+  await select('date');
+  const clock=field('input[type=time]'),day=field('input[type=date]');
+  assert.equal(f.doc.activeElement,day);
+  assert.equal(clock.value,'');
+  day.value='2028-02-06';clock.value='23:00';
+  await f.click('[data-to=batch-save]');
+  assert.match(f.query('[data-todo-notice]').textContent!,/跨天/);
+  assert.equal(day.value,'2028-02-06');
+  assert.equal(f.el.querySelectorAll('[data-mark]:checked').length,2);
+  clock.value='13:50';
+  await f.click('[data-to=batch-save]');
+  const {items}=await f.service.read();
+  assert.equal(items[f.rows[0].id].endTime,'15:20');
+  assert.ok(f.rows.every(t=>items[t.id].due==='2028-02-06T13:50'&&!t.done));
+  assert.equal(field('input[type=time]'),null);
+  await f.panel.dispose();
+});
+
+test('重复任务在列表可直接跳过、撤销，完成本次不会创建重复块',async t=>{
+  const f=fixture({view:'all'});t.after(()=>f.dom.window.close());await f.idle();
+  await f.click('[data-to=schedule]');
+  (f.query('[name=day]') as HTMLInputElement).value='2028-01-01';
+  (f.query('[name=repeat]') as HTMLSelectElement).value='weekly';
+  await f.add('每周读书会',true);
+  const latest=async()=>(await f.service.read()).items[f.rows[0].id];
+  const original=await latest();
+  await f.click('[data-to=edit]');await f.click('[data-to=skip-repeat]');
+  assert.equal((await latest()).due,'2028-01-08');
+  await f.click('[data-to=undo]');assert.deepEqual(await latest(),original);
+  await f.click('[data-to=toggle]');
+  assert.equal((await latest()).lastAction,'complete');
+  assert.equal(f.rows.length,1);assert.equal(f.rows[0].done,false);
+  await f.panel.dispose();
+});
+
+test('在任务行和详情共享专注，更新按钮不替换编辑区、抢焦点或重读任务，离开时退订',async t=>{
+  const listeners=new Set<()=>void>();
+  let state:'running'|'paused'|undefined, totalReads=0;
+  const emit=()=>listeners.forEach(cb=>cb());
+  const f=fixture({},undefined,{
+    taskFocus:{
+      subscribe(cb){listeners.add(cb);return ()=>listeners.delete(cb);},
+      getState:()=>state,
+      async press(){state=state==='running'?'paused':'running';emit();return '已更新';},
+      async finish(){state=undefined;emit();return '已结束本轮专注。';}
+    },
+    async taskFocusMs(){totalReads++;return 18000;}
+  });
+  t.after(()=>f.dom.window.close());
+  await f.idle();
+  assert.equal(listeners.size,0);
+  await f.add('比对两种假设',true);
+  assert.equal(listeners.size,1);
+  const quick=f.query('.to-row [data-task-focus]');
+  assert.equal(quick.getAttribute('aria-label'),'开始专注');
+  const before=f.counts();
+  await f.click('.to-row [data-task-focus]');
+  assert.equal(quick.dataset.taskFocus,'running');
+  assert.equal(totalReads,0);
+  await f.click('[data-to=edit]');
+  const input=f.query('[data-edit] [name=note]') as HTMLTextAreaElement;
+  const action=f.query('[data-edit] [data-task-focus]');
+  assert.equal(action.textContent,'暂停专注');
+  input.value='未保存的想法';
+  input.focus();
+  state='paused';emit();
+  await f.idle();
+  assert.equal(f.doc.activeElement,input);
+  assert.equal(quick.dataset.taskFocus,'paused');
+  assert.equal(action.textContent,'继续专注');
+  assert.equal(f.query('[data-task-duration]').textContent,'已专注 18 秒');
+  assert.equal(totalReads,1);
+  emit();
+  assert.equal(totalReads,1);
+  await f.click('[data-edit] [data-task-focus]');
+  assert.equal(f.query('[data-task-duration]').hidden,true);
+  const stop=f.query('[data-to=finish-task]');
+  stop.focus();
+  await f.click('[data-to=finish-task]');
+  assert.equal(f.doc.activeElement,action);
+  assert.equal(stop.hidden,true);
+  assert.equal(input.value,'未保存的想法');
+  assert.equal(f.counts().reads,before.reads);
+  assert.equal(f.counts().writes,before.writes);
+  await f.click('[data-to=cancel]');
+  await f.click('[data-tab=done]');
+  assert.equal(listeners.size,0);
+  await f.click('[data-tab=all]');
+  assert.equal(listeners.size,1);
+  await f.panel.dispose();
+  assert.equal(listeners.size,0);
+});
+
+test('更改归属待保存时不误记专注，失败不显示内部报错',async t=>{
+  let presses=0;
+  const f=fixture({},undefined,{taskFocus:{
+    subscribe(){return ()=>{};},getState:()=>undefined,
+    async press(){presses++;throw Error('private host stack');},async finish(){return '';}
+  }});
+  t.after(()=>f.dom.window.close());await f.idle();
+  await f.add('准备读书会',true);await f.click('[data-to=edit]');
+  if(!f.query('[data-to=works]').hidden)await f.click('[data-to=works]');
+  const owner=f.query('[data-edit] [name=work]') as HTMLSelectElement;
+  owner.value=work;
+  await f.click('[data-edit] [data-task-focus]');
+  assert.equal(presses,0);
+  assert.match(f.query('[data-todo-notice]').textContent!,/保存工作区/);
+  owner.value='';
+  await f.click('[data-edit] [data-task-focus]');
+  assert.equal(presses,1);
+  assert.doesNotMatch(f.query('[data-todo-notice]').textContent!,/host stack/);
+  await f.panel.dispose();
+});
+
+test('快速输入、详情和任务行共用重复日期与提醒，空星期不写入，双击只推进一次',async t=>{
+  const f=fixture({view:'all'});t.after(()=>f.dom.window.close());await f.idle();
+  await f.click('[data-to=schedule]');
+  const change=(key:string,value:string)=>{
+    const el=f.query('[data-add] [name='+key+']') as HTMLInputElement;
+    el.value=value;el.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));
+  };
+  change('repeat','week-custom');change('reminder','plan-60');
+  await f.add('2028-02-29 10:00 准备讨论',true);
+  assert.equal(f.counts().writes,0);assert.equal(f.input.value,'2028-02-29 10:00 准备讨论');
+  assert.equal(f.doc.activeElement,f.query('[name=repeatWeekday]'));
+  await f.click('[name=repeatWeekday][value="3"]');await f.click('[name=repeatWeekday][value="5"]');
+  assert.match(f.query('[data-time-preview]').textContent!,/02-29 09:00.*03-01/);
+  await f.click('.to-submit');assert.equal(f.rows.length,1);
+  assert.match(f.query('article').textContent!,/每周三、五 · 计划前 1 小时提醒/);
+  assert.equal(f.query('[data-to=toggle]').title,'完成本次');
+  await f.click('[data-to=toggle]');
+  f.query('[data-to=toggle]').dispatchEvent(new f.dom.window.MouseEvent('click',{bubbles:true,detail:2}));
+  await f.idle();
+  const m=(await f.service.read()).items[f.rows[0].id];
+  assert.equal(m.due,'2028-03-01T10:00');assert.equal(m.occurrence,1);
+  await f.click('[data-to=undo]');await f.click('[data-to=edit]');
+  const form=f.query('[data-edit]');
+  assert.equal(form.querySelectorAll('[name=repeatWeekday]:checked').length,2);
+  await f.click('[data-edit] [data-to=due-clear]');
+  assert.match(form.querySelector('[data-time-preview]')!.textContent!,/计划日期/);
+  await f.panel.dispose();
+});
+
+test('收集箱和任务列表可组合筛选提醒与重复，关闭规则后有反馈，添加普通任务不继承筛选',async t=>{
+  const f=fixture({view:'all'});t.after(()=>f.dom.window.close());await f.idle();
+  for(const [name,reminder,repeat] of [['甲','plan','daily'],['乙','plan-15',''],['丙','','weekly']]){
+    await f.click('[data-to=schedule]');
+    (f.query('[data-add] [name=day]') as HTMLInputElement).value='2028-01-09';
+    (f.query('[data-add] [name=reminder]') as HTMLSelectElement).value=reminder;
+    (f.query('[data-add] [name=repeat]') as HTMLSelectElement).value=repeat;
+    await f.add(name,name==='甲');
+  }
+  const names=()=>Array.from(f.doc.querySelectorAll('article .to-task>span:first-child'),s=>s.textContent!.trim()).sort();
+  assert.equal(f.query('[data-filters]').hidden,true);
+  await f.click('[data-to=filter]');await f.click('[data-has-reminder]');
+  assert.deepEqual(names(),['甲','乙'].sort());
+  await f.click('[data-repeating]');assert.deepEqual(names(),['甲']);
+  await f.click('[data-tab=inbox]');assert.deepEqual(names(),['甲']);
+  await f.click('[data-to=edit]');
+  (f.query('[data-edit] [name=reminder]') as HTMLSelectElement).value='';
+  await f.click('[data-edit] [type=submit]');
+  assert.deepEqual(names(),[]);
+  assert.match(f.query('[data-todo-notice]').textContent!,/移出当前筛选/);
+  await f.click('[data-has-reminder]');assert.deepEqual(names(),['甲','丙'].sort());
+  await f.add('丁');assert.equal(f.panel.snapshot().filters,undefined);assert.equal(names().length,4);
+  await f.panel.dispose();
+});
+
+function filterStore(){
+  const storage={value:null as string|null,reads:0,writes:0,
+    getItem(){this.reads++;return this.value;},
+    setItem(_:string,raw:string){this.writes++;this.value=raw;}};
+  const savedFilters=new SavedFilters(storage,'test-views');
+  const scope=(area:string)=>journalId(['task-filters',area]);
+  return {storage,savedFilters,scope};
+}
+
+function dateControls(f:ReturnType<typeof fixture>){
+  const field=(key:string)=>f.query('['+key+']') as HTMLInputElement;
+  const set=async(key:string,value:string,event='change')=>{
+    const el=field(key);el.value=value;el.dispatchEvent(new f.dom.window.Event(event,{bubbles:true}));await f.idle();
+  };
+  const save=async(name:string)=>{
+    await f.click('[data-to=edit-filter]');
+    await set('data-filter-name',name,'input');
+    await f.click('[data-filter-editor] [type=submit]');
+  };
+  return {field,set,save};
+}
+
+test('常用筛选只在展开时读取，保存、改名、移除不查询任务，切回时按当前数据应用且不保存草稿',async t=>{
+  const {storage,savedFilters,scope}=filterStore();
+  const f=fixture({view:'all'},undefined,{savedFilters});t.after(()=>f.dom.window.close());await f.idle();
+  const {field,set,save}=dateControls(f);
+  await f.add('今天整理书摘',true);await f.add('寄信');
+  assert.equal(storage.reads,0);
+  await f.click('[data-to=filter]');
+  assert.equal(storage.reads,1);
+  await set('data-period','week');
+  assert.equal(f.el.querySelectorAll('article').length,1);
+  await f.click('[data-to=search]');
+  await set('data-query','书摘','input');
+  await f.click('[data-to=edit-filter]');
+  assert.match(f.query('[data-todo-notice]').textContent!,/关键词/);
+  assert.ok(!f.query('[data-filter-editor]'));
+  await f.click('[data-search] [type=submit]');
+  const earlier=f.counts();
+  await save('本周  阅读');
+  assert.equal(field('data-saved-filter').value,'1');
+  assert.deepEqual(savedFilters.list(scope('tasks')),[{name:'本周 阅读',state:{view:'all',keyword:'书摘',filters:{period:'week'}}}]);
+  assert.deepEqual(f.counts(),earlier);
+  await save('本周摘录');
+  assert.equal(storage.writes,2);
+  assert.deepEqual(f.counts(),earlier);
+  await f.click('[data-to=reset-filter]');
+  assert.deepEqual(f.panel.snapshot(),{view:'all'});
+  await f.add('今天读书摘');
+  f.input.value='我正在写的内容';
+  await set('data-saved-filter','1');
+  assert.equal(f.el.querySelectorAll('article').length,2);
+  assert.equal(field('data-query').value,'书摘');
+  assert.equal(f.input.value,'我正在写的内容');
+  await f.click('[data-to=filter]');
+  assert.equal(f.query('[data-saved-filter]'),null);
+  assert.match(f.query('[data-filter-summary]').textContent!,/本周/);
+  await f.click('[data-filter-summary]');
+  assert.equal(field('data-saved-filter').value,'1');
+  const before=f.counts();
+  await f.click('[data-to=edit-filter]');
+  await f.click('[data-to=remove-filter]');
+  assert.equal(savedFilters.list(scope('tasks')).length,1);
+  await f.click('[data-to=remove-filter]');
+  assert.deepEqual(savedFilters.list(scope('tasks')),[]);
+  assert.deepEqual(f.counts(),before);
+  assert.equal(field('data-period').value,'week');
+  await f.click('[data-to=reset-filter]');
+  assert.equal(f.input.value,'我正在写的内容');
+  assert.doesNotMatch(storage.value!,/我正在写/);
+  await f.panel.dispose();
+});
+
+test('工作区、分组、收集箱隔离常用筛选，跨窗口变更和编辑中的行不被覆盖',async t=>{
+  const {savedFilters,scope}=filterStore();
+  const only=scope('work:'+work);
+  const old={name:'交付',state:{view:'all' as const,filters:{period:'overdue' as const}}};
+  await savedFilters.put(only,old);
+  await savedFilters.put(scope('inbox'),{name:'收集箱专用',state:{view:'inbox',filters:{important:true}}});
+  const f=fixture({workId:work},undefined,{savedFilters});t.after(()=>f.dom.window.close());await f.idle();
+  const {field,set}=dateControls(f);
+  await f.add('整理资料',true);
+  await f.click('[data-to=filter]');
+  assert.match(field('data-saved-filter').textContent!,/交付/);
+  assert.doesNotMatch(field('data-saved-filter').textContent!,/收集箱/);
+  await f.click('[data-to=edit]');
+  (f.query('[data-edit] textarea') as HTMLTextAreaElement).value='保留下来的备注';
+  await set('data-saved-filter','1');
+  assert.equal((f.query('[data-edit] textarea') as HTMLTextAreaElement).value,'保留下来的备注');
+  await f.click('[data-to=cancel]');
+  await savedFilters.remove(only,old);
+  const before=f.counts();
+  await set('data-saved-filter','1');
+  assert.deepEqual(f.counts(),before);
+  assert.match(f.query('[data-todo-notice]').textContent!,/已更改/);
+  assert.equal(field('data-saved-filter').hidden,true);
+  await f.click('[data-tab=inbox]');
+  assert.match(field('data-saved-filter').textContent!,/收集箱专用/);
+  await set('data-saved-filter','1');
+  assert.deepEqual(f.panel.snapshot(),{view:'inbox',filters:{important:true}});
+  await f.panel.dispose();
+});
+
+test('保存的具体日期过期、来源被移除时保持空结果，不扩大查询，用户仍能移除旧条件',async t=>{
+  const {savedFilters,scope}=filterStore();
+  const tasks=scope('tasks');
+  await savedFilters.put(tasks,{name:'以前的日期',state:{view:'later',filters:{day:dayOffset(-1)}}});
+  await savedFilters.put(tasks,{name:'旧来源',state:{view:'all',category:'旧分类',filters:{source:'document:'+id(100)}}});
+  const f=fixture({view:'all'},undefined,{savedFilters});t.after(()=>f.dom.window.close());await f.idle();
+  const {field,set}=dateControls(f);
+  await f.add('留在收集箱',true);await f.click('[data-to=filter]');
+  const before=f.counts();
+  await set('data-saved-filter','1');
+  assert.match(f.query('[data-results]').textContent!,/过期/);
+  assert.equal(field('data-saved-filter').value,'1');
+  await f.click('[data-to=edit-filter]');
+  await f.click('[data-to=remove-filter]');await f.click('[data-to=remove-filter]');
+  await set('data-saved-filter','1');
+  assert.equal(field('data-category-filter').value,'旧分类');
+  assert.match(field('data-origin').textContent!,/已移除/);
+  assert.equal(f.el.querySelectorAll('article').length,0);
+  assert.deepEqual(f.counts(),before);
+  await f.click('[data-to=reset-filter]');
+  assert.equal(f.el.querySelectorAll('article').length,1);
+  await f.panel.dispose();
+});
+
+test('计划已过和已逾期分开，主日期跟着命中条件，添加不符合日期的任务自动清除日期条件',async t=>{
+  const f=fixture({view:'all'});t.after(()=>f.dom.window.close());await f.idle();
+  const {field,set}=dateControls(f);
+  for(const [title,plan,deadline] of [['应改期',-2,1],['已超时',-4,-1]] as const){
+    await f.click('[data-to=schedule]');
+    (f.query('[data-add] [name=day]') as HTMLInputElement).value=dayOffset(plan);
+    (f.query('[data-add] [name=deadlineDay]') as HTMLInputElement).value=dayOffset(deadline);
+    await f.add(title,title==='应改期');
+  }
+  await f.click('[data-to=filter]');
+  await set('data-period','missed');
+  assert.equal(f.el.querySelectorAll('article').length,1);
+  assert.match(f.query('article').textContent!,/应改期/);
+  assert.match(f.query('time').textContent!,/待改期/);
+  await set('data-period','overdue');
+  assert.equal(f.el.querySelectorAll('article').length,1);
+  assert.match(f.query('article').textContent!,/已超时/);
+  assert.equal(f.query('time').getAttribute('datetime'),dayOffset(-1));
+  await set('data-period','next7');
+  assert.equal(f.query('time').getAttribute('datetime'),dayOffset(1,todayKey()));
+  await f.add('没有日期的新任务');
+  assert.equal(field('data-period').value,'');
+  assert.equal(f.el.querySelectorAll('article').length,3);
+  await f.panel.dispose();
+});
+
+test('套用或清除常用条件不会静默改写输入中任务的日期或分类',async t=>{
+  const {savedFilters,scope}=filterStore();
+  const tasks=scope('tasks');
+  await savedFilters.put(tasks,{name:'备课',state:{view:'later',category:'教案',filters:{day:dayOffset(4)}}});
+  const f=fixture({view:'today',category:'阅读'},undefined,{savedFilters});t.after(()=>f.dom.window.close());await f.idle();
+  const {field,set}=dateControls(f);
+  await f.click('[data-to=filter]');
+  f.input.value='记录想法';
+  await f.click('[data-to=schedule]');
+  const day=f.query('[data-add] [name=day]') as HTMLInputElement;
+  const category=f.query('[data-add] [name=category]') as HTMLInputElement;
+  assert.equal(day.value,todayKey());
+  await set('data-saved-filter','1');
+  assert.match(f.query('[data-todo-notice]').textContent!,/新任务/);
+  await f.click('[data-to=reset-filter]');
+  assert.equal(day.value,todayKey());
+  assert.equal(category.value,'阅读');
+  assert.equal(field('data-saved-filter').value,'0');
+  assert.equal(f.input.value,'记录想法');
+  assert.deepEqual(f.panel.snapshot(),{view:'today',category:'阅读'});
+  await f.panel.dispose();
+});
+
+test('条件相同也只移除实际选中的名字，编辑时防止覆盖未搜索的新词',async t=>{
+  const {savedFilters,scope}=filterStore();
+  const tasks=scope('tasks');
+  for(const name of ['窗口一','窗口二'])await savedFilters.put(tasks,{name,state:{view:'all',keyword:'书摘'}});
+  const f=fixture({view:'all'},undefined,{savedFilters});t.after(()=>f.dom.window.close());await f.idle();
+  const {field,set}=dateControls(f);
+  await f.click('[data-to=filter]');
+  await set('data-saved-filter','2');
+  assert.equal(field('data-saved-filter').value,'2');
+  await f.click('[data-to=edit-filter]');
+  assert.equal(field('data-filter-name').value,'窗口二');
+  assert.equal(field('data-query').readOnly,true);
+  await f.click('[data-to=remove-filter]');await f.click('[data-to=remove-filter]');
+  assert.deepEqual(savedFilters.list(tasks).map(x=>x.name),['窗口一']);
+  assert.equal(field('data-query').readOnly,false);
+  await set('data-query','新关键词','input');
+  assert.equal(f.panel.canLeave(true),false);
+  await f.click('[data-search] [type=submit]');
+  assert.equal(f.panel.canLeave(),true);
+  await f.panel.dispose();
+});
+
+test('读取失败后不会将收集箱快捷条件写入旧分组',async t=>{
+  const {savedFilters,scope}=filterStore();
+  const group={name:'阅读',works:new Map([[work,'读书会']])};
+  const f=fixture({view:'all',group},undefined,{savedFilters});t.after(()=>f.dom.window.close());await f.idle();
+  const {save}=dateControls(f);
+  await f.click('[data-to=filter]');
+  const original=f.service.read.bind(f.service);
+  f.service.read=async()=>{throw Error('模拟失败');};
+  await f.click('[data-tab=inbox]');
+  assert.equal(f.panel.snapshot().view,'inbox');
+  assert.equal(f.query('[data-to=edit-filter]'),null);
+  f.service.read=original;
+  await f.click('[data-to=reload]');
+  await save('未分配');
+  assert.deepEqual(savedFilters.list(scope('group:阅读')),[]);
+  assert.equal(savedFilters.list(scope('inbox'))[0].name,'未分配');
   await f.panel.dispose();
 });

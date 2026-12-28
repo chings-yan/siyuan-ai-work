@@ -1,4 +1,5 @@
-import {taskLabels} from '../todos/labels.ts';
+import {scheduleRules,taskLabels} from '../todos/labels.ts';
+import {deadlineOf} from '../todos/timing.ts';
 import {pageIcon} from './page-icons.ts';
 import {clockRange,dayKeys,placeRows,rangeFor,timeString,type ScheduleRow,type Scheduled,type PlanView} from './calendar-schedule.ts';
 
@@ -21,22 +22,37 @@ export function planTools(view:PlanView,day:string,tray:boolean){
     action('next',pageIcon('next'),'下一'+viewNames[view])+action('today','今天')+'</div>'+
     '<div class="cal-segment" role="group" aria-label="日历视图">'+choices+'</div>'+
     '<select data-plan-category aria-label="筛选日程分类" hidden></select>'+
-    '<button type="button" data-plan="backlog" title="查看未安排时间的任务，拖到日历上安排时间" aria-pressed="'+flag(tray)+'">'+pageIcon('todos')+'待安排</button>'+
+    '<button type="button" data-plan="backlog" title="查看未安排时间的任务，拖到日历上安排时间" aria-pressed="'+flag(tray)+'">'+pageIcon('todos')+taskLabels.unscheduled+'</button>'+
     action('new',pageIcon('create')+taskLabels.create,taskLabels.create);
+}
+// Keep the date readable in tooltips and the editor. In compact cells omit
+// the redundant second date when a legacy task has a single time.
+export function eventDetails({task,meta}:ScheduleRow){
+  const deadline=deadlineOf(meta);
+  const status=task.done?'已完成':task.marker==='/'?'进行中':'';
+  const rules=task.done?'':scheduleRules(meta);
+  const limit=deadline?'截止 '+safe(deadline.replace('T',' ')):'';
+  return {
+    label:(status?' · '+status:'')+(limit?' · '+limit:'')+(rules?' · '+safe(rules):''),
+    progress:status==='进行中'?'进行中 · ':'',
+    limit:deadline!==meta?.due?limit:'',
+  };
 }
 function event(row:ScheduleRow,when='',style='',body='',resize=false){
   const {task,meta}=row;
   const category=meta?.category?' · '+safe(meta.category):'';
-  const label=safe((when?when+' · ':'')+task.title)+category+(task.done?' · 已完成':'');
+  const {label:detail,progress,limit}=eventDetails(row);
+  const label=safe((when?when+' · ':'')+task.title)+category+detail;
+  const extra=(limit?' · '+limit:'')+category;
   return '<button type="button" data-event="'+safe(task.id)+'"'+(style?' style="'+style+'"':'')+
     (task.done?' data-finished':'')+(meta?.important?' data-important':'')+' title="'+label+'" aria-label="'+label+'">'+
-    (resize?'<i data-resize-start title="拖动调整开始时间"></i>':'')+body+'<b>'+safe(task.title)+(category?'<small>'+category+'</small>':'')+'</b>'+
+    (resize?'<i data-resize-start title="拖动调整开始时间"></i>':'')+body+'<b>'+progress+safe(task.title)+(extra?'<small>'+extra+'</small>':'')+'</b>'+
     (style?'<i data-resize title="拖动调整结束时间"></i>':'')+'</button>';
 }
 export function trayView(rows:ScheduleRow[],next?:string,back=false){
-  return '<span>'+(rows.length?'拖到日历安排时间':'待安排')+'</span>'+ (back?action('first','回到首批'):'')+
-    rows.map(r=>event(r)).join('')+(!rows.length?'<small>'+(next?'这批任务已安排':'本页没有待安排的任务')+'</small>':'')+
-    (next?action('more','下一批'):'');
+  return '<span>'+(rows.length?'拖到日历安排时间':taskLabels.unscheduled)+'</span>'+ (back?action('first','回到首批'):'')+
+    rows.map(r=>event(r)).join('')+(!rows.length?'<small>'+(next?'还有任务未检查':back?'已查到最后，没有更多待安排任务':'没有待安排的任务')+'</small>':'')+
+    (next?action('more',rows.length?'下一批':'继续查找'):'');
 }
 export function listView(rows:Scheduled[]){
   return rows.map(row=>event(row,clockRange(row.slot),'','<time>'+clockRange(row.slot)+'</time>')).join('');

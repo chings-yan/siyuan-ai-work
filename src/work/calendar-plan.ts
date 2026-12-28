@@ -1,19 +1,22 @@
-import {taskLabels} from '../todos/labels.ts';
+import {repeatReceipt,taskLabels} from '../todos/labels.ts';
 import {categoryFilter,categoryOptions} from '../category.ts';
-import type {TodoPlan} from '../todos/service.ts';
+import type {TodoMeta,TodoPlan} from '../todos/service.ts';
 import {isValidDocumentRootId as validId} from '../core.ts';
 import type {WorkGroupScope} from '../todos/types.ts';
 import {UnconfirmedAppend} from '../todos/inbox-id.ts';
 import {dayOffset} from '../todos/date.ts';
+import {deadlineOf} from '../todos/timing.ts';
 import {shiftPeriod} from './calendar-trends.ts';
 import {CalendarDrag} from './calendar-drag.ts';
 import {PlanEditor,type PlanWorks} from './calendar-plan-editor.ts';
+import {taskFocusError,type TaskFocusPort} from './task-focus-controls.ts';
 import {action,listView,planGrid,planTools,trayView} from './calendar-plan-view.ts';
-import {checkDay,clockRange,fieldsFor,fromMeta,rangeFor,readSchedule,readUnscheduled,selectTime,
+import {checkDay,clockRange,fieldsFor,fromMeta,moveDeadline,rangeFor,readSchedule,readUnscheduled,selectTime,
   type PlanIntent,type PlanView,type ScheduleService,type Scheduled,type ScheduleRow,type Slot} from './calendar-schedule.ts';
 
 interface PlanPort {
   api:ScheduleService;
+  taskFocus?:TaskFocusPort;
   today:()=>string;
   works?:PlanWorks;
   verifyGroupWork?(id:string,group:WorkGroupScope):Promise<boolean>;
@@ -21,15 +24,19 @@ interface PlanPort {
   close:()=>void;
   changed:()=>void;
   open:(id:string)=>Promise<void>;
+  openSource?:(id:string)=>Promise<void>;
 }
-type Details=Pick<TodoPlan,'category'|'important'|'note'>;
-type Undo={row:ScheduleRow;slot?:Slot;details?:Details};
+type Details=Pick<TodoPlan,'category'|'important'|'note'|'deadline'|'reminder'|'repeat'>;
+type Undo={row:ScheduleRow;slot?:Slot;details?:Details;toggle?:boolean;previous?:TodoMeta};
 // A missing key preserves the latest value; an explicit undefined clears it.
 function changes(from:Details|undefined,to:Details):Details|undefined{
   const patch:Details={};
   if(from?.category!==to.category)patch.category=to.category;
   if(!!from?.important!==!!to.important)patch.important=to.important;
   if(from?.note!==to.note)patch.note=to.note;
+  if(from?.deadline!==to.deadline)patch.deadline=to.deadline;
+  if(from?.reminder!==to.reminder)patch.reminder=to.reminder;
+  if(from?.repeat!==to.repeat)patch.repeat=to.repeat;
   return Object.keys(patch).length?patch:undefined;
 }
 const hint='点按或拖选空白时段新建任务，拖动任务改期，拉动上下边缘调整时间。';
@@ -223,17 +230,21 @@ export class CalendarPlan {
   }
   private dismiss(){
     if(this.quick){this.port.close();return;}
+    this.clearEditor();
     this.get('.plan-overlay')?.remove();
     this.get('.plan-surface').inert=false;
     this.root.closest('.hwb-calendar')!.querySelector('header')!.inert=false;
-    this.editor=undefined;
     if(this.lastFocus?.isConnected)this.lastFocus.focus({preventScroll:true});
     this.lastFocus=undefined;
+  }
+  private clearEditor(){
+    this.editor?.dispose();
+    this.editor=undefined;
   }
   private edit(slot:Slot,row?:ScheduleRow){
     const layer=this.quick?this.root:this.overlay();
     layer.setAttribute('aria-label',row?taskLabels.edit:taskLabels.create);
-    this.editor=new PlanEditor(layer,this.port.api,slot,row,this.category,this.categories,this.group,this.port.works);
+    this.editor=new PlanEditor(layer,this.port.api,slot,row,this.category,this.categories,this.group,this.port.works,!!this.port.openSource,this.port.taskFocus);
   }
   private list(day:string){
     const layer=this.overlay();
@@ -252,14 +263,34 @@ export class CalendarPlan {
       if(plan==='assign'&&this.port.works){void this.editor.chooseWork(this.port.works);return;}
       const row=this.editor.row;
       if(row){
-        if(plan==='unschedule')void this.change(row);
+        if(button?.hasAttribute('data-task-focus')){
+          if(!row.task.done&&e.detail<=1&&this.port.taskFocus&&this.editor.form.contains(button))
+            void this.pressFocus(this.editor,row,this.port.taskFocus);
+          return;
+        }
+        if(plan==='skip-repeat'||plan==='toggle'||plan==='unschedule'){
+          if(e.detail>1)return;
+          if(this.editor.form.hasAttribute('data-edited')){
+            this.editor.error('请先保存修改，再'+(plan==='skip-repeat'?taskLabels.skipOnce:plan==='unschedule'?'移出日历':'更改完成状态')+'。');
+            return;
+          }
+          if(plan==='unschedule')void this.change(row);
+          else if(plan==='toggle')void this.toggle(row);
+          else if(row.meta?.repeat&&!row.task.done)void this.toggle(row,false,true);
+          return;
+        }
         if(plan==='original')void this.write(async()=>{await this.port.open(row.task.id);return '';});
-        if(plan==='toggle')void this.write(async()=>{
-          if(this.group)await this.verifyOwner(row.meta?.workId);
-          await this.port.api.toggle(row.task,this.group);this.undo=undefined;this.port.changed();
-          return row.task.done?'已标记为未完成':'已标记完成';
-        });
+        if(plan==='source'&&row.meta?.source&&this.port.openSource){
+          const source=row.meta.source;
+          void this.write(async()=>{await this.port.openSource!(source);return '';});
+        }
       }
+      return;
+    }
+    if(plan==='undo'&&this.undo&&!this.loading){
+      const {row,slot,toggle,details}=this.undo;
+      if(toggle)void this.toggle(row,true);
+      else void this.change(row,slot,true,details);
       return;
     }
     if(event&&!this.loading){
@@ -289,7 +320,6 @@ export class CalendarPlan {
       void this.load();return;
     }
     if(this.loading)return;
-    if(plan==='undo'&&this.undo){void this.change(this.undo.row,this.undo.slot,true,this.undo.details);return;}
     if(list){this.list(list);return;}
     const day=quick??target.dataset.monthDay??target.dataset.allday;
     if(day){this.edit({day});return;}
@@ -298,6 +328,24 @@ export class CalendarPlan {
       const b=target.getBoundingClientRect();
       this.edit(selectTime(date,b.height?(e.clientY-b.top)*1440/b.height:540));
     }
+  }
+  // Timer actions use the saved task, not the proposed slot (in particular
+  // the date prefilled for unscheduled items). Do not submit or rebuild the form.
+  private async pressFocus(editor:PlanEditor,row:ScheduleRow,focus:TaskFocusPort){
+    this.saving=true;this.busy();
+    const live=()=>!this.disposed&&this.editor===editor&&editor.form.isConnected;
+    try{
+      const state=focus.getState(row.task.id);
+      if(this.group)await this.verifyOwner(row.meta?.workId);
+      if(!live())return;
+      if(state!==focus.getState(row.task.id))throw Error('专注状态已变化，请重新操作。');
+      const message=await focus.press(row.task,row.meta?.workId);
+      // The button itself confirms normal changes. As on Home, call out a
+      // paused interval from another workspace without shifting the draft.
+      if(live())editor.focusResult(message.startsWith('已暂停上一轮')?message:'');
+    }catch(error){
+      if(live())editor.focusResult(taskFocusError(error));
+    }finally{this.saving=false;this.busy();}
   }
   // Revalidate only the workspace being written. The scope supplied by Home
   // is a snapshot and may have been changed from another SiYuan window.
@@ -313,13 +361,19 @@ export class CalendarPlan {
   }
   private async save(){
     const editor=this.editor;
-    if(!editor||this.saving)return;
+    if(!editor||this.saving||this.disposed)return;
     const value=editor.value();if(!value)return;
-    const {slot,title,notebook,category,important,note,workId}=value;
-    if(editor.row)return this.change(editor.row,slot,false,changes(editor.row.meta,value));
+    const {slot,title,notebook,category,important,note,workId,deadline,reminder,repeat}=value;
+    if(editor.row){
+      const {meta}=editor.row;
+      // Showing an inherited deadline on the form must not migrate the
+      // record when the user edits only a note, category or star.
+      const unchanged=(deadlineOf(meta)??'')===deadline;
+      return this.change(editor.row,slot,false,changes(meta,unchanged?{...value,deadline:meta?.deadline}:value));
+    }
     await this.write(async()=>{
       if(this.group||workId)await this.verifyOwner(workId);
-      const result=await this.port.api.add({title:title!,notebook,fields:{...fieldsFor(slot),...category&&{category},
+      const result=await this.port.api.add({title:title!,notebook,fields:{...fieldsFor(slot),deadline,reminder,repeat,...category&&{category},
         ...important&&{important},...note&&{note},...workId&&{workId}}});
       this.undo=undefined;this.port.changed();
       return result.warning?{warning:result.warning}:this.receipt(workId?'已添加到所选工作区':'已添加到收集箱',category);
@@ -328,19 +382,47 @@ export class CalendarPlan {
   private receipt(message:string,category?:string){
     return this.category===undefined||this.category===(category??'')?message:message+' · 不在当前分类中';
   }
+  private async toggle(row:ScheduleRow,undo=false,skip=false){
+    await this.write(async()=>{
+      if(this.group)await this.verifyOwner(row.meta?.workId);
+      const updated=undo&&row.task.undoRepeat?await this.port.api.toggle(row.task,this.group):
+        await this.port.api.toggle(row.task,this.group,row.meta??null,skip);
+      this.undo=undo?undefined:{row:{task:updated,meta:row.meta},toggle:true};
+      this.port.changed();
+      if(undo)return '已撤销';
+      if(updated.advancedTo)return repeatReceipt(updated.advancedTo,skip);
+      return row.task.done?'已标记为未完成':'已标记完成';
+    });
+  }
   private async change(row:ScheduleRow,slot?:Slot,undo=false,details?:Details){
-    const fields={...fieldsFor(slot),...details};
+    const fields:TodoPlan={...fieldsFor(slot),...details};
     const rescheduled=fields.due!==row.meta?.due||fields.endTime!==row.meta?.endTime;
     if(!rescheduled&&!details){
       if(this.editor)this.dismiss();return;
     }
+    if(rescheduled&&!undo){
+      details={...moveDeadline(row.meta),...details};
+      if(!slot){
+        // Removing a plan disables only reminders/rules without a date.
+        // The journal drops the empty deadline sentinel without a plan.
+        // Restore it on undo so a plan doesn't become a legacy deadline.
+        if(row.meta?.deadline==='')details.deadline=undefined;
+        if(row.meta?.reminder?.startsWith('plan'))details.reminder=undefined;
+        if(row.meta?.repeat&&!deadlineOf(row.meta))details.repeat=undefined;
+      }
+      Object.assign(fields,details);
+    }
     await this.write(async()=>{
       if(this.group)await this.verifyOwner(row.meta?.workId);
-      const result=await this.port.api.reschedule(row.task,row.meta,fields,this.group);
+      // A note/category-only edit may have merged into a newer occurrence
+      // from another window. Never restore recurrence state on its undo.
+      const restore=undo&&(rescheduled||details&&Object.hasOwn(details,'repeat'))?
+        this.undo?.previous??null:undefined;
+      const result=await this.port.api.reschedule(row.task,row.meta,fields,this.group,restore);
       const saved={task:row.task,meta:result.items[row.task.id]};
       // Reverse only fields edited here. A concurrently changed date, note
       // or category must not become part of this window's undo.
-      this.undo=undo?undefined:{row:saved,slot:before(rescheduled?row:saved),
+      this.undo=undo?undefined:{row:saved,previous:row.meta,slot:before(rescheduled?row:saved),
         details:details?changes({...row.meta,...details},row.meta??{}):undefined};
       this.port.changed();
       const message=undo?'已撤销日程修改':!rescheduled?'已更新日程详情':slot?'已安排到 '+slot.day+' · '+clockRange(slot):'已移出日历，任务仍在任务列表中';
@@ -356,8 +438,12 @@ export class CalendarPlan {
       if(this.disposed)return;
       if(slot)this.day=slot.day;
       if(this.quick){
-        if(typeof result==='string')this.port.close();
-        else this.editor!.error(result.warning,true);
+        if(typeof result!=='string')this.editor!.error(result.warning,true);
+        else if(this.undo&&(this.undo.toggle||!this.undo.row.meta?.due)){
+          this.clearEditor();
+          this.root.innerHTML='<div class="plan-bottom"><span role="status"></span>'+action('undo','撤销')+action('cancel','关闭')+'</div>';
+          this.status(result);this.get('[data-plan=cancel]').focus();
+        }else this.port.close();
         return;
       }
       if(this.editor)this.dismiss();
@@ -366,11 +452,11 @@ export class CalendarPlan {
     }catch(err){
       if(this.disposed)return;
       const uncertain=err instanceof UnconfirmedAppend;
-      const text=uncertain?err.message:err instanceof Error&&/^(请|该|原任务|无法|已|任务|收集箱|工作区)/.test(err.message)?
+      const text=uncertain?err.message:err instanceof Error&&/^(请|该|原任务|无法|已|任务|收集箱|工作区|来源)/.test(err.message)?
         err.message:'操作未完成，请刷新核对。';
       this.status(text);
       if(this.editor)this.editor.error(text,uncertain);
-      else await this.load(text);
+      else if(!this.quick)await this.load(text);
     }finally{this.saving=false;this.busy();}
   }
   escape(){
@@ -382,7 +468,7 @@ export class CalendarPlan {
     this.disposed=true;this.version++;
     this.drag?.dispose();this.rows.clear();this.groups.clear();
     this.root.onclick=this.root.onsubmit=this.root.onchange=null;this.categories=[];
-    this.editor=undefined;this.lastFocus=undefined;this.undo=undefined;
+    this.clearEditor();this.lastFocus=undefined;this.undo=undefined;
     this.root.replaceChildren();
   }
 }

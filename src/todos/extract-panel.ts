@@ -3,6 +3,7 @@ import {isValidDocumentRootId} from '../core.ts';
 import type {AiChoice,TodoAssistant} from './assistant.ts';
 import {categoryInput,categoryName,categoryNames} from '../category.ts';
 import {todayKey} from './date.ts';
+import {validDate} from './timing.ts';
 import {UnconfirmedAppend} from './inbox-id.ts';
 import type {TodoService} from './service.ts';
 import type {WorkGroupScope} from './types.ts';
@@ -68,7 +69,7 @@ export class ExtractPanel {
         <label hidden><input type="checkbox" data-work><span data-work-title></span></label>
         <label hidden><input type="checkbox" data-source>保留来源链接</label>
       </div>
-      <div class="to-line"><small class="to-spacer">可修改任务名称、日期和重要标记。</small>
+      <div class="to-line"><small class="to-spacer">可修改任务名称、计划、截止时间和重要标记。</small>
         <button type="button" data-save class="to-primary" disabled>确认添加</button></div>
     </fieldset>
     <output tabindex="-1" aria-live="polite"></output>`;
@@ -215,12 +216,32 @@ export class ExtractPanel {
     const row=this.host.ownerDocument.createElement('fieldset');row.dataset.entry='';
     row.innerHTML=`<div class="to-line"><input type="checkbox" data-choose aria-label="选择第 ${n} 项">
       <input class="to-spacer" data-title-edit maxlength="500" aria-label="第 ${n} 项${taskLabels.name}"></div>
-      <div class="to-line"><input type="date" data-day aria-label="第 ${n} 项日期"><input type="time" data-time aria-label="第 ${n} 项时间">
+      <div class="to-line"><label>计划<input type="date" data-day aria-label="第 ${n} 项计划日期"></label><input type="time" data-time aria-label="第 ${n} 项计划时间">
+      <button type="button" data-add-deadline aria-label="第 ${n} 项添加截止日期">＋ 截止</button>
       <label><input type="checkbox" data-important>重要</label></div><small></small>`;
     this.get('[data-title-edit]',row).value=s.title;
-    const day=this.get('[data-day]',row),time=this.get('[data-time]',row);
-    day.value=s.due?.slice(0,10)??'';time.value=s.due?.slice(11)??'';
-    day.onchange=()=>{if(!day.value)time.value='';};
+    const populate=(prefix:string,value?:string)=>{
+      const day=this.get('[data-'+prefix+'day]',row),time=this.get('[data-'+prefix+'time]',row);
+      day.value=value?.slice(0,10)??'';time.value=value?.slice(11)??'';
+      day.onchange=()=>{if(!day.value)time.value='';};
+      return day;
+    };
+    populate('',s.due);
+    const add=this.get('[data-add-deadline]',row);
+    const expand=(value?:string)=>{
+      if(add.hidden)return;
+      const line=row.ownerDocument.createElement('div');
+      line.className='to-line';
+      line.innerHTML=`<label>截止<input type="date" data-deadline-day aria-label="第 ${n} 项截止日期"></label>
+        <input type="time" data-deadline-time aria-label="第 ${n} 项截止时间">
+        <button type="button" data-remove-deadline aria-label="移除第 ${n} 项截止日期">移除</button>`;
+      add.hidden=true;add.parentElement!.after(line);
+      this.get('[data-remove-deadline]',line).onclick=()=>{line.remove();add.hidden=false;add.focus();};
+      const day=populate('deadline-',value);
+      if(!value)day.focus();
+    };
+    add.onclick=()=>expand();
+    if(s.deadline)expand(s.deadline);
     this.get('[data-important]',row).checked=!!s.important;
     return row;
   }
@@ -238,14 +259,21 @@ export class ExtractPanel {
     const field=(key:string)=>this.get('[data-'+key+']',row);
     const title=field('title-edit').value.replace(/\u200b/g,'').trim();
     if(!title||title.length>500||/[\x00-\x1f\x7f\u2028\u2029]/.test(title))throw Error('请填写任务名称，最多 500 字。');
-    const day=field('day'),time=field('time');
-    if(!day.validity.valid||!time.validity.valid||(!day.value&&time.value)||day.value.length>10)throw Error('请核对日期。设置时间时也需要选择日期。');
-    const due=day.value+(time.value?'T'+time.value:'');
+    const readDate=(prefix:string,label:string)=>{
+      const day=field(prefix+'day'),time=field(prefix+'time');
+      const value=day.value+(time.value?'T'+time.value:'');
+      if(!day.validity.valid||!time.validity.valid||(value&&!validDate(value))){
+        throw Error('请核对'+label+'日期。设置时间时也需要选择日期。');
+      }
+      return value;
+    };
+    const due=readDate('','计划');
+    const deadline=row.querySelector('[data-deadline-day]')?readDate('deadline-','截止'):'';
     const book=this.get('[data-notebook]');
     const workId=this.opts.group?this.get('[data-batch-work]').value:this.get('[data-work]').checked?this.opts.workId:undefined;
     if(this.opts.group&&(!isValidDocumentRootId(workId)||!this.opts.group.works.has(workId)))throw Error('请选择本组的工作区。');
     return {title,notebook:book.hidden?undefined:book.value,source:this.get('[data-source]').checked?this.opts.source:undefined,
-      fields:{category:categoryName(this.get('[name=category]').value)||undefined,important:field('important').checked,due:due||undefined,workId}};
+      fields:{category:categoryName(this.get('[name=category]').value)||undefined,important:field('important').checked,due:due||undefined,deadline,workId}};
   }
   private async save(){
     const confirm=this.get('[data-confirm]'),{signal}=this.opts;
@@ -255,7 +283,7 @@ export class ExtractPanel {
     let batch:Input[];
     try{batch=chosen.map(row=>this.input(row));}
     catch(error){this.notice(message(error));return;}
-    if(new Set(batch.map(item=>JSON.stringify([item.title,item.fields.due]))).size!==batch.length){
+    if(new Set(batch.map(item=>JSON.stringify([item.title,item.fields.due,item.fields.deadline]))).size!==batch.length){
       this.notice('所选任务的名称和时间重复。请修改名称或取消重复勾选。');return;
     }
     const before=this.saved;

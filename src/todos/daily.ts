@@ -1,6 +1,8 @@
 import type {AiChoice} from './assistant.ts';
 import {ReminderNotSent,type ReminderTarget} from './hermes.ts';
 import type {TodoService} from './service.ts';
+import {deadlineOf,todayTime} from './timing.ts';
+import {taskLabels} from './labels.ts';
 import {todayKey} from './date.ts';
 
 export interface DailyPlan {
@@ -13,7 +15,7 @@ export interface DailyPlan {
 // Only an explicit deferred flag can release that skip. Old dates remain claims.
 type RecordState={plan:DailyPlan;day?:string;deferred?:true;status?:string}
   |{disabled:true;day:string;plan?:never;deferred?:never};
-type Item={title:string;due:string;important?:boolean};
+type Item={title:string;due:string;planned?:true;important?:boolean};
 interface Options {
   storage?:Pick<Storage,'getItem'|'setItem'|'removeItem'>;
   key:string;
@@ -39,18 +41,18 @@ function checked(plan:DailyPlan):DailyPlan{
 const clock=(now:Date)=>String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');
 const trimTitle=(s:string)=>Array.from(s.replace(/[\s\x00-\x1f\x7f]+/g,' ').trim()).slice(0,90).join('');
 const unavailable=()=>Error('本机提醒设置不可用，请检查思源桌面存储。');
-const noDueTasks='没有到期或逾期的任务。',changedTasks='任务已变化，未转发。';
+const noDueTasks=taskLabels.emptyToday+'。',changedTasks='任务已变化，未转发。';
 // Keep the original dispatch receipt intact. Only display known legacy system messages differently.
 function displayStatus(status?:string,day?:string){
   const prefix=day && status?.startsWith(day+' · ')?day+' · ':'';
-  if(status===prefix+'没有到期或逾期的待办。')return prefix+noDueTasks;
+  if(status===prefix+'没有到期或逾期的待办。')return prefix+'没有到期或逾期的任务。';
   if(status===prefix+'待办已变化，未转发。')return prefix+changedTasks;
   return status;
 }
 const list=(items:Item[],more:boolean,today:string)=>{
   const lines=items.map((item,i)=>{
     const d=item.due.slice(0,10),time=item.due.slice(11);
-    return (i+1)+'. '+(item.important?'★ ':'')+(d<today?'逾期 '+d:'今天')+(time?' '+time:'')+'  '+item.title;
+    return (i+1)+'. '+(item.important?'★ ':'')+(item.planned?'今天计划':d<today?'逾期 '+d:'今天截止')+(time?' '+time:'')+'  '+item.title;
   });
   return ['任务提醒 · '+today,...lines,...(more?['还有其他记录，请在「今天」里查看。']:[])].join('\n');
 };
@@ -112,7 +114,7 @@ export class TodoDaily {
   private currentDay(){try{return this.read()?.day;}catch{return undefined;}}
   private async collect(){
     const state=await this.o.api.read();
-    const items:Item[]=[];
+    const items:Item[]=[],today=todayKey(this.now());
     let root='',next:string|undefined;
     // Skip checked/deleted items with bounded reads. Never enumerate notebooks.
     for(let i=0;i<6;i++){
@@ -120,9 +122,10 @@ export class TodoDaily {
       next=page.next;
       for(const row of page.rows){
         const m=state.items[row.id];
-        if(!m?.due || row.done)continue;
+        const due=m&&todayTime(m,today);
+        if(!due || row.done)continue;
         if(!root)root=row.rootId;
-        items.push({title:trimTitle(row.title),due:m.due,...(m.important?{important:true}:{})});
+        items.push({title:trimTitle(row.title),due,...(due!==deadlineOf(m)?{planned:true as const}:{}),...(m.important?{important:true}:{})});
         if(items.length>24)break;
       }
       if(!next || items.length>24)break;
@@ -131,7 +134,7 @@ export class TodoDaily {
   }
   async preview(){
     const {items,more}=await this.collect();
-    return items.length?list(items,more,todayKey(this.now())):more?'尚未找到到期任务，请在「今天」里继续查看。':'今天'+noDueTasks;
+    return items.length?list(items,more,todayKey(this.now())):more?'已达到读取上限，请在「今天」里继续查看。':noDueTasks;
   }
   async check(){
     if(this.disposed || this.request)return;
@@ -161,7 +164,7 @@ export class TodoDaily {
         const batch=await this.collect();
         if(!live())return;
         if(!batch.items.length){
-          if(batch.more)this.o.local('请在「今天」里继续查看到期任务。');
+          if(batch.more)this.o.local('请在「今天」里继续查看任务。');
           finish(batch.more?'已达到单次读取上限。':noDueTasks);return;
         }
         let text=list(batch.items,batch.more,day),fallback=false;

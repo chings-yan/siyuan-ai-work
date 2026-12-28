@@ -1,9 +1,12 @@
 import {taskDestination,taskLabels} from '../todos/labels.ts';
+import {bindTimeFields,focusTimeError,timeFields,timeFieldValues} from '../todos/time-fields.ts';
+import {timingError} from '../todos/timing.ts';
 import {categoryInput,categoryName,categoryNames,categorySuggestions} from '../category.ts';
 import {isValidDocumentRootId as validId} from '../core.ts';
 import type {WorkGroupScope} from '../todos/types.ts';
 import {action,safe} from './calendar-plan-view.ts';
-import {checkDay,minutes,timeString,type ScheduleRow,type ScheduleService,type Slot} from './calendar-schedule.ts';
+import {taskFocusButton,updateTaskFocusButton,type TaskFocusPort} from './task-focus-controls.ts';
+import {checkDay,fieldsFor,minutes,timeString,type ScheduleRow,type ScheduleService,type Slot} from './calendar-schedule.ts';
 
 function workspace(group:WorkGroupScope,row?:ScheduleRow){
   const {works}=group,name=safe(group.name||'未分组');
@@ -18,9 +21,11 @@ export class PlanEditor {
   readonly form:HTMLFormElement;
   private ready:boolean;
   private loadingWorks=false;
+  private unwatchFocus?:()=>void;
   private previousStart?:number;
   constructor(host:HTMLElement,api:ScheduleService,slot:Slot,readonly row?:ScheduleRow,
-      category?:string,names:readonly string[]=[],private readonly group?:WorkGroupScope,works?:PlanWorks){
+      category?:string,names:readonly string[]=[],private readonly group?:WorkGroupScope,works?:PlanWorks,canOpenSource=false,
+      focus?:TaskFocusPort){
     const editing=!!row;
     this.ready=editing;
     this.previousStart=slot.start??540;
@@ -30,27 +35,46 @@ export class PlanEditor {
     form.noValidate=true;
     const start=timeString(this.previousStart);
     const end=slot.start===undefined?'10:00':slot.end!==undefined&&slot.end<1440?timeString(slot.end):'';
-    form.innerHTML='<strong>'+(editing?taskLabels.edit:taskLabels.create)+'</strong>'+
+    const title='<strong>'+(editing?taskLabels.edit:taskLabels.create)+'</strong>';
+    form.innerHTML=(focus&&row&&!row.task.done?
+      '<div class="plan-heading">'+title+taskFocusButton(focus.getState(row.task.id),false)+
+      '<small role="status" data-plan-focus-status></small></div>':title)+
       '<div class="plan-pair">'+
-      (row?'<div class="plan-title"><small>'+taskLabels.name+'</small>'+safe(row.task.title)+'</div>':
+      (row?'<div class="plan-title"><small>'+taskLabels.name+(row.task.marker==='/'?' · 进行中':'')+'</small>'+safe(row.task.title)+'</div>':
         '<label>'+taskLabels.name+'<input name="title" maxlength="500" placeholder="要做什么？" autocomplete="off" required></label>')+
       '<label class="plan-check plan-star"><input name="important" type="checkbox" '+(row?.meta?.important?'checked':'')+'>重要</label></div>'+
-      '<div class="plan-pair"><label>日期<input type="date" name="date" value="'+slot.day+'" required></label>'+
+      '<div class="plan-pair"><label>计划日期<input type="date" name="date" value="'+slot.day+'" required></label>'+
       '<label class="plan-check"><input name="allDay" type="checkbox" '+(slot.start===undefined?'checked':'')+'>全天</label></div>'+
       '<div class="plan-times"><div class="plan-pair"><label>开始<input name="start" type="time" value="'+start+'"></label>'+
       '<label>结束（可选）<input name="end" type="time" value="'+end+'"></label></div>'+
       '<label class="plan-check"><input name="midnight" type="checkbox" '+(slot.end===1440?'checked':'')+'>至当日 24:00</label></div>'+
+      timeFields(row?.meta)+
       '<div class="plan-pair">'+(group?workspace(group,row):row?
         '<small class="plan-owner" data-plan-owner>归属 · '+(row.meta?.workId?'工作区':'收集箱')+'</small>':works?
         '<label>归属'+action('assign',taskLabels.unassigned+' ▾','选择工作区')+'</label>':'')+
       '<label>分类'+categoryInput('category',row?row.meta?.category:category,names)+'</label></div>'+
       '<label>备注<textarea name="note" maxlength="500" rows="2" placeholder="选填，仅显示在工作台">'+safe(row?.meta?.note||'')+'</textarea></label>'+
       (editing?'':'<div class="plan-book">正在读取收集箱…</div>')+
-      '<div class="plan-error" role="alert"></div>'+
-      (row?'<div class="plan-extras">'+action('original','打开原文')+action('toggle',row.task.done?taskLabels.reopen:taskLabels.complete)+(row.meta?.due?action('unschedule','移出日历'):'')+'</div>':'')+
-      '<div class="plan-submit">'+action('cancel','取消')+'<button type="submit" data-plan="save">'+(editing?'保存':'添加')+'</button></div>';
+      (row?'<div class="plan-extras">'+action('original','打开任务块')+
+        (row.meta?.source&&canOpenSource?action('source','查看来源'):'')+
+        action('toggle',row.task.done?taskLabels.reopen:row.meta?.repeat?taskLabels.completeOnce:taskLabels.complete)+
+        (row.meta?.repeat&&!row.task.done?action('skip-repeat',taskLabels.skipOnce):'')+
+        (row.meta?.due?action('unschedule','移出日历'):'')+'</div>':'')+
+      '<div class="plan-submit"><div class="plan-error" role="alert"></div>'+
+      action('cancel','取消')+'<button type="submit" data-plan="save">'+(editing?'保存':'添加')+'</button></div>';
     host.append(form);
+    bindTimeFields(form);
+    // Watch only the open editor, never each event on the board. Keep the
+    // same button and input nodes when the toolbar or a peer changes state.
+    if(focus&&row&&!row.task.done){
+      const button=form.querySelector<HTMLButtonElement>('[data-task-focus]')!;
+      this.unwatchFocus=focus.subscribe(()=>{
+        if(form.isConnected&&updateTaskFocusButton(button,focus.getState(row.task.id)))this.focusResult('');
+      });
+    }
+    if(row)form.oninput=()=>{form.dataset.edited='';};
     form.onchange=e=>{
+      if(row)form.dataset.edited='';
       const key=(e.target as HTMLInputElement).name;
       if(key==='end'&&this.field('end').value==='00:00'){
         this.field('midnight').checked=true;this.field('end').value='';
@@ -71,6 +95,10 @@ export class PlanEditor {
     if(!editing)void this.destination(api,!names.length);
     else if(!group && row?.meta?.workId && works)void this.showOwner(row.meta.workId,works);
   }
+  focusResult(message:string){
+    this.form.querySelector<HTMLElement>('[data-plan-focus-status]')!.textContent=message;
+  }
+  dispose(){this.unwatchFocus?.();this.unwatchFocus=undefined;}
   private async showOwner(id:string,works:PlanWorks){
     const label=this.form.querySelector<HTMLElement>('[data-plan-owner]')!;
     // Only resolve the selected task's owner. Keep editing available if it is offline.
@@ -168,11 +196,22 @@ export class PlanEditor {
       if(!this.field('midnight').checked&&this.field('end').validity.badInput){this.error('请检查结束时间。');return;}
       if(slot.end!==undefined&&slot.end<=slot.start){this.error('结束时间应晚于开始时间。跨天任务请分段安排。');return;}
     }
+    let timing:ReturnType<typeof timeFieldValues>;
+    try{
+      timing=timeFieldValues(this.form);
+      const error=timingError({...fieldsFor(slot),...timing});
+      if(error)throw Error(error);
+    }catch(err){
+      this.form.querySelector('details')!.open=true;
+      this.error(err instanceof Error?err.message:'请检查截止和提醒时间。');
+      focusTimeError(this.form);
+      return;
+    }
     try{
       const category=categoryName(this.field('category').value)||undefined;
       const important=this.field('important').checked||undefined;
       const note=this.field('note').value.trim()||undefined;
-      return {title,notebook,slot,category,important,note,workId};
+      return {title,notebook,slot,category,important,note,workId,...timing};
     }catch(err){
       this.error(err instanceof Error?err.message:'请检查分类。');
       this.field('category').focus();
