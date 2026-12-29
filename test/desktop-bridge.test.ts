@@ -272,3 +272,43 @@ test('已保存的旧连接可位于其他本机端口，修复和恢复都不�
  assert.equal((await launch('restore',result.recoveryId)).result.token,result.token);
  assert.deepEqual(observed,['/health']);
 });
+
+test('upgrade rebinds only a verified private pairing when its old port is busy and preserves the first address',async t=>{
+ const f=await fixture(t);
+ const primary=await f.start('connect','',{SIYUAN_BRIDGE_TOKEN:'b'.repeat(64)});
+ assert.equal(primary.result.type,'ready');
+ const initial=await f.start('recover');
+ assert.equal(initial.result.type,'ready');
+ const {recoveryId,token,url}=initial.result;
+ const path=join(f.home,'state','desktop-private-v1','desktop-owner-v1.json');
+ const stop=async(child:any)=>{child.kill('SIGTERM');await once(child,'exit');};
+ await stop(initial.child);
+ const seen:any[]=[];
+ const occupy=async(url:string)=>{
+  const server=createServer((req,res)=>{
+   seen.push({path:req.url,token:req.headers['x-siyuan-collab-token']});
+   res.end('{"ok":true,"service":"siyuan-ai-collab-bridge"}');
+  });
+  server.listen(Number(new URL(url).port),'127.0.0.1');await once(server,'listening');t.after(()=>server.close());
+ };
+ await occupy(url);
+ const before=await readFile(path,'utf8');
+ const wrong=await f.start('restore','0'.repeat(64),{},undefined,{allowRebind:true});
+ assert.equal(wrong.result.type,'skipped');assert.equal(await readFile(path,'utf8'),before);
+ const migrated=await f.start('restore',recoveryId,{},undefined,{allowRebind:true});
+ assert.equal(migrated.result.type,'ready');assert.notEqual(migrated.result.url,url);
+ assert.equal(migrated.result.pairingOrigin,url);
+ assert.equal(migrated.result.token,token);assert.equal(migrated.result.recoveryId,recoveryId);
+ const receipt=JSON.parse(await readFile(path,'utf8'));
+ assert.equal(receipt.loopbackPort,Number(new URL(migrated.result.url).port));
+ assert.equal(receipt.originPort,Number(new URL(url).port));
+ assert.equal((await fetch(migrated.result.url+'/connections',{headers:{'X-Siyuan-Collab-Token':token}})).status,200);
+ const again=await f.start('restore',recoveryId);
+ assert.equal(again.result.started,false);assert.equal(again.result.pairingOrigin,url);
+ await stop(migrated.child);
+ await occupy(migrated.result.url);
+ const repair=await f.start('recover');
+ assert.equal(repair.result.type,'ready');assert.equal(repair.result.pairingOrigin,url);
+ assert.equal(repair.result.token,token);assert.equal(repair.result.recoveryId,recoveryId);
+ assert.ok(seen.length>0&&seen.every(r=>r.path==='/health'&&!r.token));
+});

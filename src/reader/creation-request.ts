@@ -28,12 +28,12 @@ export class ReaderCreationRequests {
   async resume(sourceId:string,operationId:string):Promise<CreationRequest>{const request=await this.pending(sourceId);if(!request||request.operationId!==operationId)throw Error('原创建请求已变化，请重新选择；未发起新建');return request;}
   async begin(sourceId:string,title:string):Promise<CreationRequest>{
     const previous=await this.read(sourceId);if(previous?.state==='pending')return previous;
-    if(!validTitle(title))throw Error('工作区名称格式无效');
+    if(!validTitle(title))throw Error('项目名称格式无效');
     const request:CreationRequest={schemaVersion:1,sourceId,title:title.trim(),operationId:crypto.randomUUID(),state:'pending',workspaceId:null};
     await this.save(request);return request;
   }
   async complete(request:CreationRequest,workspaceId:string):Promise<void>{
-    if(!isValidDocumentRootId(workspaceId))throw Error('Workspace ID 无效');
+    if(!isValidDocumentRootId(workspaceId))throw Error('阅读记录 ID 无效');
     const current=await this.read(request.sourceId);
     if(current?.operationId!==request.operationId)throw Error('创建请求身份发生变化，未覆盖记录');
     await this.save({...request,state:'completed',workspaceId});

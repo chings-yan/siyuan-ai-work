@@ -1,13 +1,14 @@
 import {BridgeError,checkedBridgeUrl,HermesBridgeClient} from '../bridge.ts';
 import {runModelConversation,type ModelStep} from './agent.ts';
-import type {ModelChatContext,ModelChatScope,ModelChatTarget} from './contracts.ts';
+import type {ModelChatContext,ModelChatScope,ModelChatTarget,ModelChatCatalog,ModelChatReasoning} from './contracts.ts';
 import type {ModelChatStore} from './store.ts';
 
 import {subscriptionStep,type SubscriptionAction,type SubscriptionPort} from './subscription.ts';
 
 type Pairing={bridgeUrl:string;capabilityToken:string};
 type Client=SubscriptionPort & {
- modelChatCatalog(kind:'api'|'codex',signal?:AbortSignal):Promise<{choices:ModelChatTarget[];notice?:string;issue?:string;managed?:boolean}>;
+ modelChatCatalog(kind:'api'|'codex',signal?:AbortSignal):Promise<ModelChatCatalog>;
+ modelChatReasoning?(target:ModelChatTarget,signal?:AbortSignal):Promise<ModelChatReasoning|undefined>;
  modelChatTurn(input:ModelStep&{target:ModelChatTarget},signal?:AbortSignal):Promise<string>;
 };
 interface Options{
@@ -51,6 +52,14 @@ export class ModelChatService {
   const origin=this.pairing();this.connected(origin);
   const catalog=await this.client(origin).modelChatCatalog(kind,signal);
   signal?.throwIfAborted();this.connected(origin);return catalog;
+ }
+ async reasoning(target:ModelChatTarget,signal?:AbortSignal):Promise<ModelChatReasoning|undefined>{
+  signal?.throwIfAborted();
+  if(target.kind==='openclaw')return;
+  if(target.kind==='codex')return (await this.catalog('codex',signal)).reasoning?.[target.identity];
+  const origin=this.pairing();this.connected(origin);
+  const result=await this.client(origin).modelChatReasoning?.(target,signal);
+  signal?.throwIfAborted();this.connected(origin);return result;
  }
  subscribe(listener:()=>void){this.listeners.add(listener);return ()=>{this.listeners.delete(listener);};}
  changed(){for(const listener of this.listeners)listener();}

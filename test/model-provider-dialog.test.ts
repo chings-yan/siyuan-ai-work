@@ -30,6 +30,16 @@ test('全局设置可独立打开服务商，键盘可返回，关闭后不保�
  for(let n=0;n<100&&add.disabled;n++)await new Promise(r=>setTimeout(r,10));
  assert.equal(add.disabled,false);
  add.click();
+ const search=root().querySelector<HTMLInputElement>('[data-reader-provider-search]')!;
+ const preset=root().querySelector<HTMLSelectElement>('[data-reader-provider-preset]')!;
+ search.value='a';search.dispatchEvent(new dom.window.Event('input'));
+ assert.ok(preset.size>1&&preset.options.length>preset.size);
+ assert.equal(dom.window.getComputedStyle(preset).overflow,'auto');
+ search.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+ assert.equal(doc.activeElement,preset);
+ search.value='';search.dispatchEvent(new dom.window.Event('input'));
+ assert.ok(!preset.hasAttribute('size'));
+ assert.equal(dom.window.getComputedStyle(preset).overflow,'hidden');
  const key=root().querySelector<HTMLInputElement>('[data-reader-provider-key]')!;
  key.value='fixture-only';key.focus();escape();
  assert.ok(root()?.isConnected);

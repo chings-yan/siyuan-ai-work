@@ -8,9 +8,12 @@ import {visitDue} from './calendar-due.ts';
 
 export type ScheduleService=Pick<TodoService,'read'|'kernel'|'reschedule'|'add'|'toggle'>;
 export type PlanView='day'|'week'|'month';
+export const defaultCalendarView='month';
+export const calendarViewNames={month:'月',week:'周',day:'日'} as const;
+export type OpenProjectTimeline=(workId:string,day:string)=>void;
 type ReadPort=Pick<ScheduleService,'read'|'kernel'>;
-export type PlanIntent=({kind:'new'}|{kind:'edit';id:string}|{kind:'day'}|{kind:'browse'})&{view?:PlanView;category?:string;group?:WorkGroupScope};
-export interface ScheduleRow {task:NativeTodo; meta?:TodoMeta}
+export type PlanIntent=({kind:'new'}|{kind:'edit';id:string;timelineWorkId?:string;openProjectTimeline?:OpenProjectTimeline}|{kind:'day'}|{kind:'browse'})&{view?:PlanView;category?:string;group?:WorkGroupScope};
+export interface ScheduleRow {task:NativeTodo; meta?:TodoMeta; projectName?:string}
 export interface Slot {day:string;start?:number;end?:number}
 export interface Scheduled extends ScheduleRow {slot:Slot}
 export interface Placement {row:Scheduled;start:number;end:number;lane:number;lanes:number}
@@ -93,14 +96,23 @@ export function placeRows(rows:Scheduled[]):Placement[]{
   return result;
 }
 
+const byStart=(a:Scheduled,b:Scheduled)=>(a.slot.start??-1)-(b.slot.start??-1);
+// Show the same two tasks on Home and in the month grid, even when an
+// earlier completed task would otherwise displace an unfinished one.
+export const byAgendaPriority=(a:Scheduled,b:Scheduled)=>
+  Number(a.task.done)-Number(b.task.done) || byStart(a,b) ||
+  Number(!!b.meta?.important)-Number(!!a.meta?.important) ||
+  (a.task.id<b.task.id?1:a.task.id>b.task.id?-1:0);
+const byTime=(a:Scheduled,b:Scheduled)=>byStart(a,b)||Number(a.task.done)-Number(b.task.done);
+
 export async function readSchedule(api:ReadPort,start:string,end:string,current:()=>boolean,
-    onlyId?:string,category?:string,onCategories?:(names:string[])=>void,group?:WorkGroupScope){
+    onlyId?:string,category?:string,onCategories?:(names:string[])=>void,group?:WorkGroupScope,view?:PlanView){
   const groups=new Map<string,Scheduled[]>();
   await visitDue(api,start,end,current,(task,meta)=>{
     const slot=fromMeta(meta),group=groups.get(slot.day)??[];
     group.push({task,meta,slot});groups.set(slot.day,group);
   },onlyId,category,onCategories,group);
-  for(const rows of groups.values())rows.sort((a,b)=>(a.slot.start??-1)-(b.slot.start??-1)||Number(a.task.done)-Number(b.task.done));
+  for(const rows of groups.values())rows.sort(view==='month'?byAgendaPriority:byTime);
   return groups;
 }
 

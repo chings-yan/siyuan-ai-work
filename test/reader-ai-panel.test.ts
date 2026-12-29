@@ -61,3 +61,43 @@ test('a source switch during a delete decision keeps the local chat',async()=>{c
  const yes=answerNext(f.dom.window.document);click(f.root,'[data-reader-ai-delete]');f.source=T;
  await yes;await tick();assert.equal((await f.ai.state(W)).chats[0].lifecycle,'active');
  }finally{f.panel.dispose();f.ai.dispose();f.dom.window.close();}});
+
+test('reading chat loads only its own session on expansion and verifies model and reasoning writes without changing the draft',async()=>{
+ const f=await mounted(),original=globalThis.fetch;
+ try{
+  click(f.root,'[data-reader-ai-new]');await tick();
+  const input=f.root.querySelector('textarea')!;
+  const type=(s:string)=>{input.value=s;input.dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));};
+  type('第一问');click(f.root,'[data-reader-ai-send]');await tick();
+  const id=(await f.ai.state(W)).activeChatId!;
+  const target=await f.ai.modelTarget(W,id);
+  assert.deepEqual(target.route,{kind:'v2',chatId:id});
+  const calls:string[]=[],changes:unknown[]=[];
+  let modelKey='a',reasoningEffort='low';
+  globalThis.fetch=async(url,init)=>{
+   calls.push(new URL(String(url)).pathname);
+   if(init?.method==='POST'){
+    const {change}=JSON.parse(String(init.body));changes.push(change);
+    if(change.kind==='model')modelKey=change.value;else reasoningEffort=change.value;
+   }
+   return Response.json({settings:{schemaVersion:1,source:target.source,revision:'a'.repeat(64),state:'ready',
+    current:{modelKey,model:modelKey,provider:'Provider',reasoningEffort,reasoningEffortWire:null,modelDefault:false,reasoningDefault:false},
+    models:['a','b'].map(key=>({key,model:key,provider:'Provider',label:key,reasoningEfforts:['low','high']})),
+    canSetModel:true,canSetReasoning:true,reasoningMode:'native',reasoningOptions:['','low','high']}});
+  };
+  type('保留这段草稿');await tick();assert.equal(calls.length,0);
+  const details=f.root.querySelector<HTMLDetailsElement>('.reader-session-model')!;
+  assert.ok(!details.hidden);details.open=true;await tick();
+  const model=details.querySelector<HTMLSelectElement>('[data-model-model]')!;
+  const effort=details.querySelector<HTMLSelectElement>('[data-model-reasoning]')!;
+  assert.equal(model.value,'a');assert.equal(effort.value,'low');
+  model.value='b';model.dispatchEvent(new f.dom.window.Event('change'));await tick();
+  assert.equal(model.value,'b');
+  effort.value='high';effort.dispatchEvent(new f.dom.window.Event('change'));await tick();
+  assert.equal(effort.value,'high');assert.equal(input.value,'保留这段草稿');
+  assert.deepEqual(changes,[{kind:'model',value:'b'},{kind:'reasoning',value:'high'}]);
+  assert.ok(calls.every(s=>s==='/chats/'+id+'/model-settings'));
+  details.open=false;await tick();
+  assert.equal(details.querySelector('select'),null);
+ }finally{globalThis.fetch=original;f.panel.dispose();f.ai.dispose();f.dom.window.close();}
+});

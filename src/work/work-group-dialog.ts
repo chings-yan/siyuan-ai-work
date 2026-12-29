@@ -6,17 +6,17 @@ export function chooseWorkGroup(trigger:HTMLButtonElement,title:string,value:str
   const doc=trigger.ownerDocument;
   const dialog=doc.createElement('dialog');
   dialog.className='sac-group-dialog';
-  dialog.setAttribute('aria-label','工作区分组');
+  dialog.setAttribute('aria-label','项目分组');
   dialog.innerHTML=`<form>
-    <h3>工作区分组</h3><p></p>
+    <h3>项目分组</h3><p></p>
     <input data-work-group-input aria-label="分组名称" placeholder="输入新分组，或从下方选择" maxlength="24" autocomplete="off">
-    <div class="sac-group-choices"></div>
+    <div class="sac-group-choices" role="group" aria-label="可选分组"></div>
     <div role="alert"></div>
     <footer><button type="button" data-remove>移出分组</button><button type="button" data-cancel>取消</button><button type="submit">保存</button></footer>
   </form>`;
   const form=dialog.querySelector('form')!;
   const field=dialog.querySelector('input')!;
-  const choices=dialog.querySelector('.sac-group-choices')!;
+  const choices=dialog.querySelector<HTMLElement>('.sac-group-choices')!;
   const error=dialog.querySelector<HTMLElement>('[role=alert]')!;
   const clear=dialog.querySelector<HTMLButtonElement>('[data-remove]')!;
   dialog.querySelector('p')!.textContent=title;
@@ -57,6 +57,18 @@ export function chooseWorkGroup(trigger:HTMLButtonElement,title:string,value:str
     }
   };
   field.oninput=()=>{error.textContent='';paint();};
+  field.onkeydown=choices.onkeydown=e=>{
+    if(e.isComposing||busy||e.altKey||e.ctrlKey||e.metaKey)return;
+    const fromField=e.target===field;
+    if(fromField&&!['ArrowDown','ArrowUp'].includes(e.key))return;
+    const forward=e.key==='ArrowDown'||e.key==='ArrowRight';
+    if(!forward&&e.key!=='ArrowUp'&&e.key!=='ArrowLeft')return;
+    const items=choices.querySelectorAll('button');
+    if(!items.length)return;
+    e.stopPropagation();e.preventDefault();
+    const index=fromField?(forward?0:items.length-1):Array.from(items).indexOf(e.target as HTMLButtonElement)+(forward?1:-1);
+    (items[index]??field).focus();
+  };
   choices.addEventListener('click',e=>{
     if(busy)return;
     const option=(e.target as Element).closest('button');

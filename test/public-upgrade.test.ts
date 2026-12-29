@@ -115,8 +115,11 @@ test('0.3.29 Work resumes its document, focus and selected conversation while it
   assert.deepEqual(await p.workStore.getPins(chat), [pin]);
   assert.deepEqual(await p.workStore.listTasks(work), [taskLink]);
   assert.deepEqual(host.files.get(privatePath(publicId,'ai-work-document-task-links-v1')), before.get(privatePath(publicId,'ai-work-document-task-links-v1')));
-  assert.deepEqual(await p.roomStore.listForWork(work), [room]);
-  assert.deepEqual(await p.pendingRoomSendStore.get(room), pendingSend);
+  for(const key of ['work-rooms-v1','ekko-send-pending-v1']){
+    const path=privatePath(publicId,key);
+    assert.equal(host.files.get(path),before.get(path));
+    assert.equal(host.reads.includes(path),false);
+  }
   assert.deepEqual(await p.workStore.pendingPort(p.workflowStorage).listPending(), [pending]);
   assert.deepEqual(await p.workService.readWork(work), { id: work, title: '研究笔记', goal: '保留修改过的工作目标', status: 'paused' });
   assert.equal(await p.workHost.getDocumentMarkdown(note), nativeNote);
@@ -132,7 +135,7 @@ test('0.3.29 Work resumes its document, focus and selected conversation while it
   assert.equal(thread.storedSessionId, link.storedSessionId);
   assert.equal(thread.messages[0].content, '原有的对话回复');
   assert.deepEqual(requests, ['/connections', '/chats/' + chat + '/messages']);
-  await assert.rejects(p.pendingRoomSendStore.remember(room, 'replacement-message'));
+  assert.equal(host.reads.some(path=>/work-rooms-v1|ekko-send-pending-v1/.test(path)),false);
   await assert.rejects(p.workStore.pendingPort(p.workflowStorage).setPending({ ...pending, details: 'replacement' }, { ifAbsent: true }));
 
   await host.unload();

@@ -1,5 +1,11 @@
 import {taskLabels} from '../todos/labels.ts';
+import {overviewStyles} from './calendar-overview.ts';
 export const agendaStyles=`
+${overviewStyles('[data-home-calendar]')}
+[data-home-calendar] [data-month-overview]{margin-top:10px}
+@container work-list (max-width:420px){
+  [data-home-calendar] [data-month-overview] i{display:none}
+}
 [data-home-calendar] .hc-actions{display:flex;align-items:center;gap:6px}
 [data-home-calendar] .hc-actions button{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
 [data-home-calendar] .hc-actions [data-agenda-action=new]{padding-inline:11px;background:var(--hwb-accent);color:var(--b3-theme-on-primary);font-weight:550;min-height:31px}
@@ -29,6 +35,9 @@ export const agendaStyles=`
 [data-home-calendar] [data-event]:before{content:'';position:absolute;inset:6px auto 6px 3px;width:2px;border-radius:2px;background:var(--marker)}
 [data-home-calendar] .ha-slots [data-important]{--marker:color-mix(in srgb,var(--b3-card-warning-color,var(--hwb-label)) 88%,var(--hwb-ink))}
 [data-home-calendar] .ha-slots [data-finished]{--marker:var(--hwb-label);background:var(--hwb-wash);color:var(--hwb-label)}
+[data-home-calendar] .ha-slots [data-project-color]{--marker:var(--hwb-project)}
+[data-home-calendar] .ha-slots [data-project-color]:not([data-finished]){background:color-mix(in srgb,var(--marker) 13%,var(--hwb-paper))}
+[data-home-calendar] [data-important] b::before{content:"★ ";font-size:.85em}
 [data-home-calendar] [data-finished] b{text-decoration:line-through}
 [data-home-calendar] [data-event] :is(b,time){min-width:0;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 [data-home-calendar] [data-event] b{font-size:13px;font-weight:550}
@@ -107,6 +116,25 @@ export const agendaStyles=`
 @container work-list (max-width:366px){
   [data-home-calendar] .hc-head .hc-tabs button{padding-inline:6px;min-width:28px}
   [data-home-calendar] .hc-head .hc-date b{font-size:12px}
+}
+[data-home-calendar] .ha-day{grid-template-columns:minmax(0,1fr);margin-top:9px}
+[data-home-calendar] .ha-day [data-month-day] [data-agenda-date]{flex-direction:row;justify-content:start;min-height:24px;padding:2px;background:none;color:var(--hwb-label);font-weight:500}
+[data-home-calendar] .ha-day [data-agenda-date]::after{display:none}
+[data-home-calendar] .ha-day .ha-slots [data-event]{grid-template-columns:78px minmax(0,1fr);align-items:center;gap:6px;padding:7px 10px 7px 12px}
+[data-home-calendar] .ha-day .ha-slots [data-event]:has(small){grid-template-columns:78px minmax(0,1fr) fit-content(30%)}
+[data-home-calendar] .ha-day .ha-slots [data-agenda-action=add]{opacity:1;background:var(--hwb-wash)}
+[data-home-calendar] .ha-day [data-agenda-action=add]:after{content:" ${taskLabels.create}"}
+[data-home-calendar] .ha-slots button[data-daily-note]{display:flex;align-items:center;justify-content:center;gap:4px;padding:1px 3px;color:var(--hwb-link)}
+[data-home-calendar] [data-daily-note] svg{width:15px;height:15px}
+@container work-list (min-width:745.01px){
+  [data-home-calendar] .ha-slots button[data-daily-note]{position:absolute;inset-block-start:4px;inset-inline-start:4px;width:24px}
+  [data-home-calendar] .ha-month .ha-slots button[data-daily-note]{inset-inline-start:calc(50% - 40px)}
+  [data-home-calendar] .ha-day [data-month-day]:has([data-daily-note]) [data-agenda-date]{padding-inline-start:30px}
+}
+@container work-list (max-width:745px){
+  [data-home-calendar] [data-agenda-date][data-has-note]::before{content:'';position:absolute;top:3px;right:2px;width:6px;height:8px;border:1px solid var(--hwb-link);border-radius:2px}
+  [data-home-calendar] .ha-slots button[data-daily-note]::after{content:'打开当天笔记'}
+  [data-home-calendar] .ha-slots [data-daily-note]+[data-agenda-action=add]{opacity:1;background:var(--hwb-wash)}
 }
 @media(forced-colors:active){
   [data-home-calendar] [data-event]{border:1px solid ButtonText}

@@ -114,7 +114,7 @@ for(const phase of ['listChats','getResume'] as const)for(const lifecycle of ['p
    const pending={kind:'unknown',message:'fictional original pending'};originalDraft.pending=pending;
    let once=true;const read=f.p.workStore[phase].bind(f.p.workStore);f.p.workStore[phase]=async(id:string)=>{if(once){once=false;await gate.wait();}return read(id);};
    f.p.openSettings(f.root,'hermes');fields(f).token.value='fictional-new-private-scope';click(f,'confirm-bridge');await gate.entered;
-   if(lifecycle==='panel')f.p.disposeRoomView(f.root);else f.p.settingsDialog.dispose();
+   if(lifecycle==='panel')f.p.disposeChatView(f.root);else f.p.settingsDialog.dispose();
    f.p.openSettings(other,'hermes');gate.release();await tick();f.p.settingsDialog.dispose();
    const input=other.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;input.value='fictional destination private draft';input.dispatchEvent(new f.dom.window.Event('input'));
    const consistent=f.p.threadConnection===f.p.connectionIdentity(),isolated=f.p.activeDraft!==originalDraft;

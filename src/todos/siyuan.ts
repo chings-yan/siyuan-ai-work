@@ -1,6 +1,6 @@
 import { isValidDocumentRootId as isId } from '../core.ts';
 import { inboxId, UnconfirmedAppend } from './inbox-id.ts';
-import { inboxDocumentTitle, isInboxReservationTitle, type NativeTodo, type TodoKernel, type TodoQuery, type TodoRef } from './types.ts';
+import { inboxDocumentTitle, isInboxReservationTitle, sameNative, type NativeTodo, type TodoKernel, type TodoLink, type TodoQuery, type TodoRef } from './types.ts';
 
 type Row = Record<string, unknown>;
 const isRow = (value: unknown): value is Row => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -14,22 +14,26 @@ function text(value: unknown): string {
 }
 
 // fcontent is the item's first content block. content and markdown also include every descendant.
-const taskSelect = `select b.id,b.root_id,b.box,b.updated,substr(b.fcontent,1,512) as title,
-    substr(b.markdown,1,5) as marker,coalesce(p.id,'') as todo_parent
+const taskColumns = `b.id,b.root_id,b.box,substr(b.markdown,1,5) as marker,coalesce(p.id,'') as todo_parent
   from blocks b
   left join blocks l on l.id=b.parent_id and l.type='l'
   left join blocks p on p.id=l.parent_id and p.type='i' and p.subtype='t'
   where b.type='i' and b.subtype='t'`;
 
-function nativeTodo(row: Row): NativeTodo {
+const taskSelect = `select b.updated,substr(b.fcontent,1,512) as title,${taskColumns}`;
+
+function taskLink(row:Row) {
   const marker = /^[-+*] \[([^\]])\]$/.exec(text(row.marker));
   if (!marker) throw Error('思源任务标记无法识别，请打开原文核对');
   // Match SiYuan's checkbox click semantics, including the in-progress marker.
   return {
-    id:id(row.id), rootId:id(row.root_id), box:id(row.box), updated:text(row.updated),
-    title:text(row.title).trim() || '无标题任务', marker:marker[1], done:marker[1] !== ' ' && marker[1] !== '/',
+    id:id(row.id), rootId:id(row.root_id), box:id(row.box), marker:marker[1], done:marker[1] !== ' ' && marker[1] !== '/',
     ...(row.todo_parent === '' ? {} : {parentId:id(row.todo_parent)}),
   };
+}
+
+function nativeTodo(row: Row): NativeTodo {
+  return {...taskLink(row),updated:text(row.updated),title:text(row.title).trim() || '无标题任务'};
 }
 
 export class SiyuanTodoKernel implements TodoKernel {
@@ -90,6 +94,13 @@ export class SiyuanTodoKernel implements TodoKernel {
     const doc = await this.document(docId);
     if (doc?.id !== docId || doc.box !== notebook || doc.title !== title) throw Error('请先核对新建的收集箱');
     return doc;
+  }
+
+  // Large projects only need ancestry and checkbox state until a row is visible.
+  async links(ids:readonly string[]):Promise<TodoLink[]> {
+    if(!ids.length)return [];
+    if(ids.length>256)throw Error('任务查询范围过大。');
+    return (await this.rows(`select ${taskColumns} and b.id in (${ids.map(k=>"'"+id(k)+"'").join(',')})`,ids.length)).map(taskLink);
   }
 
   async list({ids = [], scopes = [], cursor, done, limit, search}: TodoQuery): Promise<NativeTodo[]> {
@@ -165,6 +176,78 @@ export class SiyuanTodoKernel implements TodoKernel {
           task.parentId !== (parent.type === 'i' ? parentId : undefined)) throw new UnconfirmedAppend();
       return task;
     } catch { throw new UnconfirmedAppend(); }
+  }
+
+  // Only read structural IDs below the selected item. A partial traversal cannot
+  // rule out a cycle or a child belonging to another project, so fail closed.
+  private async branch(task:NativeTodo) {
+    const cap=256,root=id(task.rootId),box=id(task.box);
+    const rows=await this.rows(`select * from (
+      with recursive branch(id,parent_id,type,subtype) as (
+        select id,parent_id,type,subtype from blocks where parent_id='${id(task.id)}' and root_id='${root}' and box='${box}'
+        union all select b.id,b.parent_id,b.type,b.subtype from branch s join blocks b on b.parent_id=s.id
+        where b.root_id='${root}' and b.box='${box}'
+        limit ${cap+1}
+      ) select id,parent_id,type,subtype from branch order by id)`,cap+1);
+    if(rows.length>cap)throw Error('这项任务下的内容较多，请在思源原文中调整层级。');
+    const seen=new Set([task.id]);
+    return rows.map(row=>{
+      const block=id(row.id);
+      if(seen.has(block))throw Error('任务层级异常，请在原文中核对。');
+      seen.add(block);
+      return {id:block,parent:id(row.parent_id),task:text(row.type)==='i'&&text(row.subtype)==='t'};
+    });
+  }
+
+  async reparent(task:NativeTodo,parent:NativeTodo|null,checkChild?:(id:string)=>void):Promise<NativeTodo>{
+    const item=id(task.id),root=id(task.rootId),box=id(task.box),owner=parent?id(parent.id):root;
+    if(parent&&(parent.rootId!==root||parent.box!==box))throw Error('只能移动同一文档中的任务。');
+    if(owner===item)throw Error('不能移到自己下方。');
+    if(task.parentId===parent?.id)throw Error('任务已在这个位置。');
+    const scope=`root_id='${root}' and box='${box}'`;
+    const read=async(list?:string)=>{
+      const targets=list?`b.id='${item}' and l.id='${id(list)}' and l.parent_id='${owner}'`
+        :`b.id in ('${item}'${parent?",'"+owner+"'":''})`;
+      const rows=await this.rows(`${taskSelect} and ${targets} and l.subtype='t' and
+        b.root_id='${root}' and b.box='${box}' and b.root_id=l.root_id and b.box=l.box`,2);
+      return rows.map(nativeTodo);
+    };
+    await this.post('/api/sqlite/flushTransaction');
+    const [before,children,lists]=await Promise.all([
+      read(),this.branch(task),
+      // A promotion gets a dedicated top-level list, never an unrelated list in the document.
+      parent?this.rows(`select id from blocks where parent_id='${owner}' and ${scope}
+        and type='l' and subtype='t' order by id desc`,1):[]
+    ]);
+    if(!sameNative(task,before.find(row=>row.id===item))||
+        parent&&!sameNative(parent,before.find(row=>row.id===owner)))throw Error('任务已变化，请刷新后再移动。');
+    if(children.some(row=>row.id===owner))throw Error('不能移到自己的子任务下。');
+    for(const child of children)if(child.task)checkChild?.(child.id);
+
+    // SiYuan requires ListItem > List > ListItem (treenode.CheckListItemNesting).
+    // Insert only the empty list and move the existing item in one transaction,
+    // following the editor's list.ts. Never copy or delete task content.
+    const list=lists.length?id(lists[0].id):inboxId();
+    const move={id:item,parentID:list};
+    try{
+      if(lists.length)await this.post('/api/block/moveBlock',move);
+      else{
+        const data=`<div data-subtype="t" data-node-id="${list}" data-type="NodeList" class="list" updated="${list.slice(0,14)}"><div class="protyle-attr" contenteditable="false">&#8203;</div></div>`;
+        // SiYuan's transaction_decode.go requires numeric reqId. app/session
+        // identify an editor to exclude from the broadcast. We have no such editor.
+        await this.post('/api/transactions',{reqId:Date.now(),transactions:[{doOperations:[
+          {action:'appendInsert',id:list,parentID:owner,data},{action:'move',...move}
+        ]}]});
+      }
+      // A successful response may still mean a skipped move. Flush the SQL
+      // index after the native transaction before checking the original IDs.
+      await this.post('/api/sqlite/flushTransaction');
+      const [[saved],after]=await Promise.all([read(list),this.branch(task)]);
+      if(!saved||!sameNative({...task,parentId:parent?.id,updated:saved.updated},saved)||
+          children.length!==after.length||children.some((row,i)=>row.id!==after[i].id||
+            row.parent!==after[i].parent||row.task!==after[i].task))throw Error();
+      return saved;
+    }catch{throw Error('未能确认移动结果，请在思源原文中核对，勿重复移动。');}
   }
 
   async toggle(task: NativeTodo, done: boolean, strict=false,restoreMarker?:'/'): Promise<NativeTodo> {

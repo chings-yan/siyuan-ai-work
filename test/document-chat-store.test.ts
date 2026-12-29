@@ -142,7 +142,7 @@ for (const workId of [undefined, '', 'unregistered-work']) {
   test(`new Chat rejects invalid Work ${String(workId)} without changing formal bytes`, async () => {
     const disk = storage({ [FORMAL]: formal() });
     const before = bytes(disk);
-    await assert.rejects(new WorkStore(disk).linkChat({ ...chat(), workId } as unknown as ChatLink), /Work 不存在|正式关系数据/);
+    await assert.rejects(new WorkStore(disk).linkChat({ ...chat(), workId } as unknown as ChatLink), /项目不存在|正式关系数据/);
     assert.equal(bytes(disk), before);
     assert.deepEqual(disk.writes, []);
   });
@@ -205,7 +205,7 @@ test('a runtime legacy payload with null Work is rejected instead of creating st
   const disk = storage({ [FORMAL]: formal() });
   const before = bytes(disk);
   const invalid = { chatId: 'legacy-id', workId: null, documentRootId: 'document-a', connectionId: 'legacy-bridge' } as unknown as LegacyChatLink;
-  await assert.rejects(new WorkStore(disk).linkChat(invalid), /Work 不存在|正式关系数据/);
+  await assert.rejects(new WorkStore(disk).linkChat(invalid), /项目不存在|正式关系数据/);
   assert.equal(bytes(disk), before);
   assert.deepEqual(disk.writes, []);
 });

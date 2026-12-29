@@ -61,7 +61,7 @@ test('successful creation waits for the explicit entry action before opening the
   await tick();
 
   assert.deepEqual(pages, [{kind: 'detail', workId: targetWork}]);
-  assert.equal(enter.textContent, '进入工作区');
+  assert.equal(enter.textContent, '进入项目');
   assert.equal(f.doc.querySelector('.sac-create-overlay'), null);
   assert.equal(f.p.workController.currentWorkId, originalWork);
   assert.equal(f.p.currentDocumentId(), originalWork);

@@ -28,7 +28,7 @@ function fixture(seed:TodoSeed={},gate?:Promise<void>,overrides:Partial<PanelOpt
     async list(q){
       reads++;
       return rows.filter(t=>q.ids?.includes(t.id)||q.scopes?.some(s=>s.id===t.rootId))
-        .filter(t=>t.done===q.done && (!q.search || t.title.includes(q.search))).slice(0,q.limit);
+        .filter(t=>(q.done===undefined||t.done===q.done) && (!q.search || t.title.includes(q.search))).slice(0,q.limit);
     },
     async get(key){return rows.find(r=>r.id===key)??null;},
     async create(parentId,title){
@@ -37,6 +37,12 @@ function fixture(seed:TodoSeed={},gate?:Promise<void>,overrides:Partial<PanelOpt
         ...parentId!==rootId && {parentId}};
       rows.push(item);
       return item;
+    },
+    async reparent(t,parent){
+      const row=rows.find(r=>r.id===t.id)!;
+      row.parentId=parent?.id;
+      writes++;
+      return {...row};
     },
     async toggle(t,done){const row=rows.find(r=>r.id===t.id)!;row.done=done;return row;},
   };
@@ -372,7 +378,7 @@ test('首页给出工作区名称时，新建栏可直接指定归属，未分�
   assert.equal(f.rows[1].rootId,rootId);
   assert.equal(f.query('[data-view-title]').textContent,'未完成');
   assert.match(f.query('[data-results]').textContent!,/联系用户.*实例工作区/s);
-  assert.equal(f.counts().works,1,'只复核提交的工作区');
+  assert.equal(f.counts().works,1,'只复核提交的项目');
   await f.click('[data-tab=inbox]');
   assert.equal(f.el.querySelectorAll('article').length,1);
   assert.match(f.query('article').textContent!,/独立待办/);
@@ -394,7 +400,14 @@ test('工作区入口默认选中该工作区，指定未分配后仍写入独�
   assert.equal((await f.service.read()).items[f.rows[1].id]?.workId,undefined);
   assert.match(f.query('[data-results]').textContent!,/随手记/);
   assert.equal(f.query('[data-view-title]').textContent,'收集箱');
+  const back=f.query('[data-to=work]');
+  assert.equal(back.hidden,false);
+  assert.equal(back.textContent,'返回项目任务');
+  assert.equal(back.getAttribute('aria-label'),back.textContent);
+  assert.equal(back.title,back.textContent);
   await f.click('[data-to=work]');
+  assert.equal(f.query('[data-heading]').textContent,'实例工作区 · 任务');
+  assert.match(f.query('[data-results]').textContent!,/跟进需求/);
   assert.equal((f.query('[data-add-work]') as HTMLSelectElement).value,'');
   await f.panel.dispose();
 });
@@ -419,6 +432,29 @@ test('从全局按需读取归属目录，新增子任务继承父待办归属�
   await f.panel.dispose();
 });
 
+test('项目内可连续添加四层任务，完成顶层不会勾选或隐藏未完成的子孙任务',async t=>{
+  const f=fixture({workId:work});
+  t.after(async()=>{await f.panel.dispose();f.dom.window.close();});
+  await f.idle();
+  await f.add('发布月报',true);
+  for(const title of ['核对数据','核对收入','核对退款']){
+    const parent=f.rows.at(-1)!;
+    await f.click('[data-id="'+parent.id+'"] [data-to=edit]');
+    await f.click('[data-to=child]');
+    await f.add(title);
+    const child=f.rows.at(-1)!;
+    assert.equal(child.title,title);
+    assert.equal(child.parentId,parent.id);
+    assert.equal((await f.service.read()).items[child.id].workId,work);
+  }
+  await f.click('[data-id="'+f.rows[0].id+'"] [data-to=toggle]');
+  assert.deepEqual(f.rows.map(row=>row.done),[true,false,false,false]);
+  for(const child of f.rows.slice(1)){
+    const toggle=f.query('[data-id="'+child.id+'"] [data-to=toggle]');
+    assert.equal(toggle.getAttribute('aria-checked'),'false');
+  }
+});
+
 test('工作区已失效时，不静默改为未分配或写入，保留草稿可重新选择',async t=>{
   const missing=id(88),f=fixture({workNames:new Map([[missing,'<img src=x>']])});
   t.after(()=>f.dom.window.close());await f.idle();
@@ -427,7 +463,7 @@ test('工作区已失效时，不静默改为未分配或写入，保留草稿�
   assert.equal(f.counts().writes,0);
   assert.equal(f.input.value,'保留草稿');
   assert.equal(f.el.querySelector('img'),null);
-  assert.match(f.query('[data-todo-notice]').textContent!,/工作区.*重新选择/);
+  assert.match(f.query('[data-todo-notice]').textContent!,/项目.*重新选择/);
   await f.click('[data-to=assign]');
   assign(f,'');
   await f.click('.to-submit');
@@ -494,7 +530,7 @@ test('读取归属失败时保留草稿，只有明确改为未分配后才写�
   await f.add('稍后分配',true);
   assert.equal(f.counts().writes,0);
   await f.click('[data-to=assign]');
-  assert.match(f.query('[data-todo-notice]').textContent!,/暂时无法读取工作区/);
+  assert.match(f.query('[data-todo-notice]').textContent!,/暂时无法读取项目/);
   assert.equal(f.input.value,'稍后分配');
   await f.click('[data-to=unassign]');
   await f.click('.to-submit');
@@ -678,7 +714,7 @@ test('任务改归属前只复查所选工作区，已删除时保留收集箱�
   (f.query('[name=work]') as HTMLSelectElement).value=work;
   const note=f.query('[data-edit] [name=note]') as HTMLTextAreaElement;
   note.value='仍在编辑';await f.click('[data-edit] [type=submit]');
-  assert.match(f.el.textContent!,/所选工作区暂不可用/);
+  assert.match(f.el.textContent!,/所选项目暂不可用/);
   assert.ok(note.isConnected);assert.equal(note.value,'仍在编辑');
   assert.equal((await f.service.read()).items[f.rows[0].id]?.workId,undefined);
   await f.panel.dispose();
@@ -748,7 +784,7 @@ test('AI 写入只关联草稿里明确选择的工作区，未勾选和收集�
     }
     if(mode==='removed'){
       assert.equal(f.counts().writes,0);
-      assert.match(f.query('output').textContent!,/工作区/);
+      assert.match(f.query('output').textContent!,/项目/);
       await f.click('[data-work]');await f.click('[data-save]');await tick();
       assert.deepEqual(lookups,[other]);
     }
@@ -935,7 +971,7 @@ test('更改归属待保存时不误记专注，失败不显示内部报错',asy
   owner.value=work;
   await f.click('[data-edit] [data-task-focus]');
   assert.equal(presses,0);
-  assert.match(f.query('[data-todo-notice]').textContent!,/保存工作区/);
+  assert.match(f.query('[data-todo-notice]').textContent!,/保存项目/);
   owner.value='';
   await f.click('[data-edit] [data-task-focus]');
   assert.equal(presses,1);
@@ -1212,4 +1248,218 @@ test('读取失败后不会将收集箱快捷条件写入旧分组',async t=>{
   assert.deepEqual(savedFilters.list(scope('group:阅读')),[]);
   assert.equal(savedFilters.list(scope('inbox'))[0].name,'未分配');
   await f.panel.dispose();
+});
+
+test('项目仅在未筛选的任务列表显示层级，收起不读正文，今天与搜索仍显示子任务',async t=>{
+  const f=fixture({workId:work});
+  t.after(async()=>{await f.panel.dispose();f.dom.window.close();});
+  await f.idle();await f.add('交付手册',true);
+  const parent='article[data-id="'+f.rows[0].id+'"]';
+  await f.click(parent+' [data-to=quick-child]');
+  assert.equal(f.query(parent+' [data-inline-child] [data-title]'),f.input);
+  await f.add('今天校对');
+  assert.equal(f.rows[1].parentId,f.rows[0].id);
+  assert.equal(f.el.querySelectorAll('[data-add]').length,1);
+  assert.equal(f.query(parent+' [data-progress]').textContent,'0/1');
+  assert.equal(f.query('[data-level="2"] .to-task>span').textContent,'校对');
+  const reads=f.counts().reads;
+  await f.click(parent+' [data-to=fold]');
+  assert.equal(f.counts().reads,reads);
+  assert.equal(f.el.querySelector('[data-level="2"]'),null);
+  assert.equal(f.query('[data-view-count]').textContent,'2');
+  await f.click('[data-tab=today]');
+  assert.equal(f.el.querySelector('[data-level]'),null);
+  assert.match(f.query('[data-results]').textContent!,/校对/);
+  await f.click('[data-tab=all]');
+  assert.equal(f.query('[data-to=fold]').getAttribute('aria-expanded'),'false');
+  await f.click('[data-to=search]');
+  (f.query('[data-query]') as HTMLInputElement).value='校对';
+  await f.click('[data-search] [type=submit]');
+  assert.match(f.query('[data-results]').textContent!,/校对/);
+  assert.equal(f.el.querySelector('[data-level]'),null);
+  await f.click('[data-to=end-search]');
+  await f.click('[data-to=fold]');
+  await f.click('[data-level="2"] [data-to=toggle]');
+  assert.equal(f.query('[data-progress]').textContent,'1/1');
+  assert.equal(f.query('[data-view-count]').textContent,'1');
+  assert.equal(f.el.querySelector('[data-to=fold]'),null);
+  await f.click('[data-to=undo]');
+  assert.equal(f.query('[data-progress]').textContent,'0/1');
+  assert.ok(f.query('[data-level="2"]'));
+});
+
+test('项目行内草稿保留原来的父级、日期与输入框，不会被别的加号或切换列表吞掉',async t=>{
+  const f=fixture({workId:work});
+  t.after(async()=>{await f.panel.dispose();f.dom.window.close();});
+  await f.idle();await f.add('编辑',true);
+  await f.click('[data-to=quick-child]');
+  const title=f.input;
+  await f.click('[data-inline-child] [data-to=schedule]');
+  await f.click('[data-inline-child] [data-to=due-tomorrow]');
+  title.value='发出邀请';
+  await f.click('[data-to=quick-child]');
+  assert.match(f.query('[data-todo-notice]').textContent!,/请先/);
+  await f.click('[data-tab=today]');
+  assert.ok(title.isConnected);
+  assert.equal(title.value,'发出邀请');
+  assert.equal(f.el.querySelector('[data-inline-child]'),null);
+  await f.click('.to-submit');
+  assert.equal(f.rows[1].parentId,f.rows[0].id);
+  assert.equal((await f.service.read()).items[f.rows[1].id].due,dayOffset(1));
+  await f.click('[data-to=quick-child]');
+  await f.click('[data-to=cancel-child]');
+  assert.equal(f.el.querySelector('[data-inline-child]'),null);
+  assert.equal(f.input.value,'');
+});
+
+test('拖动调整项目任务层级，拒绝循环和外部拖入，键盘可提升或缩进',async t=>{
+  const f=fixture({workId:work});
+  t.after(async()=>{await f.panel.dispose();f.dom.window.close();});
+  await f.idle();await f.add('编写摘要',true);await f.add('发布报告');
+  const row=(i:number)=>f.query('[data-id="'+f.rows[i].id+'"] .to-task');
+  const drag=(el:Element,type:string)=>el.dispatchEvent(new f.dom.window.Event(type,{bubbles:true,cancelable:true}));
+  drag(row(0),'drop');await f.idle();
+  assert.equal(f.rows[0].parentId,undefined);
+  drag(row(0),'dragstart');drag(row(1),'dragover');
+  assert.ok(f.query('[data-drop-on]'));
+  drag(row(1),'drop');await f.idle();
+  assert.equal(f.rows[0].parentId,f.rows[1].id);
+  assert.equal(f.el.querySelector('[data-moving]'),null);
+  const writes=f.counts().writes;
+  drag(row(1),'dragstart');drag(row(0),'drop');await f.idle();
+  assert.equal(f.counts().writes,writes);
+  assert.match(f.query('[data-todo-notice]').textContent!,/子任务/);
+  const adjust=async(key:string)=>{
+    row(0).dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{bubbles:true,altKey:true,key}));
+    await f.idle();
+  };
+  await adjust('ArrowLeft');
+  assert.equal(f.rows[0].parentId,undefined);
+  await adjust('ArrowRight');
+  assert.equal(f.rows[0].parentId,f.rows[1].id);
+  drag(row(0),'dragstart');drag(f.query('[data-tree-root]'),'drop');await f.idle();
+  assert.equal(f.rows[0].parentId,undefined);
+  await f.click('[data-to=select]');
+  assert.equal(f.el.querySelector('[draggable=true]'),null);
+});
+
+test('项目页末展开跨页任务，可返回父级，收起后仅保留一页',async t=>{
+  const f=fixture({workId:work});
+  t.after(async()=>{await f.panel.dispose();f.dom.window.close();});
+  await f.idle();
+  for(let n=0;n<120;n++)f.rows.push({
+    id:id(n+100),rootId,box,done:false,title:'步骤 '+n,updated:'',
+    ...(n>=48?{parentId:id(100)}:{}),
+  });
+  f.service.read=async()=>({schema:1,inbox:{id:rootId,box,title:'收集箱'},scopes:[],
+    items:Object.fromEntries(f.rows.map(row=>[row.id,{workId:work,rootId,box}]))});
+  await f.click('[data-to=reload]');
+  assert.equal(f.el.querySelectorAll('[data-level]').length,48);
+  assert.equal(f.query('[data-progress]').textContent,'0/72');
+  await f.click('[data-to=fold]');
+  assert.equal(f.el.querySelectorAll('[data-level="2"]').length,48);
+  assert.equal(f.query('[data-view-count]').textContent,'120');
+  await f.click('[data-to=next]');
+  assert.equal(f.el.querySelectorAll('[data-level="2"]').length,24);
+  await f.click('[data-to=branch-up]');
+  assert.equal(f.doc.activeElement?.closest('article')?.dataset.id,id(100));
+  await f.click('[data-to=fold]');
+  assert.equal(f.el.querySelector('[data-to=next]'),null);
+  assert.equal(f.el.querySelectorAll('[data-level]').length,48);
+  await f.panel.dispose();
+  assert.equal(f.counts().listeners,0);
+});
+
+test('项目任务编辑复用前置选择，勾选可保存，关闭不再保留候选，移至收集箱解除依赖',async t=>{
+  const f=fixture({workId:work});t.after(()=>f.dom.window.close());
+  await f.idle();await f.add('采访',true);await f.add('整理采访稿');
+  const [parent,child]=f.rows;
+  const edit='article[data-id="'+child.id+'"] [data-to=edit]';
+  await f.click(edit);
+  const options=f.query('.to-dependencies') as HTMLDetailsElement;
+  assert.ok(options&&!options.hidden);
+  assert.equal(options.querySelector('input'),null);
+  options.open=true;await new Promise(r=>setTimeout(r,10));
+  await f.click('[data-predecessor="'+parent.id+'"]');
+  options.open=false;await new Promise(r=>setTimeout(r,10));
+  assert.equal(options.querySelector('input'),null);
+  await f.click('[data-edit] [type=submit]');
+  assert.deepEqual((await f.service.read()).items[child.id].dependsOn,[parent.id]);
+  await f.click(edit);
+  if(!f.query('[data-to=works]').hidden)await f.click('[data-to=works]');
+  const owner=f.query('[data-edit] [name=work]') as HTMLSelectElement;
+  owner.value='';owner.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));
+  assert.equal(f.query('.to-dependencies').hidden,true);
+  const reads=f.counts().reads;
+  await f.click('[data-edit] [type=submit]');
+  assert.match(f.query('[data-move-warning]').textContent!,/移至收集箱.*解除 1 条任务依赖/);
+  assert.equal(f.doc.activeElement,f.query('[data-move-cancel]'));
+  await f.click('[data-move-cancel]');
+  assert.equal(f.counts().reads,reads);
+  assert.deepEqual((await f.service.read()).items[child.id].dependsOn,[parent.id]);
+  assert.equal(f.doc.activeElement,f.query('[data-edit] [type=submit]'));
+  assert.equal(owner.value,'');
+  await f.click('[data-edit] [type=submit]');
+  await f.click('[data-move-accept]');
+  assert.equal((await f.service.read()).items[child.id]?.dependsOn,undefined);
+  assert.match(f.query('[data-todo-notice]').textContent!,/解除 1 条跨项目依赖/);
+  await f.panel.dispose();
+});
+
+
+test('批量分配项目只提示会解除的关系，取消保留勾选，整组迁移不打断',async t=>{
+  const other=id(8);
+  const f=fixture({workId:work},undefined,{works:async()=>[{id:work,title:'项目一'},{id:other,title:'项目 <img>'}]});
+  t.after(()=>f.dom.window.close());
+  await f.idle();await f.add('方案',true);await f.add('审核');await f.add('提交');
+  const [a,b,c]=f.rows;
+  const relate=async(from:string,to:string,kind:'link'|'dependency')=>f.service.applyRelation(
+    await f.service.previewRelation({from,to,kind,workId:work,remove:false}));
+  await relate(a.id,b.id,'link');
+  await relate(b.id,c.id,'dependency');
+  await f.click('[data-to=reload]');
+  await f.click('[data-to=select]');
+  await f.click('article[data-id="'+b.id+'"] [data-mark]');
+  const operation=f.query('[data-operation]') as HTMLSelectElement;
+  operation.value='work';operation.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));await f.idle();
+  const destination=f.query('[data-batch-value] select') as HTMLSelectElement;
+  destination.value=other;
+  const reads=f.counts().reads;
+  await f.click('[data-to=batch-save]');
+  assert.match(f.query('[data-move-warning]').textContent!,/项目 <img>.*解除 1 条任务依赖和1 条普通关联/);
+  assert.equal(f.el.querySelector('[data-move-warning] img'),null);
+  f.query('[data-move-cancel]').dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  await f.idle();
+  assert.equal(f.el.querySelector('[data-move-warning]'),null);
+  assert.equal(f.counts().reads,reads);
+  assert.equal(f.el.querySelectorAll('[data-mark]:checked').length,1);
+  assert.equal((await f.service.read()).items[b.id].workId,work);
+  assert.equal(destination.value,other);
+  await f.click('[data-all-page]');
+  await f.click('[data-to=batch-save]');
+  assert.equal(f.el.querySelector('[data-move-warning]'),null);
+  const {items}=await f.service.read();
+  assert.ok(f.rows.every(row=>items[row.id].workId===other));
+  assert.deepEqual(items[a.id].related,[b.id]);
+  assert.deepEqual(items[c.id].dependsOn,[b.id]);
+  await f.panel.dispose();
+});
+
+test('批量移到收集箱会解除组内关系，关闭面板期间取消确认，不写入',async t=>{
+  const f=fixture({workId:work});t.after(()=>f.dom.window.close());
+  await f.idle();await f.add('采访',true);await f.add('撰稿');
+  const [a,b]=f.rows;
+  await f.service.applyRelation(await f.service.previewRelation({from:a.id,to:b.id,kind:'link',workId:work,remove:false}));
+  await f.click('[data-to=reload]');await f.click('[data-to=select]');await f.click('[data-all-page]');
+  const operation=f.query('[data-operation]') as HTMLSelectElement;
+  operation.value='work';operation.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));await f.idle();
+  (f.query('[data-batch-value] select') as HTMLSelectElement).value='inbox';
+  await f.click('[data-to=batch-save]');
+  assert.match(f.query('[data-move-warning]').textContent!,/解除 1 条普通关联/);
+  const accept=f.query('[data-move-accept]');
+  await f.panel.dispose();accept.click();
+  const {items}=await f.service.read();
+  assert.deepEqual(items[a.id].related,[b.id]);
+  assert.equal(items[b.id].workId,work);
+  assert.equal(f.doc.querySelector('[data-move-warning]'),null);
 });

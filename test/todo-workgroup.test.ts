@@ -43,7 +43,7 @@ function fixture(t:TestContext,options:TodoSeed={}){
   const service=new TodoService({loadData:()=>structuredClone(data),saveData:(_key,value)=>{data=structuredClone(value) as TodoState;}},kernel);
   const ui:ConstructorParameters<typeof TodoPanel>[1]={
     name:'workgroup-test',doc,listen:()=>()=>{},async openBlock(){},
-    works:async key=>{assert.ok(key,'无需额外加载工作区目录');return names.has(key)?[{id:key,title:names.get(key)!}]:[];},
+    works:async key=>{assert.ok(key,'无需额外加载项目目录');return names.has(key)?[{id:key,title:names.get(key)!}]:[];},
     async verifyGroupWork(key,scope){
       assert.equal(scope,options.group??group);checks.push(key);return validation(key);
     },
@@ -155,7 +155,7 @@ test('AI 提取只发草稿，按组选择工作区后逐条复核，部分成�
   f.check(async()=>f.checks.length===1);
   await f.click('[data-save]');await tick();assert.equal(f.rows.length,1);
   assert.equal(f.data().items[f.rows[0].id].workId,work);
-  assert.match(f.get('output').textContent!,/工作区/);
+  assert.match(f.get('output').textContent!,/项目/);
   f.check(async()=>true);f.input('[data-batch-work]',sibling,'change');await f.click('[data-save]');await tick();
   assert.deepEqual(f.rows.map(r=>r.title),['准备提纲','整理摘录']);
   assert.equal(f.data().items[f.rows[1].id].workId,sibling);

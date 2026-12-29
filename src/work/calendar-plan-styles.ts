@@ -1,7 +1,19 @@
+import {reviewStyles} from './schedule-review.ts';
+import {dependencyCss} from '../todos/dependency-picker.ts';
 import {timeFieldCss} from '../todos/time-fields.ts';
+import {overviewStyles} from './calendar-overview.ts';
 
 export const planStyles=`
+${reviewStyles}
+${overviewStyles('.hwb-calendar')}
+.hwb-calendar [data-month-overview]{margin-inline:12px auto}
+@container (max-width:660px){
+ .hwb-calendar[data-planning] header{flex-wrap:wrap}
+ .hwb-calendar [data-month-overview]{order:1;flex:1 0 100%;grid-column:1/-1;grid-row:2;margin:4px 0 0;gap:6px}
+ .hwb-calendar [data-month-overview] i{display:none}
+}
 ${timeFieldCss('.hwb-calendar .plan-editor')}
+${dependencyCss('.hwb-calendar .plan-editor')}
 .hwb-calendar[data-planning]{
   width:min(1080px,calc(100vw - 24px));height:min(824px,calc(100dvh - 34px));overflow:hidden;
   --plan-hour:64px;--plan-gutter:56px;--plan-rule:1px solid var(--hwb-line)
@@ -58,6 +70,14 @@ ${timeFieldCss('.hwb-calendar .plan-editor')}
 .hwb-calendar [data-allday]:has([data-event]) [data-quick]{display:none}
 .hwb-calendar [data-quick]:focus-visible,.hwb-calendar :is([data-month-day],[data-allday]):hover [data-quick]{opacity:1}
 .hwb-calendar [data-month-day] [data-quick]{float:right;margin:2px}
+.hwb-calendar [data-schedule] button[data-daily-note]{min-height:22px;width:22px;min-width:0;vertical-align:middle;display:inline-flex;align-items:center;justify-content:center;padding:1px;color:var(--hwb-link)}
+.hwb-calendar [data-daily-note] svg{width:15px;height:15px}
+.hwb-calendar .plan-month [data-daily-note]{float:right}
+.hwb-calendar .plan-month [data-daily-note]+[data-quick]{display:none}
+@container (max-width:450px){
+  .hwb-calendar [data-schedule] .plan-month button[data-daily-note]{width:15px}
+  .hwb-calendar .plan-month [data-daily-note] svg{width:13px;height:13px}
+}
 .hwb-calendar [data-list]{min-height:20px;padding:1px 4px;font-size:11px;color:var(--hwb-link)}
 .hwb-calendar .plan-hours{height:calc(24 * var(--plan-hour))}
 .hwb-calendar .plan-axis{position:sticky;left:0;z-index:3;background:var(--hwb-paper);color:var(--hwb-label);font-size:11px;pointer-events:none}
@@ -76,6 +96,11 @@ ${timeFieldCss('.hwb-calendar .plan-editor')}
 .hwb-calendar [data-schedule] [data-event]:hover{background:color-mix(in srgb,var(--event-color) 21%,var(--hwb-paper))}
 .hwb-calendar [data-schedule] [data-event][data-important]{--event-color:var(--cal-orange)}
 .hwb-calendar [data-schedule] [data-event][data-finished]{--event-color:var(--hwb-label)}
+.hwb-calendar [data-schedule] [data-event][data-project-color]{
+  --event-color:var(--hwb-project);color:color-mix(in srgb,var(--event-color) 36%,var(--hwb-ink))}
+.hwb-calendar [data-schedule] [data-event][data-project-color][data-finished]:not(:hover){
+  background:color-mix(in srgb,var(--event-color) 6%,var(--hwb-paper));color:var(--hwb-label)}
+.hwb-calendar [data-event][data-important] b::before{content:"★ ";font-size:.85em}
 .hwb-calendar [data-finished] b{text-decoration:line-through}
 .hwb-calendar [data-event] b,.hwb-calendar [data-event] time{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;font-weight:560}
 .hwb-calendar [data-event] time{font-size:11px;font-weight:450;flex:none}
@@ -102,6 +127,11 @@ ${timeFieldCss('.hwb-calendar .plan-editor')}
 .hwb-calendar .plan-overlay{position:absolute;inset:0;z-index:10;display:grid;grid-template-rows:minmax(0,1fr);grid-template-columns:minmax(0,1fr);place-items:center;background:color-mix(in srgb,var(--hwb-ink) 14%,transparent)}
 .hwb-calendar .plan-editor{width:min(474px,calc(100% - 24px));max-height:calc(100% - 20px);overflow:auto;border-radius:16px;background:var(--hwb-paper);box-shadow:var(--b3-dialog-shadow,0 8px 54px #0002);padding:21px 23px;display:flex;flex-direction:column;gap:11px}
 .hwb-calendar[data-planning][data-quick-plan]{width:min(500px,calc(100vw - 24px));height:fit-content;overflow:auto}
+@media(min-width:800px){
+ .hwb-calendar[data-planning][data-quick-plan][data-project-edit]{
+   inset:12px 12px 12px auto;margin:0;height:calc(100dvh - 24px);max-height:calc(100dvh - 24px);border-radius:16px
+ }
+}
 .hwb-calendar[data-quick-plan] .plan-editor{width:100%;max-height:none;box-shadow:none}
 .hwb-calendar[data-quick-plan] .plan-bottom{padding:16px;border:0;font-size:13px}
 .hwb-calendar .plan-editor>*{flex:none;min-width:0}

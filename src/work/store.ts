@@ -157,7 +157,7 @@ export class WorkStore {
     const run = <T>(operation:(store:WorkStore)=>Promise<T>,check:()=>void=()=>{}) => this.enqueue(async()=>{
       const strict:StoragePort={
         loadData:async key=>{check();const value=await storage.loadData(key);check();return value;},
-        saveData:async(key,value)=>{check();await storage.saveData(key,value);check();const readback=await storage.loadData(key);check();if(JSON.stringify(readback)!==JSON.stringify(value))throw new Error('Work 正式关系写后读回不一致');}
+        saveData:async(key,value)=>{check();await storage.saveData(key,value);check();const readback=await storage.loadData(key);check();if(JSON.stringify(readback)!==JSON.stringify(value))throw new Error('项目正式关系写后读回不一致');}
       };
       check();const result=await operation(new WorkStore(strict));check();return result;
     });
@@ -185,12 +185,12 @@ export class WorkStore {
       if (existing) {
         if (existing.workId !== link.workId || existing.documentRootId !== link.documentRootId || existing.connectionId !== link.connectionId
           || ('adapter' in link && (existing.adapter !== link.adapter || existing.profile !== link.profile
-            || existing.storedSessionId !== link.storedSessionId || existing.installId !== link.installId))) throw new Error('Chat 已有主 Work 或绑定根，不能覆盖');
+            || existing.storedSessionId !== link.storedSessionId || existing.installId !== link.installId))) throw new Error('对话已有主项目或关联文档，不能覆盖');
         return;
       }
       if (link.workId === null) {
         if (!('adapter' in link)) invalidFormal();
-      } else if (!data.works.includes(link.workId)) throw new Error('Work 不存在');
+      } else if (!data.works.includes(link.workId)) throw new Error('项目不存在');
       const next: ChatLink = 'adapter' in link ? { ...link } : { ...link, adapter: 'unresolved', profile: 'default', storedSessionId: null, legacyCandidateId: link.chatId, legacyBridgeUrl: link.connectionId, installId: null, state: 'source-unknown', title: 'Hermes 对话' };
       data.chats.push(next); await this.saveFormal(data);
     });
@@ -248,8 +248,8 @@ export class WorkStore {
       const data = await this.formal();
       if (guard) { await guard.validate(); guard.checkCurrent(); }
       const existing = data.tasks.find(x => x.taskId === link.taskId && x.connectionId === link.connectionId);
-      if (existing) { if (existing.workId !== link.workId) throw new Error('Task 已有主 Work'); return; }
-      if (!data.works.includes(link.workId)) throw new Error('Work 不存在');
+      if (existing) { if (existing.workId !== link.workId) throw new Error('任务已有主项目'); return; }
+      if (!data.works.includes(link.workId)) throw new Error('项目不存在');
       data.tasks.push(link); await this.saveFormal(data);
     });
   }

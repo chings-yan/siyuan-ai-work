@@ -1,3 +1,4 @@
+import {bindDates} from './date-menu.ts';
 import {trapDialogKey} from './dialog-focus.ts';
 import {normalizePeriod,type WorkPeriod} from './work-period.ts';
 
@@ -9,6 +10,7 @@ export const periodFields=`<div class="sac-period-fields">
 </div>`;
 const field=(root:HTMLElement,side:'Start'|'End')=>root.querySelector<HTMLInputElement>('[name=period'+side+']')!;
 export function fillPeriod(root:HTMLElement,period?:WorkPeriod){
+  bindDates(root);
   field(root,'Start').value=period?.start??'';
   field(root,'End').value=period?.end??'';
 }
@@ -23,7 +25,7 @@ export function editPeriod(trigger:HTMLButtonElement,title:string,period:WorkPer
     save:(next:WorkPeriod|undefined)=>Promise<HTMLElement|null|undefined>){
   const dialog=trigger.ownerDocument.createElement('dialog');
   dialog.className='sac-group-dialog sac-period-dialog';
-  dialog.setAttribute('aria-label','工作区计划周期');
+  dialog.setAttribute('aria-label','项目计划周期');
   dialog.innerHTML=`<form novalidate>
     <h3>计划周期</h3><p></p>${periodFields}
     <small>日期可留空。修改周期不会更改任务时间。</small>

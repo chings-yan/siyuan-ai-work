@@ -102,7 +102,7 @@ const dialog=`<section class="reader-generation-dialog" role="dialog" aria-modal
   <div class="reader-generation-body">
     <div data-reader-generation-home>
       <div class="reader-generation-work">
-        <label data-reader-generation-work-field>工作区<select data-reader-generation-work></select></label>
+        <label data-reader-generation-work-field>项目<select data-reader-generation-work></select></label>
         <p data-reader-generation-work-name hidden></p>
       </div>
       <p data-reader-generation-work-status role="status"></p>
@@ -125,14 +125,14 @@ const dialog=`<section class="reader-generation-dialog" role="dialog" aria-modal
           </button>
           <div data-reader-generation-effort-details hidden>
             <p data-reader-generation-effort-levels></p>
-            <p>本机 Hermes 共用阅读任务设置，不支持单次切换。要单独调整此工作区，可选择支持调节力度的 Studio 模型或直接 API。</p>
+            <p>本机 Hermes 共用阅读任务设置，不支持单次切换。要单独调整此项目，可选择支持调节力度的 Studio 模型或直接 API。</p>
             <button type="button" data-reader-generation-effort-api>查看直接 API</button>
           </div>
         </div>
         <p data-reader-generation-effort-hint></p>
         <div class="reader-generation-summary">
           <p data-reader-generation-current aria-live="polite"></p>
-          <p>本工作区的导读、全文分析、AI 导图和题卡共用此模型。</p>
+          <p>本项目的导读、全文分析、AI 导图和题卡共用此模型。</p>
           <p data-reader-generation-destination></p>
         </div>
         <div data-reader-generation-subscription hidden></div>
@@ -241,7 +241,7 @@ export class ReaderGenerationSettings {
       const help=this.field('help');
       if(!this.home()||this.field('hermes-actions').hidden)return;
       if(!help.hidden){this.hideHelp();return;}
-      help.innerHTML=`<p>Hermes 聊天和 EKKO 房间分别检查会话连接。这里列出 Bridge 已核验、可用于导读、导图和题卡的 Agent 或模型。</p>
+      help.innerHTML=`<p>这里列出 Bridge 已核验、可用于导读、导图和题卡的 Agent 或模型。</p>
         <p><strong>Studio 或 Serve</strong>　打开「${hermesConnectionLabel}」，核对本机 Bridge 配对和 Hermes 服务。返回后选择目录中的模型或 Agent。</p>
         <p><strong>专用阅读 Agent</strong>　在启动 Bridge 的环境设置本机阅读服务地址（HERMES_READER_A2A_URL）和 Agent 名单（HERMES_READER_A2A_AGENTS）。服务要求认证时，还需设置对应的 HERMES_READER_A2A_TOKEN。重启 Bridge 后点「刷新」。</p>`;
       help.hidden=false;this.button('hermes-help').setAttribute('aria-expanded','true');
@@ -296,24 +296,24 @@ export class ReaderGenerationSettings {
   private option(value:string,text:string,disabled=false){
     const option=this.root.ownerDocument.createElement('option');option.value=value;option.textContent=text;option.disabled=disabled;return option;
   }
-  private workName(title:string){const field=this.field('work-name');field.textContent='工作区 · '+title;field.hidden=false;}
+  private workName(title:string){const field=this.field('work-name');field.textContent='项目 · '+title;field.hidden=false;}
   private async list(){
     const ticket=++this.listing,select=this.select('work'),status=this.field('work-status');
-    select.replaceChildren(this.option('','选择工作区'));status.textContent='正在读取工作区…';
+    select.replaceChildren(this.option('','选择项目'));status.textContent='正在读取项目…';
     try{
       const works=await this.options.listWorks();
       if(!this.active()||ticket!==this.listing)return;
       if(this.options.workId){
         const work=works.find(item=>item.id===this.options.workId);
         this.workName(work?.title||this.options.workId);
-        if(!work||work.unavailable){status.textContent='当前工作区暂不可用，请刷新后核对。';return;}
+        if(!work||work.unavailable){status.textContent='当前项目暂不可用，请刷新后核对。';return;}
         status.textContent='';this.chooseWork(work.id);
         if(this.root.ownerDocument.activeElement===this.button('close'))this.focus();
       }else{
         select.append(...works.map(work=>this.option(work.id,work.title+(work.unavailable?'（暂不可用）':''),work.unavailable)));
-        status.textContent=works.some(work=>!work.unavailable)?'':'暂无可设置的工作区。';
+        status.textContent=works.some(work=>!work.unavailable)?'':'暂无可设置的项目。';
       }
-    }catch{if(this.active()&&ticket===this.listing)status.textContent='未能读取工作区，请刷新后重试。';}
+    }catch{if(this.active()&&ticket===this.listing)status.textContent='未能读取项目，请刷新后重试。';}
   }
   private chooseWork(id:string){
     this.subscription.hide();
@@ -348,7 +348,7 @@ export class ReaderGenerationSettings {
       else if(local&&prior?.connectionId==='reader-hermes'&&prior.agentId.startsWith('hermes-studio-')&&
         !this.touched&&!this.unconfirmed.has(work.id)&&!justSaved){
         this.source='hermes';this.draft=local;this.touched=true;
-        work.message='原 Studio 模型暂不可用。本机 Hermes 已就绪，点「使用此模型」切换此工作区。';
+        work.message='原 Studio 模型暂不可用。本机 Hermes 已就绪，点「使用此模型」切换此项目。';
       }
     }
     if(justSaved&&work.preference?.agent&&sameReviewChoice(work.preference.agent,justSaved))work.message='已保存模型选择。';
@@ -517,12 +517,12 @@ export class ReaderGenerationSettings {
     else if(offerLogin)status.textContent=sourceState==='empty'?'当前账号未列出文本模型，请核对订阅。':'';
     else if(sourceState&&sourceState!=='ready')status.textContent=sourceIssueMessage(this.source,sourceState);
     else if(api&&!providers.length)status.textContent=sourceIssueMessage('api','unconfigured');
-    else if(!work)status.textContent='先选择要设置阅读模型的工作区。';
+    else if(!work)status.textContent='先选择要设置阅读模型的项目。';
     else if(!work.catalogReady)status.textContent=issue?.source?sourceIssueMessage(this.source,'unknown'):'未能读取阅读模型目录。请核对连接后刷新。';
     else if(!api&&!available.length)status.textContent=sourceIssueMessage(this.source,sourceState?'empty':'unknown');
-    else if(api&&provider&&!targets.some(target=>target.agent))status.textContent='此服务商的模型在当前工作区暂不可用。请核对模型标识后刷新。';
-    else if(!work.preference)status.textContent='未能核实本工作区当前的模型选择。请刷新后再保存。';
-    else if(work.preference.needsSelection)status.textContent='当前连接与原连接不同。请选择模型，点击「使用此模型」后仅对当前连接和工作区生效。';
+    else if(api&&provider&&!targets.some(target=>target.agent))status.textContent='此服务商的模型在当前项目暂不可用。请核对模型标识后刷新。';
+    else if(!work.preference)status.textContent='未能核实本项目当前的模型选择。请刷新后再保存。';
+    else if(work.preference.needsSelection)status.textContent='当前连接与原连接不同。请选择模型，点击「使用此模型」后仅对当前连接和项目生效。';
     else if(!choice&&codex)status.textContent='选择模型后，生成将使用 Codex 订阅额度。';
     else if(!choice)status.textContent=api?(provider?'请选择模型，再点「使用此模型」。':'请选择 API 服务商和模型，再点「使用此模型」。'):'请选择一个 Agent 或模型，再点「使用此模型」。';
     else status.textContent='';
@@ -532,7 +532,7 @@ export class ReaderGenerationSettings {
     if(!work||!service?.setPreferredAgent||!choice||!this.home()||this.button('save').disabled||this.pending.has(work.id))return;
     const isCurrent=()=>this.current(work)&&this.home();
     const write=Promise.resolve().then(()=>{
-      if(!isCurrent())throw Error('工作区已变化');
+      if(!isCurrent())throw Error('项目已变化');
       return service.setPreferredAgent!(work.id,choice,isCurrent);
     });
     if(this.field('choice').contains(this.root.ownerDocument.activeElement)){

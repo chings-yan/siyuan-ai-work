@@ -11,3 +11,10 @@ test('the saved model target contains only its public immutable identity and lab
     {...saved,model:'a'.repeat(129)}, null, [], saved.id,
   ]) assert.equal(isModelChatTarget(wrong),false);
 });
+
+test('explicit effort is a bounded public token, never a route or provider config',()=>{
+  for (const kind of ['api','codex']) assert.ok(isModelChatTarget({...saved,kind,reasoningEffort:'high'}));
+  for(const reasoningEffort of [null,{},undefined,'','untrusted\nvalue','a'.repeat(33)])assert.ok(!isModelChatTarget({...saved,reasoningEffort}));
+  assert.ok(!isModelChatTarget({...saved,reasoningEffort:'low',token:'secret'}));
+  assert.ok(!isModelChatTarget({...saved,kind:'openclaw',reasoningEffort:'low'}));
+});

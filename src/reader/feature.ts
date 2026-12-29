@@ -109,7 +109,7 @@ export class ReaderFeature {
   async openAiTask(id:string){
     const task=this.task(id,'open'),{workId,sourceId,material,workspaceId}=task;
     let expectedWorkspace=workspaceId;
-    const stale=()=>Error('原任务或阅读记录已变化，请在工作区选择原资料。');
+    const stale=()=>Error('原任务或阅读记录已变化，请在项目选择原资料。');
     const validateSource=async()=>{
       if(expectedWorkspace||task.restored){
         const bound=(await this.workReading?.read(workId))?.bindings[sourceId]?.workspaceId;
@@ -188,10 +188,10 @@ export class ReaderFeature {
       this.ai=new ReaderAiService({...ai,aiTasks:this.tasks,store:new ReaderAiStore(options.storage),context});
       const articleAccess={
         aiTasks:this.tasks,config:ai.config,context,storage:options.storage,
-        checkWork:async(workId:string)=>{if(!(await ai.work.listWorks()).includes(workId))throw Error('Work 正式关联已变化，请重新打开工作区');},
+        checkWork:async(workId:string)=>{if(!(await ai.work.listWorks()).includes(workId))throw Error('项目正式关联已变化，请重新打开项目');},
         workspace:async(workId:string,sourceId:string,workspaceId:string)=>{
           const binding=(await reading.read(workId)).bindings[sourceId];
-          if(!binding||binding.workspaceId!==workspaceId)throw Error('该阅读记录与 Work 资料不符');
+          if(!binding||binding.workspaceId!==workspaceId)throw Error('该阅读记录与项目资料不符');
           const workspace=await options.library.loadWorkspace(workspaceId,binding.operationId);
           if(workspace.sourceDocumentId!==sourceId||workspace.workspaceId!==workspaceId)throw Error('原生阅读记录与所选资料不符');
           return workspace;
@@ -235,7 +235,7 @@ export class ReaderFeature {
     });
     const identity=pluginIdentity(options.plugin.name);
     const langText=options.openShelf?identity.displayName+' · 书架':
-      options.workContext?identity.readerTitle+' · 选择阅读工作区':'打开 '+identity.readerTitle+' 阅读工作区';
+      options.workContext?identity.readerTitle+' · 选择阅读项目':'打开 '+identity.readerTitle+' 阅读项目';
     options.plugin.addCommand({langKey:identity.readerCommand,langText,callback:this.openReaderEntry});
   }
   private readonly openReaderEntry=async()=>{
@@ -291,7 +291,7 @@ export class ReaderFeature {
     this.topbarAdded=true;
     const identity=pluginIdentity(this.options.plugin.name);
     const title=this.options.openShelf?identity.displayName+' · 书架':
-      this.options.workContext?identity.readerTitle+' · 选择阅读工作区':identity.readerTitle;
+      this.options.workContext?identity.readerTitle+' · 选择阅读项目':identity.readerTitle;
     const entry={id:identity.readerToolbarId,icon:'iconBook',title,position:'right' as const,callback:this.openReaderEntry};
     this.options.plugin.addTopBar(entry);
     if(this.pdfJobs){
@@ -305,8 +305,8 @@ export class ReaderFeature {
       }).catch(error=>this.notice(error));
     }
   }
-  open():Promise<void>{if(this.disposed||this.unloading)return Promise.resolve();for(const custom of this.pickers){const ticket=this.pending.get(custom);if(ticket)void this.renderPicker(custom,ticket);}return this.openTab(null,this.options.workContext?'Reader · 选择阅读工作区':'Reader · 阅读首页');}
-  openWorkspace(workspaceId:string):Promise<void>{if(!/^\d{14}-[a-z0-9]{7}$/.test(workspaceId))return Promise.reject(new Error('Reader Workspace ID 无效'));return this.openTab(workspaceId,'Reader');}
+  open():Promise<void>{if(this.disposed||this.unloading)return Promise.resolve();for(const custom of this.pickers){const ticket=this.pending.get(custom);if(ticket)void this.renderPicker(custom,ticket);}return this.openTab(null,this.options.workContext?'Reader · 选择阅读项目':'Reader · 阅读首页');}
+  openWorkspace(workspaceId:string):Promise<void>{if(!/^\d{14}-[a-z0-9]{7}$/.test(workspaceId))return Promise.reject(new Error('阅读记录 ID 无效'));return this.openTab(workspaceId,'Reader');}
   openWork(workId:string):Promise<void>{return this.enterWork(workId);}
   workIdForPanel(panel:HTMLElement):string|null{
     if(this.disposed||this.unloading||!isReaderViewVisible(panel))return null;
@@ -334,8 +334,8 @@ export class ReaderFeature {
     return this.enterWork(workId,{sourceId,returnAction,validateSource,material});
   }
   private async enterWork(workId:string,source?:WorkSourceEntry):Promise<void>{
-    if(!isValidDocumentRootId(workId))throw Error('Work 标识无效');
-    if(!this.options.workContext)throw Error('Work 阅读入口尚不可用');
+    if(!isValidDocumentRootId(workId))throw Error('项目标识无效');
+    if(!this.options.workContext)throw Error('项目阅读入口尚不可用');
     if(this.disposed||this.unloading)return;
     if(!source?.history)this.shelfRequest=undefined;
     // SiYuan can briefly expose the old source before resolving openTab.
@@ -355,11 +355,11 @@ export class ReaderFeature {
       const tab=await this.focusTab(null,'Reader',workId);
       if(!current())return;
       const custom=tab?[...this.pending.keys()].find(c=>(c.tab===tab||c===tab)&&c.data.workId===workId):undefined;
-      if(!custom){if(source)throw Error('未找到工作区阅读页签，请重新打开');return;}
+      if(!custom){if(source)throw Error('未找到项目阅读页签，请重新打开');return;}
       const mount=this.pending.get(custom)!;await mount.ready;
       if(!current()||!this.current(custom,mount))return;
       const view=this.views.get(custom);
-      if(!(view instanceof ReaderWorkView))throw Error('工作区阅读页暂不可用，请重新打开');
+      if(!(view instanceof ReaderWorkView))throw Error('项目阅读页暂不可用，请重新打开');
       if(source){
         const origin=source.returnAction;
         const returnAction=origin&&{label:origin.label,open:async(visible:()=>boolean)=>{
@@ -401,7 +401,7 @@ export class ReaderFeature {
     if(this.disposed||this.unloading||!current())return;
     this.shelfRequest=undefined;
     if(entry.kind!=='reading'||entry.material!==undefined&&entry.material!=='document'&&entry.material!=='pdf')
-      throw Error('原阅读记录或资料关联已变化，请在工作区重新选择。');
+      throw Error('原阅读记录或资料关联已变化，请在项目重新选择。');
     await this.reopenExistingReading(entry,current,entry.material);
   }
   savedShelfPosition(workspaceId:string){return this.store.savedWorkspace(workspaceId);}
@@ -418,7 +418,7 @@ export class ReaderFeature {
   private async reopenExistingReading(entry:ReadingBinding,current:()=>boolean,mode?:'saved'|'document'|'pdf'):Promise<void>{
     const live=()=>!this.disposed&&!this.unloading&&current();
     if(!live())return;
-    const stale=()=>Error('原阅读记录或资料关联已变化，请在工作区重新选择。');
+    const stale=()=>Error('原阅读记录或资料关联已变化，请在项目重新选择。');
     const {sourceId,workspaceId,workId,operationId}=entry;
     if(!isValidDocumentRootId(sourceId)||!isValidDocumentRootId(workspaceId)||
        workId!==undefined&&!isValidDocumentRootId(workId))throw stale();
@@ -486,7 +486,7 @@ export class ReaderFeature {
   async resumeReading(workId:string,expected:RecentWorkReading,isCurrent:()=>boolean):Promise<void>{
     const context=this.options.workContext;
     if(this.disposed||this.unloading||!isCurrent())return;
-    if(!context||expected.workId!==workId)throw Error('阅读记录的工作区已变化，请刷新首页。');
+    if(!context||expected.workId!==workId)throw Error('阅读记录的项目已变化，请刷新首页。');
     const validate=async()=>{
       const latest=await this.recentReading(workId,id=>id===expected.sourceId?expected.title:undefined);
       if(!latest||latest.workspaceId!==expected.workspaceId||latest.operationId!==expected.operationId||
@@ -498,7 +498,7 @@ export class ReaderFeature {
       this.options.library.loadWorkspace(expected.workspaceId,expected.operationId,expected.sourceId),
     ]);
     if(source.documentId!==expected.sourceId||workspace.workspaceId!==expected.workspaceId||workspace.sourceDocumentId!==expected.sourceId)
-      throw Error('阅读记录与当前工作区的资料不符，请刷新首页。');
+      throw Error('阅读记录与当前项目的资料不符，请刷新首页。');
     if(this.disposed||this.unloading||!isCurrent())return;
     await validate();
     if(this.disposed||this.unloading||!isCurrent())return;
@@ -578,10 +578,10 @@ export class ReaderFeature {
     custom.element.textContent='正在检查 Reader 宿主能力…';
     const opening=this.opening.get('work:'+custom.data?.workId);
     const openShelf=this.options.openShelf?this.openReaderEntry:undefined;
-    ticket.ready=this.options.library.version().then(version=>{if(!this.current(custom,ticket))return;if(!supportsReaderVersion(version))throw Error(`Reader 需要思源 3.8.10 或更新版本；当前 ${version}。Work、Dock 和 Bridge 可继续使用。`);if(typeof this.options.sdk.createProtyle!=='function')throw Error('宿主缺少原生 Protyle 能力，Reader 暂不可用。');
+    ticket.ready=this.options.library.version().then(version=>{if(!this.current(custom,ticket))return;if(!supportsReaderVersion(version))throw Error(`Reader 需要思源 3.8.10 或更新版本；当前 ${version}。项目、侧栏和连接服务可继续使用。`);if(typeof this.options.sdk.createProtyle!=='function')throw Error('宿主缺少原生 Protyle 能力，Reader 暂不可用。');
       if(custom.data?.workId!==undefined){
-        const workId=custom.data.workId;if(!/^\d{14}-[a-z0-9]{7}$/.test(workId)||custom.data.workspaceId!==null||!this.options.workContext||!this.workReading)throw Error('Work 阅读页签身份无效或入口不可用');
-        const view=new ReaderWorkView({openShelf,canReportReading:()=>!this.workEntries.get(workId)?.focusing,onReadingActivity:this.options.onReadingActivity,onShelfReading:this.options.onShelfReading,bookShelf:this.options.bookShelf,openActions:this.options.openActions,workOpened:name=>this.tasks.work(workId,name),sidebars:this.options.sidebars,articleWhole:this.articleWhole,pdfWhole:this.pdfWhole,pdfText:this.pdfText,openModelChat:this.options.openModelChat,readModelAnswer:this.options.readModelAnswer,articleContext:this.articleContext,focusTimer:this.options.focusTimer,studyStorage:this.options.storage,pluginName:this.options.plugin.name,openNativePdf:this.openNativePdf,pdfSources:this.options.pdfSources,openGenerationSettings:this.options.listGenerationWorks?(kind,source)=>{
+        const workId=custom.data.workId;if(!/^\d{14}-[a-z0-9]{7}$/.test(workId)||custom.data.workspaceId!==null||!this.options.workContext||!this.workReading)throw Error('项目阅读页签身份无效或入口不可用');
+        const view=new ReaderWorkView({openShelf,canReportReading:()=>!this.workEntries.get(workId)?.focusing,onReadingActivity:this.options.onReadingActivity,onShelfReading:this.options.onShelfReading,bookShelf:this.options.bookShelf,openActions:this.options.openActions,workOpened:name=>this.tasks.work(workId,name),sidebars:this.options.sidebars,articleWhole:this.articleWhole,pdfWhole:this.pdfWhole,pdfText:this.pdfText,defaultChatMode:this.options.defaultChatMode,openAgentSettings:this.options.openAgentSettings,openModelChat:this.options.openModelChat,readModelAnswer:this.options.readModelAnswer,articleContext:this.articleContext,focusTimer:this.options.focusTimer,studyStorage:this.options.storage,pluginName:this.options.plugin.name,openNativePdf:this.openNativePdf,pdfSources:this.options.pdfSources,openGenerationSettings:this.options.listGenerationWorks?(kind,source)=>{
           if(this.current(custom,ticket))this.openGenerationSettings(source,workId,kind);
         }:undefined,openWorkChat:this.options.openWorkChat,openWorkDetail:this.options.openWorkDetail,openWorkTasks:this.options.openWorkTasks,openWorkTodos:this.options.openWorkTodos,workMaps:this.workMaps,reviews:this.reviews,ai:this.ai,openConnectionSettings:this.options.openConnectionSettings,custom,workId,context:this.options.workContext,reading:this.workReading,library:this.options.library,store:this.tabLayout(ticket,'work',workId),createProtyle:this.options.sdk.createProtyle,openPicker:()=>{void this.open().catch(e=>this.notice(e));},createWorkspace:(id,title)=>this.createForSource(id,title),pendingCreation:id=>this.requests.pending(id),resumeCreation:(id,op)=>this.createForSource(id,'',op),openWorkspace:id=>this.openWorkspace(id),openWork:id=>this.openWork(id),onError:e=>this.notice(e),onTitle:title=>{if(this.current(custom,ticket))custom.tab?.updateTitle(title);}});this.views.set(custom,view);
         // A native open may initialize multiple restored splits. Only its returned tab receives the explicit entry.
@@ -590,7 +590,7 @@ export class ReaderFeature {
         return;
       }
       const workspaceId=custom.data?.workspaceId;if(workspaceId===null){this.pickers.add(custom);void this.renderPicker(custom,ticket);return;}
-      if(typeof workspaceId!=='string'||!/^\d{14}-[a-z0-9]{7}$/.test(workspaceId))throw Error('Reader 恢复数据缺少有效 Workspace ID，已停止自动创建。');
+      if(typeof workspaceId!=='string'||!/^\d{14}-[a-z0-9]{7}$/.test(workspaceId))throw Error('Reader 恢复数据缺少有效 阅读记录 ID，已停止自动创建。');
       const shelfPdf=this.articleEntries.get(workspaceId)?.shelfPdf;
       const view=new ReaderWorkspaceView({openShelf,shelfPdf,initialMaterial:shelfPdf?'pdf':undefined,onReadingActivity:this.options.onReadingActivity,onShelfReading:this.options.onShelfReading,bookShelf:this.options.bookShelf,canReportReading:()=>!this.articleEntries.has(workspaceId),openActions:this.options.openActions,pluginName:this.options.plugin.name,openNativePdf:this.openNativePdf,custom,workspaceId,library:this.options.library,store:this.tabLayout(ticket,'article',workspaceId),createProtyle:this.options.sdk.createProtyle,openPicker:()=>{void this.open().catch(error=>this.notice(error));},createWorkspace:(sourceId,title)=>this.createForSource(sourceId,title),pendingCreation:id=>this.requests.pending(id),resumeCreation:(id,op)=>this.createForSource(id,'',op),openWorkspace:id=>this.openWorkspace(id),onTitle:title=>{if(this.current(custom,ticket))custom.tab?.updateTitle(title);},onError:error=>this.notice(error)});this.views.set(custom,view);
     });
@@ -609,12 +609,12 @@ export class ReaderFeature {
         <div class="reader-current-card"><div class="reader-heading-group"><span class="reader-eyebrow">当前思源文档</span><strong data-reader-current>正在识别当前文档…</strong></div><button class="reader-button" data-reader-read-current disabled>阅读这篇资料 →</button></div>
       </section>
       <section class="reader-home-resume" data-reader-home-resume aria-label="继续阅读">
-        <div class="reader-home-section-head"><div><h2>继续阅读</h2><p>打开已有工作区，恢复它的原文、笔记与阅读位置。</p></div><button class="reader-button reader-quiet" data-reader-reload-list>刷新列表</button></div>
-        <div class="reader-picker-list reader-workspace-grid" data-reader-recent>正在读取工作区…</div>
+        <div class="reader-home-section-head"><div><h2>继续阅读</h2><p>打开已有项目，恢复它的原文、笔记与阅读位置。</p></div><button class="reader-button reader-quiet" data-reader-reload-list>刷新列表</button></div>
+        <div class="reader-picker-list reader-workspace-grid" data-reader-recent>正在读取项目…</div>
       </section>
-      <aside class="reader-home-guide"><p><strong>资料决定读什么，工作区记录读到哪里。</strong> 同一篇资料的多个工作区共享一份阅读笔记。</p></aside>
-      <details class="reader-advanced"><summary>高级：按文档 ID 新建工作区</summary><form class="reader-create-form" data-reader-create-form><label>原文文档 ID<input data-reader-source-id required placeholder="输入思源文档 ID"></label><label>工作区名称<input data-reader-workspace-name required maxlength="120" placeholder="例如：第一遍精读"></label><button type="submit" data-reader-create>创建并打开</button></form></details>
-      <p data-reader-create-status role="status"></p><p class="reader-home-capabilities">在工作区的「资料」中可直接添加 PDF，也可以在阅读文章时绑定 PDF。</p>
+      <aside class="reader-home-guide"><p><strong>资料决定读什么，项目记录读到哪里。</strong> 同一篇资料的多个项目共享一份阅读笔记。</p></aside>
+      <details class="reader-advanced"><summary>高级：按文档 ID 新建项目</summary><form class="reader-create-form" data-reader-create-form><label>原文文档 ID<input data-reader-source-id required placeholder="输入思源文档 ID"></label><label>项目名称<input data-reader-workspace-name required maxlength="120" placeholder="例如：第一遍精读"></label><button type="submit" data-reader-create>创建并打开</button></form></details>
+      <p data-reader-create-status role="status"></p><p class="reader-home-capabilities">在项目的「资料」中可直接添加 PDF，也可以在阅读文章时绑定 PDF。</p>
     </div>`;
     root.querySelectorAll('button').forEach(button=>button.classList.add('reader-button'));
     const browse=(initialSourceId?:string)=>{if(this.sourcePickers.has(custom))return;const picker=new ReaderSourcePicker({element:root,library:this.options.library,initialSourceId,create:(id,title)=>this.createForSource(id,title),pending:id=>this.requests.pending(id),resume:(id,op)=>this.createForSource(id,'',op),open:id=>this.openWorkspace(id),onClose:()=>this.sourcePickers.delete(custom)});this.sourcePickers.set(custom,picker);};
@@ -624,27 +624,27 @@ export class ReaderFeature {
     let sourceDirty=false,titleDirty=false;sourceInput.oninput=()=>{sourceDirty=true;};titleInput.oninput=()=>{titleDirty=true;};
     const refresh=root.querySelector<HTMLButtonElement>('[data-reader-reload-list]')!,create=root.querySelector<HTMLButtonElement>('[data-reader-create]')!;if(this.creating){create.disabled=true;refresh.disabled=true;sourceInput.disabled=true;titleInput.disabled=true;status.textContent='上一创建请求仍在核验，请等待原生结果。';}
     refresh.onclick=()=>{if(isCurrent())void this.renderPicker(custom,ticket);};
-    root.querySelector<HTMLFormElement>('[data-reader-create-form]')!.onsubmit=event=>{event.preventDefault();if(this.creating)return;const sourceId=sourceInput.value.trim(),title=titleInput.value.trim();if(!sourceId||!title){status.textContent='请填写原文文档 ID 和工作区名称。';return;}
-      const button=root.querySelector<HTMLButtonElement>('[data-reader-create]')!;if(button.disabled)return;this.creating=true;button.disabled=true;refresh.disabled=true;sourceInput.disabled=true;titleInput.disabled=true;status.textContent='正在原生创建并核验共享文档与工作区…';
+    root.querySelector<HTMLFormElement>('[data-reader-create-form]')!.onsubmit=event=>{event.preventDefault();if(this.creating)return;const sourceId=sourceInput.value.trim(),title=titleInput.value.trim();if(!sourceId||!title){status.textContent='请填写原文文档 ID 和项目名称。';return;}
+      const button=root.querySelector<HTMLButtonElement>('[data-reader-create]')!;if(button.disabled)return;this.creating=true;button.disabled=true;refresh.disabled=true;sourceInput.disabled=true;titleInput.disabled=true;status.textContent='正在原生创建并核验共享文档与项目…';
       let confirmed:ReaderWorkspace|null=null;
       void this.requests.begin(sourceId,title).then(async request=>{
         const workspace=await this.options.library.createWorkspace(request.sourceId,request.title,request.operationId);confirmed=workspace;
         // A failed local acknowledgement cannot turn a confirmed native creation into a retryable failure.
-        try{await this.requests.complete(request,workspace.workspaceId);}catch(error){this.notice('Workspace 已创建；请求完成记录未能核验，请从最近工作区打开，勿重复新建：'+reason(error));}
-        if(!isCurrent())return;status.textContent='Workspace 已核验，正在打开…';await this.openWorkspace(workspace.workspaceId);if(isCurrent())void this.renderPicker(custom,ticket);
-      }).catch(error=>{if(isCurrent()){status.textContent=(confirmed?'Workspace 已创建，打开未完成；请从最近工作区重新打开。':'创建或恢复未完成；重试将沿用原创建请求。')+reason(error);status.setAttribute('role','alert');}}).finally(()=>{this.creating=false;if(isCurrent()){button.disabled=false;refresh.disabled=false;sourceInput.disabled=false;titleInput.disabled=false;}else{for(const picker of this.pickers){const pending=this.pending.get(picker);if(pending)void this.renderPicker(picker,pending);}}});
+        try{await this.requests.complete(request,workspace.workspaceId);}catch(error){this.notice('阅读项目已创建；请求完成记录未能核验，请从最近项目打开，勿重复新建：'+reason(error));}
+        if(!isCurrent())return;status.textContent='阅读项目已核验，正在打开…';await this.openWorkspace(workspace.workspaceId);if(isCurrent())void this.renderPicker(custom,ticket);
+      }).catch(error=>{if(isCurrent()){status.textContent=(confirmed?'阅读项目已创建，打开未完成；请从最近项目重新打开。':'创建或恢复未完成；重试将沿用原创建请求。')+reason(error);status.setAttribute('role','alert');}}).finally(()=>{this.creating=false;if(isCurrent()){button.disabled=false;refresh.disabled=false;sourceInput.disabled=false;titleInput.disabled=false;}else{for(const picker of this.pickers){const pending=this.pending.get(picker);if(pending)void this.renderPicker(picker,pending);}}});
     };
     const currentId=this.options.currentDocumentId();
     const [sourceResult,recentResult]=await Promise.allSettled([currentId?this.options.library.source(currentId):Promise.resolve(null),this.options.library.recent()]);if(!isCurrent())return;
     const current=root.querySelector<HTMLElement>('[data-reader-current]')!;
     if(sourceResult.status==='fulfilled'&&sourceResult.value){const source=sourceResult.value;current.textContent=source.title;if(!sourceDirty)sourceInput.value=source.sourceDocumentId;if(!titleDirty)titleInput.value=source.title+' · 阅读';const readCurrent=root.querySelector<HTMLButtonElement>('[data-reader-read-current]')!;readCurrent.disabled=false;readCurrent.onclick=()=>browse(source.sourceDocumentId);}
     else current.textContent=sourceResult.status==='rejected'?'当前文档无法作为阅读原文：'+reason(sourceResult.reason):'打开一篇思源文档，或使用上方“选择资料”。';
-    const recent=root.querySelector<HTMLElement>('[data-reader-recent]')!;if(recentResult.status==='fulfilled')this.workspaceList(recent,recentResult.value,'还没有阅读记录。选择一篇资料，开始你的第一次阅读。');else {recent.textContent='最近工作区读取失败：'+reason(recentResult.reason);recent.setAttribute('role','alert');}
+    const recent=root.querySelector<HTMLElement>('[data-reader-recent]')!;if(recentResult.status==='fulfilled')this.workspaceList(recent,recentResult.value,'还没有阅读记录。选择一篇资料，开始你的第一次阅读。');else {recent.textContent='最近项目读取失败：'+reason(recentResult.reason);recent.setAttribute('role','alert');}
   }
   private async createForSource(sourceId:string,title:string,operationId?:string):Promise<ReaderWorkspace>{
     if(this.creating)throw Error('另一创建请求仍在核验，请等待原操作');this.creating=true;
     try{const request=operationId?await this.requests.resume(sourceId,operationId):await this.requests.begin(sourceId,title);const workspace=await this.options.library.createWorkspace(request.sourceId,request.title,request.operationId);
-      try{await this.requests.complete(request,workspace.workspaceId);}catch(error){this.notice('Workspace 已创建；请求完成记录未能核验，请从最近工作区打开：'+reason(error));}return workspace;
+      try{await this.requests.complete(request,workspace.workspaceId);}catch(error){this.notice('阅读项目已创建；请求完成记录未能核验，请从最近项目打开：'+reason(error));}return workspace;
     }finally{this.creating=false;}
   }
   private workspaceList(element:HTMLElement,workspaces:ReaderWorkspace[],empty:string){element.replaceChildren();if(!workspaces.length){element.textContent=empty;return;}for(const workspace of workspaces){const button=this.doc.createElement('button');button.className='reader-button reader-workspace-card';const name=this.doc.createElement('strong'),source=this.doc.createElement('span'),action=this.doc.createElement('span');name.textContent=workspace.title;source.className='reader-card-caption';source.textContent='资料 · '+workspace.sourceTitle;action.className='reader-card-action';action.textContent='继续阅读 →';button.append(name,source,action);button.dataset.readerOpenWorkspace=workspace.workspaceId;button.onclick=()=>{void this.openWorkspace(workspace.workspaceId).catch(error=>this.notice(error));};element.append(button);}}

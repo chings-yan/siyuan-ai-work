@@ -38,11 +38,11 @@ test('文档关联面板的查找、打开和新建指向工作区，已关联�
  const f=await fixture(false);t.after(f.close);
  f.options.loadWorks=async()=>[{id:OTHER,title:'阅读计划',goal:'',status:'active',relation:'root'}];
  f.click('[data-dock-tab="associations"]');await until(()=>!!f.q('[data-doc-action="open-work"]'));
- assert.equal(f.q('[data-doc-search]')!.getAttribute('aria-label'),'查找工作区');
- assert.equal(f.q('[data-doc-results]')!.getAttribute('aria-label'),'可关联的工作区');
- assert.match(f.q('[data-doc-action="create-work"]')!.textContent!,/新建工作区/);
- assert.equal(f.q('[data-doc-action="open-work"]')!.textContent,'打开工作区');
- assert.match(f.q('[data-doc-results]')!.textContent!,/工作区主文档/);
+ assert.equal(f.q('[data-doc-search]')!.getAttribute('aria-label'),'查找项目');
+ assert.equal(f.q('[data-doc-results]')!.getAttribute('aria-label'),'可关联的项目');
+ assert.match(f.q('[data-doc-action="create-work"]')!.textContent!,/新建项目/);
+ assert.equal(f.q('[data-doc-action="open-work"]')!.textContent,'打开项目');
+ assert.match(f.q('[data-doc-results]')!.textContent!,/项目主文档/);
  assert.equal(f.q('[data-doc-action="link-work"]'),null);
 });
 test('Work association confirms one target and refreshes its existing relation in place',async()=>{

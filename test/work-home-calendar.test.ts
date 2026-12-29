@@ -68,6 +68,11 @@ test('首页周历只读取本周涉及的月份，跨月保留闰日，点击�
   assert.deepEqual(f.months,[]);
   await f.refresh();
   assert.equal(f.root.querySelectorAll('[data-home-calendar]').length,1);
+  assert.ok(f.button('[data-period=month][aria-pressed=true]'));
+  assert.deepEqual(f.months,['2028-03']);
+  assert.deepEqual(f.due,[['2028-03-01','2028-03-31']]);
+  f.months.length=0;f.due.length=0;
+  await f.click('[data-period=week]');
   assert.ok(f.button('[data-period=week][aria-pressed=true]'));
   assert.deepEqual(f.days(),['2028-02-28',leap,today,'2028-03-02','2028-03-03','2028-03-04','2028-03-05']);
   assert.deepEqual(f.months,['2028-02','2028-03']);
@@ -93,7 +98,7 @@ test('日历、工作区搜索和待办各自刷新，切换年图指标无需�
   const search=f.root.querySelector<HTMLInputElement>('[data-work-search]')!;
   search.value='设计';search.dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));
   await f.click('[data-todo-view=inbox]');
-  assert.equal(f.months.length,2);
+  assert.equal(f.months.length,1);
   const before={...f.reads};
   await f.click('[data-period=month]');
   assert.equal(f.days().length,31);
@@ -143,7 +148,7 @@ test('主页隐藏时不读日历，隐藏后释放年图，返回时读取新�
   const f=home(t,true);await f.refresh();
   assert.equal(f.months.length,0);assert.equal(f.due.length,0);
   f.root.hidden=false;f.page.refreshReadingProgress();await tick();
-  assert.match(f.metric('inputChars'),/482/);
+  assert.match(f.metric('inputChars'),/359/);
   await f.click('[data-period=year]');
   assert.equal(f.days().length,366);
   f.root.hidden=true;f.page.releaseHiddenRows();
@@ -187,7 +192,7 @@ test('日历读取故障仅影响统计，保留待办和导航，恢复后重�
   assert.equal(f.root.querySelectorAll('[data-work-card]').length,2);
   assert.match(f.metric('inputChars'),/—/);
   f.source.month=load;await f.click('[data-trend-action=retry]');
-  assert.match(f.metric('inputChars'),/482/);
+  assert.match(f.metric('inputChars'),/359/);
   assert.equal(f.reads.catalog,1);
 });
 
@@ -203,6 +208,7 @@ test('销毁工作台后残留按钮不能打开旧日历或重新加载统计',
 
 test('翻周回到今天，收起时释放日期节点并跳过刷新，重新展开后显示最新数据',async t=>{
   const f=home(t);await f.refresh();
+  await f.click('[data-period=week]');
   await f.click('[data-trend-action=prev]');
   assert.deepEqual(f.days().slice(-1),['2028-02-27']);
   assert.match(f.metric('inputChars'),/18/);
@@ -244,6 +250,7 @@ test('从年图点击某一天后，切到月视图沿用该日期',async t=>{
 
 test('主页排期沿用当前日期，待办改期不重读活动，年历不查询待办',async t=>{
   const f=home(t);await f.refresh();
+  await f.click('[data-period=week]');
   await f.click('[data-trend-action=expand]');
   assert.deepEqual(f.plans,[today]);assert.deepEqual(f.opened,[]);
   const previous=f.months.length,queries=f.due.length;

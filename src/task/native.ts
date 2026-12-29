@@ -25,7 +25,7 @@ export type NativeTaskDependencies = {
 const PLUGIN_NAME = 'siyuan-plugin-task-note-management';
 const DOCUMENT_COMMAND = 'shortcutSetDocumentAsTask';
 const CALENDAR_COMMAND = 'shortcutOpenCalendarView';
-const STALE_REASON = '页面或 Work 已变化，本次入口已停止。请重新核对目标后操作。';
+const STALE_REASON = '页面或项目已变化，本次入口已停止。请重新核对目标后操作。';
 const EDITOR_REASON = '未找到当前窗口中这篇文档的有效编辑器。请先打开目标文档，再重试。';
 
 function bounded(value: number | undefined, fallback: number, maximum: number): number {
@@ -97,8 +97,8 @@ export class NativeTaskAdapter {
         new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('timeout')), this.timeoutMs); }),
       ]);
       return this.setState('opened', target.documentId === null
-        ? '已发起打开原生日历，请在原生页面新建并保存；返回 Work 后搜索、手选并核对任务。此返回不表示任务已创建。'
-        : '已发起打开原生任务表单，请核对项目和关联文档并保存；返回 Work 后搜索、手选并核对任务。此返回不表示任务已创建。', target);
+        ? '已发起打开原生日历，请在原生页面新建并保存；返回本项目后搜索、手选并核对任务。此返回不表示任务已创建。'
+        : '已发起打开原生任务表单，请核对任务插件中的项目和关联文档并保存；返回本项目后搜索、手选并核对任务。此返回不表示任务已创建。', target);
     } catch {
       return this.setState('unknown', '原生命令已经发起，但打开或保存结果未知。请先到任务插件核对，再返回搜索和选择任务；不要重复发起。', target);
     } finally { if (timer !== undefined) clearTimeout(timer); }

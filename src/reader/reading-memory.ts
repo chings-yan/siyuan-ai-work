@@ -66,7 +66,7 @@ export function noteText(row:ReadingItem){
 export class ReadingMemory {
   private readonly key:string;
   constructor(private readonly store:StoragePort,readonly work:string){
-    if(!isValidDocumentRootId(work))throw Error('请先打开工作区。');
+    if(!isValidDocumentRootId(work))throw Error('请先打开项目。');
     this.key='reader-recall-v1-'+work;
   }
   async list(){return decode(await readLocal(this.store,this.key),this.work).items;}
@@ -76,7 +76,7 @@ export class ReadingMemory {
       const items=fn(value.items);
       const next={...value,items};
       if(items.length>3000||new TextEncoder().encode(JSON.stringify(next)).length>4*1024*1024)
-        throw Error('工作区回顾已满，请先移除不需要的摘录。原记录已保留。');
+        throw Error('项目回顾已满，请先移除不需要的摘录。原记录已保留。');
       return next;
     });
     return journal.items;

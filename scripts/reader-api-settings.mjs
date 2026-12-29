@@ -4,7 +4,7 @@ import { lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
 import { isIPv4 } from 'node:net';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { restrictPrivatePath, verifyPrivatePath } from './ekko-private-file.mjs';
+import { restrictPrivatePath, verifyPrivatePath } from './bridge-private-file.mjs';
 import { apiModelTarget, defaultApiProtocol } from './reader-api-identity.mjs';
 
 const errors = {

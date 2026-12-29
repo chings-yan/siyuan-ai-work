@@ -85,7 +85,7 @@ test('the toolbar trigger stays unique and the dialog explains the scope before 
   h.result(second.documentId).click();
   const scope = h.overlay.querySelector<HTMLElement>('[data-reader-note-scope]')!;
   assert.equal(scope.hidden, false);
-  assert.match(scope.textContent!, /各工作区.*共用/);
+  assert.match(scope.textContent!, /各项目.*共用/);
   assert.match(scope.textContent!, /打开或切换.*不发送/);
   assert.match(scope.textContent!, /主动.*原文＋笔记.*正文/);
   assert.deepEqual(h.changes, []);

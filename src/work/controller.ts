@@ -2,6 +2,7 @@ import {askDecision} from '../decision.ts';
 import { isValidDocumentRootId } from '../core.ts';
 import { foregroundNativeEditorPanel } from '../editor-context.ts';
 import { decideNavigation, resolveCandidates } from './navigation.ts';
+import { selectProjectLabel } from './destinations.ts';
 import { workStatusLabels } from './status-ui.ts';
 import { WorkService } from './service.ts';
 import { SiYuanWorkHost } from './siyuan-host.ts';
@@ -124,7 +125,7 @@ export class WorkController {
     if (!header) return;
     if(!root.querySelector('.sac-work')) {
     if(root.querySelector('[data-work-title]')) root.querySelector('[data-composer]')!.insertAdjacentHTML('beforebegin','<section class="sac-work sac-work-compact" data-chat-only aria-label="本轮资料"><div data-work-panel></div></section>');
-    else header.insertAdjacentHTML('afterend', '<section class="sac-work" aria-label="工作区"><div data-work-panel></div></section>');
+    else header.insertAdjacentHTML('afterend', '<section class="sac-work" aria-label="项目"><div data-work-panel></div></section>');
     }
     this.roots.add(root);
     const contextTarget=root.querySelector<HTMLElement>('.sac-work')!;
@@ -149,13 +150,13 @@ export class WorkController {
     const path = await this.options.host.getDocumentPath(documentId);
     if (!path) throw new Error('文档暂时无法读取，请稍后重试');
     const parts = path.slice(1, -3).split('/');
-    if (!path.startsWith('/') || !path.endsWith(`/${documentId}.sy`) || !parts.every(isValidDocumentRootId)) throw new Error('文档路径无效，无法确认所属工作区');
+    if (!path.startsWith('/') || !path.endsWith(`/${documentId}.sy`) || !parts.every(isValidDocumentRootId)) throw new Error('文档路径无效，无法确认所属项目');
     const marked: string[] = [];
     for (let i = 0; i < parts.length; i++) {
       const id = parts[i];
-      if (i < parts.length - 1 && await this.options.host.getDocumentPath(id) !== `/${parts.slice(0, i + 1).join('/')}.sy`) throw new Error('父文档路径不一致，无法确认所属工作区');
+      if (i < parts.length - 1 && await this.options.host.getDocumentPath(id) !== `/${parts.slice(0, i + 1).join('/')}.sy`) throw new Error('父文档路径不一致，无法确认所属项目');
       const attrs = await this.options.host.getAttrs(id);
-      if ('custom-ai-work-v0' in attrs && attrs['custom-ai-work-v0'] !== '1') throw new Error('无法识别工作区标记，请检查原文档');
+      if ('custom-ai-work-v0' in attrs && attrs['custom-ai-work-v0'] !== '1') throw new Error('无法识别项目标记，请检查原文档');
       if (await this.options.service.readWork(id)) marked.push(id);
     }
     // Register only after the entire exact tree has been verified.
@@ -168,15 +169,15 @@ export class WorkController {
   /** Explicit New/Associate resolves the opened document, never an unrelated retained Work. */
   async prepareChatScope(documentId: string, guard?: ChatScopeGuard): Promise<string | null> {
     if (!isValidDocumentRootId(documentId)) throw new Error('请先打开一个思源文档');
-    if (this.isTransitioning) throw new Error('正在确认文档所属的工作区，请稍后重试');
+    if (this.isTransitioning) throw new Error('正在确认文档所属的项目，请稍后重试');
     const sequence = ++this.navigationSequence;
     this.checkNavigation(sequence);
     const check = () => {this.checkNavigation(sequence);if(guard&&!guard.isCurrent())throw new Error('文档、连接或视图已变化，请重新操作');};
     const candidates = await this.documentCandidates(documentId);
     check();
-    if (this.options.currentDocumentId() !== documentId) throw new Error('文档已变化，请重新确认所属工作区');
+    if (this.options.currentDocumentId() !== documentId) throw new Error('文档已变化，请重新确认所属项目');
     if (candidates.length > 1 && (!this.workId || !candidates.includes(this.workId))) {
-      this.choiceWorkIds = candidates;this.resolveMessage = '这篇文档关联了多个工作区，请选择一个继续。';this.options.status(this.resolveMessage);void this.renderAll();
+      this.choiceWorkIds = candidates;this.resolveMessage = '这篇文档关联了多个项目，请选择一个继续。';this.options.status(this.resolveMessage);void this.renderAll();
       throw new Error(this.resolveMessage);
     }
     const owner = candidates.includes(this.workId || '') ? this.workId : candidates[0] || null;
@@ -210,11 +211,11 @@ export class WorkController {
       this.focusBlockId = this.options.currentFocusBlockId();
       this.resumeAllowed = Boolean(this.workId && candidates.includes(this.workId));
       if (decision.kind === 'switch') await this.selectWork(decision.workId, true, sequence);
-      else if (decision.kind === 'choose') { this.choiceWorkIds = decision.workIds; this.resolveMessage = '这篇文档关联了多个工作区，请选择一个继续。';this.options.status(this.resolveMessage); }
+      else if (decision.kind === 'choose') { this.choiceWorkIds = decision.workIds; this.resolveMessage = '这篇文档关联了多个项目，请选择一个继续。';this.options.status(this.resolveMessage); }
       else {
         this.choiceWorkIds = [];
         const protectedScene = this.options.isBusy() || this.options.hasPendingWrite();
-        this.resolveMessage = protectedScene && (!this.workId || !candidates.includes(this.workId)) ? '回复或待处理的修改仍在原对话中。处理完后，可再切换工作区。' : candidates.length ? '' : (this.workId ? '当前文档未关联到这个工作区。' : '可直接围绕当前文档对话，无需选择工作区。');
+        this.resolveMessage = protectedScene && (!this.workId || !candidates.includes(this.workId)) ? '回复或待处理的修改仍在原对话中。处理完后，可再切换项目。' : candidates.length ? '' : (this.workId ? '当前文档未关联到这个项目。' : '可直接围绕当前文档对话，无需选择项目。');
         if (!this.workId && !protectedScene && this.sceneDocumentId !== documentId) {this.sceneDocumentId = documentId;await this.options.onWorkChanged(null);}
         if(this.resolveMessage)this.options.status(this.resolveMessage);
       }
@@ -222,7 +223,7 @@ export class WorkController {
       this.renderAll();
     } catch (error) {
       if (sequence !== this.navigationSequence) return;
-      this.resolveMessage = `暂时无法确认文档所属的工作区：${error instanceof Error ? error.message : String(error)}`;
+      this.resolveMessage = `暂时无法确认文档所属的项目：${error instanceof Error ? error.message : String(error)}`;
       this.options.status(this.resolveMessage);
       this.renderAll();
     } finally {finishTransition();}
@@ -233,12 +234,12 @@ export class WorkController {
     return ()=>{if(ownsTransition&&this.transition===sequence)this.transition=0;};
   }
   private checkNavigation(sequence: number): void {
-    if(this.disposed || sequence!==this.navigationSequence)throw new Error('导航已变化，请重新进入所选工作区');
-    if(this.options.isBusy() || this.options.hasPendingWrite())throw new Error('请等待回复生成结束，或处理完待确认的修改后，再切换工作区。');
+    if(this.disposed || sequence!==this.navigationSequence)throw new Error('导航已变化，请重新进入所选项目');
+    if(this.options.isBusy() || this.options.hasPendingWrite())throw new Error('请等待回复生成结束，或处理完待确认的修改后，再切换项目。');
   }
   private checkDocumentNavigation(sequence: number): void {
     this.checkDocumentSequence(sequence);
-    if(this.options.hasPendingWrite() || this.options.isBusy() && !this.options.canBrowseDocuments?.())throw new Error('请等待回复生成结束，或处理完待确认的修改后，再切换工作区。');
+    if(this.options.hasPendingWrite() || this.options.isBusy() && !this.options.canBrowseDocuments?.())throw new Error('请等待回复生成结束，或处理完待确认的修改后，再切换项目。');
   }
   private checkDocumentSequence(sequence: number): void {
     if(this.disposed || sequence!==this.navigationSequence)throw new Error('导航已变化，请重新打开所选文档');
@@ -247,7 +248,7 @@ export class WorkController {
     this.checkNavigation(sequence);
     const finishTransition=this.beginTransition(sequence);
     try {
-    if (!(await this.options.service.readWork(workId))) throw new Error('工作区不存在或标记损坏');
+    if (!(await this.options.service.readWork(workId))) throw new Error('项目不存在或标记损坏');
     this.checkNavigation(sequence);
     if (this.workId === workId) return;
     const saved = await this.options.store.getResume(workId);
@@ -339,7 +340,7 @@ export class WorkController {
       if (!(await this.options.host.getDocumentPath(documentId))) {
         if(entry)throw Error('上次协作的文档不存在或暂不可读取，请刷新首页。');
         documentId=workId;
-        if(!(await this.options.host.getDocumentPath(documentId)))throw Error('工作区主文档不存在');
+        if(!(await this.options.host.getDocumentPath(documentId)))throw Error('项目主文档不存在');
       }
       const focus=saved?.focusBlockId&&await this.options.host.getDocumentRoot(saved.focusBlockId)===documentId?saved.focusBlockId:null;
       this.checkDocumentNavigation(sequence);
@@ -348,12 +349,12 @@ export class WorkController {
         const checkScene=()=>{
           this.checkNavigation(sequence);
           if(this.workId!==origin.workId||this.options.currentChatId()!==origin.chat||this.options.currentConnection?.()!==origin.connection)
-            throw Error('工作区或对话已切换，请重新打开协作文档。');
+            throw Error('项目或对话已切换，请重新打开协作文档。');
         };
         const verify=async()=>{
           checkScene();
           const work=await this.options.service.readWork(workId);
-          if(work?.id!==workId||work.status!=='active')throw Error('工作区状态已变化，请刷新首页。');
+          if(work?.id!==workId||work.status!=='active')throw Error('项目状态已变化，请刷新首页。');
           await entry.beforeSelect();
           checkScene();
         };
@@ -375,7 +376,7 @@ export class WorkController {
     if (checked.value.completed) throw new Error('推荐任务已完成；请选择其他任务或不关联任务');
     for (const id of await this.options.store.listWorks()) {
       if (id !== workId && (await this.options.store.listTasks(id)).some(link => link.taskId === taskId && link.connectionId === 'siyuan-native-local')) {
-        throw new Error('此任务已关联其他工作区，当前文档未改动');
+        throw new Error('此任务已关联其他项目，当前文档未改动');
       }
     }
     return { ...checked.value };
@@ -385,27 +386,27 @@ export class WorkController {
     this.requireTaskIntegration();
     const expected = Object.freeze({ ...selected });
     const checkCurrent = () => {
-      if (this.disposed || !isCurrent()) throw new Error('页面或工作区已变化，请重新核对任务');
+      if (this.disposed || !isCurrent()) throw new Error('页面或项目已变化，请重新核对任务');
       if (this.options.isBusy() || this.options.hasPendingWrite() || this.isTransitioning) throw new Error('生成、导航或待处理修改期间不能关联任务');
     };
     checkCurrent();
-    if (!(await this.options.service.readWork(workId))) throw new Error('工作区不存在或标记损坏');
+    if (!(await this.options.service.readWork(workId))) throw new Error('项目不存在或标记损坏');
     checkCurrent();
     const readConfirmedTask = async () => {
       const task = await this.checkSelectableTask(expected.id, workId);
       checkCurrent();
       if (task.title !== expected.title || task.documentId !== expected.documentId || task.projectId !== expected.projectId) {
-        throw new Error('任务标题、项目或关联文档已变化，请重新选择并核对');
+        throw new Error('任务标题、任务插件中的项目或关联文档已变化，请重新选择并核对');
       }
       return task;
     };
     const checked = await readConfirmedTask();
-    if (!(await this.options.service.readWork(workId))) throw new Error('工作区不存在或标记损坏');
+    if (!(await this.options.service.readWork(workId))) throw new Error('项目不存在或标记损坏');
     checkCurrent();
     await this.options.store.linkTask({ taskId: checked.id, workId, connectionId: 'siyuan-native-local' }, {
       validate: async () => {
         checkCurrent();
-        if (!(await this.options.service.readWork(workId))) throw new Error('工作区不存在或标记损坏，请重新核对任务');
+        if (!(await this.options.service.readWork(workId))) throw new Error('项目不存在或标记损坏，请重新核对任务');
         checkCurrent();
         await readConfirmedTask();
       },
@@ -417,7 +418,7 @@ export class WorkController {
     if (!draft || draft.submitting) return;
     draft.goal = root.querySelector<HTMLTextAreaElement>('[data-work-goal]')?.value ?? draft.goal;
     draft.taskId = this.taskIntegration ? root.querySelector<HTMLSelectElement>('[data-work-task]')?.value || '' : '';
-    if (this.options.currentDocumentId() !== draft.documentId) throw new Error('当前文档已变化，请重新选择工作区主文档');
+    if (this.options.currentDocumentId() !== draft.documentId) throw new Error('当前文档已变化，请重新选择项目主文档');
     if (draft.taskId && !draft.suggestions.some(task => task.id === draft.taskId)) throw new Error('所选任务不在最近推荐中，请重新选择');
     draft.submitting = true;
     this.renderAll();
@@ -441,7 +442,7 @@ export class WorkController {
           this.queueResume(true);
         }
       }
-      this.options.status(this.options.currentDocumentId() !== draft.documentId ? '已用原文档新建工作区，当前阅读位置不变' : !this.taskIntegration ? '已新建工作区' : draft.taskId ? '已新建工作区并关联所选任务' : '已新建工作区，可稍后关联任务');
+      this.options.status(this.options.currentDocumentId() !== draft.documentId ? '已用原文档新建项目，当前阅读位置不变' : !this.taskIntegration ? '已新建项目' : draft.taskId ? '已新建项目并关联所选任务' : '已新建项目，可稍后关联任务');
       this.renderAll();
     } catch (error) {
       if (!workCreated) {
@@ -452,7 +453,7 @@ export class WorkController {
       this.createDraft = null;
       this.renderAll();
       const message = error instanceof Error ? error.message : String(error);
-      throw new Error(draft.taskId ? `已新建工作区，但任务未关联：${message}` : `已新建工作区，但界面恢复失败：${message}`);
+      throw new Error(draft.taskId ? `已新建项目，但任务未关联：${message}` : `已新建项目，但界面恢复失败：${message}`);
     }
   }
   async beginCreate(documentId = this.options.currentDocumentId()): Promise<void> {
@@ -479,13 +480,13 @@ export class WorkController {
   private async nativeTaskOwner(taskId: string): Promise<string | null> {
     const links = await (this.options.readTaskLinks?.() ?? this.options.store.listAllTasksReadOnly());
     const native = links.filter(link => link.taskId === taskId && link.connectionId === 'siyuan-native-local');
-    if (native.length > 1) throw new Error('任务关联了多个工作区，请先核对所属工作区');
+    if (native.length > 1) throw new Error('任务关联了多个项目，请先核对所属项目');
     return native[0]?.workId ?? null;
   }
 
   async assertTaskDocument(workId: string, taskId: string, documentId: string, isCurrent = () => true, expectedCompleted = false): Promise<TaskView> {
     this.requireTaskIntegration();
-    if (!isValidDocumentRootId(workId) || !taskId.trim() || !isValidDocumentRootId(documentId)) throw new Error('工作区、任务或文档标识无效');
+    if (!isValidDocumentRootId(workId) || !taskId.trim() || !isValidDocumentRootId(documentId)) throw new Error('项目、任务或文档标识无效');
     const sequence = this.navigationSequence, connection = this.options.currentConnection?.();
     const check = () => {
       this.checkDocumentSequence(sequence);
@@ -494,14 +495,14 @@ export class WorkController {
     const checkOwner = async () => {
       const owner = await this.nativeTaskOwner(taskId);
       check();
-      if (owner !== workId) throw new Error('任务与此工作区的关联已变化，请刷新后核对');
+      if (owner !== workId) throw new Error('任务与此项目的关联已变化，请刷新后核对');
     };
     check(); await checkOwner();
     const [work, path, checked] = await Promise.all([
       this.options.service.readWork(workId), this.options.host.getDocumentPath(documentId), this.options.taskReader.getTask(taskId),
     ]);
     check();
-    if (work?.id !== workId) throw new Error('工作区不存在或标记损坏，请刷新核对');
+    if (work?.id !== workId) throw new Error('项目不存在或标记损坏，请刷新核对');
     if (checked.kind === 'unavailable') throw new Error(`任务状态暂不可读取：${checked.reason}`);
     if (checked.kind === 'missing') throw new Error('任务已不存在，请刷新核对');
     if (checked.value.id !== taskId) throw new Error('任务接口返回的 ID 不一致，请刷新核对');
@@ -516,7 +517,7 @@ export class WorkController {
   async enterTaskDocument(workId: string, taskId: string, documentId: string, isCurrent = () => true, afterNativeOpen = isCurrent, expectedCompleted = false): Promise<void> {
     this.requireTaskIntegration();
     if (!isCurrent() || this.disposed) throw new Error('页面已变化，请重新打开任务');
-    if (this.isTransitioning) throw new Error('工作区正在切换，请稍后重新打开任务');
+    if (this.isTransitioning) throw new Error('项目正在切换，请稍后重新打开任务');
     this.checkNavigation(this.navigationSequence);
     const sequence = ++this.navigationSequence, connection = this.options.currentConnection?.();
     const originWork = this.workId, originChat = this.options.currentChatId(), originDocument = this.options.currentDocumentId();
@@ -565,7 +566,7 @@ export class WorkController {
         // Keep Resume disabled until the target Work has restored its own conversation and the task still belongs to it.
         await this.restoreWorkScene(workId, null, sequence, () => {
           if (sequence === this.navigationSequence && originChat && this.options.currentChatId() === originChat) {
-            throw new Error('仍选中了原工作区的对话，请重新核对目标工作区');
+            throw new Error('仍选中了原项目的对话，请重新核对目标项目');
           }
         });
         const restoredChat = this.options.currentChatId();
@@ -589,8 +590,8 @@ export class WorkController {
         const checked = await this.options.taskReader.getTask(taskId);
         this.checkNavigation(sequence);
         if (checked.kind === 'unavailable') throw new Error(`任务状态未知：${checked.reason}`);
-        if (checked.kind === 'missing') throw new Error('任务已不存在，当前工作区和对话未改动');
-        if (checked.value.completed) { if (this.currentTaskId === taskId) { this.currentTaskId = null; this.currentTaskTitle = null; this.currentTaskIssue = ''; this.queueResume(true); } throw new Error('任务已完成，当前工作区保持不变'); }
+        if (checked.kind === 'missing') throw new Error('任务已不存在，当前项目和对话未改动');
+        if (checked.value.completed) { if (this.currentTaskId === taskId) { this.currentTaskId = null; this.currentTaskTitle = null; this.currentTaskIssue = ''; this.queueResume(true); } throw new Error('任务已完成，当前项目保持不变'); }
         if (!checked.value.documentId) throw new Error('任务没有关联文档；请先在任务插件中关联文档，本次未跳转');
         const linkedDocument = await this.options.host.getDocumentPath(checked.value.documentId) ? checked.value.documentId : null;
         this.checkNavigation(sequence);
@@ -600,16 +601,16 @@ export class WorkController {
         if (!owner) {
           await this.openTaskDocumentOnly(linkedDocument,sequence);
           this.currentTaskId = null; this.currentTaskTitle = null; this.currentTaskIssue = ''; this.queueResume(true);
-          this.options.status('已打开任务文档。任务未关联工作区，可在工作区中选择「关联已有任务」。');
+          this.options.status('已打开任务文档。任务未关联项目，可在项目中选择「关联已有任务」。');
           this.renderAll(); return;
         }
         let workIssue = '';
-        try { if (!(await this.options.service.readWork(owner))) workIssue = '找不到工作区标记'; }
+        try { if (!(await this.options.service.readWork(owner))) workIssue = '找不到项目标记'; }
         catch (error) { workIssue = error instanceof Error ? error.message : String(error); }
         this.checkNavigation(sequence);
         if (workIssue) {
           await this.openTaskDocumentOnly(linkedDocument,sequence);
-          this.options.status(`已打开任务文档，但无法读取关联的工作区信息：${workIssue}。未切换工作区，任务关联保持不变`);
+          this.options.status(`已打开任务文档，但无法读取关联的项目信息：${workIssue}。未切换项目，任务关联保持不变`);
           this.renderAll(); return;
         }
         this.checkNavigation(sequence);
@@ -665,14 +666,14 @@ export class WorkController {
     const beforeOpen=()=>{this.checkDocumentNavigation(sequence);if(guard&&!guard.isCurrent())throw Error('阅读页面或原对话已变化，请重新核对。');};
     beforeOpen();const browseOnly=this.options.isBusy();const finishTransition=this.beginTransition(sequence);
     try {
-    if (!(await this.options.service.readWork(workId))) throw new Error('工作区不存在或标记损坏');
+    if (!(await this.options.service.readWork(workId))) throw new Error('项目不存在或标记损坏');
     if (!(await this.options.host.getDocumentPath(documentId))) throw new Error('文档不存在或暂不可读取');
     this.checkDocumentNavigation(sequence);
     // Native editor readiness precedes lazy chat creation in onWorkChanged.
     await this.openDocumentKeepingWork(documentId,focus,sequence,beforeOpen,()=>this.checkDocumentSequence(sequence),guard?.beforeOpen);
     if(browseOnly || this.options.isBusy() || this.options.hasPendingWrite()){
       this.choiceWorkIds=[];
-      this.resolveMessage='文档已打开，回复或待处理的修改仍在原工作区。处理完后，请重新进入这个工作区。';
+      this.resolveMessage='文档已打开，回复或待处理的修改仍在原项目。处理完后，请重新进入这个项目。';
       this.options.status(this.resolveMessage);this.renderAll();return;
     }
     await this.selectWork(workId, true, sequence,guard?.beforeSelect);
@@ -701,7 +702,7 @@ export class WorkController {
     menu.hidden=!menu.hidden;
     button.setAttribute('aria-expanded',String(!menu.hidden));
     if(menu.hidden)return;
-    menu.innerHTML=`<header class="sac-task-menu-header"><div><strong>任务</strong><small>来自任务笔记管理</small></div><button type="button" data-work-action="close-tasks" aria-label="关闭任务菜单">×</button></header><label>查找未完成任务<input data-recent-task-search placeholder="搜索任务标题或备注" maxlength="100"></label><div data-recent-task-results><small role="status">正在读取最近任务…</small></div><footer class="sac-task-menu-footer">${this.workId&&this.options.onOpenPage?'<button type="button" data-work-action="manage-tasks">管理工作区任务</button>':''}${this.options.onCreateTask||this.workId&&this.options.onLinkTask?`<details class="sac-task-menu-actions"><summary>${this.workId&&this.options.onLinkTask?'新建或关联任务':'新建任务'}</summary><div>${this.options.onCreateTask?'<button type="button" data-work-action="create-task">在任务插件中新建</button>':''}${this.workId&&this.options.onLinkTask?'<button type="button" data-work-action="link-task">关联已有任务</button>':''}</div></details>`:''}</footer>`;
+    menu.innerHTML=`<header class="sac-task-menu-header"><div><strong>任务</strong><small>来自任务笔记管理</small></div><button type="button" data-work-action="close-tasks" aria-label="关闭任务菜单">×</button></header><label>查找未完成任务<input data-recent-task-search placeholder="搜索任务标题或备注" maxlength="100"></label><div data-recent-task-results><small role="status">正在读取最近任务…</small></div><footer class="sac-task-menu-footer">${this.workId&&this.options.onOpenPage?'<button type="button" data-work-action="manage-tasks">管理项目任务</button>':''}${this.options.onCreateTask||this.workId&&this.options.onLinkTask?`<details class="sac-task-menu-actions"><summary>${this.workId&&this.options.onLinkTask?'新建或关联任务':'新建任务'}</summary><div>${this.options.onCreateTask?'<button type="button" data-work-action="create-task">在任务插件中新建</button>':''}${this.workId&&this.options.onLinkTask?'<button type="button" data-work-action="link-task">关联已有任务</button>':''}</div></details>`:''}</footer>`;
     this.fitRecentTaskMenu(root);
     menu.querySelector<HTMLInputElement>('[data-recent-task-search]')?.focus();
     await this.loadTaskMenu(root,'',version);
@@ -739,10 +740,10 @@ export class WorkController {
         if(!workId||!documentId||workId===documentId||documentId!==this.options.currentDocumentId())return;
         const check=()=>{
           if(!current()||documentId!==this.documentId||documentId!==this.options.currentDocumentId())
-            throw Error('工作区或文档已变化，请重新关联。');
+            throw Error('项目或文档已变化，请重新关联。');
         };
         if(!await askDecision(root,{title:'关联当前文档',accept:'关联文档',
-          message:'将当前文档作为外部资料关联到当前工作区。原文档的位置和内容都会保留。'}))return;
+          message:'将当前文档作为外部资料关联到当前项目。原文档的位置和内容都会保留。'}))return;
         check();
         await this.options.service.linkExternalDocument(workId,documentId,true,check);
         if(current()&&documentId===this.options.currentDocumentId())await this.refreshDocument(documentId);
@@ -755,7 +756,7 @@ export class WorkController {
         message:'此资料将从当前对话的固定列表中移除。已发送的内容仍可能保留在对话历史中。'}))return;
       if(!sameChat())return;
       const pins=await this.options.store.getPins(chatId);
-      if(!sameChat())throw Error('工作区、对话或连接已变化，请重新移除资料。');
+      if(!sameChat())throw Error('项目、对话或连接已变化，请重新移除资料。');
       if(pins.some(x=>x.documentId===pinId))
         await this.options.store.setPins(chatId,pins.filter(x=>x.documentId!==pinId));
       if(sameChat())void this.renderAll();
@@ -824,7 +825,7 @@ export class WorkController {
         if (!chatId) throw new Error('请先选择并连接一个对话');
         const workId=this.workId,connection=this.options.currentConnection?.(),documents=[...this.selectedDocuments];
         const pins = await this.options.store.getPins(chatId);
-        if(this.disposed||!this.roots.has(root)||this.workId!==workId||this.options.currentChatId()!==chatId||this.options.currentConnection?.()!==connection)throw new Error('工作区、对话或连接已变化，请重新固定资料');
+        if(this.disposed||!this.roots.has(root)||this.workId!==workId||this.options.currentChatId()!==chatId||this.options.currentConnection?.()!==connection)throw new Error('项目、对话或连接已变化，请重新固定资料');
         const next = [...pins, ...documents.filter(id => !pins.some(x => x.documentId === id)).map(documentId => ({ documentId, blockId: null, kind: 'document' as const }))];
         await this.options.store.setPins(chatId, next);
         if(this.disposed||!this.roots.has(root)||this.workId!==workId||this.options.currentChatId()!==chatId||this.options.currentConnection?.()!==connection)return;
@@ -864,11 +865,11 @@ export class WorkController {
       const panel = root.querySelector<HTMLElement>('[data-work-panel]'); if (!panel) continue;
       const workTitle=root.querySelector<HTMLElement>('[data-work-title]');
       if(workTitle){
-        workTitle.textContent=work?.title||'选择工作区';
-        workTitle.title=work?.title||'选择工作区';
+        workTitle.textContent=work?.title||selectProjectLabel;
+        workTitle.title=work?.title||selectProjectLabel;
         const picker=workTitle.closest('button');
         picker?.toggleAttribute('data-has-work',!!work);
-        picker?.setAttribute('aria-label',work?`当前工作区 ${work.title}，切换工作区`:'选择工作区');
+        picker?.setAttribute('aria-label',work?`当前项目 ${work.title}，切换项目`:selectProjectLabel);
         const open=panel.querySelector<HTMLDetailsElement>('[data-context-details]')?.open||false;
         const mode=this.contextMode==='document'?'当前文档全文':this.contextMode==='selection'?'当前选区':this.selectedDocuments.size||this.referenceCount?'不附当前文档':'仅对话';
         const documentTitle=this.documentId?await this.options.host.getDocumentTitle(this.documentId).catch(()=>this.documentId):'未选择文档';
@@ -883,20 +884,20 @@ export class WorkController {
           <details><summary>当前对话已固定的资料 (${pins.length}) · 不会自动发送</summary>${pins.map(x=>`<div>${esc(titles.find(t=>t[0]===x.documentId)?.[1]||x.documentId)} <button type="button" data-work-action="unpin" data-document-id="${esc(x.documentId)}">移除</button></div>`).join('')}<small>移除不会清除已发送的历史内容。</small></details></details>`;
         continue;
       }
-      panel.innerHTML = `<div class="sac-work-bar"><button type="button" data-work-action="home">工作台首页</button><strong>当前工作区</strong>${work ? `<button type="button" data-work-action="resume">继续上次工作</button>` : ''}</div>
-        <div class="sac-work-current" aria-label="当前工作区${this.taskIntegration?'、任务':''}与对话">
-           <div class="sac-work-current-row" data-work-current><span class="sac-work-kind">工作区</span><div><strong>${esc(work?.title || '未选择工作区')}</strong><small>资料和目标保存在思源文档中</small></div></div>
-          ${this.taskIntegration ? `<div class="sac-work-current-row" data-task-current><span class="sac-work-kind">任务 · 可选</span><div><strong title="${esc(this.currentTaskId || '')}">${esc(this.currentTaskId ? this.currentTaskTitle || '已关联任务（名称待核对）' : '未关联任务')}</strong><small>${esc(this.currentTaskId ? this.currentTaskIssue ? `任务状态暂不可核对：${this.currentTaskIssue}` : '即使没有任务，也能使用工作区' : '可从最近未完成任务选择，也可以一直跳过')}</small></div></div>` : ''}
-          <div class="sac-work-current-row" data-chat-current><span class="sac-work-kind">对话</span><div><strong>${esc(chat ? chat.linked ? chat.title : '尚未关联对话' : '未选择对话')}</strong><small>${esc(chat?.linked ? '对话已关联此工作区，可在上方切换' : '在上方新建或关联已有对话')}</small></div></div>
+      panel.innerHTML = `<div class="sac-work-bar"><button type="button" data-work-action="home">工作台首页</button><strong>当前项目</strong>${work ? `<button type="button" data-work-action="resume">继续上次工作</button>` : ''}</div>
+        <div class="sac-work-current" aria-label="当前项目${this.taskIntegration?'、任务':''}与对话">
+           <div class="sac-work-current-row" data-work-current><span class="sac-work-kind">项目</span><div><strong>${esc(work?.title || '未选择项目')}</strong><small>资料和目标保存在思源文档中</small></div></div>
+          ${this.taskIntegration ? `<div class="sac-work-current-row" data-task-current><span class="sac-work-kind">任务 · 可选</span><div><strong title="${esc(this.currentTaskId || '')}">${esc(this.currentTaskId ? this.currentTaskTitle || '已关联任务（名称待核对）' : '未关联任务')}</strong><small>${esc(this.currentTaskId ? this.currentTaskIssue ? `任务状态暂不可核对：${this.currentTaskIssue}` : '即使没有任务，也能使用项目' : '可从最近未完成任务选择，也可以一直跳过')}</small></div></div>` : ''}
+          <div class="sac-work-current-row" data-chat-current><span class="sac-work-kind">对话</span><div><strong>${esc(chat ? chat.linked ? chat.title : '尚未关联对话' : '未选择对话')}</strong><small>${esc(chat?.linked ? '对话已关联此项目，可在上方切换' : '在上方新建或关联已有对话')}</small></div></div>
         </div>
-        <small>${esc(this.resolveMessage || (work ? `目标：${work.goal || '未填写'} · ${workStatusLabels[work.status]}` : '打开思源文档即可新建工作区'))}</small>
+        <small>${esc(this.resolveMessage || (work ? `目标：${work.goal || '未填写'} · ${workStatusLabels[work.status]}` : '打开思源文档即可新建项目'))}</small>
         ${choices.length ? `<div class="sac-work-actions">${choices.map(x => `<button type="button" data-work-action="select" data-work-id="${esc(x.id)}">${esc(x.title)}</button>`).join('')}</div>` : ''}
-        <div class="sac-work-actions">${draft ? '' : '<button type="button" data-work-action="create">用当前文档新建工作区</button>'}${work && this.documentId !== work.id ? '<button type="button" data-work-action="link">关联当前文档</button>' : ''}${work ? '<button type="button" data-work-action="link-chat">将当前对话关联到此工作区</button>' : ''}</div>
-         ${draft ? `<div class="sac-work-create"><strong>新建工作区</strong><small>当前文档：${esc(draftTitle)}。${this.taskIntegration?'目标和任务都可选。':'可填写工作区目标。'}</small><label>目标（可选）<textarea data-work-goal ${draft.submitting ? 'disabled' : ''}>${esc(draft.goal)}</textarea></label>${this.taskIntegration ? `<label>关联任务（可选）<select data-work-task ${draft.submitting ? 'disabled' : ''}><option value="">不关联任务，稍后再选</option>${draft.suggestions.map(task => `<option value="${esc(task.id)}" ${draft.taskId === task.id ? 'selected' : ''}>${esc(task.title)}</option>`).join('')}</select></label><small>${draft.loading ? '正在读取最近未完成任务…' : draft.taskError ? `暂时无法读取最近任务：${esc(draft.taskError)}。可先新建工作区，稍后关联任务。` : draft.suggestions.length ? '这里只列出最近未完成的任务。关联不会创建或修改任务。' : '暂无未完成任务，可稍后关联。'}</small>` : ''}<div class="sac-work-actions"><button type="button" data-work-action="confirm-create" ${draft.submitting ? 'disabled' : ''}>新建工作区</button><button type="button" data-work-action="cancel-create" ${draft.submitting ? 'disabled' : ''}>取消</button></div></div>` : ''}
+        <div class="sac-work-actions">${draft ? '' : '<button type="button" data-work-action="create">用当前文档新建项目</button>'}${work && this.documentId !== work.id ? '<button type="button" data-work-action="link">关联当前文档</button>' : ''}${work ? '<button type="button" data-work-action="link-chat">将当前对话关联到此项目</button>' : ''}</div>
+         ${draft ? `<div class="sac-work-create"><strong>新建项目</strong><small>当前文档：${esc(draftTitle)}。${this.taskIntegration?'目标和任务都可选。':'可填写项目目标。'}</small><label>目标（可选）<textarea data-work-goal ${draft.submitting ? 'disabled' : ''}>${esc(draft.goal)}</textarea></label>${this.taskIntegration ? `<label>关联任务（可选）<select data-work-task ${draft.submitting ? 'disabled' : ''}><option value="">不关联任务，稍后再选</option>${draft.suggestions.map(task => `<option value="${esc(task.id)}" ${draft.taskId === task.id ? 'selected' : ''}>${esc(task.title)}</option>`).join('')}</select></label><small>${draft.loading ? '正在读取最近未完成任务…' : draft.taskError ? `暂时无法读取最近任务：${esc(draft.taskError)}。可先新建项目，稍后关联任务。` : draft.suggestions.length ? '这里只列出最近未完成的任务。关联不会创建或修改任务。' : '暂无未完成任务，可稍后关联。'}</small>` : ''}<div class="sac-work-actions"><button type="button" data-work-action="confirm-create" ${draft.submitting ? 'disabled' : ''}>新建项目</button><button type="button" data-work-action="cancel-create" ${draft.submitting ? 'disabled' : ''}>取消</button></div></div>` : ''}
         <div class="sac-work-context"><span>本轮资料（模型可接收的字数未知）</span><label><input type="radio" data-context-mode name="work-context-${esc(root.id || 'dock')}" value="document" ${this.contextMode === 'document' ? 'checked' : ''}>当前文档全文</label><label><input type="radio" data-context-mode name="work-context-${esc(root.id || 'dock')}" value="selection" ${this.contextMode === 'selection' ? 'checked' : ''}>当前选区</label><label><input type="radio" data-context-mode name="work-context-${esc(root.id || 'dock')}" value="none" ${this.contextMode === 'none' ? 'checked' : ''}>仅对话</label></div>
-        ${docs.length ? `<details><summary>工作区资料（勾选本轮要发送的文档）</summary>${titles.map(([id, title]) => `<label><input type="checkbox" data-work-doc value="${esc(id)}" ${this.selectedDocuments.has(id) ? 'checked' : ''}>${esc(title)}</label>`).join('')}<button type="button" data-work-action="pin">固定到当前对话</button></details>` : ''}
+        ${docs.length ? `<details><summary>项目资料（勾选本轮要发送的文档）</summary>${titles.map(([id, title]) => `<label><input type="checkbox" data-work-doc value="${esc(id)}" ${this.selectedDocuments.has(id) ? 'checked' : ''}>${esc(title)}</label>`).join('')}<button type="button" data-work-action="pin">固定到当前对话</button></details>` : ''}
         ${pins.length ? `<details><summary>当前对话已固定的资料 (${pins.length})</summary>${pins.map(x => `<div>${esc(titles.find(t => t[0] === x.documentId)?.[1] || x.documentId)} <button type="button" data-work-action="unpin" data-document-id="${esc(x.documentId)}">移除</button></div>`).join('')}</details>` : ''}
-        ${this.homeOpen ? `<div class="sac-work-home"><strong>工作区列表</strong><small>选择「查看」切换工作区，选择「继续」返回上次阅读位置。</small>${resumables.sort((a,b) => (b.resume?.updatedAt || '').localeCompare(a.resume?.updatedAt || '')).map(x => `<div>${esc(x.title)} <button type="button" data-work-action="select" data-work-id="${esc(x.id)}">查看</button>${x.resume ? `<button type="button" data-work-action="resume" data-work-id="${esc(x.id)}">继续</button>` : ''}</div>`).join('') || '<small>暂无工作区</small>'}${this.taskIntegration ? `<strong>最近未完成任务（可选）</strong><small>任务来自「任务笔记管理」。打开任务可能会切换到关联的工作区或文档。</small>${this.recentTasks?.kind === 'found' ? this.recentTasks.value.map(task => `<div>${esc(task.title)} <button type="button" data-work-action="task" data-task-id="${esc(task.id)}">进入任务</button></div>`).join('') || '<small>暂无未完成任务</small>' : `<small>${esc(this.recentTasks?.reason || '任务接口未连接')}</small>`}<small>这里仅供查看。请在「任务笔记管理」中新建或修改任务。</small>` : ''}</div>` : ''}`;
+        ${this.homeOpen ? `<div class="sac-work-home"><strong>项目列表</strong><small>选择「查看」切换项目，选择「继续」返回上次阅读位置。</small>${resumables.sort((a,b) => (b.resume?.updatedAt || '').localeCompare(a.resume?.updatedAt || '')).map(x => `<div>${esc(x.title)} <button type="button" data-work-action="select" data-work-id="${esc(x.id)}">查看</button>${x.resume ? `<button type="button" data-work-action="resume" data-work-id="${esc(x.id)}">继续</button>` : ''}</div>`).join('') || '<small>暂无项目</small>'}${this.taskIntegration ? `<strong>最近未完成任务（可选）</strong><small>任务来自「任务笔记管理」。打开任务可能会切换到关联的项目或文档。</small>${this.recentTasks?.kind === 'found' ? this.recentTasks.value.map(task => `<div>${esc(task.title)} <button type="button" data-work-action="task" data-task-id="${esc(task.id)}">进入任务</button></div>`).join('') || '<small>暂无未完成任务</small>' : `<small>${esc(this.recentTasks?.reason || '任务接口未连接')}</small>`}<small>这里仅供查看。请在「任务笔记管理」中新建或修改任务。</small>` : ''}</div>` : ''}`;
     }
   }
 }

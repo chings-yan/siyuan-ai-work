@@ -11,7 +11,7 @@ export function showMaterialMap(root:HTMLElement,row:CatalogMaterial,map:ReaderM
     '<div class="sac-page-actions"><button type="button" data-map-zoom="out">缩小</button><button type="button" data-map-zoom="in">放大</button><button type="button" data-map-fit>适合窗口</button></div>'+
     '<div data-material-map-canvas></div><p role="status" hidden></p><details><summary>按层级查看导图文字</summary></details>';
   dialog.querySelector('h3')!.textContent=row.title.value||map.title;
-  dialog.querySelector('small')!.textContent=(map.kind==='ai'?'本工作区 AI 导图':'文章共享 · 目录图')+' · 来源《'+row.derived!.sourceTitle+'》';
+  dialog.querySelector('small')!.textContent=(map.kind==='ai'?'本项目 AI 导图':'文章共享 · 目录图')+' · 来源《'+row.derived!.sourceTitle+'》';
   const details=dialog.querySelector('details')!,status=dialog.querySelector('p')!,closeButton=dialog.querySelector<HTMLButtonElement>('[data-material-map-close]')!;
   function hierarchy(nodes:ReaderTreeNode[]):HTMLUListElement{
     const list=doc.createElement('ul');

@@ -31,7 +31,7 @@ export async function fixture(options:{confirmed?:boolean;initialData?:Map<strin
  p.bridgeToken='fictional-token';p.connectionViews=[{id:'serve-local',kind:'serve',profile:'default',installId:'fictional-install',displayName:'Fictional Serve',state:'ready'}];
  if(options.confirmed!==false){p.confirmedConnectionId='serve-local';data.set('settings',{bridgeUrl:p.bridgeUrl,bridgeToken:p.bridgeToken,hermesConnectionId:'serve-local'});}
  const input=root.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;input.value='原 Chat 草稿';input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));const chat=p.activeThreadId;
- return {p,page,pageRoot,root,input,chat,doc,dom,data,opens:()=>opens,calendar:()=>calendar,setDocument:(id:string)=>activeDoc=id,close(){page.dispose();for(const r of [...p.roomViews.keys()])p.disposeRoomView(r);p.workController.detach();dom.window.close();}};
+ return {p,page,pageRoot,root,input,chat,doc,dom,data,opens:()=>opens,calendar:()=>calendar,setDocument:(id:string)=>activeDoc=id,close(){page.dispose();for(const r of [...p.chatViews.keys()])p.disposeChatView(r);p.workController.detach();dom.window.close();}};
 }
 
 export function link(id:string,storedSessionId='same-remote',connectionId='serve-local'){return {chatId:id,workId:W,documentRootId:W,connectionId,adapter:'serve',profile:'default',installId:'fictional-install',storedSessionId,title:id,state:'ready'};}

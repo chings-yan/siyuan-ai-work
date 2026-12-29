@@ -58,3 +58,19 @@ test('compact Reader cache keeps authoritative history, search and unverified pa
   assert.deepEqual([...f.ai.localAnswers(id,T)],[]);
  }finally{f.ai.dispose();}
 });
+
+test('私有连接更换监听端口后沿用原会话身份，仍拒绝不同配对',async()=>{
+ const f=await fixture();
+ const initial={bridgeUrl:'http://127.0.0.1:18782',capabilityToken:'synthetic-token'};
+ f.config=initial;
+ const chat=await f.ai.create(W,'serve-local');
+ const moved={...initial,pairingOrigin:initial.bridgeUrl,bridgeUrl:'http://127.0.0.1:39881'};
+ f.config=moved;
+ await f.ai.draft(W,chat.id,'继续上次的阅读');
+ await f.ai.send(W,chat.id,S,'document');
+ assert.equal(f.creates.length,1);assert.equal(f.calls.length,1);
+ f.config={...moved,capabilityToken:'different-token'};
+ await f.ai.draft(W,chat.id,'留在本机');
+ await assert.rejects(f.ai.send(W,chat.id,S,'document'),/配对/);
+ assert.equal(f.calls.length,1);
+});

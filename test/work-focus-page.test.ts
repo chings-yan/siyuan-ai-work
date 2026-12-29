@@ -125,7 +125,7 @@ test('工作区选择的专注时长在开始时生效；草稿在重新渲染�
   f.page.setContext({documentId: A, title: '课题资料', focusBlockId: null});
   assert.ok(f.root.querySelector('[data-page-action="link"]'), '同一次刷新也应更新计时器旁的资料操作');
   const restored = f.el<HTMLInputElement>('[data-focus-custom="focus"]');
-  assert.equal(restored, input, '同一个工作区重新渲染应保留原有输入控件和当前输入选区');
+  assert.equal(restored, input, '同一个项目重新渲染应保留原有输入控件和当前输入选区');
   assert.equal(f.dom.window.document.activeElement, restored);
   assert.equal(restored.value, '37');
   assert.equal(native.writes, 1);
@@ -259,7 +259,7 @@ test('首页读取失败时显示未知累计，可单独重试且保留状态�
   });
   await f.page.refresh();
   const total = f.el('[data-focus-total]');
-  assert.match(total.parentElement!.textContent!, /所有工作区累计专注时长/);
+  assert.match(total.parentElement!.textContent!, /所有项目累计专注时长/);
   assert.doesNotMatch(total.textContent!, /0\s*秒/);
   assert.match(f.root.textContent!, /原始计时文件不可读取/);
   f.click('[data-home-status="completed"]');
@@ -364,7 +364,7 @@ test('显式切换计时说明上一工作区已暂停，首页累计跨状态�
   assert.equal(f.dom.window.document.activeElement, filter);
   const entry = f.el('[data-work-card="' + B + '"] [data-page-action="detail"]');
   const description = f.dom.window.document.getElementById(entry.getAttribute('aria-describedby') ?? '');
-  assert.ok(description?.textContent?.includes('10 秒'), '工作区入口的辅助说明应读出累计时长');
+  assert.ok(description?.textContent?.includes('10 秒'), '项目入口的辅助说明应读出累计时长');
   assert.equal(description?.closest('[aria-live="polite"], [aria-live="assertive"], [role="status"]'), null);
   f.click('[data-home-status="all"]');
   assert.equal(f.total(A), '12 秒');

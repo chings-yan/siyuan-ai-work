@@ -10,5 +10,5 @@ export function taskProgressLabel(tasks:readonly TaskLookup[]):string{
 }
 export function taskCompletionReminder(tasks:readonly TaskLookup[]):string{
  const n=taskProgress(tasks),unfinished=tasks.flatMap(task=>task.kind==='found'&&!task.value.completed?[task.value.title]:[]);
- return `关联任务：${taskProgressLabel(tasks)}。${unfinished.length?`\n未完成：${unfinished.slice(0,5).join('、')}${unfinished.length>5?`；另有 ${unfinished.length-5} 项未完成`:''}。`:''}\nWork 状态独立，本次不会更改任务或项目。${n.unknown||n.missing?'请在原任务插件核对未知或缺失项。':''}`;
+ return `关联任务：${taskProgressLabel(tasks)}。${unfinished.length?`\n未完成：${unfinished.slice(0,5).join('、')}${unfinished.length>5?`；另有 ${unfinished.length-5} 项未完成`:''}。`:''}\n只更改本项目的状态，不会更改关联任务或任务插件中的项目。${n.unknown||n.missing?'请在原任务插件核对未知或缺失项。':''}`;
 }

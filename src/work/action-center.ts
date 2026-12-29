@@ -1,5 +1,5 @@
 import {taskLabels} from '../todos/labels.ts';
-import { focusLabel, hermesConnectionLabel, linkHermesSessionLabel, manageHermesGroupsLabel, readingWorkLabel, workListLabel } from './destinations.ts';
+import { focusLabel, hermesConnectionLabel, linkHermesSessionLabel, manageHermesGroupsLabel, projectLabel, readingWorkLabel, switchProjectLabel, workListLabel } from './destinations.ts';
 import {markPluginRoot,scopePluginStyles} from '../plugin-identity.ts';
 import type {ReaderAiTask} from '../reader/ai-tasks.ts';
 import {actionCenterStyles} from './action-center-styles.ts';
@@ -12,6 +12,7 @@ export type CenterTask=Pick<ReaderAiTask,'id'|'state'|'title'|'detail'|'done'|'t
 export type CenterView='actions'|'tasks';
 export interface ActionPort {
   captureTodo?:(draft:string)=>void;
+  captureProjectTodo?:(draft:string)=>void;
   name:string;
   doc:Document;
   shortcuts:Shortcut[];
@@ -53,7 +54,7 @@ const jobSymbol:Record<CenterTask['state'],SymbolStyle>={
 };
 const shortcutSymbol:Record<string,SymbolStyle>={
   '书架':['book'],[readingWorkLabel]:['book'],'日历':['calendar'],[taskLabels.tasks]:['check'],[taskLabels.inbox]:['inbox'],[taskLabels.todayTasks]:['check','schedule'],[taskLabels.laterTasks]:['check','schedule'],[taskLabels.work]:['check'],
-  [taskLabels.fromSelection]:['add'],'工作台首页':['workspace'],[workListLabel]:['folder'],'切换工作区':['folder'],[focusLabel]:['clock','schedule'],
+  [taskLabels.fromSelection]:['add'],'工作台首页':['workspace'],[workListLabel]:['folder'],[switchProjectLabel]:['folder'],[focusLabel]:['clock','schedule'],
   '打开协作侧栏':['sidebar','info'],[manageHermesGroupsLabel]:['chat','info'],[linkHermesSessionLabel]:['link','info'],[hermesConnectionLabel]:['settings','muted'],'AI 任务':['activity','info']
 };
 const keyHints='<span><kbd>↑</kbd><kbd>↓</kbd>选择</span><span><kbd>↵</kbd>打开</span><span><kbd>Esc</kbd>关闭</span>';
@@ -96,8 +97,8 @@ export class WorkbenchActionCenter {
             <button data-tab="actions">快捷操作</button><button data-tab="tasks">AI 任务</button>
           </div>
           <div class="hwb-prefixes">
+            <button data-prefix="#" title="查找项目"><kbd>#</kbd>${projectLabel}</button>
             ${port.captureTodo?`<button data-prefix="+" title="填写任务名称"><kbd>+</kbd>${taskLabels.tasks}</button>`:''}
-            <button data-prefix="#" title="查找工作区"><kbd>#</kbd>工作区</button>
             <button data-prefix="@" title="筛选 Hermes 操作"><kbd>@</kbd>Hermes</button>
           </div>
           <select data-job-filter aria-label="按任务状态筛选" hidden><option value="">全部状态</option></select>
@@ -152,7 +153,7 @@ export class WorkbenchActionCenter {
     prefixes.hidden=view!=='actions';
     if(prefixes.hidden)this.input.removeAttribute('aria-describedby');
     else this.input.setAttribute('aria-describedby',prefixes.id);
-    this.input.placeholder=view==='tasks'?'搜索任务、资料或工作区':'搜索操作';
+    this.input.placeholder=view==='tasks'?'搜索任务、资料或项目':'搜索操作';
     this.el.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.tab===view)));
     if(view==='tasks'&&this.recovery==='idle'&&this.port.restoreTasks){
       this.recovery='loading';void this.restore();
@@ -194,7 +195,7 @@ export class WorkbenchActionCenter {
   private async loadWorks(){
     this.loading=true;
     try{const rows=await this.port.works(this.lifetime.signal);if(!this.disposed)this.workChoices=rows;}
-    catch{this.workError='工作区暂时无法读取，请稍后重试。';}
+    catch{this.workError='项目暂时无法读取，请稍后重试。';}
     finally{this.loading=false;if(!this.disposed&&this.view==='actions'&&this.input.value.trim().startsWith('#'))this.paint();}
   }
   private paint(keep=false){
@@ -263,13 +264,29 @@ export class WorkbenchActionCenter {
     }else if(this.port.captureTodo && /^[+＋]/.test(q)){
       const draft=this.input.value.trim().slice(1).trim();
       if(draft.length>500)empty='任务名称不能超过 500 字。';
-      else row(draft||taskLabels.create,'预览后添加到收集箱',()=>this.port.captureTodo!(draft),undefined,['add']);
+      else{
+        row(draft||taskLabels.create,'预览后添加到收集箱',()=>this.port.captureTodo!(draft),undefined,['add']);
+        const project=this.port.captureProjectTodo;
+        if(project)row('添加到当前项目',draft||taskLabels.create,()=>project(draft),undefined,['add']);
+      }
     }else{
       const works=q.startsWith('#'),hermes=q.startsWith('@');
-      const query=q.replace(/^[#@/]\s*/,'');
+      const term=q.replace(/^[#@/]\s*/,'');
+      // Alias the former name only in commands. A # search must match the user's actual title.
+      const query=works?term:term.replaceAll('工作区',projectLabel);
       if(works&&!this.workChoices&&!this.loading&&!this.workError)void this.loadWorks();
-      if(works)empty=this.workError||(this.loading?'正在读取工作区…':'没有匹配的工作区。');
-      for(const s of works?this.workChoices??[]:this.port.shortcuts){
+      if(works)empty=this.workError||(this.loading?'正在读取项目…':'没有匹配的项目。');
+      // Keep navigation order when browsing. On a search, match the destination
+      // itself before another command's description. Never sort the project index.
+      let choices=works?this.workChoices??[]:this.port.shortcuts;
+      if(!works&&query){
+        const rank=({label}:Shortcut)=>{
+          const name=label.toLowerCase();
+          return name===query?0:name.startsWith(query)?1:name.includes(query)?2:3;
+        };
+        choices=choices.slice().sort((a,b)=>rank(a)-rank(b));
+      }
+      for(const s of choices){
         const value=[s.label,s.hint,s.keywords].join(' ');
         if((!hermes||matches(value,'hermes'))&&matches(value,query)){
           const icon:SymbolStyle=works?['folder']:shortcutSymbol[s.label]??(s.hint==='Hermes'?['chat','info']:['book','success']);
@@ -279,8 +296,8 @@ export class WorkbenchActionCenter {
       if(!works&&!hermes&&query&&matches('AI 任务 AI任务 导读 分析 题卡 导图 PDF 暂停 继续 进度',query)){
         const button=row('AI 任务','查看进度',undefined,undefined,shortcutSymbol['AI 任务']);button.disabled=false;button.onclick=()=>this.show('tasks');
       }
-      if(!works&&!hermes&&matches('切换工作区',query)){
-        const button=row('切换工作区','#',undefined,undefined,shortcutSymbol['切换工作区']);button.disabled=false;button.onclick=()=>{this.input.value='#';this.resetSelection();this.input.focus();};
+      if(!works&&!hermes&&matches(switchProjectLabel,query)){
+        const button=row(switchProjectLabel,'#',undefined,undefined,shortcutSymbol[switchProjectLabel]);button.disabled=false;button.onclick=()=>{this.input.value='#';this.resetSelection();this.input.focus();};
       }
     }
     if(!frag.childElementCount){const msg=doc.createElement('p');msg.textContent=empty;frag.append(msg);}

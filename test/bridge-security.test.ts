@@ -38,7 +38,7 @@ test('wrong Origin is rejected even with the correct capability token', () => {
 test('preflight advertises only required methods and headers', () => {
   const h = corsHeaders('http://localhost:6806');
   assert.equal(h['Access-Control-Allow-Methods'], 'GET,POST,OPTIONS');
-  assert.equal(h['Access-Control-Allow-Headers'], 'Content-Type,X-Siyuan-Collab-Token,X-Siyuan-Document-Root,X-Ekko-Connection-Id,X-Ekko-Device-Id,X-Ekko-Account-User-Id');
+  assert.equal(h['Access-Control-Allow-Headers'], 'Content-Type,X-Siyuan-Collab-Token,X-Siyuan-Document-Root');
 });
 test('session ownership is document-scoped and does not auto-bind other sessions', () => {
   assert.equal(sessionScope('doc-a'), 'siyuan:doc-a:');

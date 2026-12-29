@@ -53,7 +53,7 @@ export class ShelfView {
            <button type="button" data-shelf-mode="books">我的书架</button>
            <button type="button" data-shelf-mode="recent">最近阅读</button></div>`:''}
          <label class="sac-work-search">${pageIcon('search')}<input type="search" data-shelf-search
-           placeholder="搜索书名、文章或工作区" aria-label="搜索书名、文章或工作区"></label>
+           placeholder="搜索书名、文章或项目" aria-label="搜索书名、文章或项目"></label>
          ${actions.choose?`<button type="button" data-shelf-choose>${readingWorkLabel}</button>`:''}
          <button type="button" data-shelf-refresh title="刷新书架" aria-label="刷新书架">${pageIcon('refresh')}</button>`}
       </header><div data-shelf-results></div>`;
@@ -89,7 +89,7 @@ export class ShelfView {
     const summary=`${context?'':icon(entry.kind)}<span><strong>${title}</strong><small>${hint}</small></span>`;
     const label=`${title} · ${hint}`;
     const work=entry.workId&&!entry.workMissing&&(!this.home||error)?`<button type="button" data-shelf-work="${safe(entry.workId)}"
-      aria-label="返回工作区 · ${safe(entry.workTitle)}" title="返回工作区 · ${safe(entry.workTitle)}">返回工作区</button>`:'';
+      aria-label="返回项目 · ${safe(entry.workTitle)}" title="返回项目 · ${safe(entry.workTitle)}">返回项目</button>`:'';
     if(error)return `<div class="sac-shelf-item" title="${label}">${summary}</div>${toggle}
       <div class="sac-shelf-note"><span role="status">${safe(error)}</span>
         <span><button type="button" data-shelf-retry aria-label="重试 · ${label}">重试</button>${work}</span></div>`;
@@ -148,7 +148,7 @@ export class ShelfView {
     const active=this.host.ownerDocument.activeElement as HTMLElement|null;
     const restore=active&&this.results.contains(active)?active:undefined;
     const problem=shelfUnavailable?'暂时无法读取书架，仍可查看最近阅读。':warning;
-    const choose='<button type="button" data-shelf-works>去工作区选资料</button>';
+    const choose='<button type="button" data-shelf-works>去项目选资料</button>';
     const empty=query?'没有找到匹配的阅读记录。':more?(library?'还有更多书籍。':'还有更早的阅读记录。'):
       !library?'开始阅读后，就能从这里接着读。'+choose:
       this.state.books.some(b=>!b.shelfOnly)||this.state.more?

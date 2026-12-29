@@ -28,7 +28,7 @@ export class ReaderEpubImports {
   constructor(private options:Options){this.kernel=options.kernel??new ReaderKernel();this.nextId=options.makeId??makeReaderNodeId;}
   async add(workId:string,file:File,current:()=>boolean,options:{navigationCopy?:boolean}={}):Promise<string> {
     if(!isValidDocumentRootId(workId))throw invalid();
-    const check=()=>{if(!current())throw Error('工作区已变化，EPUB 导入已暂停。返回原工作区后选择同一文件可继续。');};
+    const check=()=>{if(!current())throw Error('项目已变化，EPUB 导入已暂停。返回原项目后选择同一文件可继续。');};
     check();const book=await readEpub(file,this.options.dom);check();
     const copy=options.navigationCopy===true,edition='custom-hermes-epub-edition';
     const key=(copy?'reader-epub-copy-v2-':'reader-epub-import-v1-')+workId+'-'+book.sha256,k=this.kernel;
@@ -43,7 +43,7 @@ export class ReaderEpubImports {
         await k.call('/api/sqlite/flushTransaction');
         const rows=await k.call('/api/query/sql',{stmt:`select distinct b.root_id as source_id,p.value as proof_id,o.value as operation_id from attributes a join blocks b on b.id=a.block_id join attributes w on w.block_id=b.id and w.name='${EPUB_ATTR.work}' join attributes p on p.block_id=b.id and p.name='${EPUB_ATTR.proof}' join attributes o on o.block_id=b.id and o.name='${EPUB_ATTR.operation}' where a.name='${EPUB_ATTR.sha}' and a.value='${book.sha256}' and w.value='${workId}' and ${copy?'':'not '}exists(select 1 from attributes e where e.block_id=b.id and e.name='${edition}' ${copy?"and e.value='navigation-v2'":''}) limit 2`});
         if(!Array.isArray(rows)||rows.length>1||rows.length&&!record(rows[0]))throw invalid();const prior=rows[0];
-        if(!prior&&(await new ReaderWorkDocuments(k).list(workId)).length>=WORK_SOURCE_LIMIT)throw Error('工作区资料已达上限，无法添加 EPUB');
+        if(!prior&&(await new ReaderWorkDocuments(k).list(workId)).length>=WORK_SOURCE_LIMIT)throw Error('项目资料已达上限，无法添加 EPUB');
         entry=parseEpubImport({schemaVersion:1,workId,sha256:book.sha256,bytes:book.bytes,fileName:book.fileName,sourceId:prior?.source_id??this.nextId(),proofId:prior?.proof_id??this.nextId(),operationId:prior?.operation_id??crypto.randomUUID(),notebookId:work.notebookId,state:'preparing',assets:{}},workId,book.sha256);
         await save();
       }
@@ -93,7 +93,7 @@ export class ReaderEpubImports {
       let doc=await document(false);
       if(!doc){
         const parent=await scope();if(parent.notebookId!==entry.notebookId)throw invalid();
-        if((await new ReaderWorkDocuments(k).list(workId)).length>=WORK_SOURCE_LIMIT)throw Error('工作区资料已达上限，已保留导入记录');
+        if((await new ReaderWorkDocuments(k).list(workId)).length>=WORK_SOURCE_LIMIT)throw Error('项目资料已达上限，已保留导入记录');
         const proof=Object.entries(attrs()).map(([name,value])=>name+'="'+value+'"').join(' ');
         const markdown='[EPUB 原件]('+entry.assets.original+')\n{: id="'+entry.proofId+'" '+proof+'}\n\n'+epubMarkdown(book,images);
         let error:unknown;try{await k.call('/api/filetree/createDocByParent',{notebook:entry.notebookId,parentID:workId,id:entry.sourceId,title:{format:'plain',text:book.title+' · EPUB'+(copy?'（目录修订）':'')},markdown});}catch(e){error=e;}

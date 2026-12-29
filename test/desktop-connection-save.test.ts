@@ -48,10 +48,10 @@ test('an authenticated existing Bridge is reused even when its token comes from 
 const pairedService={id:'serve-local',kind:'serve',profile:'default',installId:'fictional-install',displayName:'Synthetic Serve',state:'ready'};
 const healthy=()=>Response.json({ok:true,service:'siyuan-ai-collab-bridge'});
 const refused=()=>Response.json({error:{code:'unauthorized'}},{status:401});
-test('one automatic click does not submit the same rejected pairing three times or close a room',async()=>{
+test('one automatic click does not submit the same rejected pairing three times or change the active connection',async()=>{
  const f=await fixture(),previousFetch=globalThis.fetch;
  try{
-  const before=structuredClone(await f.p.loadData('settings')),version=f.p.roomConnectionVersion;
+  const before=structuredClone(await f.p.loadData('settings')),version=f.p.chatConnectionVersion;
   let probes=0;
   globalThis.fetch=async u=>{if(String(u).endsWith('/health'))return healthy();probes++;return refused();};
   f.p.desktopBridge.ensure=async()=>({url:f.p.bridgeUrl,token:f.p.bridgeToken,started:false});
@@ -60,7 +60,7 @@ test('one automatic click does not submit the same rejected pairing three times 
   assert.equal(report.evidence.code,'pairing_conflict');
   assert.equal(report.saveOutcome,'failed');
   assert.equal(f.p.lastSettingsInspection,report);
-  assert.equal(f.p.roomConnectionVersion,version);
+  assert.equal(f.p.chatConnectionVersion,version);
   assert.deepEqual(f.data.get('settings'),before);
  }finally{globalThis.fetch=previousFetch;f.close();}
 });
@@ -400,4 +400,58 @@ test('首次自动连接能记住系统分配的内置地址，Hermes 稍后启�
   assert.deepEqual(modes,['connect','restore']);assert.equal(f.p.bridgeUrl,helper.url);
   assert.equal(f.p.settingsPairing({url:'http://127.0.0.1:8782',token:''}).capabilityToken,'');
  }finally{globalThis.fetch=before;f.close();}
+});
+
+test('侧栏遇到配对 401 后点重连会核对本机配对，保留会话与其它设置，不发送任何消息',async t=>{
+ const f=await fixture();t.after(()=>f.close());
+ const old=f.p.bridgeToken,original=f.p.bridgeUrl;
+ const saved={...f.data.get('settings') as object,unrelated:'unchanged'};
+ f.data.set('settings',saved);
+ const calls:string[]=[];
+ f.p.desktopBridge.available=()=>true;
+ f.p.desktopBridge.ensure=async(url:string,mode:string)=>{
+  assert.equal(url,original);calls.push(mode);
+  if(mode==='recover')return {...ownedHelper,url:'http://127.0.0.1:37892',allocated:true,pairingOrigin:privateUrl};
+  return {url,token:old,started:false};
+ };
+ const methods:string[]=[];
+ t.mock.method(globalThis,'fetch',async(u:string,init?:RequestInit)=>{
+  const url=new URL(String(u),'http://127.0.0.1:6806');
+  if(url.pathname==='/health')return healthy();
+  if(url.pathname!=='/connections')return Response.json({code:0,data:[]});
+  methods.push(init?.method??'GET');
+  assert.equal(new Headers(init?.headers).get('X-Siyuan-Collab-Token'),url.origin===original?old:ownedHelper.token);
+  return url.origin===original?refused():Response.json({data:[pairedService]});
+ });
+ await assert.rejects(f.p.syncHermesSessions(),(e:any)=>{
+  f.p.updateConnectionUI(false,e);
+  return e.status===401&&/配对/.test(e.message);
+ });
+ assert.equal(calls.length,0);
+ f.p.refreshConnection=async()=>{};
+ await Promise.all([f.p.retryStatus(f.root),f.p.retryHermesConnection()]);
+ assert.deepEqual(calls,['connect','recover']);
+ assert.deepEqual(f.data.get('settings'),{...saved,desktopRecoveryId:ownedHelper.recoveryId});
+ assert.equal(f.p.catalogConnection().pairingOrigin,privateUrl);
+ assert.equal(f.p.catalogConnection().bridgeUrl,'http://127.0.0.1:37892');
+ assert.ok(methods.every(m=>m==='GET'));
+ assert.equal(f.p.connectionOk,true);
+});
+
+test('已验证私有记录启动时自动避让旧端口，保留原配对标识，启动无需改写设置',async t=>{
+ const f=await fixture();t.after(()=>f.close());
+ const saved={desktopRecoveryId:ownedHelper.recoveryId,hermesConnectionId:pairedService.id};
+ f.data.set('settings',saved);
+ f.p.bridgeToken='';
+ const next='http://127.0.0.1:34323';
+ f.p.desktopBridge.available=()=>true;
+ f.p.desktopBridge.ensure=async(...args:unknown[])=>{
+  assert.equal(args[1],'restore');assert.equal(args[2],ownedHelper.recoveryId);assert.equal(args[5],true);
+  return {...ownedHelper,url:next,allocated:true,pairingOrigin:privateUrl};
+ };
+ f.p.refreshConnection=async()=>{};
+ await f.p.restoreConnectionSettings();
+ assert.equal(f.p.bridgeUrl,next);assert.equal(f.p.bridgeToken,ownedHelper.token);
+ assert.equal(f.p.catalogConnection().pairingOrigin,privateUrl);
+ assert.deepEqual(f.data.get('settings'),saved);
 });

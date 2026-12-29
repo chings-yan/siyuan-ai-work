@@ -23,7 +23,7 @@ const invalid=()=>Error('共享 PDF 绑定的原生身份或内容不符，请�
 const PENDING_PRIMARY='reader_primary_pdf_pending';
 const UNAVAILABLE_PRIMARY='reader_primary_pdf_unavailable';
 export function pendingPrimaryPdf():Error {
-  return Object.assign(Error('这份 PDF 资料尚未导入完成。请返回工作区的「资料」，点击「添加 PDF」并重新选择同一个文件。'),{code:PENDING_PRIMARY});
+  return Object.assign(Error('这份 PDF 资料尚未导入完成。请返回项目的「资料」，点击「添加 PDF」并重新选择同一个文件。'),{code:PENDING_PRIMARY});
 }
 export function isPendingPrimaryPdf(error:unknown):boolean {return record(error)&&error.code===PENDING_PRIMARY;}
 export function unavailablePrimaryPdf(cause?:unknown):Error {

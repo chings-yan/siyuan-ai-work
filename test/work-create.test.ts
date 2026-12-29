@@ -329,9 +329,9 @@ for(const change of ['completed','identity','work-marker','owner'] as const)test
   if(change==='work-marker')f.attrs.set(doc,{});
   release();await blocker;await otherClaims;
   const result=await creating;
-  assert.equal(result.kind,'partial');assert.match(result.message,/重新手选|重新选择|重新核对|标记|其他工作区/);
-  if(change==='identity')assert.match(result.message,/跳过.*工作区的「任务」.*重新手选/);
-  if(change==='owner')assert.match(result.message,/所选任务已有其他工作区.*重新手选其他任务/);
+  assert.equal(result.kind,'partial');assert.match(result.message,/重新手选|重新选择|重新核对|标记|其他项目/);
+  if(change==='identity')assert.match(result.message,/跳过.*项目的「任务」.*重新手选/);
+  if(change==='owner')assert.match(result.message,/所选任务已有其他项目.*重新手选其他任务/);
   if(change==='work-marker')assert.equal(result.work,null);
   else assert.equal(result.work?.id,doc);
   assert.deepEqual(await f.store.listTasks(doc),[]);
@@ -444,7 +444,7 @@ test('preflight completed, missing, offline and other-owner tasks do not write a
   }
   await f.store.registerWork('20260929120002-abcdef0');await f.store.linkTask({taskId:'t',workId:'20260929120002-abcdef0',connectionId:'siyuan-native-local'});
   f.tasks.getTask=async()=>({kind:'found',value:{id:'t',completed:false}});
-  await assert.rejects(f.make().submit({...blank,taskId:'t'}),/其他工作区/);assert.equal(f.creates,0);
+  await assert.rejects(f.make().submit({...blank,taskId:'t'}),/其他项目/);assert.equal(f.creates,0);
 });
 test('post-write storage failure fences another submit and restart can reconcile stored intent',async()=>{
   const f=fixture(),c=f.make(),native=f.host.createDocument;
@@ -496,7 +496,7 @@ test('native host uses API path and child attrs marker identity; mismatched dire
   assert.deepEqual(await host.listNotebooks(),[{id:box,name:'打开'}]);
   await host.getDocumentIdsByPath(box,'工作');assert.equal(calls.at(-1)?.body.path,'/工作');
   assert.equal(await host.createDocument(box,'工作',operation),doc);
-  assert.deepEqual(calls.at(-1),{path:'/api/filetree/createDocWithMd',body:{notebook:box,path:'/工作',markdown:'Work 创建记录\n{: custom-ai-work-create-op="work-create:abc123"}'}});
+  assert.deepEqual(calls.at(-1),{path:'/api/filetree/createDocWithMd',body:{notebook:box,path:'/工作',markdown:'项目创建记录\n{: custom-ai-work-create-op="work-create:abc123"}'}});
   assert.deepEqual(await host.findCreatedDocuments(box,operation),[doc]);
   const query=calls.find(c=>String(c.body.stmt).includes('from attributes'))!;
   assert.match(String(query.body.stmt),/box = '20260929120001-abcdef0'/);

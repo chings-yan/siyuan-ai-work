@@ -277,3 +277,61 @@ test('切换到 Codex 只读目录，主动登录后恢复选择，离开面板�
     assert.equal(aborted,true);assert.equal(actions.length,3);
   }finally{panel.dispose();dom.window.close();}
 });
+
+test('Codex displays only returned levels, binds an explicit choice and changes strength without switching transcripts',async t=>{
+  const f=view(),target:ModelChatTarget={...api,kind:'codex',label:'Codex',model:'model-a'};
+  const other={...target,model:'model-b',identity:second.identity};
+  const sent:ModelChatTarget[]=[];
+  const service=localService(t,async()=>({choices:[target,other],reasoning:{
+    [target.identity]:{efforts:['low','high'],defaultEffort:'low'},[other.identity]:{efforts:['medium']}
+  }}),async input=>{sent.push(input.target);return '已收到';});
+  const panel=new ModelChatPanel({element:f.root,scope,service,defaultTarget:()=>({kind:'codex',identity:target.identity,reasoningEffort:'high'})});
+  t.after(()=>{panel.dispose();f.dom.window.close();});
+  await panel.open();
+  const choose=(s:HTMLSelectElement,value:string)=>{s.value=value;s.dispatchEvent(new f.dom.window.Event('change'));};
+  const sel=f.field('effort').querySelector('select')!;
+  assert.equal(sel.value,'high');assert.deepEqual([...sel.options].map(o=>o.value),['','low','high']);
+  f.choose('model','model-b');assert.equal(sel.value,'');assert.deepEqual([...sel.options].map(o=>o.value),['','medium']);
+  f.choose('model','model-a');choose(sel,'');
+  await panel.refresh(true);assert.equal(sel.value,'');
+  choose(sel,'low');await panel.refresh(true);assert.equal(sel.value,'low');f.field('create').click();
+  await until(()=>!f.field('compose').hidden&&!f.field<HTMLTextAreaElement>('input').disabled);
+  const id=(await service.store.read(scope)).activeChatId!;
+  const draft=f.type('我的草稿');
+  assert.equal(f.field('refresh').title,'刷新模型目录');
+  assert.ok(f.field('refresh').querySelector('svg'));
+  assert.equal(f.field('read-level').textContent,'读取思考强度');
+  f.field('read-level').click();
+  await until(()=>!f.field('current-level').hidden);
+  assert.equal(f.field('read-level').getAttribute('aria-label'),'刷新思考强度');
+  assert.ok(f.field('read-level').querySelector('svg'));
+  const active=f.field('current-level').querySelector('select')!;
+  assert.equal(active.value,'low');
+  choose(active,'high');f.field('save-level').click();
+  await until(()=>f.field('source').textContent!.includes('思考强度 高')&&!f.field<HTMLButtonElement>('send').disabled);
+  assert.equal(draft.value,'我的草稿');
+  assert.equal((await service.store.read(scope)).activeChatId,id);
+  f.field('send').click();await until(()=>sent.length===1);
+  assert.equal(sent[0].identity,target.identity);assert.equal(sent[0].reasoningEffort,'high');
+  await until(()=>!!f.field('log').querySelector('[data-copy-reply]'));
+  await assert.rejects(service.store.setEffort(scope,id,{...target,reasoningEffort:'low'},''));
+  await service.store.setEffort(scope,id,sent[0],'');
+  assert.equal((await service.store.read(scope)).chats[0].target.reasoningEffort,undefined);
+});
+
+test('opening the model panel with a saved API default does not contact the provider or guess a missing model',async t=>{
+  const f=view(),requests:string[]=[];
+  const service=localService(t,async kind=>({choices:[api]}));
+  service.reasoning=async target=>{requests.push(target.identity);return {efforts:['low','high']};};
+  let identity=api.identity;
+  const panel=new ModelChatPanel({element:f.root,scope,service,defaultTarget:()=>({kind:'api',identity,reasoningEffort:'high'})});
+  t.after(()=>{panel.dispose();f.dom.window.close();});
+  await panel.open();assert.deepEqual(requests,[]);
+  const select=f.field('effort').querySelector('select')!;
+  assert.equal(select.value,'high');
+  f.field('effort').querySelector('button')!.click();await tick();
+  assert.deepEqual(requests,[identity]);assert.equal(select.options.length,3);
+  identity=second.identity;panel.preferencesChanged();await tick();
+  assert.ok(f.field<HTMLButtonElement>('create').disabled);
+  assert.equal(f.field<HTMLSelectElement>('model').value,'');
+});

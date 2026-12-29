@@ -68,7 +68,7 @@ test('已建工作区属性与所选分组冲突在建前拦截，未指定分�
   const f=fixture(),input={...blank,mode:'current' as const,documentId:doc};
   f.attrs['custom-ai-work-v0']='1';
   f.attrs[groupAttribute]=encodeGroup('个人');
-  await assert.rejects(f.creator().submit(input),/已是工作区/);
+  await assert.rejects(f.creator().submit(input),/已是项目/);
   assert.equal(f.disk.size,0);
   const result=await f.creator().submit({...input,group:undefined});
   assert.equal(result.work?.group,'个人');
@@ -241,7 +241,7 @@ test('已有工作区只能在详情修改周期，漏填时沿用原周期，�
   const f=fixture();
   f.attrs['custom-ai-work-v0']='1';
   f.attrs[periodAttribute]='v1:2027-01-12/';
-  await assert.rejects(f.creator().submit({...input,period:{start:'2027-01-13'}}),/已是工作区/);
+  await assert.rejects(f.creator().submit({...input,period:{start:'2027-01-13'}}),/已是项目/);
   assert.equal(f.disk.size,0);
   assert.deepEqual((await f.creator().submit(input)).work?.period,{start:'2027-01-12'});
   assert.equal(f.writes.length,0);

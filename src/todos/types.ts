@@ -13,14 +13,21 @@ export interface NativeTodo extends TodoRef { rootId:string; box:string; done:bo
   undoRepeat?:{before:import('./service.ts').TodoMeta;after:import('./service.ts').TodoMeta};
 }
 export interface TodoScope extends TodoRef { kind:'document'|'notebook' }
+export function sameNative(a:NativeTodo,b?:NativeTodo|null){
+  return !!b && a.id===b.id && a.rootId===b.rootId && a.box===b.box && a.title===b.title &&
+    a.done===b.done && a.marker===b.marker && a.parentId===b.parentId && a.updated===b.updated;
+}
+export type TodoLink=Pick<NativeTodo,'id'|'box'|'rootId'|'parentId'|'done'>;
 export interface TodoQuery { ids?:string[]; scopes?:TodoScope[]; cursor?:string; limit:number; done?:boolean; search?:string }
 export interface TodoKernel {
   notebooks():Promise<TodoRef[]>;
   document(id:string):Promise<TodoRef|null>;
   createInbox(notebook:string,reservedId?:string,reservedTitle?:string):Promise<TodoRef>;
   list(query:TodoQuery):Promise<NativeTodo[]>;
+  links?(ids:readonly string[]):Promise<TodoLink[]>;
   get(id:string):Promise<NativeTodo|null>;
   create(parentId:string,title:string,box?:string,expectedRoot?:string):Promise<NativeTodo>;
+  reparent?(task:NativeTodo,parent:NativeTodo|null,checkChild?:(id:string)=>void):Promise<NativeTodo>;
   toggle(task:NativeTodo,done:boolean,strict?:boolean,restoreMarker?:'/'):Promise<NativeTodo>;
 }
 // A snapshot of verified members of one selected workspace group. An empty
@@ -34,4 +41,4 @@ export function inWorkGroup(group:WorkGroupScope|undefined,workId?:string):boole
   return !group || (!!workId && group.works.has(workId));
 }
 export interface TodoFilters { period?:TodoPeriod; hasReminder?:boolean; repeating?:boolean; source?:string; important?:boolean; day?:string }
-export interface TodoSeed { filters?:TodoFilters; group?:WorkGroupScope; category?:string; dueDay?:string; draft?:string; aiText?:string; view?:'inbox'|'today'|'later'|'unscheduled'|'all'|'done'; keyword?:string; compose?:boolean; workNames?:ReadonlyMap<string,string>; workId?:string; documentId?:string; blockId?:string; text?:string; bind?:boolean }
+export interface TodoSeed { layout?:'board'|'list'; filters?:TodoFilters; group?:WorkGroupScope; category?:string; dueDay?:string; draft?:string; aiText?:string; view?:'inbox'|'today'|'later'|'unscheduled'|'all'|'done'; keyword?:string; compose?:boolean; workNames?:ReadonlyMap<string,string>; workId?:string; documentId?:string; blockId?:string; text?:string; bind?:boolean }

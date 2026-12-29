@@ -13,7 +13,7 @@ function day(value:unknown,label:string):string|undefined{
 export function normalizePeriod(raw:unknown):WorkPeriod|undefined{
   if(raw===undefined)return;
   if(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).some(key=>key!=='start'&&key!=='end'))
-    throw Error('请检查工作区的计划周期。');
+    throw Error('请检查项目的计划周期。');
   const input=raw as Record<string,unknown>;
   const start=day(input.start,'开始'),end=day(input.end,'截止');
   if(start&&end&&end<start)throw Error('截止日期不能早于开始日期。');

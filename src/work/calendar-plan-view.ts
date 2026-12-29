@@ -1,13 +1,13 @@
 import {scheduleRules,taskLabels} from '../todos/labels.ts';
 import {deadlineOf} from '../todos/timing.ts';
+import {projectStyle} from './project-color.ts';
 import {pageIcon} from './page-icons.ts';
-import {clockRange,dayKeys,placeRows,rangeFor,timeString,type ScheduleRow,type Scheduled,type PlanView} from './calendar-schedule.ts';
+import {calendarViewNames as viewNames,clockRange,dayKeys,placeRows,rangeFor,timeString,type ScheduleRow,type Scheduled,type PlanView} from './calendar-schedule.ts';
 
 export const safe=(s:string)=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]!);
 const dayText=(s:string)=>Number(s.slice(5,7))+'月'+Number(s.slice(-2))+'日';
 const weekdays='一二三四五六日';
 const weekday=(s:string)=>weekdays[(new Date(s+'T12:00').getDay()+6)%7];
-const viewNames={day:'日',week:'周',month:'月'};
 export const action=(key:string,body:string,title='')=>'<button type="button" data-plan="'+key+'"'+(title?' aria-label="'+title+'" title="'+title+'"':'')+'>'+body+'</button>';
 const flag=(v:boolean)=>v?'true':'false';
 const line=(n:number)=>'<span style="top:'+n*64+'px">'+timeString(n*60)+'</span>';
@@ -17,7 +17,7 @@ export function planTools(view:PlanView,day:string,tray:boolean){
   const {start,end}=rangeFor(view,day);
   const title=view==='month'?day.slice(0,4)+'年'+Number(day.slice(5,7))+'月':
     start.slice(0,4)+'年'+dayText(start)+(view==='week'?' – '+(end.slice(0,4)!==start.slice(0,4)?end.slice(0,4)+'年':'')+dayText(end):'');
-  const choices=Object.entries(viewNames).map(([v,label])=>'<button type="button" data-plan-view="'+v+'" aria-pressed="'+flag(view===v)+'">'+label+'</button>').join('');
+  const choices=Object.entries(viewNames).map(([v,label])=>'<button type="button" data-plan-view="'+v+'" title="切换到'+label+'视图" aria-pressed="'+flag(view===v)+'">'+label+'</button>').join('');
   return '<div class="plan-nav">'+action('prev',pageIcon('back'),'上一'+viewNames[view])+'<strong>'+title+'</strong>'+
     action('next',pageIcon('next'),'下一'+viewNames[view])+action('today','今天')+'</div>'+
     '<div class="cal-segment" role="group" aria-label="日历视图">'+choices+'</div>'+
@@ -27,13 +27,13 @@ export function planTools(view:PlanView,day:string,tray:boolean){
 }
 // Keep the date readable in tooltips and the editor. In compact cells omit
 // the redundant second date when a legacy task has a single time.
-export function eventDetails({task,meta}:ScheduleRow){
+export function eventDetails({task,meta,projectName}:ScheduleRow){
   const deadline=deadlineOf(meta);
   const status=task.done?'已完成':task.marker==='/'?'进行中':'';
   const rules=task.done?'':scheduleRules(meta);
   const limit=deadline?'截止 '+safe(deadline.replace('T',' ')):'';
   return {
-    label:(status?' · '+status:'')+(limit?' · '+limit:'')+(rules?' · '+safe(rules):''),
+    label:(projectName?' · 项目「'+safe(projectName)+'」':'')+(meta?.important?' · 重要':'')+(status?' · '+status:'')+(limit?' · '+limit:'')+(rules?' · '+safe(rules):''),
     progress:status==='进行中'?'进行中 · ':'',
     limit:deadline!==meta?.due?limit:'',
   };
@@ -44,7 +44,7 @@ function event(row:ScheduleRow,when='',style='',body='',resize=false){
   const {label:detail,progress,limit}=eventDetails(row);
   const label=safe((when?when+' · ':'')+task.title)+category+detail;
   const extra=(limit?' · '+limit:'')+category;
-  return '<button type="button" data-event="'+safe(task.id)+'"'+(style?' style="'+style+'"':'')+
+  return '<button type="button" data-event="'+safe(task.id)+'"'+projectStyle(meta?.workId,style)+
     (task.done?' data-finished':'')+(meta?.important?' data-important':'')+' title="'+label+'" aria-label="'+label+'">'+
     (resize?'<i data-resize-start title="拖动调整开始时间"></i>':'')+body+'<b>'+progress+safe(task.title)+(extra?'<small>'+extra+'</small>':'')+'</b>'+
     (style?'<i data-resize title="拖动调整结束时间"></i>':'')+'</button>';
@@ -63,7 +63,7 @@ function monthView(days:string[],groups:Map<string,Scheduled[]>,selected:string,
   const header=[...weekdays].map(w=>'<span>周'+w+'</span>').join('');
   const cells=days.map(day=>{
     const rows=groups.get(day)??[];
-    const label=day.endsWith('-01')?Number(day.slice(5,7))+'月':Number(day.slice(-2));
+    const label=day.endsWith('-01')&&day.slice(0,7)!==selected.slice(0,7)?dayText(day):Number(day.slice(-2));
     const cards=rows.slice(0,2).map(r=>event(r,clockRange(r.slot),'',r.slot.start===undefined?'':'<time>'+timeString(r.slot.start)+'</time>')).join('');
     const attrs=(day===today?' data-today':'')+(day===selected?' data-selected':'')+(day.slice(0,7)!==selected.slice(0,7)?' data-other':'');
     return '<div data-month-day="'+day+'"'+attrs+'><button type="button" data-jump="'+day+'" aria-label="查看'+day+'的日程'+(day===selected?'，当前所选':'')+'" title="查看当天日程">'+label+'</button>'+

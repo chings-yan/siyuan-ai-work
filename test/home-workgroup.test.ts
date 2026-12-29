@@ -67,14 +67,17 @@ test('分组按工作区归属联动，无同名误配。列表搜索、状态�
   const f=await mount(t),before=structuredClone(f.state);
   assert.equal(f.root.querySelectorAll(picker).length,1);
   f.queries.length=0;await f.select('阅读');
-  assert.deepEqual(f.events(),['a','b','g']);assert.deepEqual(f.rows(),['f','b','a']);
+  assert.deepEqual(f.events(),['a','b']);assert.deepEqual(f.rows(),['f','b','a']);
+  assert.equal(f.find('[data-agenda-action=day]').textContent,'+1');
   assert.deepEqual(f.cards(),[id(1),id(2)]);
   assert.match(f.find('[data-agenda-date="'+day+'"]').getAttribute('aria-label')!,/3 项日程，已完成 1 项/);
   assert.ok(f.queries.every(q=>!q.scopes&&q.ids?.every(key=>'abfg'.includes(key))));
   assert.doesNotMatch(f.find(category).textContent!,/阅读/);
   await f.click('[data-home-status=completed]');await f.change('[data-work-search]','书目 2','input');
-  assert.deepEqual(f.cards(),[id(2)]);assert.deepEqual(f.events(),['a','b','g']);assert.deepEqual(f.rows(),['f','b','a']);
+  assert.deepEqual(f.cards(),[id(2)]);assert.deepEqual(f.events(),['a','b']);assert.deepEqual(f.rows(),['f','b','a']);
   assert.deepEqual(f.counters,{catalog:1,journal:2,history:0,writes:0});assert.deepEqual(f.state,before);
+  await f.click('[data-agenda-view=week]');
+  assert.deepEqual(f.events(),['a','b','g']);
 });
 
 test('组内分类、放大日历、管理与新增共用同一份选择，切组时保留日期并清除分类',async t=>{
@@ -150,8 +153,12 @@ test('组成员来自完整目录，无效和不可读记录不参与。仅当�
   rows[0].record.value!.title='新标题';assert.notEqual(groupScope(rows,'阅读',first),first);
 });
 
-test('首页导航直达工作区搜索和组内任务，不清空筛选、不重复读取工作区',async t=>{
-  const f=await mount(t);await f.select('阅读');await f.change(category,'会议');
+test('首页导航先项目再任务，直达项目搜索和组内任务，不清空筛选、不重复读取项目',async t=>{
+  const f=await mount(t);
+  assert.deepEqual(Array.from(f.root.querySelectorAll('.sac-rail-links button'),b=>b.textContent?.trim()),['项目','任务']);
+  const main=f.root.querySelector('.sac-home-main')!;
+  assert.ok(main.querySelector('[data-home-work-results] ~ [data-home-todos]'));
+  await f.select('阅读');await f.change(category,'会议');
   await f.click('[data-agenda-view=month]');
   assert.deepEqual(f.events(),['a','g']);
   assert.equal(f.page.calendarSelection()?.view,'month');
@@ -171,4 +178,18 @@ test('首页导航直达工作区搜索和组内任务，不清空筛选、不�
   await f.select('项目');assert.deepEqual(f.events(),['c']);
   assert.equal(f.page.calendarSelection()?.view,'month');
   assert.equal(f.find(category).value,'*');
+});
+
+test('项目图标、首页任务归属、已完成与未完成日程同色，不依赖分类或列表位置',async t=>{
+  const f=await mount(t);await f.select('阅读');
+  const color=(s:string)=>f.find(s).style.getPropertyValue('--hwb-project');
+  const a=color('[data-work-card="'+id(1)+'"]'),b=color('[data-work-card="'+id(2)+'"]');
+  assert.ok(a&&b&&a!==b);
+  assert.equal(color('[data-event=a]'),a);
+  assert.equal(color('[data-event=b]'),b);
+  assert.equal(color('[data-home-todo=f] [data-page-action=work-todos]'),a);
+  await f.change(category,'会议');
+  assert.equal(color('[data-event=g][data-finished]'),b);
+  assert.equal(f.counters.catalog,1);
+  assert.equal(f.counters.writes,0);
 });

@@ -76,15 +76,15 @@ export class ReaderWorkDocuments {
   return readable;
  }
  async list(workId:string):Promise<string[]>{
-  if(!isValidDocumentRootId(workId))throw Error('工作区标识无效');
+  if(!isValidDocumentRootId(workId))throw Error('项目标识无效');
   const root=await this.kernel.read.readDocument(workId);
-  if(!root||root.id!==workId||root.attrs[READER_ATTRS.role])throw Error('工作区主文档不可核验');
+  if(!root||root.id!==workId||root.attrs[READER_ATTRS.role])throw Error('项目主文档不可核验');
   const prefix=root.path.slice(0,-3)+'/',quote=(v:string)=>"'"+v.replace(/'/g,"''")+"'";
   await this.kernel.call('/api/sqlite/flushTransaction');
   const rows=await this.kernel.call('/api/query/sql',{stmt:`select b.id, b.path from blocks b where b.type = 'd' and b.root_id = b.id and b.box = ${quote(root.notebookId)}
    and instr(b.path, ${quote(prefix)}) = 1 and ${ordinaryRoot} order by b.path limit ${WORK_SOURCE_LIMIT+1}`});
-  if(!Array.isArray(rows)||rows.some(r=>!r||!isValidDocumentRootId(r.id)||typeof r.path!=='string'||!r.path.startsWith(prefix)||!r.path.endsWith('/'+r.id+'.sy'))||new Set(rows.map(r=>r.id)).size!==rows.length)throw Error('工作区资料目录无法完整核验');
-  if(rows.length>WORK_SOURCE_LIMIT)throw Error(`工作区资料过多（超过 ${WORK_SOURCE_LIMIT} 篇），未显示不完整列表`);
+  if(!Array.isArray(rows)||rows.some(r=>!r||!isValidDocumentRootId(r.id)||typeof r.path!=='string'||!r.path.startsWith(prefix)||!r.path.endsWith('/'+r.id+'.sy'))||new Set(rows.map(r=>r.id)).size!==rows.length)throw Error('项目资料目录无法完整核验');
+  if(rows.length>WORK_SOURCE_LIMIT)throw Error(`项目资料过多（超过 ${WORK_SOURCE_LIMIT} 篇），未显示不完整列表`);
   return rows.map(r=>r.id);
  }
 }

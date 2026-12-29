@@ -40,7 +40,6 @@ function fixture() {
       readWork: async id => ({ id, title: '测试工作区', goal: '', status: 'active' }),
       listExternalDocuments: async id => id === WORK ? [CHILD, SHARED, DELETED] : [SHARED],
     },
-    rooms: { listForWork: async () => [] },
     taskReader: {
       listRecent: async () => ({kind: 'found', value: []}),
       getTask: async (id): Promise<TaskLookup> => {

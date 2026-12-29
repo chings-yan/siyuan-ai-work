@@ -93,7 +93,7 @@ export class RoomLinkStore {
     await this.enqueue(async () => {
       const data = await this.data();
       if (!isLink(link)) throw new Error('房间关联信息无效');
-      if (link.workId !== null && !(await this.listWorks()).includes(link.workId)) throw new Error('Work 不存在');
+      if (link.workId !== null && !(await this.listWorks()).includes(link.workId)) throw new Error('项目不存在');
       if (data.links.some(item => item.connectionId === link.connectionId && !sameIdentity(item, link))) {
         throw new Error('房间关联身份冲突，请核对连接和账号');
       }

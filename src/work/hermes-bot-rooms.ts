@@ -44,7 +44,7 @@ const object = (v:unknown):v is Record<string,unknown> => Boolean(v && typeof v=
 const label = (v:unknown,max=512):v is string => typeof v==='string' && !!v.trim() && v.length<=max && !/[\x00-\x1f\x7f]/.test(v);
 const name = (v:unknown):v is string => typeof v==='string' && !!v.trim() && [...v].length<=200;
 const invalid = () => new Error('Hermes 群聊的身份或返回格式无法核对，请刷新群聊');
-const changed = () => new Error('文档、工作区或群聊关联已变化，请重新打开群聊');
+const changed = () => new Error('文档、项目或群聊关联已变化，请重新打开群聊');
 const identifier = (v:unknown):v is string => typeof v==='string'&&/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(v);
 const positive = (v:unknown):v is number => typeof v==='number'&&Number.isSafeInteger(v)&&v>0;
 const refFields = ['connectionId','profile','installId','authorityGatewayId','roomId','accessId','authorityEpoch'] as const;
@@ -251,7 +251,7 @@ export function createWorkBotRoomPort(options:Ports) {
         });
       }catch(error){
         if(dispatched)throw error;
-        throw Object.assign(Error(error instanceof Error?error.message:'工作区未能核验，草稿已保留'),{code:'work_bot_not_dispatched'});
+        throw Object.assign(Error(error instanceof Error?error.message:'项目未能核验，草稿已保留'),{code:'work_bot_not_dispatched'});
       }
     }
   };

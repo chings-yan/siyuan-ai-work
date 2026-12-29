@@ -1,6 +1,6 @@
 import { mkdir, open } from 'node:fs/promises';
 import { join } from 'node:path';
-import { restrictPrivatePath, verifyPrivatePath } from './ekko-private-file.mjs';
+import { restrictPrivatePath, verifyPrivatePath } from './bridge-private-file.mjs';
 
 // The packaged Bridge runs on Node 24. Open this Bridge-owned journal only for
 // canonical room operations. No Desktop or Hermes persistence is consulted.

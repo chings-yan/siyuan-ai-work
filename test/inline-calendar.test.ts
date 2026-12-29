@@ -7,7 +7,7 @@ import type {NativeTodo,TodoQuery,TodoKernel} from '../src/todos/types.ts';
 
 const settle=()=>new Promise<void>(done=>setImmediate(done));
 const day='2028-02-29',next='2028-03-01',box='20280101000000-box0001',rootId='20280101000000-doc0001';
-function setup(t:TestContext){
+function setup(t:TestContext,openProjectTimeline?:(id:string,day:string)=>void){
   const dom=new JSDOM('<!doctype html><button id="other">首页</button><main data-scene-host></main>',{pretendToBeVisual:true});
   const doc=dom.window.document;
   const host=doc.querySelector('main')!;
@@ -19,7 +19,7 @@ function setup(t:TestContext){
   const kernel={async list(q){queries.push(q);return rows.filter(r=>q.scopes||q.ids?.includes(r.id));}} as TodoKernel;
   let hold=Promise.resolve();
   const panel=new CalendarPanel({
-    name:'test',doc,host,initialDay:day,now:()=>new Date(day+'T11:00'),intent:{kind:'browse',view:'month'},
+    name:'test',doc,host,openProjectTimeline,initialDay:day,now:()=>new Date(day+'T11:00'),intent:{kind:'browse',view:'month'},
     history:{async month(){stats.history++;return [];},async clearMonth(){await hold;}},
     usage:{enabled:true,setEnabled(){},stop(){}},
     todos:{kernel,async read(){stats.reads++;return state;},
@@ -108,4 +108,49 @@ test('内联日历关闭后，迟到的待办请求不会重新渲染或触发�
   f.panel.dispose();release(f.rows);await settle();
   assert.equal(f.host.childElementCount,0);assert.equal(view.querySelector('[data-event]'),null);
   assert.equal(f.stats.reads,1);assert.equal(f.stats.closed,1);
+});
+
+test('嵌入日历仅在已分配任务上提供项目时间线，释放编辑器后保留原日期和视图',async t=>{
+  const project='20280101000000-proj001',visits:string[][]=[];
+  const f=setup(t,(...args)=>visits.push(args));
+  await settle();
+  assert.deepEqual([...f.host.querySelectorAll<HTMLElement>('[data-plan-view]')].map(b=>b.dataset.planView),['month','week','day']);
+  await f.click('[data-event]');
+  assert.equal(f.host.querySelector('[data-plan=timeline]'),null);
+  await f.click('[data-plan=cancel]');
+  const item=f.state.items[f.rows[0].id];
+  item.workId=project;item.due=next;
+  const button=f.get('[data-plan-view=week]');button.focus();
+  await f.click('[data-plan-view=week]');
+  assert.equal(f.doc.activeElement,f.get('[data-plan-view=week]'));
+  await f.click('[data-event]');
+  assert.equal(f.panel.canLeave(true),false);
+  await f.click('[data-plan=timeline]');
+  assert.deepEqual(visits,[[project,next]]);
+  assert.equal(f.panel.canLeave(true),true);
+  assert.deepEqual(f.panel.snapshot(),{day,view:'week',category:undefined,planning:true});
+  assert.equal(f.stats.written,0);assert.equal(f.stats.closed,0);
+});
+
+test('高密度日期按需展示最多 48 行，翻页不重新查库，可从后续页编辑并退出',async t=>{
+  const f=setup(t);
+  await settle();
+  for(let i=0;i<98;i++){
+    const id='20280101000000-'+String(i+1).padStart(7,'0');
+    f.rows.push({...f.rows[0],id,title:'任务 '+i});
+    f.state.items[id]={box,rootId,due:day};
+  }
+  await f.click('[data-plan=refresh]');
+  const reads=f.stats.reads,queries=f.queries.length;
+  await f.click('[data-list]');
+  const size=()=>f.host.querySelectorAll('.plan-list [data-event]').length;
+  assert.equal(size(),48);
+  await f.click('[data-plan=next-list]');assert.equal(size(),48);
+  await f.click('[data-plan=next-list]');assert.equal(size(),3);
+  assert.equal(f.host.querySelector('[data-plan=next-list]'),null);
+  assert.equal(f.stats.reads,reads);assert.equal(f.queries.length,queries);
+  await f.click('.plan-list [data-event]');
+  assert.equal(f.host.querySelectorAll('.plan-overlay').length,1);
+  assert.ok(f.get('form.plan-editor'));f.escape();
+  assert.equal(f.host.querySelector('.plan-overlay'),null);
 });

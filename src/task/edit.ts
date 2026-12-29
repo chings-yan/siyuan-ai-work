@@ -2,7 +2,7 @@ import type { App, Plugin } from 'siyuan';
 import type { NativeTaskReader } from './reader.ts';
 export type TaskEditResult={kind:'opened'|'blocked'|'unknown';reason:string};
 type EditorPlugin=Plugin & {openReminderEditDialog:(blockId:string,taskId:string)=>unknown};
-const stale='页面或 Work 已变化，请重新核对任务。';
+const stale='页面或项目已变化，请重新核对任务。';
 /** 只发起精确原生编辑；原生 true 是入口回执，不能证明保存。 */
 export class NativeTaskEditor {
  private pending=false;

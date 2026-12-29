@@ -7,10 +7,12 @@ import type {WorkGroupScope} from '../todos/types.ts';
 import type {TodoService} from '../todos/service.ts';
 import type {CalendarEntry,CalendarHistory} from './calendar-history.ts';
 import type {CalendarUsage} from './calendar-usage.ts';
+import {projectStyle} from './project-color.ts';
 import {pageIcon} from './page-icons.ts';
+import type {DailyNoteLinks} from './daily-notes.ts';
 import {CalendarPlan} from './calendar-plan.ts';
 import type {TaskFocusPort} from './task-focus-controls.ts';
-import type {PlanIntent,PlanView,ScheduleService} from './calendar-schedule.ts';
+import type {OpenProjectTimeline,PlanIntent,PlanView,ScheduleService} from './calendar-schedule.ts';
 import {planStyles} from './calendar-plan-styles.ts';
 import {calendarStyles} from './calendar-styles.ts';
 
@@ -21,7 +23,10 @@ interface CalendarPort {
   usage:Pick<CalendarUsage,'enabled'|'setEnabled'|'stop'>;
   todos:Pick<TodoService,'read'|'kernel'>&Partial<ScheduleService>;
   taskFocus?:TaskFocusPort;
+  dailyNotes?:DailyNoteLinks;
+  openProjectTimeline?:OpenProjectTimeline;
   plan?:boolean; intent?:PlanIntent; tasksChanged?(activityChanged:boolean):void;
+  projectNames?():ReadonlyMap<string,string>|undefined;
   works?(id?:string):Promise<{id:string;title:string;unavailable?:boolean}[]>;
   verifyGroupWork?(id:string,group:WorkGroupScope):Promise<boolean>;
   open(item:CalendarEntry,current:()=>boolean):Promise<void>;
@@ -85,7 +90,7 @@ export class CalendarPanel {
     const title=group?'<div class="cal-title"><strong>日历</strong><small data-cal-group hidden></small></div>':'<strong>日历</strong>';
     const canPlan=port.todos.reschedule&&port.todos.add&&port.todos.toggle;
     el.innerHTML=`<style>${scopePluginStyles(calendarStyles,port.name)}</style>
-      <header>${title}${canPlan?'<button type="button" data-cal="activity" aria-pressed="true">返回日程</button>':''}
+      <header>${title}<small data-month-overview aria-live="polite"></small>${canPlan?'<button type="button" data-cal="activity" aria-pressed="true">返回日程</button>':''}
         <small data-summary></small>
         ${button('settings',pageIcon('settings'),'记录设置')}${port.host?'':button('close','×','关闭日历')}</header>
       <div data-options hidden>
@@ -111,7 +116,7 @@ export class CalendarPanel {
     if(group){
       const label=this.get('[data-cal-group]');
       label.textContent=group.name||'未分组';
-      label.title='工作区分组 · '+label.textContent;
+      label.title='项目分组 · '+label.textContent;
     }
     this.get('[data-cal=settings]').setAttribute('aria-expanded','false');
     this.get<HTMLInputElement>('[data-record]').checked=port.usage.enabled;
@@ -172,6 +177,8 @@ export class CalendarPanel {
     this.get('[data-options]').hidden=true;this.get('[data-cal=settings]').setAttribute('aria-expanded','false');
     this.confirm(false);root.hidden=!active;
     this.el.toggleAttribute('data-planning',active);
+    const overview=this.get('[data-month-overview]');
+    overview.replaceChildren();
     const group=this.port.intent?.group;
     if(group)this.get('[data-cal-group]').hidden=!active;
     if(active){
@@ -179,6 +186,7 @@ export class CalendarPanel {
       this.get('[data-items]').replaceChildren();this.get('.cal-grid').replaceChildren();
       if(intent?.kind==='new'||intent?.kind==='edit'){
         this.el.setAttribute('data-quick-plan','');
+        this.el.toggleAttribute('data-project-edit',intent.kind==='edit'&&!!intent.timelineWorkId&&!this.port.host);
         this.el.setAttribute('aria-label',intent.kind==='new'?taskLabels.create:taskLabels.edit);
         this.get('header').hidden=true;
       }
@@ -188,8 +196,10 @@ export class CalendarPanel {
         this.el.append(sheet);
       }
       this.plan=new CalendarPlan(root,this.day,{
-        api:this.port.todos as ScheduleService,today:()=>this.today,taskFocus:this.port.taskFocus,
+        dailyNotes:this.port.dailyNotes,afterNote:()=>{if(!this.port.host)this.dispose(false);},
+        api:this.port.todos as ScheduleService,today:()=>this.today,taskFocus:this.port.taskFocus,overview,projectNames:this.port.projectNames,
         verifyGroupWork:this.port.verifyGroupWork,works:this.port.works,
+        openProjectTimeline:intent?.kind==='edit'?intent.openProjectTimeline:this.port.openProjectTimeline,
         // Opening a single day's overflow is a one-off action. Remember only
         // the view chosen on Home or explicitly selected inside this dialog.
         selectView:view=>{this.planView=view;},
@@ -293,7 +303,7 @@ export class CalendarPanel {
           (item.deadline?' · 截止 '+escape(item.deadline.replace('T',' ')):'')+
           (item.category?' · '+escape(item.category):''):total([item]);
         const index=indices.get(item);
-        const main=`<button type="button" data-item="${index}" ${task?'title="打开任务块"':''} ${task&&item.done?'data-done':''}>
+        const main=`<button type="button" data-item="${index}"${task?projectStyle(item.workId):''} ${task?'title="打开任务块"':''} ${task&&item.done?'data-done':''}>
           ${pageIcon(icon)}<span><b>${escape(item.title)}</b><small>${info}</small></span>${pageIcon('next')}</button>`;
         output.push(task&&item.source&&this.port.openSource?
           `<div class="cal-linked">${main}<button type="button" data-source="${index}">查看来源</button></div>`:main);
@@ -363,7 +373,7 @@ export class CalendarPanel {
       else await this.port.open(row,current);
       if(!this.port.host)this.dispose(false);
       else if(current())this.status();
-    }catch{if(current())this.status('无法打开这条记录。请检查原文或工作区关联是否仍然可用。');}
+    }catch{if(current())this.status('无法打开这条记录。请检查原文或项目关联是否仍然可用。');}
     finally{this.opening=false;}
   }
   private key(e:KeyboardEvent){

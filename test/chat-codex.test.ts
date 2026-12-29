@@ -66,14 +66,14 @@ for await (const line of createInterface({input:process.stdin})) {
     answer({account,requiresOpenaiAuth:true,userId:state.missingUser ? null : 'synthetic-user-'+owner,workspaceRouting:state.missingWorkspace ? null : {chatgptAccountId:'synthetic-account-'+(state.space||'one'),backendOrigin:'https://chatgpt.com',accountRoutingOverride:'NO_CONSTRAINT'}});continue;
   }
   if (method === 'model/list') {
-    const rows = [{id:'model-alpha',model:'model-alpha',displayName:'Alpha',hidden:false,inputModalities:['text'],isDefault:true},
+    const rows = [{id:'model-alpha',model:'model-alpha',displayName:'Alpha',hidden:false,inputModalities:['text'],isDefault:true,...state.modelDetails},
       {id:'hidden',model:'hidden',displayName:'Hidden',hidden:true,inputModalities:['text']},
       {id:'image-only',model:'image-only',displayName:'Images',hidden:false,inputModalities:['image']}];
     answer({data:params.cursor ? [{id:'model-beta',model:'model-beta',displayName:'Beta',hidden:false,inputModalities:['text']}] : rows,nextCursor:params.cursor ? null : 'next'});continue;
   }
   if (method === 'thread/sample/cancel') {answer({});continue;}
   if (method === 'thread/start') {
-    answer({thread:{id:'seed-thread',ephemeral:false,environments:[],turns:[],parentThreadId:null,forkedFromId:null},cwd:process.cwd(),instructionSources:[],sandbox:{type:'readOnly',networkAccess:false},approvalPolicy:'never',model:params.model,modelProvider:state.wrongProvider?'other':'openai',serviceTier:'default'});continue;
+    answer({thread:{id:'seed-thread',ephemeral:false,environments:[],turns:[],parentThreadId:null,forkedFromId:null},cwd:process.cwd(),instructionSources:[],sandbox:{type:'readOnly',networkAccess:false},approvalPolicy:'never',model:params.model,reasoningEffort:state.readback??params.config?.model_reasoning_effort,modelProvider:state.wrongProvider?'other':'openai',serviceTier:'default'});continue;
   }
   if (method === 'thread/compact/start') {
     // Notification may arrive before the acknowledgement.
@@ -124,7 +124,7 @@ async function setup(t: TestContext, config: Any = {}, windows = false) {
   return {runtime,options,invocations,native,create,change:(v:Any)=>writeFile(stateFile,JSON.stringify(v)),
     async trace():Promise<Any[]> {return (await readFile(log,'utf8')).trim().split('\n').filter(Boolean).map(x=>JSON.parse(x));}};
 }
-const messages = [{role:'user',content:'第一问'},{role:'assistant',content:'先前回答'},{role:'user',content:'基于上一轮回答'}];
+const messages:{role:'user'|'assistant';content:string}[] = [{role:'user',content:'第一问'},{role:'assistant',content:'先前回答'},{role:'user',content:'基于上一轮回答'}];
 const system = '控制器指令及工作台工具协议';
 const turn = (target:any)=>({target,system,messages});
 const errorCode = (code:string) => (e:any) => e.code===code && Number.isInteger(e.status) && !e.message.includes('private-diagnostic');
@@ -155,6 +155,7 @@ test('uses only the Codex-owned text sample on a new empty local seed with sanit
   assert.equal(start.params.sandbox,'read-only');assert.equal(start.cwd,start.params.cwd);
   assert.ok(!JSON.stringify(start).includes(system)); assert.ok(!JSON.stringify(start).includes('第一问'));
   const sample=frames.find(x=>x.method==='thread/sample')!;
+  assert.equal(start.params.config,undefined);assert.equal(sample.params.effort,undefined);
   assert.equal(sample.params.threadId,'seed-thread');assert.equal(sample.params.expectedTurnId,'local-compaction');
   assert.deepEqual(JSON.parse(sample.params.prompt),{system,messages});
   assert.equal(sample.params.disableMcp,true);assert.equal(methods.at(-1),'thread/delete');
@@ -532,4 +533,33 @@ test('只有校验过的固定组件才可用，损坏、缺失和超出限额�
  }
  await verifyDownload(new Response(archive),file,pin,signal);
  assert.deepEqual(await readFile(file),exe);
+});
+
+test('Codex 目录按模型读取强度，按真实身份复查，在隔离线程和采样中应用同一档',async t=>{
+ const f=await reading(t);
+ const modelDetails={supportedReasoningEfforts:['low','medium','high','persistent'].map(reasoningEffort=>({reasoningEffort,description:'local metadata'})),defaultReasoningEffort:'low'};
+ await f.change({version:'0.180.0',modelDetails});
+ const {choices,reasoning}=await f.c.modelChatCatalog('codex');
+ const target={...choices[0],reasoningEffort:'persistent'};
+ assert.deepEqual(reasoning,{[target.identity]:{efforts:['low','medium','high','persistent'],defaultEffort:'low'}});
+ assert.equal(choices[0].reasoningEffort,undefined);
+ assert.ok(!JSON.stringify(reasoning).includes('local metadata'));
+ assert.equal(await f.c.modelChatTurn(turn(target)),'本机模型回答');
+ const frames=await f.trace();
+ assert.deepEqual(frames.find(r=>r.method==='thread/start')?.params.config,{model_reasoning_effort:'persistent'});
+ assert.equal(frames.find(r=>r.method==='thread/sample')?.params.effort,'persistent');
+ assert.ok(!frames.some(r=>r.method==='config/value/write'));
+ const fail=()=>assert.rejects(f.c.modelChatTurn(turn(target)),{code:'model_chat_effort'});
+ await f.change({modelDetails:{supportedReasoningEfforts:[{reasoningEffort:'low'}]}});
+ await fail();
+ await f.change({modelDetails:{supportedReasoningEfforts:[{reasoningEffort:'invalid value'}]}});
+ assert.equal((await f.c.modelChatCatalog('codex')).reasoning,undefined);
+ await fail();
+ assert.equal((await f.trace()).filter(r=>r.method==='thread/start').length,1);
+ await f.change({modelDetails,readback:'low'});
+ await fail();
+ const trace=await f.trace();
+ assert.equal(trace.filter(r=>r.method==='thread/start').length,2);
+ assert.equal(trace.filter(r=>r.method==='thread/sample').length,1);
+ assert.equal(trace.at(-1)?.method,'thread/delete');
 });

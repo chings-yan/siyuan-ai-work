@@ -38,7 +38,7 @@ export function readerNotePicker(options: NotePickerOptions): HTMLElement {
     <div data-reader-note-target class="reader-note-target" role="status" hidden>
       <span class="reader-note-label" data-reader-note-target-label></span><strong data-reader-note-target-title></strong><small data-reader-note-target-path></small>
     </div>
-    <p data-reader-note-scope>同一篇资料在各工作区共用此笔记。打开或切换不发送内容，仅在主动开始「原文＋笔记」复习时向 AI 提供已写的正文。</p>
+    <p data-reader-note-scope>同一篇资料在各项目共用此笔记。打开或切换不发送内容，仅在主动开始「原文＋笔记」复习时向 AI 提供已写的正文。</p>
     <p data-reader-note-status role="status"></p>
     <div class="reader-dialog-actions">
       <button type="button" class="reader-button" data-reader-note-cancel>取消</button>

@@ -3,6 +3,7 @@ import { localModelHost, loopbackAddress, postModelText, readModelText, restrict
 import { readApiCatalog, readModelJson, safeReadingText } from './reader-model-completions.mjs';
 
 const subscriptionPath = '/model-chat/subscription';
+const reasoningPath = '/model-chat/reasoning';
 const catalogPath = '/model-chat/catalog';
 const turnPath = '/model-chat/turn';
 const requestLimit = 1024 * 1024;
@@ -11,6 +12,8 @@ const errors = {
   model_chat_invalid: [400, '对话请求格式有误、内容超出限制或包含已保存的凭证。'],
   model_chat_local: [403, '模型对话只接受本机配对请求。'],
   model_chat_settings: [503, '无法安全读取模型服务配置，请核对 Bridge 的私有设置目录。'],
+  model_chat_effort: [409, '此模型未提供选择的思考强度，请刷新后重试。'],
+  model_chat_effort_unavailable: [422, '无法读取模型的思考强度，请检查服务后重试。'],
   model_chat_target: [409, '所选模型、账号或连接配置已变化。请核对服务并新建对话。'],
   model_chat_auth: [422, '所选服务拒绝了凭证或模型权限，请核对该服务的授权。'],
   model_chat_rejected: [422, '所选服务拒绝了请求，请核对模型、服务配置及可用额度。'],
@@ -34,6 +37,26 @@ const targetShape = value => shape(value, ['kind', 'id', 'model', 'label', 'iden
   ['api', 'openclaw', 'codex'].includes(value.kind) && typeof value.identity === 'string' && /^[a-f0-9]{64}$/.test(value.identity) &&
   [[value.id, 160], [value.model, 128], [value.label, 160]].every(([field, limit]) =>
     textField(field, limit) && field.length && field === field.trim() && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(field));
+
+const effortName = value => typeof value === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(value);
+function validTurnTarget(value) {
+  if (!value || typeof value !== 'object' || !Object.hasOwn(value, 'reasoningEffort')) return targetShape(value);
+  const { reasoningEffort, ...target } = value;
+  return targetShape(target) && target.kind !== 'openclaw' && effortName(reasoningEffort);
+}
+function codexReasoning({choices, reasoning}, secrets) {
+  if (reasoning === undefined) return {};
+  if (!reasoning || typeof reasoning !== 'object' || Array.isArray(reasoning)) throw fault('model_chat_incomplete');
+  const allowed = new Set(choices.map(t=>t.identity));
+  for (const [identity, row] of Object.entries(reasoning)) {
+    if (!allowed.has(identity) || !Array.isArray(row?.efforts) || !row.efforts.length || row.efforts.length>32 ||
+        !row.efforts.every(value=>effortName(value) && safeReadingText(value, secrets)) ||
+        new Set(row.efforts).size !== row.efforts.length ||
+        !(row.defaultEffort===undefined ? shape(row,['efforts']) :
+          shape(row,['efforts','defaultEffort']) && row.efforts.includes(row.defaultEffort))) throw fault('model_chat_incomplete');
+  }
+  return {reasoning};
+}
 
 function classify(base, model, protocol) {
   if (restrictedModelApiBase(base)) return 'coding-plan';
@@ -93,7 +116,7 @@ async function readJson(request,limit) {
 }
 async function readTurn(request) {
   const body=await readJson(request,requestLimit);
-  if (!shape(body, ['target', 'system', 'messages']) || !targetShape(body.target) || !textField(body.system, 32_768) ||
+  if (!shape(body, ['target', 'system', 'messages']) || !validTurnTarget(body.target) || !textField(body.system, 32_768) ||
       !Array.isArray(body.messages) || !body.messages.length || body.messages.length > 80 || body.messages.at(-1)?.role !== 'user') throw fault('model_chat_invalid');
   let total = body.system.length;
   for (const message of body.messages) {
@@ -129,7 +152,20 @@ async function apiTurn(fetchImpl, { target, config }, { system, messages }, secr
   }
 }
 
-export function createModelChatRoutes({ apiSettings, capability, getCodexRuntime, fetchImpl = fetch, timeoutMs = 180_000 }) {
+export function createModelChatRoutes({ apiSettings, capability, getCodexRuntime, fetchImpl = fetch, timeoutMs = 180_000, modelDiscoveryTimeoutMs = 10_000 }) {
+  async function readLevels({target,config}, secrets, signal) {
+    if (target.kind !== 'api') return null;
+    const {readProviderReasoning} = await import('./provider-model-discovery.mjs');
+    signal.throwIfAborted();
+    const active = AbortSignal.any([signal, AbortSignal.timeout(modelDiscoveryTimeoutMs)]);
+    try {
+      const levels = await readProviderReasoning(fetchImpl, config, target.model, secrets, active);
+      active.throwIfAborted();
+      return levels;
+    } catch(error) {
+      throw fault(error.code === 'reader_api_models_auth' ? 'model_chat_auth' : 'model_chat_effort_unavailable');
+    }
+  }
   let codexRuntime;
   async function codex(method, args) {
     const { createCodexChatRuntime, CodexChatFault } = await import('./chat-codex.mjs');
@@ -156,22 +192,37 @@ export function createModelChatRoutes({ apiSettings, capability, getCodexRuntime
       return {state:expected};
     }
     const body = path === turnPath ? await readTurn(req) : null;
+    const query = path === reasoningPath ? await readJson(req, 128) : undefined;
+    if (path === reasoningPath && (!shape(query, ['identity']) || typeof query.identity !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(query.identity))) throw fault('model_chat_invalid');
     const { entries, secrets, notice } = await savedCatalog(apiSettings, capability);
     signal.throwIfAborted();
+    if (path === reasoningPath) {
+      const entry = entries.find(e => e.target.identity === query.identity);
+      if (!entry) throw fault('model_chat_target');
+      return {identity:query.identity, reasoning:await readLevels(entry, secrets, signal)};
+    }
     if (path === catalogPath) {
       if (!native) return { choices: entries.map(entry => entry.target), ...(notice ? { notice } : {}) };
       const result = await codex('catalog', { signal });
-      if (!Array.isArray(result?.choices) || !result.choices.every(target => targetShape(target) && target.kind === 'codex' &&
+      if (!Array.isArray(result?.choices) || result.choices.length>512 || !result.choices.every(target => targetShape(target) && target.kind === 'codex' &&
           Object.values(target).every(field => safeReadingText(field, secrets))) ||
           result.notice !== undefined && (!textField(result.notice, 1024) || !safeReadingText(result.notice, secrets))) throw fault('model_chat_incomplete');
       const issue = !result.choices.length && ['chat_codex_unavailable', 'chat_codex_login', 'chat_codex_unsupported', 'chat_codex_timeout', 'chat_codex_failed', 'chat_codex_busy'].includes(result.issue) ? result.issue : undefined;
-      return { choices: result.choices, ...(result.managed===true?{managed:true}:{}), ...(result.notice ? { notice: result.notice } : {}), ...(issue ? {issue} : {}) };
+      return { choices: result.choices, ...codexReasoning(result, secrets), ...(result.managed===true?{managed:true}:{}), ...(result.notice ? { notice: result.notice } : {}), ...(issue ? {issue} : {}) };
     }
     if (![body.system, ...body.messages.map(message => message.content)].every(field => safeReadingText(field, secrets))) throw fault('model_chat_invalid');
     if (body.target.kind === 'codex') return { text: visibleText(await codex('complete', { ...body, signal }), secrets) };
     const entry = entries.find(({ target }) => target.kind === body.target.kind && target.id === body.target.id &&
       target.model === body.target.model && target.identity === body.target.identity);
     if (!entry) throw fault('model_chat_target');
+    if (body.target.reasoningEffort !== undefined) {
+      // No external lookups for default sends. For an explicit override,
+      // refuse stale/undeclared choices before disclosing the message body.
+      const levels = await readLevels(entry, secrets, signal);
+      if (!levels?.efforts.includes(body.target.reasoningEffort)) throw fault('model_chat_effort');
+      entry.config.reasoningEffort = body.target.reasoningEffort;
+    }
     return { text: await apiTurn(fetchImpl, entry, body, secrets, signal) };
   }
   return async (req, res, path, send) => {

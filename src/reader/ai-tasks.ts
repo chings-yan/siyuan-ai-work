@@ -1,4 +1,5 @@
 import {TaskBookmarks} from './task-bookmarks.ts';
+import {aiTaskChanged} from './ai-task-labels.ts';
 import type {StoragePort} from '../work/store.ts';
 import type {ReaderAiRun} from './ai-store.ts';
 import type {AnalysisActivity, AnalysisDocument, GuideSnapshot, ReaderDocumentAnalysis} from './document-analysis-service.ts';
@@ -41,7 +42,7 @@ export interface ReaderTaskTarget {
 }
 export type TaskLabels=(ids:string[])=>Promise<ReadonlyMap<string,{title?:string}>>;
 type Row={task:ReaderAiTask;target:ReaderTaskTarget};
-const stale=()=>Error('任务已变化，请重新查看任务列表。');
+const stale=()=>Error(aiTaskChanged());
 const materialOf=(doc:AnalysisDocument)=>'analysisVersion' in doc?'document':'pdf';
 const title=(text:string)=>text?.trim().slice(0,160)??'';
 const rank={running:0,queued:1,pending:2,error:3,paused:4,done:5};
@@ -236,7 +237,7 @@ export class ReaderAiTasks {
       material:scope?.kind==='pdf-document'||scope?.kind==='pdf-pages'?'pdf':'document'};
     const active=phase==='waiting'||phase==='validating';
     const state=active?'running':draft.state==='preview'?'done':draft.state==='rejected'?'error':'pending';
-    this.put(key,target,sourceTitle,state,phase==='saved'?'已保存到工作区':phase==='waiting'?'正在生成导图':
+    this.put(key,target,sourceTitle,state,phase==='saved'?'已保存到项目':phase==='waiting'?'正在生成导图':
       phase==='validating'?'核对导图依据':state==='done'?'预览已就绪，打开后可保存':state==='error'?'导图未通过核对':'等待确认原请求');
   }
   discardMap(workId:string,operationId:string){

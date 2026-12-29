@@ -108,7 +108,12 @@ test('创建表单自动填入所选分组，可以改名，建议文本无法�
   await form.open(null,'blank',{names:['阅读','"><img src=x>'],selected:'阅读'});
   const field=document.querySelector<HTMLInputElement>('[name=group]')!;
   assert.equal(field.value,'阅读');assert.equal(document.querySelector('img'),null);
-  field.value='项目';field.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+  field.focus();field.click();
+  assert.equal(document.querySelector('[role=listbox] [aria-selected=true]')!.textContent,'阅读');
+  assert.equal(document.querySelector('img'),null);
+  field.value='项';field.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+  document.querySelector<HTMLElement>('[role=option][data-value=项目]')!.click();
+  assert.equal(field.value,'项目');assert.equal(document.querySelector('[role=listbox]'),null);
   document.querySelector<HTMLButtonElement>('[data-create-action=submit]')!.click();await tick();
   assert.equal(saved?.group,'项目');
 });

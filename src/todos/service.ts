@@ -1,24 +1,33 @@
+import {checkSchedule,PendingSchedule,type ScheduleCheck,type ScheduleReview} from './schedule-review.ts';
 import { isValidDocumentRootId as validId } from '../core.ts';
+import {scheduleChanges,samePredecessors,validPredecessors,type ScheduleUndo} from './dependencies.ts';
+import {inspectRelation,commitRelation,type RelationOp,type RelationPreview} from './relations.ts';
+import {readProjectTree,readTreeRows} from './project-tree.ts';
 import { categoryName } from '../category.ts';
 import { changeLocal, readLocal } from '../work/local-journal.ts';
 import type { StoragePort } from '../work/store.ts';
 import {advance, minutes, sameOccurrence, timeString, timingError, validDate, type reminderNames, type RepeatRule} from './timing.ts';
 import { inboxId } from './inbox-id.ts';
 import { projectTodos, scopesOf, within, type TodoFilter, type TodoPage, type TodoView } from './projection.ts';
-import { inWorkGroup, inboxDocumentTitle, isInboxReservationTitle, type WorkGroupScope, type NativeTodo, type TodoKernel, type TodoRef, type TodoScope } from './types.ts';
+import { inWorkGroup, inboxDocumentTitle, isInboxReservationTitle, sameNative, type WorkGroupScope, type NativeTodo, type TodoKernel, type TodoRef, type TodoScope } from './types.ts';
 
 export const TODO_KEY = 'native-todos-v1';
 export type { TodoView, TodoPage, TodoFilter } from './projection.ts';
+export type { RelationOp, RelationPreview } from './relations.ts';
 // Local wall-clock time. A date-only due is all day. An optional end belongs
 // to the same date and can reach the exclusive day boundary at 24:00.
 export interface TodoSchedule { due?:string; endTime?:string }
 export interface TodoPlan extends TodoSchedule {
+  dependsOn?:string[];
   deadline?:string;
   reminder?:keyof typeof reminderNames;
   repeat?:RepeatRule;
   category?:string; important?:boolean; note?:string }
 export interface TodoFields extends TodoPlan { workId?:string }
 export interface TodoMeta extends TodoFields {
+  // Plain links are independent of scheduling and of SiYuan block nesting.
+  related?:string[];
+  projectOrder?:{index:number;parentId?:string};
   occurrence?:number;
   repeatDay?:number;
   lastAction?:'skip'|'complete';
@@ -60,11 +69,12 @@ function validNote(value:unknown) {
 }
 function validFields(value:TodoFields) {
   return (value.workId===undefined || validId(value.workId))
+    && (value.dependsOn===undefined || validPredecessors(value.dependsOn))
     && validEnd(value)
     && (value.important===undefined || typeof value.important==='boolean')
     && !timingError(value);
 }
-function decode(raw:unknown):TodoState {
+function decode(raw:unknown,stats?:{linked:boolean;related:boolean}):TodoState {
   if(raw===undefined || raw==='') return {schema:1,scopes:[],items:{}};
   const state = raw as TodoState;
   if(!state || state.schema!==1 || (state.inbox!==undefined && !ref(state.inbox))
@@ -75,7 +85,13 @@ function decode(raw:unknown):TodoState {
   let manual=0;
   for(const id in state.items){
     const m = state.items[id];
+    if(stats&&m?.dependsOn?.length)stats.linked=true;
+    if(stats&&m?.related?.length)stats.related=true;
     if(!validId(id) || !m || !validId(m.rootId) || !validId(m.box) || !validFields(m) || !validNote(m.note) || !validCategory(m.category)
+      || (m.projectOrder!==undefined && (!m.workId||!m.projectOrder||!Number.isSafeInteger(m.projectOrder.index)||
+        m.projectOrder.index<0||m.projectOrder.parentId!==undefined&&(!validId(m.projectOrder.parentId)||m.projectOrder.parentId===id)))
+      || (m.related!==undefined && (!Array.isArray(m.related)||m.related.some(peer=>!validId(peer)||peer===id)
+        || new Set(m.related).size!==m.related.length))
       || (m.occurrence!==undefined && (!Number.isSafeInteger(m.occurrence)||m.occurrence<1))
       || (m.lastDay!==undefined && !validDate(m.lastDay)) || (m.lastAction!==undefined && m.lastAction!=='skip' && m.lastAction!=='complete')
       || (m.repeatDay!==undefined && (!Number.isInteger(m.repeatDay)||m.repeatDay<1||m.repeatDay>31))
@@ -91,11 +107,12 @@ function assertCollected(state:TodoState, task:NativeTodo) {
 function fields(input:TodoFields):TodoFields {
   const error=timingError(input);
   if(error)throw Error(error);
-  if (!validFields(input)) throw new Error(validEnd(input)?'请检查日期和工作区。':'请选择开始时间，结束时间须晚于开始时间且不超过当天 24:00。');
+  if(input.dependsOn!==undefined&&!validPredecessors(input.dependsOn))throw Error('请选择不超过 16 项的前置任务。');
+  if (!validFields(input)) throw new Error(validEnd(input)?'请检查日期和项目。':'请选择开始时间，结束时间须晚于开始时间且不超过当天 24:00。');
   if(!validNote(input.note))throw Error('请填写不超过 500 字的有效备注。');
   const note=input.note?.trim();
   const category=categoryName(input.category);
-  return {...note && {note},...category && {category},...input.due && {due:input.due},...input.endTime && {endTime:input.endTime},
+  return {...input.dependsOn!==undefined && {dependsOn:[...input.dependsOn]},...note && {note},...category && {category},...input.due && {due:input.due},...input.endTime && {endTime:input.endTime},
     ...input.deadline!==undefined && (input.due||input.deadline) && {deadline:input.deadline},
     ...input.reminder && {reminder:input.reminder},...input.repeat && {repeat:input.repeat},
     ...input.workId && {workId:input.workId},...input.important && {important:true}};
@@ -107,10 +124,6 @@ function timeSettings(base:TodoMeta|undefined,patch:TodoPlan){
   const reminder=Object.hasOwn(patch,'reminder')?patch.reminder:canRemind?base?.reminder:undefined;
   const repeat=Object.hasOwn(patch,'repeat')?patch.repeat:patch.due||deadline?base?.repeat:undefined;
   return {deadline,reminder,repeat};
-}
-function sameNative(a:NativeTodo,b?:NativeTodo|null){
-  return b && a.id===b.id && a.rootId===b.rootId && a.box===b.box && a.title===b.title &&
-    a.done===b.done && a.marker===b.marker && a.parentId===b.parentId && a.updated===b.updated;
 }
 function put(items:TodoState['items'],id:string,m:TodoMeta){
   if(!m.note&&!m.source&&!m.manual&&!m.due&&!m.deadline&&!m.important&&!m.workId&&!m.category)delete items[id];
@@ -128,10 +141,42 @@ export class TodoService {
   // Capture the exact interval at the time of the user's action. The clock
   // runs independently and can change while the native write is pending.
   captureCompletion?:(id:string)=>(()=>Promise<void>)|undefined;
-  private async change(mutator:(s:TodoState)=>TodoState) {
-    const state=await changeLocal(this.store,TODO_KEY,raw=>decode(mutator(decode(raw))));
+  private async change(mutator:(s:TodoState)=>TodoState,edited?:string[],undo?:ScheduleUndo,check?:ScheduleCheck) {
+    const state=await changeLocal(this.store,TODO_KEY,async raw=>{
+      const stats={linked:false,related:false};
+      const before=decode(raw,stats);
+      let next=mutator(before);
+      if(edited)for(const id of edited){
+        const m=next.items[id];
+        if(m?.projectOrder&&m.workId!==before.items[id]?.workId){
+          next.items[id]={...m};delete next.items[id].projectOrder;
+        }
+      }
+      if(undo&&next===before)next={...before,items:{...before.items}};
+      if(edited&&next!==before&&(undo||stats.linked||edited.some(id=>next.items[id]?.dependsOn?.length||
+        stats.related&&before.items[id]?.workId!==next.items[id]?.workId)))
+        await scheduleChanges(this.kernel,before,next,edited,undo);
+      if(check)checkSchedule(next,check);
+      return decode(next);
+    });
     this.onChanged?.(state);
     return state;
+  }
+  async previewRelation(op:RelationOp,current:()=>boolean=()=>true):Promise<RelationPreview>{
+    const request={...op};
+    return inspectRelation(this,await this.read(),request,current);
+  }
+  async applyRelation(preview:RelationPreview,current:()=>boolean=()=>true):Promise<{undo?:RelationPreview}>{
+    let undo:RelationPreview|undefined;
+    const state=await changeLocal(this.store,TODO_KEY,async raw=>{
+      if(!current())throw Error('项目已切换，本次未修改。');
+      const result=await commitRelation(this,decode(raw),preview,current);
+      if(!current())throw Error('项目已切换，本次未修改。');
+      undo=result.undo;
+      return decode(result.next);
+    });
+    this.onChanged?.(state);
+    return {undo};
   }
   async setScope(scope:TodoScope,enable:boolean) {
     if(!ref(scope)) throw invalid();
@@ -174,6 +219,65 @@ export class TodoService {
     // Serialize first-use document creation across SiYuan windows as well as
     // serializing the journal itself. Never recreate a missing/closed inbox.
     return globalThis.navigator?.locks ? navigator.locks.request('hermes-todo-inbox-create',ensure) : ensure();
+  }
+  // Sort only the project projection. Never use a native block move to
+  // reorder two unrelated documents or to change a task's parent.
+  async reorder(workId:string,task:NativeTodo,target:NativeTodo,after:boolean,current:()=>boolean=()=>true){
+    const stale=()=>Error('任务已变化，请刷新后再调整顺序。');
+    if(!validId(workId)||task.id===target.id||!validId(task.id)||!validId(target.id)||task.done||target.done)throw stale();
+    await changeLocal(this.store,TODO_KEY,async raw=>{
+      const state=decode(raw);
+      const tree=await readProjectTree(this.kernel,state,workId,current);
+      const source=tree.nodes.get(task.id),dest=tree.nodes.get(target.id);
+      if(!current()||!source||!dest)throw stale();
+      if(source.parentId!==dest.parentId)throw Error('只可在同级任务之间排序。要调整层级，请拖到「设为子任务」。');
+      const [a,b]=await readTreeRows(this.kernel,state,workId,tree,[task.id,target.id],current);
+      if(!current()||!sameNative(task,a)||!sameNative(target,b))throw stale();
+      const parentId=source.parentId;
+      const list=parentId?tree.nodes.get(parentId)!.children:tree.roots;
+      const start=list.indexOf(task.id);
+      list.splice(start,1);
+      const end=list.indexOf(target.id)+Number(after);
+      if(start===end)return raw;
+      list.splice(end,0,task.id);
+      // Keep untouched tails ordered automatically until explicitly moved.
+      const items={...state.items};
+      for(let index=0;index<list.length;index++){
+        const key=list[index],old=items[key];
+        if(tree.nodes.get(key)!.done)break;
+        if(index>Math.max(start,end)&&(!old.projectOrder||old.projectOrder.parentId!==parentId))break;
+        if(old.projectOrder?.index!==index||old.projectOrder.parentId!==parentId)
+          items[key]={...old,projectOrder:parentId?{parentId,index}:{index}};
+      }
+      return {...state,items};
+    });
+  }
+  async reparent(task:NativeTodo,parent:NativeTodo|null,workId:string):Promise<NativeTodo> {
+    if(!this.kernel.reparent)throw Error('暂时无法调整层级，请在思源原文中移动任务。');
+    if(!validId(workId)||!validId(task.id)||!validId(task.rootId)||!validId(task.box)||
+        (parent&&(!validId(parent.id)||task.rootId!==parent.rootId||task.box!==parent.box)))
+      throw Error('只能移动同一项目、同一文档中的任务。');
+    if(task.id===parent?.id||parent?.parentId===task.id)throw Error('不能移到自己或自己的子任务下。');
+    if(task.parentId===parent?.id)throw Error('任务已在这个位置。');
+    // Serialize against project assignment and collection changes without rewriting
+    // the journal. The native block (including its ID) owns the hierarchy.
+    const move=async(state:TodoState)=>{
+      const check=(id:string)=>{
+        const meta=state.items[id];
+        if(meta?.workId!==workId||meta.rootId!==task.rootId||meta.box!==task.box)
+          throw Error('请确认任务和所有子任务都属于同一项目、同一文档。');
+        assertCollected(state,{...task,id});
+      };
+      check(task.id);
+      if(parent)check(parent.id);
+      const moved=await this.kernel.reparent!(task,parent,check);
+      if(!sameNative({...task,parentId:parent?.id,updated:moved.updated},moved))
+        throw Error('未能确认移动结果，请在思源原文中核对，勿重复移动。');
+      return moved;
+    };
+    if(globalThis.navigator?.locks)return navigator.locks.request('hermes-'+TODO_KEY,
+      async()=>move(decode(await this.store.loadData(TODO_KEY))));
+    return move(await this.read());
   }
   async toggle(task:NativeTodo,group?:WorkGroupScope,expected?:TodoMeta|null,skip=false):Promise<NativeTodo> {
     const finish=!task.done&&!task.undoRepeat&&!task.undoReopen?this.captureCompletion?.(task.id):undefined;
@@ -226,7 +330,7 @@ export class TodoService {
       if(patch.clock!==undefined&&patch.clock!==''&&(typeof patch.clock!=='string'||!validDate(patch.day+'T'+patch.clock)))
         throw Error('请填写完整的开始时间，或留空保留原时段。');
     }
-    if(patch.kind==='work'&&patch.workId!==undefined&&!validId(patch.workId))throw Error('请选择工作区。');
+    if(patch.kind==='work'&&patch.workId!==undefined&&!validId(patch.workId))throw Error('请选择项目。');
     const category=patch.kind==='category'?categoryName(patch.category)||undefined:undefined;
     const stale=()=>Error('所选任务已变化，本次未修改。请刷新后再选择。');
     const current=await this.kernel.list({ids,limit:ids.length,done:rows[0].done});
@@ -243,7 +347,7 @@ export class TodoService {
            (m&&(m.rootId!==task.rootId||m.box!==task.box)))throw stale();
         const next:TodoMeta={...m,rootId:task.rootId,box:task.box};
         if(patch.kind==='date'){
-          if(!sameOccurrence(prev,m))throw stale();
+          if(!sameOccurrence(prev,m)||!samePredecessors(prev?.dependsOn,m?.dependsOn))throw stale();
           next.deadline=m?.deadline??m?.due??'';
           next.due=patch.day+(patch.clock?'T'+patch.clock:m?.due?.slice(10)??'');
           if(patch.clock&&m?.endTime&&m.due){
@@ -260,15 +364,22 @@ export class TodoService {
         put(items,task.id,next);
       }
       return {...s,items};
-    });
+    },ids);
   }
-  async reschedule(task:NativeTodo,base:TodoMeta|undefined,next:TodoPlan,group?:WorkGroupScope,restore?:TodoMeta|null):Promise<TodoState>{
+  async reschedule(task:NativeTodo,base:TodoMeta|undefined,next:TodoPlan,group?:WorkGroupScope,restore?:TodoMeta|null,undo?:ScheduleUndo,review?:ScheduleReview):Promise<TodoState>{
     // Date-only drags and old clients omit optional fields. An explicit
     // undefined from the editor clears one field without replacing the others.
     const category=Object.hasOwn(next,'category')?next.category:base?.category;
     const important=Object.hasOwn(next,'important')?next.important:base?.important;
     const note=Object.hasOwn(next,'note')?next.note:base?.note;
-    return this.edit(task,base,fields({due:next.due,endTime:next.endTime,category,important,note,...timeSettings(base,next)}),undefined,group,restore);
+    const plan=fields({due:next.due,endTime:next.endTime,category,important,note,dependsOn:next.dependsOn,...timeSettings(base,next)});
+    if(!review||undo)return this.edit(task,base,plan,undefined,group,restore,undo);
+    try{return await this.edit(task,base,plan,undefined,group,restore,undo,{review});}
+    catch(error){
+      if(!(error instanceof PendingSchedule))throw error;
+      if(!review.current()||!await review.confirm(error.shifts)||!review.current())throw Error('已取消改期。');
+      return this.edit(task,base,plan,undefined,group,restore,undo,{review,approved:error.signature});
+    }
   }
   async saveDraft(task:NativeTodo,base:TodoMeta|undefined,input:TodoFields,source?:string,group?:WorkGroupScope) {
     // Older callers may only know the start. Keep the end on a date-only move
@@ -281,7 +392,7 @@ export class TodoService {
   }
   // Keep the edit baseline in the dialog, never in the persisted document.
   private async edit(task:NativeTodo,base:TodoMeta|undefined,next:TodoPlan,
-      details?:Pick<TodoMeta,'workId'|'source'>,group?:WorkGroupScope,restore?:TodoMeta|null) {
+      details?:Pick<TodoMeta,'workId'|'source'>,group?:WorkGroupScope,restore?:TodoMeta|null,undo?:ScheduleUndo,check?:ScheduleCheck) {
     const current=await this.kernel.get(task.id);
     const moved=(m:TodoMeta|undefined)=>m && (m.rootId!==task.rootId || m.box!==task.box);
     const stale=()=>Error('原任务已变化，请刷新后再编辑。');
@@ -309,6 +420,13 @@ export class TodoService {
       // move. A same-field conflict rejects the entire edit before saving.
       let scheduleOnly=!details;
       const desired={...next,...details};
+      const scheduleEdited=!sameSchedule(base,next)||next.deadline!==base?.deadline;
+      if(scheduleEdited&&!samePredecessors(base?.dependsOn,latest?.dependsOn))throw conflict();
+      if(next.dependsOn!==undefined&&!samePredecessors(next.dependsOn,base?.dependsOn)){
+        if(!samePredecessors(base?.dependsOn,latest?.dependsOn)||!sameOccurrence(base,latest)||latest?.workId!==base?.workId)throw conflict();
+        scheduleOnly=false;
+        if(next.dependsOn.length)merged.dependsOn=next.dependsOn;else delete merged.dependsOn;
+      }
       for(const key of ['note','important','category','workId','source','deadline','reminder','repeat'] as const){
         if(!details && (key==='workId'||key==='source'))continue;
         const prev=base?.[key],want=desired[key],now=latest?.[key];
@@ -341,12 +459,13 @@ export class TodoService {
       const items={...state.items};
       put(items,task.id,merged);
       return {...state,items};
-    });
+    },[task.id],undo,check);
   }
   async add(input:{title:string;notebook?:string;source?:string;parent?:NativeTodo;fields:TodoFields}) {
     const title=input.title.replace(/\u200b/g,'').trim();
     if(!title || title.length>500 || /[\x00-\x1f\x7f\u2028\u2029]/.test(title)) throw new Error('请填写不超过 500 字的任务名称。');
     const extra=fields(input.fields);
+    if(extra.dependsOn?.length)throw Error('请先创建任务，再选择前置任务。');
     if(input.source!==undefined && !validId(input.source)) throw invalid();
     if(input.parent) assertCollected(await this.read(),input.parent);
     const target=input.parent || await this.inbox(input.notebook);
@@ -378,8 +497,15 @@ export class TodoService {
       if(!manual && !source && !category && !note && !Object.keys(extra).length) delete items[task.id];
       else items[task.id]={rootId:task.rootId,box:task.box,
         ...old?.repeat && old.repeat===extra.repeat && {occurrence:old.occurrence,lastDay:old.lastDay,lastAction:old.lastAction,repeatDay:old.repeatDay},...extra,...note && {note},...category && {category},...source && {source},...manual && {manual:true}};
+      if(items[task.id]){
+        if(old?.projectOrder&&old.workId===extra.workId)items[task.id].projectOrder=old.projectOrder;
+        if(old?.related?.length)items[task.id].related=old.related;
+        const links=extra.dependsOn??old?.dependsOn;
+        if(links?.length)items[task.id].dependsOn=links;
+        else delete items[task.id].dependsOn;
+      }
       return {...s,items};
-    });
+    },[task.id]);
   }
   async unbind(task:NativeTodo){
     return this.change(s=>{

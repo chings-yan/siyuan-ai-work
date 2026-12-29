@@ -103,7 +103,7 @@ export class NativeWorkMapArchive {
   }
   private async work(workId:string):Promise<void>{
     const work=await this.document(workId);
-    if(work.attrs['custom-ai-work-v0']!=='1'||Object.hasOwn(work.attrs,A.role))throw Error('AI 导图所属 Work 的原生标记无效');
+    if(work.attrs['custom-ai-work-v0']!=='1'||Object.hasOwn(work.attrs,A.role))throw Error('AI 导图所属项目的原生标记无效');
   }
   private async workspace(workspaceId:string,sourceId:string,workspaceOperationId:string):Promise<ReaderNativeDocument>{
     const doc=await this.document(workspaceId),a=doc.attrs;
@@ -115,7 +115,7 @@ export class NativeWorkMapArchive {
     await this.work(p.workId);
     const state=parseWorkReadingState(await this.options.storage.loadData('reader-work-v1-'+p.workId),p.workId);
     const binding=state.bindings[p.sourceDocumentId];
-    if(!binding||binding.workspaceId!==p.workspaceId)throw Error('AI 导图与已保存的 Work 阅读绑定不符');
+    if(!binding||binding.workspaceId!==p.workspaceId)throw Error('AI 导图与已保存的项目阅读绑定不符');
     return this.workspace(p.workspaceId,p.sourceDocumentId,binding.operationId);
   }
   private async query(stmt:string):Promise<unknown[]>{
@@ -223,7 +223,7 @@ export class NativeWorkMapArchive {
   }
 
   async save(workId:string,w:ReaderWorkspace,p:WorkMapPreview,verifyScope?:()=>Promise<void>):Promise<SavedWorkMap>{
-    if(p.workId!==workId||p.sourceDocumentId!==w.sourceDocumentId||p.workspaceId!==w.workspaceId)throw Error('AI 导图预览与此 Work 阅读绑定不符');
+    if(p.workId!==workId||p.sourceDocumentId!==w.sourceDocumentId||p.workspaceId!==w.workspaceId)throw Error('AI 导图预览与此项目阅读绑定不符');
     const parent=await this.boundOrigin(p),workspaceOperationId=parent.attrs[A.operation];
     const confirmed=await this.options.loadWorkspace(w.workspaceId,workspaceOperationId);
     if(confirmed.workspaceId!==w.workspaceId||confirmed.sourceDocumentId!==p.sourceDocumentId||confirmed.containerId!==w.containerId||

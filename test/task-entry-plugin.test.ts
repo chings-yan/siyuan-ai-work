@@ -69,7 +69,7 @@ test('an ordinary document opens Work associations and its chat while old task c
   await f.preserved();
 });
 
-test('a bookmarked tasks route lands in Work materials and keeps sessions accessible',async t=>{
+test('a bookmarked tasks route opens built-in project tasks and keeps materials and sessions accessible',async t=>{
   const f=await retainedWork(t),home=f.pageRoot;
   assert.ok(home.querySelector('[data-work-card]'));
   assert.equal(home.querySelector('[data-page-action="create-task"],[data-home-tasks]'),null);
@@ -82,9 +82,13 @@ test('a bookmarked tasks route lands in Work materials and keeps sessions access
   f.p.readerLibrary.listWorkMaps=async()=>[];
   f.page.show({kind:'detail',workId:W,section:'tasks',taskId});
   await f.page.refresh();
+  assert.equal(home.querySelector('[aria-current="page"][data-section]')?.getAttribute('data-section'),'tasks');
+  assert.ok(home.querySelector('[data-project-todos]'));
+  home.querySelector<HTMLButtonElement>('[data-section="documents"]')!.click();
+  await f.page.refresh();
   assert.equal(home.querySelector('[aria-current="page"][data-section]')?.getAttribute('data-section'),'documents');
   assert.match(home.querySelector('[data-material-id="'+W+'"]')?.textContent??'',/冻结 Work 文档/,home.textContent??'');
-  assert.equal(home.querySelector('[data-section="tasks"],[data-page-action$="-task"]'),null);
+  assert.equal(home.querySelector('[data-page-action$="-task"]'),null);
   for(const action of ['create-task','link-task','edit-task','task'])staleButton(home,'data-page-action',action);
   await tick();
   assert.equal(f.doc.querySelector('[data-task-dialog]'),null);

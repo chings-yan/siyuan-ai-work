@@ -4,6 +4,8 @@ import { focusLabel, hermesConnectionLabel, hermesGroupLabel, linkHermesSessionL
 import type {PlanIntent} from './work/calendar-schedule.ts';
 import {dueDays,homeTodoSource} from './work/calendar-due.ts';
 import {ReadingShelf} from './work/shelf.ts';
+import {todayKey as diaryToday} from './todos/date.ts';
+import {chooseDailyNotebook,DailyNotes} from './work/daily-notes.ts';
 import {CalendarHistory} from './work/calendar-history.ts';
 import {CalendarPanel} from './work/calendar-panel.ts';
 import {CalendarUsage} from './work/calendar-usage.ts';
@@ -13,6 +15,10 @@ import {roomScopeKey} from './work/room-store.ts';
 import pluginManifest from '../plugin.json';
 import {DesktopBridge,DesktopBridgeError,privateAddress,privateEndpoint} from './work/desktop-bridge.ts';
 import {pluginIdentity, markPluginRoot, scopePluginStyles} from './plugin-identity.ts';
+import {ProjectColors} from './work/project-color.ts';
+import {dropdown} from './work/surface.ts';
+import {ChatPreferences} from './model-chat/preferences.ts';
+import {mountAgentSettings} from './model-chat/agent-settings.ts';
 import {ModelChatStore} from './model-chat/store.ts';
 import {ModelChatService} from './model-chat/service.ts';
 import {ModelChatPanel} from './model-chat/panel.ts';
@@ -32,7 +38,7 @@ import { FOCUS_PANEL_CSS } from './work/focus-panel.ts';
 import { WorkFocusShortcut, FOCUS_SHORTCUT_CSS } from './work/focus-shortcut.ts';
 import {askDecision,chooseDecision,editDecision,cancelDecision} from './decision.ts';
 import { documentLinkConfirmation } from './work/document-link.ts';
-import { automaticHermes,localHermes,localProblem,oldBridgeGuidance,olderComponent,outdatedLocalBridge,unconfiguredDefaultServe,STUDIO_PARTIAL_READ_NOTICE,BridgeInspectionError,inspectLocalBridge,detectLocalBridge,EkkoSettingsConnection,validatedConnections,validConnectionId,connectionLabel,connectionAdvice,type BridgeInspection,type BridgeSettingsInput } from './work/connection-settings.ts';
+import { automaticHermes,localHermes,localProblem,oldBridgeGuidance,olderComponent,outdatedLocalBridge,unconfiguredDefaultServe,STUDIO_PARTIAL_READ_NOTICE,BridgeInspectionError,inspectLocalBridge,detectLocalBridge,validatedConnections,validConnectionId,connectionLabel,connectionAdvice,type BridgeInspection,type BridgeSettingsInput } from './work/connection-settings.ts';
 import {parseCompanionMetadata,type CompanionMetadata} from './work/connection-report.ts';
 import { bindDismissibleMenu } from './work/dismissible-menu.ts';
 import { SettingsDialog } from './work/settings-dialog.ts';
@@ -62,10 +68,9 @@ import { SessionMemory, sessionChoices, sessionKey, sessionLabel, sessionDetails
 import {AnswerAdoptionController,type AdoptionSource} from './work/answer-adoption.ts';
 import {SiYuanAnswerAdoptionNative} from './work/answer-adoption-native.ts';
 import {AnswerAdoptionPanel} from './work/answer-actions.ts';
-import type { RoomDraft, EkkoRoomUIOptions } from './ekko/ui.ts';
 import { trapDialogKey } from './work/dialog-focus.ts';
 import { MessageRenderer } from './message-renderer.ts';
-import { Plugin, getAllEditor, getAllTabs, openTab, Protyle, showMessage } from 'siyuan';
+import { Plugin, getAllEditor, getAllTabs, openTab, openWindow, Protyle, showMessage } from 'siyuan';
 import { ReadingSidebars } from './reader/sidebar.ts';
 import { ReaderFeature } from './reader/feature.ts';
 import { supportsReaderVersion } from './reader/host.ts';
@@ -109,16 +114,11 @@ import { parseProposal } from './work/proposal.ts';
 import { NativeTaskReader } from './task/reader.ts';
 import { applyApprovedProposal, WriteFailure, type FrozenProposal } from './work/write.ts';
 
-import { RoomLinkStore, sameRoomScope, type RoomLink, type RoomScope } from './work/room-store.ts';
-import { EkkoBridgeClient } from './ekko/bridge.ts';
-import { EkkoRoomUI, type RoomSourceOption, type RoomAnswerSource } from './ekko/ui.ts';
-import type { SelectedRoomSource } from './ekko/context.ts';
-import { PendingRoomSendStore } from './ekko/pending.ts';
+import { sameRoomScope, type RoomScope } from './work/room-store.ts';
 
 declare const window:any;
 // Keep historical task relationships in storage while the external integration is retired.
 const taskIntegration = false;
-type RoomDialogOptions = Omit<EkkoRoomUIOptions, 'client'|'pendingStore'|'getBridgeIdentity'|'openConnectionSettings'|'isCurrent'>;
 
 export default class HermesWorkbench extends Plugin {
  private readonly identity = pluginIdentity(this.name);
@@ -143,11 +143,13 @@ export default class HermesWorkbench extends Plugin {
   this.data??={};
   this.data[key]=structuredClone(value);
  }});
+ private readonly chatPreferences=new ChatPreferences(this.workflowStorage);
+ private readonly projectColors=new ProjectColors(this.workflowStorage,this.identity.name);
  private localChats?:ModelChatService;
  private readonly modelChatDocks=new Map<HTMLElement,DockModelChat>();
  private readonly modelChatPanels=new Set<ModelChatPanel>();
  private modelChatProviders?:ReturnType<typeof openModelChatProviders>;
- private readonly replySync=new ReplySyncController({storage:{loadData:key=>this.workflowStorage.loadData(key),saveData:(key,value)=>this.workflowStorage.saveData(key,value)},captureSource:async()=>{const url=this.bridgeUrl,token=this.bridgeToken;if(!token)return null;const namespace=await pairedBridgeNamespace(url,token);return {namespace,isCurrent:()=>!this.disposed&&this.bridgeUrl===url&&this.bridgeToken===token};},listTargets:async()=>{const links=await this.workStore.listAllChatsReadOnly(this.workflowStorage);return {links,unresolvedCount:links.filter(link=>link.adapter==='unresolved'||link.state!=='ready').length};},isTargetCurrent:link=>this.replyTargetCurrent(link),readSnapshot:(link,signal)=>this.readReplySnapshot(link,signal)});
+ private readonly replySync=new ReplySyncController({storage:{loadData:key=>this.workflowStorage.loadData(key),saveData:(key,value)=>this.workflowStorage.saveData(key,value)},captureSource:async()=>{const url=this.bridgeUrl,token=this.bridgeToken;if(!token)return null;const namespace=await pairedBridgeNamespace(this.privateDesktop?.pairingOrigin??url,token);return {namespace,isCurrent:()=>!this.disposed&&this.bridgeUrl===url&&this.bridgeToken===token};},listTargets:async()=>{const links=await this.workStore.listAllChatsReadOnly(this.workflowStorage);return {links,unresolvedCount:links.filter(link=>link.adapter==='unresolved'||link.state!=='ready').length};},isTargetCurrent:link=>this.replyTargetCurrent(link),readSnapshot:(link,signal)=>this.readReplySnapshot(link,signal)});
  private readonly modelControls=new Map<HTMLElement,SessionModelControls>();
  private readonly unverifiedModelSettings=new Set<string>();
  private readonly modelSettingsWrites=new Map<string,{generation:number;pending:boolean}>();
@@ -175,11 +177,11 @@ export default class HermesWorkbench extends Plugin {
   if(thread?.documentRootId!==this.currentDocumentId())target=null;
   controls.setContext({key,visible,target,notice,unverified:target?this.unverifiedModelSettings.has(this.modelRemoteKey(target)??''):false,current:()=>!this.disposed&&root.isConnected&&this.modelControls.get(root)===controls&&this.modelViewIdentity(root)===key},refresh);
  }
- private updateModelLocks(){for(const controls of this.modelControls.values())controls.updateLocks();for(const root of this.roomViews.keys()){const button=root.querySelector<HTMLButtonElement>('[data-action="send-stop"]');if(button)button.disabled=[...this.modelControls.values()].some(control=>control.isSaving);}}
+ private updateModelLocks(){for(const controls of this.modelControls.values())controls.updateLocks();for(const root of this.chatViews.keys()){const button=root.querySelector<HTMLButtonElement>('[data-action="send-stop"]');if(button)button.disabled=[...this.modelControls.values()].some(control=>control.isSaving);}}
  private mountModelControls(root:HTMLElement,shell:HTMLElement){
   const controls=new SessionModelControls(shell.querySelector<HTMLElement>('[data-model-settings]')!,{
    read:readSessionModelSettings,update:updateSessionModelSettings,
-   blocked:()=>this.chatBusy()||this.modelControlsGenerating||Boolean(this.pendingProposal)||Boolean(this.activeDraft?.pending)||this.workController.isTransitioning||this.ekkoSettings.isPairing,
+   blocked:()=>this.chatBusy()||this.modelControlsGenerating||Boolean(this.pendingProposal)||Boolean(this.activeDraft?.pending)||this.workController.isTransitioning,
    onBusy:()=>this.updateModelLocks(),
    onRead:(target,settings)=>{this.modelSourceProofs.set(this.modelProofKey(target),this.modelSourceKey({...target,source:settings.source}));for(const panel of this.modelControls.keys())this.syncModelControls(panel);},
    onUnverified:target=>{const key=this.modelSourceKey(target),generation=(this.modelSettingsWrites.get(key)?.generation??0)+1;this.modelSettingsWrites.set(key,{generation,pending:true});this.unverifiedModelSettings.add(key);for(const panel of this.modelControls.keys())this.syncModelControls(panel);return generation;},
@@ -195,23 +197,15 @@ export default class HermesWorkbench extends Plugin {
  private disposed=false; private preparing=false; private accepting=false; private historyVersion=0; private snapshotVersion=0; private chatReadStatus?:{chatId:string;connection:string;ready:boolean};
   private historyFailure:{workId:string|null;connection:string;chatId:string;documentRootId:string}|null=null;
  private readonly viewCleanup=new Map<HTMLElement,()=>void>();
- private readonly roomDrafts = new Map<string, RoomDraft>();
  private readonly dockRooms = new Map<HTMLElement, DockBotRooms>();
- private readonly workPageRoomDrafts = new Map<string, Map<string, RoomDraft>>();
- private workPageRoomView?: EkkoRoomUI;
  private activeDraft?: HermesDraft;
- private closeRoomAssociation?:()=>void;
  private readerChatRestore?:{workId:string;connection:string;chatId:string;thread:ChatThread;links:ChatLink[];navigation:number};
  private threadWorkId = ''; private threadConnection = ''; private workLoadVersion=0; private newChatBusy=false;
  private readonly sessionRows = new WeakMap<HTMLElement, SessionChoice[]>();
- private readonly sessionVersions = new WeakMap<HTMLElement, number>();
  private readonly statusRetry = new WeakMap<HTMLElement, () => Promise<void>>();
  private readonly operationNotices=new WeakMap<HTMLElement,string>();
- private readonly surfaces=new WeakMap<HTMLElement,string>();
  private readonly workStore = new WorkStore({ loadData: key => this.loadData(key), saveData: (key, value) => this.saveData(key, value) });
- private readonly roomStore = new RoomLinkStore({ loadData: key => this.loadData(key), saveData: (key, value) => this.saveData(key, value) }, () => this.workStore.listWorks());
- private readonly pendingRoomSendStore = new PendingRoomSendStore({ loadData: key => this.loadData(key), saveData: (key, value) => this.saveData(key, value) });
- private readonly roomViews = new Map<HTMLElement, EkkoRoomUI>();
+ private readonly chatViews = new Map<HTMLElement, HTMLElement>();
  private readonly workHost = new SiYuanWorkHost((path, body) => this.api(path, body));
  private readonly workService = new WorkService(this.workHost, this.workStore);
  private readonly focusTimer = new WorkFocusTimer({
@@ -235,7 +229,7 @@ export default class HermesWorkbench extends Plugin {
    dismiss:t.restored?()=>reader!.dismissAiTask(t.id):undefined,
   }));
   for(const row of this.roomTasks.list())jobs.push({...row,kind:hermesGroupLabel});
-  const origins={work:'工作区',document:'文档',reader:'阅读'};
+  const origins={work:'项目',document:'文档',reader:'阅读'};
   for(const item of this.localChats?.running()??[]){
    jobs.push({id:'model-'+item.id,kind:'模型对话',title:origins[item.kind]+' · '+(item.title||'模型对话 '+item.id),
     state:'running',detail:'等待模型回复',stop:item.stop});
@@ -298,32 +292,38 @@ export default class HermesWorkbench extends Plugin {
    shortcut('阅读模型','toolbar-model','思考力度 Hermes');
    shortcut('精简笔记','structure','标题');
   }
-  add(taskLabels.tasks,'查看任务列表',()=>this.openTaskList(),'全部待办 任务管理');
-  add(taskLabels.inbox,'未分配工作区的未完成任务',()=>this.openTodos(),'待办收集箱');
-  add(taskLabels.todayTasks,taskLabels.todayHint,()=>this.openTaskList('today'),'今日待办 今日任务');
+  add('工作台首页','继续阅读、查看日程和任务',()=>this.openWorkPage({kind:'home'}),'项目首页');
+  if(this.canReadInWorkbench())add('书架','查看已加入的书和最近阅读',()=>this.openWorkPage(shelfRoute),'阅读 续读');
+  add('今日笔记','在工作台写今天的日记',()=>{void this.openDiary();},'日记 日志 daily note');
   add('日历','安排任务和查看使用记录',()=>this.openCalendar(),'排期 日程 阅读记录 时间 字数 活动 读书 月历');
+  add(workListLabel,'查看和筛选所有项目',()=>this.openWorkPage(workListRoute),'管理项目 我的项目 全部项目 工作列表');
+  add(taskLabels.tasks,'查看任务列表',()=>this.openTaskList(),'全部待办 任务管理');
+  add(taskLabels.inbox,'未分配项目的未完成任务',()=>this.openTodos(),'待办收集箱');
+  add(taskLabels.todayTasks,taskLabels.todayHint,()=>this.openTaskList('today'),'今日待办 今日任务');
   add(taskLabels.laterTasks,taskLabels.laterHint,()=>this.openTaskList('later'),'未来待办 待办计划');
   if(work){
-   add(taskLabels.work,'当前工作区',()=>this.openTodos({workId:work}),'任务');
+   add(taskLabels.work,'当前项目',()=>this.openTodos({workId:work}),'任务');
    add('继续工作对话','Hermes',()=>this.openReaderWorkChat(work,current),'会话 私聊');
-   if(reader&&this.canReadInWorkbench())add('阅读资料','当前工作区',()=>reader.openWork(work),'读书');
+   if(reader&&this.canReadInWorkbench())add('阅读资料','当前项目',()=>reader.openWork(work),'读书');
   }
   if(scope){
    add(manageHermesGroupsLabel,'查看和关联群聊',()=>this.openDockRooms(this.showChatDock('work')),'Hermes 房间 Hermes Bot 群聊 打开群聊 进入 Hermes 群聊 读书群 成员 技能');
    add(linkHermesSessionLabel,'查找已有会话',()=>this.associateFromDock(this.showChatDock('work')),'关联已有会话 查找 私聊 群聊');
   }
   add('打开协作侧栏','Hermes',()=>{this.showChatDock();},'对话');
-  if(this.canReadInWorkbench())add('书架','查看已加入的书和最近阅读',()=>this.openWorkPage(shelfRoute),'阅读 续读');
-  add('工作台首页','继续阅读、查看日程和任务',()=>this.openWorkPage({kind:'home'}),'工作区首页');
-  add(workListLabel,'查看和筛选所有工作区',()=>this.openWorkPage(workListRoute),'管理工作区 我的工作区 全部工作区 工作列表');
-  if(reader)add(readingWorkLabel,'从工作区选择书或文章',()=>reader.open(),'读书 Reader 阅读首页 选择阅读资料');
+  if(reader)add(readingWorkLabel,'从项目选择书或文章',()=>reader.open(),'读书 Reader 阅读首页 选择阅读资料');
   if(this.focusShortcut)add(focusLabel,'开始或查看专注',()=>this.focusShortcut?.toggle(),'专注计时');
+  add('Agent 连接','全局设置',()=>this.openSettings(document.activeElement as HTMLElement||document.body,'agents'),'对话设置 默认模型 思考强度 Codex OpenClaw');
   add(hermesConnectionLabel,'全局设置',()=>this.openSettings(document.activeElement as HTMLElement||document.body,'hermes'),'配对 Hermes 连接设置');
   this.actionCenter=new WorkbenchActionCenter({
    doc:document,name:this.name,shortcuts,
    captureTodo:draft=>{if(current())this.openTodos({draft,compose:true});},
+   captureProjectTodo:work?draft=>{
+    if(!current())throw Error('当前项目已切换，请重新打开快捷操作。');
+    this.openTodos({workId:work,draft,compose:true});
+   }:undefined,
    works:async signal=>(await this.selectableWorks(undefined,signal)).filter(w=>!w.unavailable).map(w=>({
-    label:w.title,hint:w.id===work?'当前工作区':'打开工作区',run:()=>this.openWorkPage({kind:'detail',workId:w.id})
+    label:w.title,hint:w.id===work?'当前项目':'打开项目',run:()=>this.openWorkPage({kind:'detail',workId:w.id})
    })),
    tasks:()=>this.centerTasks(),restoreTasks:()=>reader?.restoreAiTasks(),
    observe:notify=>{
@@ -334,6 +334,29 @@ export default class HermesWorkbench extends Plugin {
    report:text=>{if(!this.disposed&&typeof showMessage==='function')showMessage(escapeHtml(text),5000,'error');},
   },view);
  }
+ private readonly dailyDialog=new AbortController();
+ private readonly dailyNotes=new DailyNotes({
+  storage:this.workflowStorage,appId:()=>(this.app as any)?.appId||'',
+  notebooks:()=>this.workHost.listNotebooks(),
+  nativeNotebook:()=>{
+   const local=(window as any).siyuan?.storage?.['local-dailynoteid'];
+   return isValidDocumentRootId(local)?local:'';
+  },
+  choose:books=>chooseDailyNotebook(document,this.name,books,this.dailyDialog.signal),
+  api:(path,body,signal)=>this.api(path,body,signal),
+  open:async id=>{if(!this.disposed)await openTab({app:this.app,doc:{id}});},
+  report:message=>{if(!this.disposed)showMessage(escapeHtml(message),5000,'error');},
+  changed:()=>this.workTab?.refreshHomeCalendar()
+ });
+ private async openDiary(day=diaryToday(),existing=false){
+  if(this.disposed||!this.workTab)return false;
+  try{await this.openWorkPage({kind:'home',diary:{day,existing}});return true;}
+  catch{showMessage('暂时无法打开工作台，请稍后重试。',4000,'error');return false;}
+ }
+ private readonly dailyLinks={
+  dates:(start:string,end:string)=>this.dailyNotes.dates(start,end),
+  openExisting:(day:string,current:()=>boolean)=>current()?this.openDiary(day,true):Promise.resolve(false)
+ };
  private readonly calendarHistory=new CalendarHistory(this.workflowStorage);
  private calendarUsage?:CalendarUsage;
  private calendarPanel?:CalendarPanel;
@@ -354,8 +377,9 @@ export default class HermesWorkbench extends Plugin {
   if(this.disposed||attrs['custom-ai-work-v0']!=='1'||(Object.hasOwn(attrs,'id')&&attrs.id!==id))return false;
   return group.name ? readGroup(attrs)===group.name : !attrs[groupAttribute];
  };
- private calendarOptions(doc:Document):Pick<ConstructorParameters<typeof CalendarPanel>[0],'doc'|'name'|'usage'|'todos'|'history'|'works'|'verifyGroupWork'|'taskFocus'|'openTask'|'openSource'|'open'>{
-  return {name:this.name,doc,usage:this.calendarUsage!,todos:this.todoService,taskFocus:this.taskFocus,history:this.calendarHistory,works:id=>this.selectableWorks(id),verifyGroupWork:this.verifyGroupWork,
+ private calendarOptions(doc:Document):Pick<ConstructorParameters<typeof CalendarPanel>[0],'doc'|'name'|'usage'|'todos'|'history'|'works'|'projectNames'|'verifyGroupWork'|'taskFocus'|'openTask'|'openSource'|'open'|'dailyNotes'>{
+  this.projectColors.attach(doc);
+  return {name:this.name,doc,dailyNotes:this.dailyLinks,usage:this.calendarUsage!,todos:this.todoService,taskFocus:this.taskFocus,history:this.calendarHistory,projectNames:()=>this.workTab?.projectNames?.(),works:id=>this.selectableWorks(id),verifyGroupWork:this.verifyGroupWork,
    openSource:async(id,current)=>{
     if(!await this.todoService.kernel.document(id))throw Error('来源已移动或暂时无法访问。');
     if(!this.disposed&&current())await openTab({app:this.app,doc:{id,action:['cb-get-focus']}});
@@ -388,6 +412,13 @@ export default class HermesWorkbench extends Plugin {
   const browse=home&&day&&(!intent||intent.kind==='browse'||intent.kind==='day');
   let savedDay:string|undefined;
   this.calendarPanel=new CalendarPanel({...this.calendarOptions(document),initialDay:day,plan,intent,
+   openProjectTimeline:this.workTab?(workId,day)=>{
+    const panel=this.calendarPanel;if(!panel||this.disposed)return;
+    const {view,category}=panel.snapshot();
+    panel.dispose(false);
+    void this.openWorkPage({kind:'detail',workId,section:'timeline',fromCalendar:{day,view,category,group:intent?.group?.name}})
+      .catch(()=>{if(!this.disposed)showMessage('无法打开项目时间线，请从项目列表重试。',4000,'error');});
+   }:undefined,
    tasksChanged:activityChanged=>this.workTab?.refreshHomeTodos(false,!activityChanged,savedDay),
    closed:(selected,changed,category,writing)=>{
     this.calendarPanel=undefined;
@@ -459,6 +490,7 @@ export default class HermesWorkbench extends Plugin {
   return ()=>this.eventBus.off('ws-main',fn);
  };
  private todoOptions(doc:Document):ConstructorParameters<typeof TodoPanel>[1]{
+  this.projectColors.attach(doc);
   return {
    taskFocus:this.taskFocus,
    taskFocusMs:id=>this.focusTimer.taskFocusMs(id),
@@ -499,7 +531,7 @@ export default class HermesWorkbench extends Plugin {
  private readonly workMaterials=new WorkMaterials({storage:this.workflowStorage,inventory:{readableDocuments:this.catalogOriginals,sourcesWithReaderRecords:ids=>this.readerDocuments.sourcesWithReaderRecords(ids),sourcesWithPdfAttachments:ids=>this.readerDocuments.sourcesWithPdfAttachments(ids)},
   library:this.readerLibrary,context:this.readerWorkContext,canInspectReader:()=>this.supportsReaderKernel(),
   hasWork:async id=>(await this.workStore.listWorksReadOnly(this.workflowStorage)).includes(id)});
- private readonly documentAssociations=new DocumentAssociations({currentDocumentId:()=>this.currentDocumentId(),isBusy:()=>this.disposed||this.chatBusy()||Boolean(this.pendingProposal)||this.workController.isTransitioning||this.ekkoSettings.isPairing||[...this.roomViews.values()].some(view=>view.isSending),taskLinks:this.documentTaskLinks,taskReader:this.taskReader,store:this.workStore,host:this.workHost,service:this.workService});
+ private readonly documentAssociations=new DocumentAssociations({currentDocumentId:()=>this.currentDocumentId(),isBusy:()=>this.disposed||this.chatBusy()||Boolean(this.pendingProposal)||this.workController.isTransitioning,taskLinks:this.documentTaskLinks,taskReader:this.taskReader,store:this.workStore,host:this.workHost,service:this.workService});
  private readonly documentPanels=new Map<HTMLElement,DocumentAssociationPanel>();
  // The first dock activation can remove the active window marker before
  // SiYuan creates the dock. Retain only a weak anchor for that split.
@@ -508,6 +540,14 @@ export default class HermesWorkbench extends Plugin {
   const panel=foregroundNativeTabPanel(document);
   this.dockOrigin=panel?new WeakRef(panel):undefined;
  }
+ // Chromium focuses the option inside an open picker. Keep its navigation keys
+ // out of enclosing dialogs, including their document-level Escape handlers.
+ private readonly onPickerKey=(event:KeyboardEvent)=>{
+  const option=event.target as Element|null;
+  if(option?.tagName!=='OPTION'||!['Escape','Enter',' ','ArrowDown','ArrowUp','Home','End','PageDown','PageUp'].includes(event.key))return;
+  if(option.closest<HTMLElement>('[data-hermes-plugin]')?.dataset.hermesPlugin===this.identity.key&&option.closest(dropdown))
+   event.stopPropagation();
+ };
  private readonly onDockPointer=(event:Event)=>{
   if(this.dockNavigation.size)return;
   const target=(event.target as Element)?.closest?.<HTMLElement>('.dock__item[data-type]');
@@ -526,9 +566,9 @@ export default class HermesWorkbench extends Plugin {
   }
  };
  private readonly workCreator = new WorkCreator(this.workHost,this.workStore,this.workService,this.taskReader,{taskIntegration});
- private readonly workCreateForm = new WorkCreateForm(this.workCreator,id=>this.openWorkPage({kind:'detail',workId:id}),()=>this.readWorkNotebookSetting(),async id=>{if(!(await this.workHost.getDocumentPath(id)))throw new Error('问题文档不存在或暂不可读取');await openTab({app:this.app,doc:{id}});},this.name,id=>this.workTab?.createdWork(id),workId=>this.openTodos({workId,compose:true}));
+ private readonly workCreateForm = new WorkCreateForm(this.workCreator,id=>this.openWorkPage({kind:'detail',workId:id}),()=>this.readWorkNotebookSetting(),async id=>{if(!(await this.workHost.getDocumentPath(id)))throw new Error('问题文档不存在或暂不可读取');await openTab({app:this.app,doc:{id}});},this.name,id=>this.workTab?.createdWork(id),workId=>this.openTodos({workId,compose:true}),this.projectColors);
   private readonly workGoalForm = new WorkGoalForm(this.workCreator,async()=>{this.workTab?.refresh();},this.name,async id=>{
-  if(!await this.workHost.getDocumentPath(id))throw Error('工作区主文档已移除或暂时无法读取。');
+  if(!await this.workHost.getDocumentPath(id))throw Error('项目主文档已移除或暂时无法读取。');
   if(!this.disposed)await openTab({app:this.app,doc:{id}});
  });
  private workTab?: WorkNativeTab;
@@ -538,7 +578,8 @@ export default class HermesWorkbench extends Plugin {
  // The alternate capability belongs to this machine. Keep the original
  // address and pairing on disk, even while using the embedded companion.
  private managedEndpoint?:string;
- private privateDesktop?:{id:string;sourceUrl:string;sourceToken:string};
+ private privateDesktop?:{id:string;sourceUrl:string;sourceToken:string;pairingOrigin?:string};
+ private rejectedPairing?:string;
  private recoverLocalDesktop=false;
  private desktopRetry?:ReturnType<typeof setTimeout>;
  private resumePrivateStartup?:()=>Promise<void>;
@@ -551,11 +592,10 @@ export default class HermesWorkbench extends Plugin {
  private settingsReportVersion=0;
  private lastSettingsReportVersion=0;
  private lastVerifiedSettingsWriteVersion=0;
- private roomConnectionVersion=0;
- private readonly ekkoSettings=new EkkoSettingsConnection(()=>({bridgeUrl:this.bridgeUrl,capabilityToken:this.bridgeToken}),()=>this.disposed||this.chatBusy()||Boolean(this.pendingProposal)||[...this.roomViews.values()].some(view=>view.isSending),()=>{this.roomConnectionVersion++;if(!this.disposed)this.roomViews.forEach(view=>view.connectionChanged());});
+ private chatConnectionVersion=0;
  private defaultWorkNotebookId='';
  private readonly quickPickers=new Map<HTMLElement,WorkQuickPicker>();
- private readonly workCatalog = new WorkCatalog({taskIntegration,store:this.workStore,sessionTitles:(id,links)=>this.listSessionChats(id,links),rooms:this.roomStore,host:this.workHost,service:this.workService,
+ private readonly workCatalog = new WorkCatalog({taskIntegration,store:this.workStore,sessionTitles:(id,links)=>this.listSessionChats(id,links),host:this.workHost,service:this.workService,
   materials:this.workMaterials,originalDescendants:this.originalDescendants,
   readableDocuments:this.catalogOriginals,canOpenReader:()=>this.canReadInWorkbench()});
  private readonly workController: WorkController = new WorkController({ taskIntegration, host: this.workHost, store: this.workStore, service: this.workService, taskReader: this.taskReader,
@@ -568,7 +608,7 @@ export default class HermesWorkbench extends Plugin {
    isBusy: () => this.chatBusy(), hasPendingWrite: () => Boolean(this.pendingProposal),
    canBrowseDocuments: () => this.activeRunPhase==='submitting' && Boolean(this.abortController) && !this.preparing && !this.accepting && !this.settingsSaving,
    openDocument: (id, focus) => openTab({ app: this.app, doc: { id: focus || id, action: focus ? ['cb-get-focus'] : [] } }),
-   onWorkChanged: async id => { this.dockNavigation.forEach(nav=>nav.sync());await this.onWorkChanged(id); await Promise.all([...this.roomViews.values()].map(view => view.workChanged())); }, onLinkCurrentChat: () => this.linkCurrentChat(), status: message => this.roomViews.forEach((_view,root) => this.setStatus(root, message)) });
+   onWorkChanged: async id => { this.dockNavigation.forEach(nav=>nav.sync());await this.onWorkChanged(id); }, onLinkCurrentChat: () => this.linkCurrentChat(), status: message => this.chatViews.forEach((_view,root) => this.setStatus(root, message)) });
  private readonly attachEditor=(event:CustomEvent<{protyle?:{element?:Element;block?:{rootID?:string}}}>)=>{
   const native=event.detail?.protyle,root=native?.element;
   this.observer?.watch(root);
@@ -583,10 +623,11 @@ export default class HermesWorkbench extends Plugin {
   if((editor||document.activeElement)?.closest('.hermes-reader'))return;
   this.observer?.watch(editor);
   this.calendarUsage?.switched(event?.detail?.protyle);
-  this.documentPanels.forEach(panel=>panel.documentChanged());this.knowledgePanels.forEach(panel=>panel.documentChanged());void this.workController.refreshFromEditor().then(() => {this.dockNavigation.forEach(nav=>nav.sync());this.roomViews.forEach(view => void view.documentChanged());}); };
+  this.documentPanels.forEach(panel=>panel.documentChanged());this.knowledgePanels.forEach(panel=>panel.documentChanged());void this.workController.refreshFromEditor().then(() => {this.dockNavigation.forEach(nav=>nav.sync());}); };
  private readonly onEditorActivity = (event: Event) => { this.calendarUsage?.activity(event.target);const editor=(event.target as Element)?.closest?.('.protyle');if(editor&&!editor.closest('.hermes-reader')){this.observer?.watch(editor);this.workController.noteFocus();} };
  onload():void {
   this.setupCalendar();
+  void this.chatPreferences.load().catch(()=>{});
   this.todoService.captureCompletion=id=>{
    const finish=this.taskFocus.captureCompletion(id);
    if(!finish)return;
@@ -611,6 +652,8 @@ export default class HermesWorkbench extends Plugin {
     },botRooms:(id,current,signal,local)=>this.hermesRoomPort({workId:id},current,signal,local),work:this.workStore.checkedChatPort(this.workflowStorage),pending:this.workStore.pendingPort(this.workflowStorage),config:()=>this.catalogConnection()},
     workContext:this.readerWorkContext,taskLabels:ids=>this.readerDocuments.readablePaths(ids),pdfSources:ids=>this.readerDocuments.sourcesWithPdfAttachments(ids),
     manageWorks:()=>this.openWorkPage(workListRoute),
+    defaultChatMode:workId=>this.chatPreferences.mode({kind:'work',id:workId}),
+    openAgentSettings:(source,id)=>this.openSettings(source,'agents',undefined,{kind:'work',id}),
     openModelChat:(host,context)=>this.openOrdinaryChat(host,context),
     onModelProvidersChanged:()=>this.refreshModelChatPanels(),
     readModelAnswer:(scope,chatId,messageId,sourceId)=>this.ordinaryChatService().answer(scope,chatId,messageId,sourceId),
@@ -625,11 +668,12 @@ export default class HermesWorkbench extends Plugin {
   }catch(error){console.error('Reader initialization failed',error);}
   this.addCommand?.({langKey:this.identity.key+'-quick-actions',langText:'快捷操作 · '+this.identity.displayName,hotkey:'⌥⇧K',callback:(ctx?:Parameters<typeof selectedTodoSeed>[1])=>this.showActions('actions',ctx)});
   this.addCommand?.({langKey:this.identity.key+'-ai-tasks',langText:'AI 任务 · '+this.identity.displayName,callback:()=>this.showActions('tasks')});
+  this.addCommand?.({langKey:this.identity.key+'-daily-note',langText:'今日笔记 · '+this.identity.displayName,callback:()=>{void this.openDiary();}});
   this.addCommand?.({langKey:this.identity.key+'-calendar',langText:'日历 · '+this.identity.displayName,callback:()=>this.openCalendar()});
   this.addCommand?.({langKey:this.identity.key+'-todos',langText:taskLabels.tasks+' · '+this.identity.displayName,callback:()=>this.openTaskList()});
   this.dailyReminders();
   this.unbindTodos=bindTodoCapture(this,seed=>this.openTodos(seed));
-  this.workTab=new WorkNativeTab(this,this.openWorkbenchTab,(element,context)=>this.mountWorkPage(element,context),getAllTabs,{taskIntegration});
+  this.workTab=new WorkNativeTab(this,this.openWorkbenchTab,(element,context,editors)=>this.mountWorkPage(element,context,editors),getAllTabs,{taskIntegration});
   this.addIcons(`<symbol id="${this.identity.iconId}" viewBox="0 0 32 32"><path d="M6 5h4v9h12V5h4v22h-4v-9H10v9H6V5Z"/><path d="m27 1 1 2 2 1-2 1-1 2-1-2-2-1 2-1 1-2Z"/></symbol><symbol id="${this.identity.todosIconId}" viewBox="0 0 32 32"><path fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" d="m4 9 3 3 6-7m4 4h11M4 22l3 3 6-7m4 4h11"/></symbol><symbol id="${this.identity.focusIconId}" viewBox="0 0 32 32"><g fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><circle cx="16" cy="18" r="10.5"/><path d="M13 3h6m-3 1v3m8 3 2-2m-10 5v5l3 2"/></g></symbol>`);
   const style=document.createElement('style');
   style.textContent=scopePluginStyles([CSS,modelChatStyles,WORK_CSS,WORK_PAGE_CSS,FOCUS_PANEL_CSS,FOCUS_SHORTCUT_CSS,WORK_CREATE_CSS,REPLY_ACTIVITY_CSS,REFERENCE_PREVIEW_CSS,knowledgePanelCss,REPLY_SYNC_CSS].join('\n'),this.name);
@@ -641,11 +685,12 @@ export default class HermesWorkbench extends Plugin {
    onFailure:error=>this.updateConnectionUI(false,error),onSuccess:()=>this.updateConnectionUI(true)
   });
   const plugin=this;
+  window.addEventListener('keydown',this.onPickerKey,true);
   document.addEventListener('pointerdown',this.onDockPointer,true);
   this.dock=this.addDock({
    config:{position:'RightTop',size:{width:360,height:360},title:this.identity.dockTitle,icon:this.identity.iconId},
    data:{},type:this.identity.dockType,
-   init:function(this:any){plugin.render(this.element);},destroy:function(this:any){plugin.disposeRoomView(this.element);}
+   init:function(this:any){plugin.render(this.element);},destroy:function(this:any){plugin.disposeChatView(this.element);}
   });
   window.addEventListener('focus',this.checkLocalOwner);
   window.addEventListener('online',this.checkLocalOwner);
@@ -701,6 +746,7 @@ export default class HermesWorkbench extends Plugin {
   return this.workController.focusWorkForDocument(id)??id;
  }
  onunload():Promise<void>{
+  this.projectColors.dispose();
   if(typeof document!=='undefined')cancelDecision(document);
   const modelDrafts=Promise.allSettled([...this.modelChatPanels].map(panel=>panel.flushDraft()));
   this.actionCenter?.dispose();this.roomTasks.dispose();
@@ -709,6 +755,7 @@ export default class HermesWorkbench extends Plugin {
   this.todoService.onChanged=undefined;this.todoAlarms?.dispose();this.todoAlarms=undefined;
   this.todoDaily?.dispose();this.todoDaily=undefined;
   this.unbindTodos?.();this.unbindTodos=undefined;
+  this.dailyDialog.abort();this.dailyNotes.dispose();
   this.calendarPanel?.dispose(false);this.calendarUsage?.dispose();this.calendarUsage=undefined;
   const calendarUnload=this.calendarHistory.dispose();
   const todoUnload=this.todoPanel?.dispose();
@@ -718,9 +765,10 @@ export default class HermesWorkbench extends Plugin {
   document.removeEventListener('visibilitychange',this.onConnectionVisibility);
   clearTimeout(this.desktopRetry);this.pendingDesktop=undefined;this.resumePrivateStartup=undefined;
   this.disposed=true;this.lastCatalogWake=undefined;this.modelChatProviders?.close();this.replySync.dispose();this.settingsDialog?.dispose();++this.workLoadVersion;++this.historyVersion;
-  this.closeAssociation();this.closeRoomAssociation?.();this.workCreateForm.dispose();this.workGoalForm.dispose();
+  this.closeAssociation();this.workCreateForm.dispose();this.workGoalForm.dispose();
   this.workTab?.dispose();this.workTab=undefined;this.reconnectController?.unload();this.observer?.disconnect();this.styleElement?.remove();
   this.focusShortcut?.dispose();this.focusShortcut=undefined;this.focusTimer.dispose();
+  window.removeEventListener('keydown',this.onPickerKey,true);
   document.removeEventListener('pointerdown',this.onDockPointer,true);
   this.eventBus.off('loaded-protyle-static',this.attachEditor);
   this.eventBus.off('loaded-protyle-dynamic',this.attachEditor);
@@ -729,11 +777,11 @@ export default class HermesWorkbench extends Plugin {
   document.removeEventListener('pointerup',this.onEditorActivity,true);document.removeEventListener('keyup',this.onEditorActivity,true);
   const resume=this.workController.flushResume();
   this.workController.detach();
-  for(const root of [...this.dockNavigation.keys()])this.disposeRoomView(root);
+  for(const root of [...this.dockNavigation.keys()])this.disposeChatView(root);
   this.floatingPanel?.remove();this.references.clear();this.threads=[];this.dock=undefined;
   return Promise.all([calendarUnload,todoUnload,readerUnload,resume,modelDrafts,drainLocal(this.workflowStorage)]).finally(()=>this.localChats?.dispose()).then(()=>{});
  }
- private toggleFloatingPanel(){const existing=this.floatingPanel;if(existing?.isConnected){this.disposeRoomView(existing);existing.remove();this.floatingPanel=undefined;return;}const panel=document.createElement('aside');panel.id=this.identity.floatingPanelId;panel.className='sac-floating';document.body.appendChild(panel);this.floatingPanel=panel;this.render(panel);}
+ private toggleFloatingPanel(){const existing=this.floatingPanel;if(existing?.isConnected){this.disposeChatView(existing);existing.remove();this.floatingPanel=undefined;return;}const panel=document.createElement('aside');panel.id=this.identity.floatingPanelId;panel.className='sac-floating';document.body.appendChild(panel);this.floatingPanel=panel;this.render(panel);}
  private bridgeClient(documentRootId:string){return createBridgeClient({bridgeUrl:this.bridgeUrl,capabilityToken:this.bridgeToken},documentRootId);}
  private threadFromLink(link:ChatLink,previous?:ChatThread):ChatThread{
   // Legacy chats carry their original endpoint. Keep their links intact on
@@ -784,7 +832,7 @@ export default class HermesWorkbench extends Plugin {
   if(prior)return prior;
   const existing=await this.workStore.chatLink(chat.chatId);
   if(!current())return null;
-  if(existing)throw Error(`会话 ${chat.chatId} 已有关联，请核对原工作区`);
+  if(existing)throw Error(`会话 ${chat.chatId} 已有关联，请核对原项目`);
   const link=this.chatLinkFromView(chat,workId);
   try{await this.workStore.linkChat(link);}catch(error){
    await this.workStore.setPending({id:`chat:${chat.chatId}`,kind:'chat',workId,state:'unknown',details:`关联读回后本地保存未确认；chatId=${chat.chatId} connectionId=${connection.id} documentRootId=${documentRootId} storedSessionId=${storedSessionId}`,updatedAt:new Date().toISOString()});
@@ -798,22 +846,22 @@ export default class HermesWorkbench extends Plugin {
   const evidence=`${operation} 回执后本地正式关系保存失败；chatId=${link.chatId} connectionId=${link.connectionId} documentRootId=${link.documentRootId}${link.storedSessionId?` storedSessionId=${link.storedSessionId}`:''}`;
   let pendingSaved=false;
   try{await this.workStore.setPending({id:`chat:${link.chatId}`,kind:'chat',workId:link.workId,state:'unknown',details:evidence,updatedAt:new Date().toISOString()});pendingSaved=true;}catch{/* 显示 ID 供人工核对，不能重试外部写入 */}
-   if(current()&&this.chatScopeCurrent(link.workId,link.documentRootId)){if(activate)this.saveDraft(root);const unknown={...link,state:'unknown' as const};this.threads=[...this.threads.filter(thread=>thread.id!==link.chatId),this.threadFromLink(unknown)];if(activate){this.activeThreadId=link.chatId;this.activateDraft();this.rememberThreads();}this.roomViews.forEach((_view,panel)=>{this.renderThreads(panel);if(activate)this.renderMessages(panel);});}
+   if(current()&&this.chatScopeCurrent(link.workId,link.documentRootId)){if(activate)this.saveDraft(root);const unknown={...link,state:'unknown' as const};this.threads=[...this.threads.filter(thread=>thread.id!==link.chatId),this.threadFromLink(unknown)];if(activate){this.activeThreadId=link.chatId;this.activateDraft();this.rememberThreads();}this.chatViews.forEach((_view,panel)=>{this.renderThreads(panel);if(activate)this.renderMessages(panel);});}
   if(current())this.setStatus(root,`${operation}已收到回复，但本地关联未能保存。会话编号为 ${link.chatId}${pendingSaved?'，已保留核对记录':'，核对记录也未保存'}。请先核对，勿重复操作。`);
  }
  private async linkCurrentChat():Promise<void>{
   const workId=this.workController.currentWorkId;
   const thread=this.ensureThread();
-  if(!workId||!thread)throw new Error('请先选择工作区和会话');
+  if(!workId||!thread)throw new Error('请先选择项目和会话');
   if(thread.adapter==='unresolved')throw new Error('请先新建或关联 Hermes 会话。当前对话的来源尚未确认。');
   await this.workStore.linkChat({chatId:thread.id,workId,documentRootId:thread.documentRootId,connectionId:thread.connectionId!,adapter:thread.adapter,profile:thread.profile,storedSessionId:thread.storedSessionId||null,installId:thread.installId||null,title:thread.title,state:thread.state});
   this.workController.noteChat();
-  this.roomViews.forEach((_view,root)=>this.setStatus(root,'当前会话已关联到工作区'));
+  this.chatViews.forEach((_view,root)=>this.setStatus(root,'当前会话已关联到项目'));
  }
  private async startNewChat(root:HTMLElement):Promise<void>{
   if(this.newChatInFlight)return;
-  this.newChatInFlight=true;this.renderConnectionChoices(root);this.roomViews.forEach((_view,panel)=>this.renderConnectionChoices(panel));
-  try{await this.startNewChatOnce(root);}finally{this.newChatInFlight=false;this.renderConnectionChoices(root);this.roomViews.forEach((_view,panel)=>this.renderConnectionChoices(panel));}
+  this.newChatInFlight=true;this.renderConnectionChoices(root);this.chatViews.forEach((_view,panel)=>this.renderConnectionChoices(panel));
+  try{await this.startNewChatOnce(root);}finally{this.newChatInFlight=false;this.renderConnectionChoices(root);this.chatViews.forEach((_view,panel)=>this.renderConnectionChoices(panel));}
  }
  private async startNewChatOnce(root:HTMLElement):Promise<void>{
   const documentRootId=this.currentDocumentId();
@@ -890,23 +938,23 @@ export default class HermesWorkbench extends Plugin {
   private async selectChat(root:HTMLElement,chatId:string,connectionId?:string):Promise<void>{
    if(this.chatBusy()||this.pendingProposal||this.workController.isTransitioning){this.setStatus(root,'请先处理当前生成、导航或修改建议');return;}
    const selected=this.threads.find(thread=>thread.id===chatId&&(!connectionId||thread.connectionId===connectionId));
-   if(!selected){this.setStatus(root,'所选会话不属于当前工作区，请重新选择');return;}
-   this.saveDraft(root);++this.historyVersion;this.roomViews.get(root)?.leave();this.activeThreadId=chatId;this.activateDraft();await this.restoreDurableNotice();this.rememberThreads();this.workController.noteChat();
-   this.roomViews.forEach((_view,panel)=>{this.renderThreads(panel);this.renderMessages(panel);});
+   if(!selected){this.setStatus(root,'所选会话不属于当前项目，请重新选择');return;}
+   this.saveDraft(root);++this.historyVersion;this.activeThreadId=chatId;this.activateDraft();await this.restoreDurableNotice();this.rememberThreads();this.workController.noteChat();
+   this.chatViews.forEach((_view,panel)=>{this.renderThreads(panel);this.renderMessages(panel);});
    if(selected.adapter==='unresolved'||selected.state!=='ready'){this.setStatus(root,'对话来源或创建结果仍待确认，暂不能读取历史');return;}
    const generation=this.workLoadSeq;
-   try{if(await this.loadThreadMessages(selected,generation)===false)return;if(this.activeThreadId===chatId&&generation===this.workLoadSeq){this.roomViews.forEach((_view,panel)=>this.renderMessages(panel));this.setStatus(root,'Hermes · 已连接');}}
+   try{if(await this.loadThreadMessages(selected,generation)===false)return;if(this.activeThreadId===chatId&&generation===this.workLoadSeq){this.chatViews.forEach((_view,panel)=>this.renderMessages(panel));this.setStatus(root,'Hermes · 已连接');}}
    catch(error){if(this.activeThreadId===chatId&&generation===this.workLoadSeq)this.setStatus(root,`会话记录暂时无法读取：${error instanceof Error?error.message:String(error)}`);}
   }
  private async onWorkChanged(workId:string|null,isCurrent:()=>boolean=()=>true,onSelected?:(chatId:string)=>void):Promise<void>{
   if(!isCurrent())return;
   for(const dock of this.dockRooms.values())dock.close();
-  for(const root of this.roomViews.keys())this.saveDraft(root);this.rememberThreads();
+  for(const root of this.chatViews.keys())this.saveDraft(root);this.rememberThreads();
   const generation=++this.workLoadSeq,connection=this.connectionIdentity();++this.historyVersion;
   const documentId=this.workController.activeDocumentId||this.currentDocumentId(),scopeId=this.chatScopeKey(workId,documentId);
   const scope=this.sessionMemory.scope(scopeId,connection);
   const currentScope=()=>isCurrent()&&!this.disposed&&connection===this.connectionIdentity()&&generation===this.workLoadSeq&&this.workController.currentWorkId===workId&&(workId!==null||this.workController.activeDocumentId===documentId);
-  this.roomViews.forEach((_view,root)=>{this.renderPendingChatNotice(root,'');this.setStatus(root,'');});
+  this.chatViews.forEach((_view,root)=>{this.renderPendingChatNotice(root,'');this.setStatus(root,'');});
   const restore=this.readerChatRestore;
   const expected=restore?.workId===workId&&restore.connection===connection&&restore.navigation===this.workController.navigationVersion?restore:undefined;
   const links=expected?.links??(workId?await this.workStore.listChats(workId):await this.workStore.listDocumentChats(documentId));
@@ -921,7 +969,7 @@ export default class HermesWorkbench extends Plugin {
    this.activeThreadId=desired||this.threads[0].id;
   }
   onSelected?.(this.activeThreadId);
-  this.roomViews.forEach((_view,root)=>{this.renderThreads(root);this.renderMessages(root);});
+  this.chatViews.forEach((_view,root)=>{this.renderThreads(root);this.renderMessages(root);});
   this.threadWorkId=scopeId;this.threadConnection=connection;this.activateDraft();await this.restoreDurableNotice(currentScope);if(!currentScope())return;this.rememberThreads();
   for(const link of links.filter(item=>item.state==='source-unknown')){
    if(!currentScope())return;
@@ -938,25 +986,25 @@ export default class HermesWorkbench extends Plugin {
     if(resolved){
      const current=currentScope();
      const selected=current&&this.activeThreadId===link.chatId;
-     if(selected)for(const root of this.roomViews.keys())this.saveDraft(root);
+     if(selected)for(const root of this.chatViews.keys())this.saveDraft(root);
      const updated=this.threadFromLink(resolved,scope.threads.find(thread=>thread.id===link.chatId)||previous);
      // A committed identity migration belongs to its original private scope even after navigation.
      if(draft)Object.assign(this.sessionMemory.draft(scopeId,this.draftIdentity(updated,connection),link.chatId),draft);
      scope.threads=scope.threads.map(thread=>thread.id===link.chatId?updated:thread);
-     if(current){this.threads=scope.threads;if(selected)this.activateDraft();this.rememberThreads();this.roomViews.forEach((_view,root)=>this.renderThreads(root));}
+     if(current){this.threads=scope.threads;if(selected)this.activateDraft();this.rememberThreads();this.chatViews.forEach((_view,root)=>this.renderThreads(root));}
     }
-   }catch(error){if(currentScope()&&this.activeThreadId===link.chatId)this.roomViews.forEach((_view,root)=>this.setStatus(root,`原会话来源仍待确认：${error instanceof Error?error.message:String(error)}`));}
+   }catch(error){if(currentScope()&&this.activeThreadId===link.chatId)this.chatViews.forEach((_view,root)=>this.setStatus(root,`原会话来源仍待确认：${error instanceof Error?error.message:String(error)}`));}
   }
   if(!currentScope())return;
   const active=this.threads.find(thread=>thread.id===this.activeThreadId);
   let historyIssue='';
   if(active&&active.adapter!=='unresolved')try{await this.loadThreadMessages(active,generation,currentScope);}catch(error){historyIssue=`会话记录暂时无法读取：${error instanceof Error?error.message:String(error)}`;}
   if(currentScope()){
-   this.roomViews.forEach((_view,root)=>this.renderMessages(root));
+   this.chatViews.forEach((_view,root)=>this.renderMessages(root));
    try{
     const pending=(await this.workStore.listPending()).filter(item=>item.kind==='chat'&&item.workId===workId&&item.state==='unknown'&&(workId!==null||links.some(link=>item.id===`chat:${link.chatId}`||item.id===`chat-run:${link.chatId}`)||item.details.split(/\s+/).includes(`documentRootId=${documentId}`)));
-    if(currentScope()){const ids=pending.map(item=>item.id.replace(/^chat:/,'')).join('、');const issue=pending.length?`会话 ${ids} 的关联或发送结果待核对。没有自动关联或重发。`:'';this.roomViews.forEach((_view,root)=>{this.renderPendingChatNotice(root,issue);if(historyIssue)this.setStatus(root,historyIssue);});}
-   }catch(error){if(currentScope())this.roomViews.forEach((_view,root)=>{this.renderPendingChatNotice(root,`待核对的会话暂时无法读取，已有会话仍可查看：${error instanceof Error?error.message:String(error)}`);if(historyIssue)this.setStatus(root,historyIssue);});}
+    if(currentScope()){const ids=pending.map(item=>item.id.replace(/^chat:/,'')).join('、');const issue=pending.length?`会话 ${ids} 的关联或发送结果待核对。没有自动关联或重发。`:'';this.chatViews.forEach((_view,root)=>{this.renderPendingChatNotice(root,issue);if(historyIssue)this.setStatus(root,historyIssue);});}
+   }catch(error){if(currentScope())this.chatViews.forEach((_view,root)=>{this.renderPendingChatNotice(root,`待核对的会话暂时无法读取，已有会话仍可查看：${error instanceof Error?error.message:String(error)}`);if(historyIssue)this.setStatus(root,historyIssue);});}
   }
  }
  private async associateFromDock(root:HTMLElement){
@@ -1018,7 +1066,7 @@ export default class HermesWorkbench extends Plugin {
    </div>`;
    const confirm=overlay.querySelector<HTMLButtonElement>('[data-studio-confirm]')!,cancel=overlay.querySelector<HTMLButtonElement>('[data-studio-cancel]')!;
    const scope:RoomScope=workId===null?{workId:null,documentRootId}:{workId};
-   const scopeName=workId?'本工作区':'当前文档';
+   const scopeName=workId?'本项目':'当前文档';
    const roomCurrent=()=>{
     const target=this.dockRoomScope(root.ownerDocument);
     return isCurrent()&&!!target&&sameRoomScope(target,scope);
@@ -1106,7 +1154,7 @@ export default class HermesWorkbench extends Plugin {
     let attempted=false,responseSeen=false,formalSaved=false;
     let acceptedLink:ChatLink|undefined;
     try{
-     if(!isCurrent()||workId&&!(await this.workService.readWork(workId)))throw new Error('工作区或文档已切换，请重新选择');
+     if(!isCurrent()||workId&&!(await this.workService.readWork(workId)))throw new Error('项目或文档已切换，请重新选择');
      if(!isCurrent())throw new Error('页面或连接已变化，请重新选择');
      attempted=true;
      this.activeBindingKeys.add(bindingKey);
@@ -1116,8 +1164,8 @@ export default class HermesWorkbench extends Plugin {
      const link=this.chatLinkFromView(chat,workId);acceptedLink=link;await this.workStore.linkChat(link);formalSaved=true;
      const showUi=isCurrent();closePicker();
      if(!showUi)return;
-      const thread=this.threadFromLink(link);if(this.chatScopeCurrent(workId,documentRootId)){this.threads.push(thread);this.rememberThreads();this.roomViews.forEach((_view,panel)=>this.renderThreads(panel));}
-      this.workTab?.refresh();this.showAssociatedChatAction(root,thread.id,workId,`对话已关联到${workId?'所选工作区':'当前文档'}；当前对话未切换。可点击“打开对话”或在上方选择。`);
+      const thread=this.threadFromLink(link);if(this.chatScopeCurrent(workId,documentRootId)){this.threads.push(thread);this.rememberThreads();this.chatViews.forEach((_view,panel)=>this.renderThreads(panel));}
+      this.workTab?.refresh();this.showAssociatedChatAction(root,thread.id,workId,`对话已关联到${workId?'所选项目':'当前文档'}；当前对话未切换。可点击“打开对话”或在上方选择。`);
     }catch(error){
       if(shared&&error instanceof BridgeError&&error.status===409&&error.code==='session_claimed'&&isCurrent()){
        try{
@@ -1134,7 +1182,7 @@ export default class HermesWorkbench extends Plugin {
      if(attempted&&(responseSeen||!(error instanceof BridgeError)||error.status>=500)){
       const unknown:ChatLink={chatId:local.id,workId,documentRootId,connectionId:connection.id,adapter:connection.kind,profile:connection.profile,storedSessionId:candidateId,installId:connection.installId,title:local.title,state:'unknown'};
        let showUi=false;
-       try{await this.workStore.linkChat(unknown);showUi=isCurrent();closePicker();if(showUi&&this.chatScopeCurrent(workId,documentRootId)){this.threads.push(this.threadFromLink(unknown));this.rememberThreads();this.roomViews.forEach((_view,panel)=>this.renderThreads(panel));}}
+       try{await this.workStore.linkChat(unknown);showUi=isCurrent();closePicker();if(showUi&&this.chatScopeCurrent(workId,documentRootId)){this.threads.push(this.threadFromLink(unknown));this.rememberThreads();this.chatViews.forEach((_view,panel)=>this.renderThreads(panel));}}
        catch{const showUi=isCurrent();closePicker();await this.preserveUnstoredChat(root,unknown,'关联会话',showUi,false);return;}
        // Closing the picker invalidates isCurrent; retain only this freshly checked result,
        // and keep the independent scene guard for any synchronous rendering callbacks.
@@ -1207,7 +1255,7 @@ export default class HermesWorkbench extends Plugin {
    if(resumed&&this.lastCatalogWake?.attempt===attempt)this.lastCatalogWake=undefined;
    return resumed&&current();
   };
-  return {bridgeUrl,capabilityToken,resumeCatalog};
+  return {bridgeUrl,capabilityToken,resumeCatalog,...(owner?.pairingOrigin?{pairingOrigin:owner.pairingOrigin}:{})};
  }
  private onConnectionVisibility=()=>{if(!document.hidden&&!this.connectionOk)this.checkLocalOwner();};
  // A failed initial read can leave no catalog at all. Recheck on foreground
@@ -1247,8 +1295,9 @@ export default class HermesWorkbench extends Plugin {
    const reply=await createBridgeClient({...this.catalogConnection(),signal:AbortSignal.timeout(10000)},'').listConnections().catch(async error=>{
     // Only recover a rejected Bridge pairing. A model, session or Hermes
     // authorization failure must not trigger a switch to another service.
-    if(!current()||!this.recoverLocalDesktop||!(error instanceof BridgeError)||error.status!==401||
-       this.bridgeUrl!==DEFAULT_BRIDGE_URL||this.settingsDialog?.isBusy||this.settingsSaving||this.lastSettingsSaveOutcome==='unknown')throw error;
+    if(!current()||!(error instanceof BridgeError)||error.status!==401)throw error;
+    this.rejectedPairing=connection;
+    if(!this.recoverLocalDesktop||this.bridgeUrl!==DEFAULT_BRIDGE_URL||this.settingsDialog?.isBusy||this.settingsSaving||this.lastSettingsSaveOutcome==='unknown')throw error;
     this.recoverLocalDesktop=false;
     this.startingLocal=true;this.settingsDialog?.startupChanged();
     let report:BridgeInspection|undefined;
@@ -1264,6 +1313,7 @@ export default class HermesWorkbench extends Plugin {
    });
    const views=validatedConnections(reply.data);
    if(!current())return false;
+   this.rejectedPairing=undefined;
    this.companionEvidence={url:this.bridgeUrl,token:this.bridgeToken,metadata:parseCompanionMetadata(reply.meta)};
    this.connectionViews=views;
    if(views.some(v=>v.id==='hermes-local'&&v.kind==='serve')&&!this.settingsSaving&&this.lastSettingsSaveOutcome!=='unknown'){
@@ -1315,32 +1365,8 @@ export default class HermesWorkbench extends Plugin {
  private currentDocumentId(){const rootID=this.currentEditor()?.protyle?.block?.rootID||'';return isValidDocumentRootId(rootID)?rootID:'';}
  private currentFocusBlockId(){const editor=this.currentEditor();if(!editor)return null;const input=extractEditorContext({document,activeProtyle:editor.protyle?.element||null,rootID:this.currentDocumentId()});return input.focusBlockId||null;}
  private ensureThread():ChatThread|undefined{const existing=switchThread(this.threads,this.activeThreadId);if(existing)return existing;const documentRootId=this.currentDocumentId();if(!isValidDocumentRootId(documentRootId))return undefined;const thread=newThread(documentRootId,'当前对话');this.threads=[thread];this.activeThreadId=thread.id;return thread;}
- private async roomAvailableSources(workId:string|null, includeEditor = true):Promise<RoomSourceOption[]>{
-  const documentId=includeEditor ? this.currentDocumentId() : '';
-  const options:RoomSourceOption[]=[];
-  const editor=includeEditor ? this.currentEditor() : null;
-  if(documentId&&editor){
-   const selected=extractEditorContext({document,activeProtyle:editor.protyle?.element||null,rootID:documentId});
-   if(selected.focusBlockId&&selected.selection){
-    const originalBlock=await this.readBlockMarkdown(selected.focusBlockId);
-    if(originalBlock.includes(selected.selection))options.push({label:`当前选区 · ${selected.title||documentId}`,source:{kind:'selection',documentId,blockId:selected.focusBlockId,selectedText:selected.selection,originalBlock}});
-   }
-  }
-  const descendants=workId?await this.workHost.listDescendantDocuments(workId):[];
-  const external=workId?await this.workService.listExternalDocuments(workId):[];
-  for(const id of [...new Set([documentId,workId,...descendants,...external].filter(isValidDocumentRootId))]){
-   const title=await this.workHost.getDocumentTitle(id);
-   options.push({label:`${id===documentId?'当前文档全文 · ':''}${title||id} · 全文`,source:{kind:'document',documentId:id}});
-  }
-  return options;
- }
- private async roomLoadSource(source:SelectedRoomSource){
-  const title=await this.workHost.getDocumentTitle(source.documentId);
-  if(source.kind==='document')return {kind:'document' as const,documentId:source.documentId,title:title||source.documentId,text:await this.workHost.getDocumentMarkdown(source.documentId)};
-  return {kind:'block' as const,documentId:source.documentId,blockId:source.blockId,title:title||source.documentId,text:await this.readBlockMarkdown(source.blockId)};
- }
  private render(root:HTMLElement){
-  this.disposeRoomView(root);
+  this.disposeChatView(root);
   markPluginRoot(root,this.name);root.innerHTML=createChatShell({empty:true});
   const shell=root.querySelector<HTMLElement>('.hwb-chat')!;
   const changed=()=>{
@@ -1355,7 +1381,7 @@ export default class HermesWorkbench extends Plugin {
   this.dockNavigation.set(root,navigation);
   this.sidebars.mount({root,shell,foreground:()=>navigation.foregroundPanel(),changed,
    ensureWork:()=>{
-    if(!this.disposed&&!this.roomViews.has(root)&&this.dockNavigation.get(root)===navigation)this.mountWorkDock(root,shell);
+    if(!this.disposed&&!this.chatViews.has(root)&&this.dockNavigation.get(root)===navigation)this.mountWorkDock(root,shell);
    },
    close:()=>{
     if(root===this.floatingPanel){this.toggleFloatingPanel();return;}
@@ -1381,12 +1407,11 @@ export default class HermesWorkbench extends Plugin {
   this.mountKnowledgePanel(root,shell);
   const reviewAdoption=root.ownerDocument.createElement('button');reviewAdoption.type='button';reviewAdoption.dataset.action='review-adoption';reviewAdoption.textContent='核对文档采纳';reviewAdoption.onclick=()=>{try{this.showAnswerAdoption(root);}catch(error){this.setStatus(root,error instanceof Error?error.message:'采纳记录暂不可读取');}};shell.querySelector('.sac-activity-tray')!.append(reviewAdoption);
   this.replySyncPanels.set(root,new ReplySyncPanel(shell.querySelector<HTMLElement>('.sac-activity-tray')!,{controller:this.replySync,openTarget:async link=>{await this.openReplyActivity(root,{key:'checked-history',revision:0,target:{connection:this.connectionIdentity(),link},state:'unread',acknowledged:false});}}));
-  const view:EkkoRoomUI=new EkkoRoomUI(shell,{taskIntegration,onAnswerAction:(action,source,current)=>this.openRoomAnswerWorkflow(root,action,source,current),openConnectionSettings:()=>this.openSettings(root,'ekko'),drafts:this.roomDrafts,onChanged:()=>this.refreshSessionViews(),client:()=>new EkkoBridgeClient({bridgeUrl:this.bridgeUrl,capabilityToken:this.bridgeToken}),store:this.roomStore,pendingStore:this.pendingRoomSendStore,
-   isCurrent:()=>!this.disposed&&!this.settingsSaving&&root.isConnected&&this.roomViews.get(root)===view,getSceneIdentity:()=>JSON.stringify([this.connectionIdentity(),this.roomConnectionVersion,this.workController.navigationVersion,this.workLoadSeq]),getBridgeIdentity:()=>JSON.stringify([this.connectionIdentity(),this.roomConnectionVersion]),getWorkId:()=>this.workController.currentWorkId,getDocumentRootId:()=>this.currentDocumentId(),
-   availableSources:id=>this.roomAvailableSources(id),loadSource:source=>this.roomLoadSource(source)});
-  this.roomViews.set(root,view);this.mountModelControls(root,shell);
+  shell.dataset.surface='chat';this.chatViews.set(root,shell);this.mountModelControls(root,shell);
   const events=new (root.ownerDocument.defaultView as any).AbortController() as AbortController;
   this.bind(root,events.signal);
+  const scope=this.dockChatScope(root.ownerDocument);
+  if(scope&&this.chatPreferences.mode(scope)==='model'&&shell.dataset.dockView==='chat'&&!this.chatBusy())this.showModelConversation(root);
   root.querySelector<HTMLButtonElement>('[data-action="retry-connection"]')!.onclick=()=>void this.retryStatus(root);
   const resizeCleanup=bindComposerResize(root);
   const toolsCleanup=bindDockTools(root);
@@ -1403,34 +1428,39 @@ export default class HermesWorkbench extends Plugin {
    ++navigationRequest;
    this.openTaskList('all',root.ownerDocument);
   },{signal});
+  root.querySelector<HTMLButtonElement>('[data-action="agent-settings"]')!.onclick=()=>this.openSettings(root,'agents');
   root.querySelector<HTMLButtonElement>('[data-action="model-chat"]')!.onclick=()=>{try{this.showModelConversation(root);}catch(error){this.setScopePreparationStatus(root,error instanceof Error?error.message:'模型对话暂不可打开。');}};
   root.querySelector<HTMLButtonElement>('[data-action="hermes-chat"]')!.onclick=()=>this.showWorkConversation(root);
   root.querySelector<HTMLButtonElement>('[data-action="work-chat"]')!.addEventListener('click',event=>{
    event.stopPropagation();
    ++navigationRequest;
-   try{this.showWorkConversation(root);}catch(error){this.setScopePreparationStatus(root,error instanceof Error?error.message:'工作对话暂不可打开');}
+   try{
+    const context=this.dockChatScope(root.ownerDocument);
+    if(context&&this.chatPreferences.mode(context)==='model')this.showModelConversation(root);
+    else this.showWorkConversation(root);
+   }catch(error){this.setScopePreparationStatus(root,error instanceof Error?error.message:'工作对话暂不可打开');}
   },{signal});
   root.querySelector<HTMLButtonElement>('[data-action="work-read"]')!.addEventListener('click',()=>{
    const request=++navigationRequest,scene=this.iterationScene(root),workId=this.workController.currentWorkId,chat=this.activeThreadId;
    const current=()=>!this.disposed&&!signal?.aborted&&request===navigationRequest&&this.workController.currentWorkId===workId&&this.activeThreadId===chat;
    void this.openDockReading(root,workId,current).catch(error=>{
-    if(current()&&this.iterationScene(root)===scene)this.setScopePreparationStatus(root,error instanceof Error?error.message:'工作区暂不可打开');
+    if(current()&&this.iterationScene(root)===scene)this.setScopePreparationStatus(root,error instanceof Error?error.message:'项目暂不可打开');
    });
   },{signal});
   root.addEventListener('click',event=>{const button=(event.target as Element).closest<HTMLButtonElement>('[data-message-action]');if(button&&root.querySelector('[data-messages]')?.contains(button))void this.openAnswerWorkflow(root,button).catch(error=>this.setStatus(root,error instanceof Error?error.message:'回答操作未能打开'));},{signal});
-  root.querySelector<HTMLButtonElement>('[data-action="reconnect-hermes"]')!.onclick=async()=>{const button=root.querySelector<HTMLButtonElement>('[data-action="reconnect-hermes"]')!;if(!this.isHermesSurface(root)||button.disabled)return;button.disabled=true;try{await this.refreshConnection();}finally{if(this.roomViews.has(root))button.disabled=false;}};
+  root.querySelector<HTMLButtonElement>('[data-action="reconnect-hermes"]')!.onclick=async()=>{const button=root.querySelector<HTMLButtonElement>('[data-action="reconnect-hermes"]')!;if(!this.isHermesSurface(root)||button.disabled)return;button.disabled=true;try{await this.retryHermesConnection();}finally{if(this.chatViews.has(root))button.disabled=false;}};
   root.querySelector<HTMLButtonElement>('[data-action="review-send"]')!.onclick=()=>void this.reviewSend(root);
   root.querySelector<HTMLButtonElement>('[data-action="confirm-send-reviewed"]')!.onclick=()=>{if(!this.isHermesSurface(root))return;this.setStatus(root,'人工核对不会解除共享服务未决请求；请继续核对原会话与 Bridge 执行状态。');};
- root.querySelector<HTMLButtonElement>('[data-action="associate-studio"]')!.onclick=()=>this.associateFromDock(root);root.querySelector<HTMLButtonElement>('[data-action="dismiss-status"]')!.onclick=()=>this.setStatus(root,'');root.querySelector<HTMLSelectElement>('[data-thread-selector]')!.onchange=()=>void this.selectSession(root);root.querySelector<HTMLButtonElement>('[data-action="toggle-settings"]')!.onclick=()=>this.openSettings(root);root.querySelector<HTMLButtonElement>('[data-action="add-reference"]')!.onclick=()=>this.addCurrentReference(root);root.querySelector<HTMLButtonElement>('[data-action="mention-reference"]')!.onclick=()=>this.openReferencePicker(root);root.querySelector<HTMLButtonElement>('[data-action="snapshot"]')!.onclick=()=>this.takeSnapshot(root);root.querySelector<HTMLButtonElement>('[data-action="send-stop"]')!.onclick=()=>{if(!this.isHermesSurface(root))return;if(this.sendInFlight)void this.stopCurrentRun(root);else void this.send(root);};const textarea=root.querySelector<HTMLTextAreaElement>('textarea')!; textarea.addEventListener('input',()=>{this.saveDraft(root);for(const other of this.roomViews.keys())if(other!==root){const input=other.querySelector<HTMLTextAreaElement>('[data-composer] textarea');if(input)input.value=textarea.value;}this.updateMentionPicker(root);},{signal});textarea.addEventListener('compositionstart',()=>{this.composingInputs.add(textarea);this.closeMentionPicker(root);},{signal});textarea.addEventListener('compositionend',()=>{this.composingInputs.delete(textarea);this.updateMentionPicker(root);},{signal}); textarea.addEventListener('keydown',event=>{const refs=this.currentMentionCandidates(root);const action=mentionKeyAction({key:event.key,index:this.mentionIndex,count:refs.length,open:this.mentionOpen,isComposing:event.isComposing||this.composingInputs.has(textarea)});if(action.kind==='move'){event.preventDefault();this.mentionIndex=action.index;this.renderMentionPicker(root,refs);return;}if(action.kind==='choose'){event.preventDefault();const chosen=refs[action.index];if(chosen){this.chooseMentionReference(root,chosen);}this.closeMentionPicker(root);return;}if(action.kind==='close'){event.preventDefault();this.closeMentionPicker(root);return;}if(!this.mentionOpen&&!this.composingInputs.has(textarea)&&isSendKey(event)){event.preventDefault();void this.send(root);}},{signal});root.querySelector<HTMLFormElement>('[data-composer]')!.addEventListener('submit',event=>{event.preventDefault();if(!this.mentionOpen)void this.send(root);},{signal});textarea.addEventListener('blur',()=>{window.setTimeout(()=>{if(!signal?.aborted&&root.ownerDocument.activeElement!==textarea&&!root.querySelector('.sac-mention-option:hover'))this.closeMentionPicker(root);},0);},{signal});root.ownerDocument.addEventListener('pointerdown',event=>{const target=event.target as Element;if(!root.querySelector('.sac-mention-wrap')?.contains(target)&&!root.querySelector('[data-action="mention-reference"]')?.contains(target))this.closeMentionPicker(root);},{signal});}
+ root.querySelector<HTMLButtonElement>('[data-action="associate-studio"]')!.onclick=()=>this.associateFromDock(root);root.querySelector<HTMLButtonElement>('[data-action="dismiss-status"]')!.onclick=()=>this.setStatus(root,'');root.querySelector<HTMLSelectElement>('[data-thread-selector]')!.onchange=()=>void this.selectSession(root);root.querySelector<HTMLButtonElement>('[data-action="toggle-settings"]')!.onclick=()=>this.openSettings(root);root.querySelector<HTMLButtonElement>('[data-action="add-reference"]')!.onclick=()=>this.addCurrentReference(root);root.querySelector<HTMLButtonElement>('[data-action="mention-reference"]')!.onclick=()=>this.openReferencePicker(root);root.querySelector<HTMLButtonElement>('[data-action="snapshot"]')!.onclick=()=>this.takeSnapshot(root);root.querySelector<HTMLButtonElement>('[data-action="send-stop"]')!.onclick=()=>{if(!this.isHermesSurface(root))return;if(this.sendInFlight)void this.stopCurrentRun(root);else void this.send(root);};const textarea=root.querySelector<HTMLTextAreaElement>('textarea')!; textarea.addEventListener('input',()=>{this.saveDraft(root);for(const other of this.chatViews.keys())if(other!==root){const input=other.querySelector<HTMLTextAreaElement>('[data-composer] textarea');if(input)input.value=textarea.value;}this.updateMentionPicker(root);},{signal});textarea.addEventListener('compositionstart',()=>{this.composingInputs.add(textarea);this.closeMentionPicker(root);},{signal});textarea.addEventListener('compositionend',()=>{this.composingInputs.delete(textarea);this.updateMentionPicker(root);},{signal}); textarea.addEventListener('keydown',event=>{const refs=this.currentMentionCandidates(root);const action=mentionKeyAction({key:event.key,index:this.mentionIndex,count:refs.length,open:this.mentionOpen,isComposing:event.isComposing||this.composingInputs.has(textarea)});if(action.kind==='move'){event.preventDefault();this.mentionIndex=action.index;this.renderMentionPicker(root,refs);return;}if(action.kind==='choose'){event.preventDefault();const chosen=refs[action.index];if(chosen){this.chooseMentionReference(root,chosen);}this.closeMentionPicker(root);return;}if(action.kind==='close'){event.preventDefault();this.closeMentionPicker(root);return;}if(!this.mentionOpen&&!this.composingInputs.has(textarea)&&isSendKey(event)){event.preventDefault();void this.send(root);}},{signal});root.querySelector<HTMLFormElement>('[data-composer]')!.addEventListener('submit',event=>{event.preventDefault();if(!this.mentionOpen)void this.send(root);},{signal});textarea.addEventListener('blur',()=>{window.setTimeout(()=>{if(!signal?.aborted&&root.ownerDocument.activeElement!==textarea&&!root.querySelector('.sac-mention-option:hover'))this.closeMentionPicker(root);},0);},{signal});root.ownerDocument.addEventListener('pointerdown',event=>{const target=event.target as Element;if(!root.querySelector('.sac-mention-wrap')?.contains(target)&&!root.querySelector('[data-action="mention-reference"]')?.contains(target))this.closeMentionPicker(root);},{signal});}
  private currentMentionCandidates(root:HTMLElement){const textarea=root.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;if(this.mentionContexts.get(root)?.explicit)return this.references.list();const match=mentionQueryAtCursor(textarea.value,textarea.selectionStart,this.mentionMarkers());if(!match)return [];return filterMentionCandidates(this.references.list(),match.query);}
  private mentionMarkers(){return this.references.list().map((ref,index)=>referenceMarker(ref,index+1));}
  private mentionNumbers(){return new Map(this.references.list().map((r,i)=>[r.id,i+1]));}
- private mentionScene(){return JSON.stringify([this.currentDocumentId(),this.activeThreadId,this.connectionIdentity(),this.selectedConnectionId,this.confirmedConnectionId,this.roomConnectionVersion,this.workController.navigationVersion,this.workController.currentWorkId,this.workLoadSeq,this.historyVersion]);}
+ private mentionScene(){return JSON.stringify([this.currentDocumentId(),this.activeThreadId,this.connectionIdentity(),this.selectedConnectionId,this.confirmedConnectionId,this.chatConnectionVersion,this.workController.navigationVersion,this.workController.currentWorkId,this.workLoadSeq,this.historyVersion]);}
  private rememberMentionContext(root:HTMLElement,explicit:boolean){
   const textarea=root.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!,text=textarea.value,start=textarea.selectionStart,end=textarea.selectionEnd;
-  const basket=this.references,draft=this.activeDraft,view=this.roomViews.get(root),cleanup=this.viewCleanup.get(root),scene=this.mentionScene();
-  const context={textarea,explicit,current:()=>!this.disposed&&root.isConnected&&this.isHermesSurface(root)&&this.roomViews.has(root)&&this.roomViews.get(root)===view&&this.viewCleanup.get(root)===cleanup&&root.querySelector('[data-composer] textarea')===textarea&&this.references===basket&&this.activeDraft===draft&&this.mentionScene()===scene&&textarea.value===text&&textarea.selectionStart===start&&textarea.selectionEnd===end};
-  for(const other of this.roomViews.keys())if(other!==root)this.closeMentionPicker(other);
+  const basket=this.references,draft=this.activeDraft,view=this.chatViews.get(root),cleanup=this.viewCleanup.get(root),scene=this.mentionScene();
+  const context={textarea,explicit,current:()=>!this.disposed&&root.isConnected&&this.isHermesSurface(root)&&this.chatViews.has(root)&&this.chatViews.get(root)===view&&this.viewCleanup.get(root)===cleanup&&root.querySelector('[data-composer] textarea')===textarea&&this.references===basket&&this.activeDraft===draft&&this.mentionScene()===scene&&textarea.value===text&&textarea.selectionStart===start&&textarea.selectionEnd===end};
+  for(const other of this.chatViews.keys())if(other!==root)this.closeMentionPicker(other);
   this.mentionContexts.set(root,context);this.mentionOpen=true;return context;
  }
  private openReferencePicker(root:HTMLElement){
@@ -1471,7 +1501,7 @@ export default class HermesWorkbench extends Plugin {
     generation=this.workLoadSeq;documentId=this.currentDocumentId();workId=this.workController.currentWorkId;activeChat=this.activeThreadId;history=this.historyVersion;
     link=await readOriginal();if(!link)return;
    }
-   if(!this.chatScopeCurrent(link.workId,link.documentRootId))throw new Error('当前文档或工作区已变化，请重新核对原会话');
+   if(!this.chatScopeCurrent(link.workId,link.documentRootId))throw new Error('当前文档或项目已变化，请重新核对原会话');
    const existing=this.threads.find(thread=>thread.id===link.chatId);
    if(existing){if(existing.documentRootId!==link.documentRootId||existing.connectionId!==link.connectionId||existing.profile!==link.profile||(existing.installId||null)!==link.installId||(existing.storedSessionId||null)!==link.storedSessionId||existing.legacyBridgeUrl!==link.legacyBridgeUrl||existing.adapter!==link.adapter||existing.state!=='ready')throw new Error('原会话的本地记录已变化，请重新核对');}
    else this.threads.push(this.threadFromLink(link));
@@ -1484,7 +1514,7 @@ export default class HermesWorkbench extends Plugin {
   if(button.dataset.chatId)await this.selectChat(root,button.dataset.chatId,button.dataset.connectionId);}catch(error){this.setStatus(root,error instanceof Error?error.message:String(error));}
  }
  private setStatus(root:HTMLElement,text:string,retry?:()=>Promise<void>){
-  if(this.disposed||![...this.roomViews.keys()].some(view=>view===root||view.contains(root)))return;
+  if(this.disposed||![...this.chatViews.keys()].some(view=>view===root||view.contains(root)))return;
   if(text==='Hermes · 已连接'){this.updateConnectionUI(true);return;}
   if(text.startsWith('Hermes · 未连接')){this.connectionOk=false;this.connectionText=text;this.renderConnection(root);}
   else this.operationNotices.set(root,text);
@@ -1493,29 +1523,22 @@ export default class HermesWorkbench extends Plugin {
  }
  private renderPendingChatNotice(root:HTMLElement,text:string){const el=root.querySelector<HTMLElement>('[data-pending-chats]');if(el){el.textContent=text;el.toggleAttribute('hidden',!text);}const alert=root.querySelector<HTMLElement>('[data-status-alert]');if(alert)alert.toggleAttribute('hidden',!text&&!root.querySelector<HTMLElement>('[data-status]')?.textContent);}
  private renderConnection(root:HTMLElement){this.syncModelControls(root);this.renderReplyActivities();const inChat=this.isHermesSurface(root),connected=this.connectionOk&&this.currentConnectionReady();const badge=root.querySelector<HTMLElement>('[data-connection]');badge?.toggleAttribute('hidden',!inChat);const label=root.querySelector<HTMLElement>('[data-connection-label]');if(badge)badge.dataset.state=connected?'connected':(this.connectionText.includes('未连接')?'error':'disconnected');if(badge){const actual=this.actualConnection();badge.title=actual?`${connectionLabel(actual)}：${connectionAdvice(actual)}${!connected?'；原会话未连接，请重新连接':''}`:this.connectionText;}if(label)label.textContent=connected?'已连接':this.resumePrivateStartup?'等待恢复':!this.bridgeToken?'未配置':this.connectionText.includes('Studio 授权未通过')?'授权待更新':'未连接';const retry=root.querySelector<HTMLButtonElement>('[data-action="reconnect-hermes"]');if(retry)retry.hidden=!inChat||!this.bridgeToken||connected||(!this.connectionOk&&this.connectionText.includes('未连接')&&!this.operationNotices.get(root)&&!this.activeDraft?.pending);}
- private updateConnectionUI(syncOk:boolean,error?:unknown){if(this.disposed)return;const text=this.resumePrivateStartup?'正在等待本机连接恢复，原配对已保留。':connectionStatus({hasToken:Boolean(this.bridgeToken),syncOk,error});this.connectionText=text;this.connectionOk=syncOk;if(!syncOk){const actual=this.actualConnection();if(actual?.state==='ready')this.connectionViews=this.connectionViews.map(v=>v.id===actual.id?{...v,state:'offline'}:v);}this.roomViews.forEach((_view,root)=>{this.renderConnection(root);this.renderStatus(root);if(syncOk){this.ensureThread();this.renderThreads(root);this.renderMessages(root);}});}
+ private updateConnectionUI(syncOk:boolean,error?:unknown){if(this.disposed)return;const text=this.resumePrivateStartup?'正在等待本机连接恢复，原配对已保留。':connectionStatus({hasToken:Boolean(this.bridgeToken),syncOk,error});this.connectionText=text;this.connectionOk=syncOk;if(!syncOk){const actual=this.actualConnection();if(actual?.state==='ready')this.connectionViews=this.connectionViews.map(v=>v.id===actual.id?{...v,state:'offline'}:v);}this.chatViews.forEach((_view,root)=>{this.renderConnection(root);this.renderStatus(root);if(syncOk){this.ensureThread();this.renderThreads(root);this.renderMessages(root);}});}
  private refreshConnection(){if(!this.bridgeToken){this.updateConnectionUI(false);return Promise.resolve();}return this.reconnectController?.refreshNow()??Promise.resolve();}
  private renderThreads(root:HTMLElement){
-  root=[...this.roomViews.keys()].find(container=>container===root||container.contains(root))||root;
-  const surface=this.isHermesSurface(root)?'chat':'ekko',previousSurface=this.surfaces.get(root);if(previousSurface&&previousSurface!==surface)++this.historyVersion;this.surfaces.set(root,surface);this.renderConnection(root);this.renderStatus(root);
-  const select=root.querySelector<HTMLSelectElement>('[data-thread-selector]');if(!select)return;
-  const version=(this.sessionVersions.get(root)||0)+1;this.sessionVersions.set(root,version);
-  const workId=this.workController.currentWorkId,documentId=this.currentDocumentId(),navigation=this.workController.navigationVersion,view=this.roomViews.get(root);
-  const chats:SessionChat[]=this.threads.map(t=>this.sessionChat(t,workId));
-  const draw=(rooms:Awaited<ReturnType<RoomLinkStore['listForWork']>>)=>{
-   if(this.disposed||!this.roomViews.has(root)||this.sessionVersions.get(root)!==version||this.workController.currentWorkId!==(workId||null)||this.currentDocumentId()!==documentId||this.workController.navigationVersion!==navigation||this.roomViews.get(root)!==view)return;
-   const rows=sessionChoices(workId,chats,rooms,documentId);this.sessionRows.set(root,rows);
-   const room=this.roomViews.get(root)?.activeLink;const inRoom=root.querySelector<HTMLElement>('.hwb-chat')?.dataset.surface==='ekko';
-   const current=inRoom&&room?sessionKey({kind:'ekko',link:room}):sessionKey({kind:'hermes',link:chats.find(t=>t.chatId===this.activeThreadId)||this.sessionChat(newThread('',''),workId)});
-   select.innerHTML=rows.length?(['hermes','ekko'] as const).map(kind=>{
-    const group=rows.filter(row=>row.kind===kind);
-    return group.length?`<optgroup label="${kind==='hermes'?'AI 对话 · Hermes':'协作房间 · EKKO'}">${group.map(row=>`<option value="${escapeHtml(sessionKey(row))}" title="${escapeHtml(sessionDetails(row))}" ${sessionKey(row)===current?'selected':''}>${escapeHtml(sessionLabel(row))}</option>`).join('')}</optgroup>`:'';
-   }).join(''):'<option value="">暂无会话</option>';select.disabled=!rows.length;const selected=rows.find(row=>sessionKey(row)===current);select.title=selected?sessionDetails(selected):'';
-   const kindLabel=root.querySelector<HTMLElement>('[data-current-session-kind]');
-   if(kindLabel){kindLabel.textContent=inRoom?'协作房间':'AI 对话';kindLabel.dataset.kind=inRoom?'ekko':'hermes';}
-   this.dockRooms.get(root)?.sync();
-  };
-  draw([]);if(isValidDocumentRootId(documentId))void (workId?this.roomStore.listForWork(workId):this.roomStore.listForDocument(documentId)).then(draw).catch(error=>{if(this.sessionVersions.get(root)===version&&this.currentDocumentId()===documentId&&this.roomViews.get(root)===view)this.setStatus(root,`房间关联读取失败：${error.message}`);});
+  root=[...this.chatViews.keys()].find(container=>container===root||container.contains(root))||root;
+  this.renderConnection(root);this.renderStatus(root);
+  const select=root.querySelector<HTMLSelectElement>('[data-thread-selector]');
+  if(!select||this.disposed||!this.chatViews.has(root))return;
+  const workId=this.workController.currentWorkId;
+  const chats=this.threads.map(t=>this.sessionChat(t,workId));
+  const rows=sessionChoices(workId,chats);
+  this.sessionRows.set(root,rows);
+  const selected=rows.find(row=>row.link.chatId===this.activeThreadId);
+  select.innerHTML=rows.length?`<optgroup label="AI 对话 · Hermes">${rows.map(row=>`<option value="${escapeHtml(sessionKey(row))}" title="${escapeHtml(sessionDetails(row))}" ${row===selected?'selected':''}>${escapeHtml(sessionLabel(row))}</option>`).join('')}</optgroup>`:'<option value="">暂无会话</option>';
+  select.disabled=!rows.length;
+  select.title=selected?sessionDetails(selected):'';
+  this.dockRooms.get(root)?.sync();
  }
   private renderMessages(root:HTMLElement){const area=root.querySelector<HTMLElement>('[data-messages]')!;const thread=this.ensureThread();const failed=this.historyFailure;const historyUnavailable=thread?.hermesSessionId&&failed?.workId===this.workController.currentWorkId&&failed?.connection===this.connectionIdentity()&&failed?.chatId===thread.id&&failed?.documentRootId===thread.documentRootId;let renderer=this.messageRenderers.get(area);if(!renderer){renderer=new MessageRenderer<any>(area,(message,doc)=>renderMessageMarkup({...message,workflowActions:true,taskIntegration},doc));this.messageRenderers.set(area,renderer);}renderer.render(JSON.stringify([this.workController.currentWorkId,this.draftIdentity(),thread?.id]),thread?.messages||[],historyUnavailable?'<div class="sac-empty"><h2>历史暂不可读取</h2><p>已保留原对话的关联。恢复 Hermes 连接后重试，无需新建对话。</p></div>':renderEmptyStateMarkup());this.renderProposal(root);}
  private renderProposal(root:HTMLElement){
@@ -1528,17 +1551,17 @@ export default class HermesWorkbench extends Plugin {
   panel.querySelector<HTMLButtonElement>('[data-accept-proposal]')!.onclick=()=>void this.accept(root);
   panel.querySelector<HTMLButtonElement>('[data-accept-proposal]')!.disabled=this.proposalNeedsReview||this.accepting;
   panel.querySelector<HTMLButtonElement>('[data-reject-proposal]')!.disabled=this.accepting;
-  panel.querySelector<HTMLButtonElement>('[data-reject-proposal]')!.onclick=()=>{if(this.accepting)return;this.pendingProposal=null;this.proposalNeedsReview=false;for(const view of this.roomViews.keys())this.renderProposal(view);this.setStatus(root,'已关闭修改建议；如曾尝试写入，请按未决提示核对正文');};
+  panel.querySelector<HTMLButtonElement>('[data-reject-proposal]')!.onclick=()=>{if(this.accepting)return;this.pendingProposal=null;this.proposalNeedsReview=false;for(const view of this.chatViews.keys())this.renderProposal(view);this.setStatus(root,'已关闭修改建议；如曾尝试写入，请按未决提示核对正文');};
  }
- private renderReferences(root:HTMLElement){const area=root.querySelector<HTMLElement>('[data-references]')!;const refs=this.references.list();this.workController.updateReferenceSummary?.(refs.length);area.toggleAttribute('hidden',refs.length===0);area.innerHTML=renderReferenceBasketMarkup(refs);area.querySelectorAll<HTMLButtonElement>('[data-remove-reference]').forEach(button=>button.onclick=()=>{const before=this.references.list();if(!this.references.remove(button.dataset.removeReference!))return;const textarea=root.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;const edit=renumberReferenceMarkers(textarea,before,this.references.list());if(edit.text!==textarea.value)applyReferenceEdit(textarea,edit,false);for(const viewRoot of this.roomViews.keys()){this.renderReferences(viewRoot);this.closeMentionPicker(viewRoot);}});}
+ private renderReferences(root:HTMLElement){const area=root.querySelector<HTMLElement>('[data-references]')!;const refs=this.references.list();this.workController.updateReferenceSummary?.(refs.length);area.toggleAttribute('hidden',refs.length===0);area.innerHTML=renderReferenceBasketMarkup(refs);area.querySelectorAll<HTMLButtonElement>('[data-remove-reference]').forEach(button=>button.onclick=()=>{const before=this.references.list();if(!this.references.remove(button.dataset.removeReference!))return;const textarea=root.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;const edit=renumberReferenceMarkers(textarea,before,this.references.list());if(edit.text!==textarea.value)applyReferenceEdit(textarea,edit,false);for(const viewRoot of this.chatViews.keys()){this.renderReferences(viewRoot);this.closeMentionPicker(viewRoot);}});}
  private async addCurrentReference(root:HTMLElement){
   if(!this.isHermesSurface(root))return;
   const basket=this.references,draft=this.activeDraft,documentRootId=this.currentDocumentId();
   if(!isValidDocumentRootId(documentRootId)){this.setStatus(root,'请先打开一个思源文档');return;}
   const textarea=root.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;
-  const view=this.roomViews.get(root),cleanup=this.viewCleanup.get(root),thread=this.activeThreadId,connection=this.connectionIdentity(),selected=this.selectedConnectionId,confirmed=this.confirmedConnectionId,connectionVersion=this.roomConnectionVersion;
+  const view=this.chatViews.get(root),cleanup=this.viewCleanup.get(root),thread=this.activeThreadId,connection=this.connectionIdentity(),selected=this.selectedConnectionId,confirmed=this.confirmedConnectionId,connectionVersion=this.chatConnectionVersion;
   const navigation=this.workController.navigationVersion,workId=this.workController.currentWorkId,generation=this.workLoadSeq,history=this.historyVersion;
-  const current=()=>!this.disposed&&root.isConnected&&this.roomViews.has(root)&&this.roomViews.get(root)===view&&this.viewCleanup.get(root)===cleanup&&root.querySelector('[data-composer] textarea')===textarea&&this.isHermesSurface(root)&&this.references===basket&&this.activeDraft===draft&&this.activeThreadId===thread&&this.currentDocumentId()===documentRootId&&this.connectionIdentity()===connection&&this.selectedConnectionId===selected&&this.confirmedConnectionId===confirmed&&this.roomConnectionVersion===connectionVersion&&this.workController.navigationVersion===navigation&&this.workController.currentWorkId===workId&&this.workLoadSeq===generation&&this.historyVersion===history;
+  const current=()=>!this.disposed&&root.isConnected&&this.chatViews.has(root)&&this.chatViews.get(root)===view&&this.viewCleanup.get(root)===cleanup&&root.querySelector('[data-composer] textarea')===textarea&&this.isHermesSurface(root)&&this.references===basket&&this.activeDraft===draft&&this.activeThreadId===thread&&this.currentDocumentId()===documentRootId&&this.connectionIdentity()===connection&&this.selectedConnectionId===selected&&this.confirmedConnectionId===confirmed&&this.chatConnectionVersion===connectionVersion&&this.workController.navigationVersion===navigation&&this.workController.currentWorkId===workId&&this.workLoadSeq===generation&&this.historyVersion===history;
   const editor=this.currentEditor(),input=extractEditorContext({document:root.ownerDocument,activeProtyle:editor?.protyle?.element||null,rootID:documentRootId});
   if(!input.focusBlockId||!input.selection){this.setStatus(root,'请先选择要引用的文字');return;}
   try{
@@ -1546,7 +1569,7 @@ export default class HermesWorkbench extends Plugin {
    basket.add({id:`quote-${++this.quoteSeq}`,blockId:input.focusBlockId,documentRootId:input.documentId,documentTitle:input.title,selectedText:input.selection,startOffset:null,endOffset:null,capturedBlockKramdown:k,expectedOriginal:k,createdAt:new Date().toISOString()});
    // Capture belongs to the original basket; a late read must not repaint a new scene.
    if(current()){
-    for(const viewRoot of this.roomViews.keys())this.renderReferences(viewRoot);
+    for(const viewRoot of this.chatViews.keys())this.renderReferences(viewRoot);
     this.setStatus(root,'');
    }
   }catch(e:any){if(current())this.setStatus(root,`加入引用失败：${e.message}`);}
@@ -1555,7 +1578,7 @@ export default class HermesWorkbench extends Plugin {
   const version=++this.snapshotVersion,workId=this.workController.currentWorkId,chatId=this.activeThreadId,connection=this.connectionIdentity();
   const documentRootId=this.currentDocumentId();
   if(!isValidDocumentRootId(documentRootId)){this.setStatus(root,'请先打开一个思源文档');return null;}
-  const current=()=>!this.disposed&&this.roomViews.has(root)&&version===this.snapshotVersion&&this.currentDocumentId()===documentRootId&&this.workController.currentWorkId===workId&&this.activeThreadId===chatId&&this.connectionIdentity()===connection;
+  const current=()=>!this.disposed&&this.chatViews.has(root)&&version===this.snapshotVersion&&this.currentDocumentId()===documentRootId&&this.workController.currentWorkId===workId&&this.activeThreadId===chatId&&this.connectionIdentity()===connection;
   const editor=this.currentEditor();const input=extractEditorContext({document,activeProtyle:editor?.protyle?.element||null,rootID:documentRootId,recentBlockIds:this.recentBlockIds});
   try{const enriched=await enrichEditorContext(input,id=>this.api('/api/block/getBlockKramdown',{id}));if(!current())return null;this.snapshot=buildSnapshot(enriched,{maxChars:12000});this.setStatus(root,'上下文已刷新');return this.snapshot;}
   catch(e:any){if(current())this.setStatus(root,`读取上下文失败：${e.message}`);return null;}
@@ -1585,7 +1608,7 @@ export default class HermesWorkbench extends Plugin {
   const contextText=buildContextPayload(items,120000-refLength);
   return {...base,contextText:contextText||'本次未附加文档正文'};
  }
- private setGenerating(root:HTMLElement,generating:boolean){this.modelControlsGenerating=generating;this.updateModelLocks();for(const panel of this.roomViews.keys())applyGeneratingState(panel,generating);if(!this.roomViews.has(root)&&root.isConnected)applyGeneratingState(root,generating);}
+ private setGenerating(root:HTMLElement,generating:boolean){this.modelControlsGenerating=generating;this.updateModelLocks();for(const panel of this.chatViews.keys())applyGeneratingState(panel,generating);if(!this.chatViews.has(root)&&root.isConnected)applyGeneratingState(root,generating);}
  private async stopCurrentRun(root:HTMLElement){
   if(!this.isHermesSurface(root))return;
   if(this.activeRunPhase==='preparing'){this.preSubmitCancelled=true;this.setStatus(root,'发送前已取消；草稿已保留，未请求 Hermes 停止');return;}
@@ -1612,7 +1635,7 @@ export default class HermesWorkbench extends Plugin {
   const frozenThread={...t};
   const frozenBridgeUrl=this.bridgeUrl,frozenBridgeToken=this.bridgeToken;
   const sendDocument=documentRootId,sendView=this.viewCleanup.get(root),sendScene=this.workLoadSeq;
-  const sendDraft=this.activeDraft,sendReferences=this.references,sendRoomView=this.roomViews.get(root),sendIdentity=this.mentionScene();
+  const sendDraft=this.activeDraft,sendReferences=this.references,sendChatView=this.chatViews.get(root),sendIdentity=this.mentionScene();
   const sendScopeId=this.threadWorkId,sendConnection=this.threadConnection;
   this.rememberThreads();
   const sendScope=sendConnection?this.sessionMemory.scope(sendScopeId,sendConnection):undefined;
@@ -1623,7 +1646,7 @@ export default class HermesWorkbench extends Plugin {
    if(sendScope)sendScope.threads=threads;
    if(current)this.threads=threads;
   };
-  const sendCurrent=()=>!this.disposed&&root.isConnected&&this.viewCleanup.get(root)===sendView&&this.currentDocumentId()===sendDocument&&this.workLoadSeq===sendScene&&this.activeThreadId===frozenThread.id&&this.bridgeUrl===frozenBridgeUrl&&this.bridgeToken===frozenBridgeToken&&this.mentionScene()===sendIdentity&&this.activeDraft===sendDraft&&this.references===sendReferences&&this.roomViews.get(root)===sendRoomView&&root.querySelector('[data-composer] textarea')===textarea&&this.isHermesSurface(root);
+  const sendCurrent=()=>!this.disposed&&root.isConnected&&this.viewCleanup.get(root)===sendView&&this.currentDocumentId()===sendDocument&&this.workLoadSeq===sendScene&&this.activeThreadId===frozenThread.id&&this.bridgeUrl===frozenBridgeUrl&&this.bridgeToken===frozenBridgeToken&&this.mentionScene()===sendIdentity&&this.activeDraft===sendDraft&&this.references===sendReferences&&this.chatViews.get(root)===sendChatView&&root.querySelector('[data-composer] textarea')===textarea&&this.isHermesSurface(root);
   this.sendInFlight=true;
   this.activeRunPhase='preparing';this.preSubmitCancelled=false;
   try{
@@ -1644,7 +1667,7 @@ export default class HermesWorkbench extends Plugin {
    snapshot=await this.prepareRequestSnapshot(root,documentRootId,choice,refs);
    if(this.preSubmitCancelled)return;
    const current=this.threads.find(item=>item.id===t.id);
-   if(this.workController.currentWorkId!==workId||this.activeThreadId!==frozenThread.id||this.currentDocumentId()!==documentRootId||this.bridgeUrl!==frozenBridgeUrl||this.bridgeToken!==frozenBridgeToken||current?.connectionId!==frozenThread.connectionId||current?.storedSessionId!==frozenThread.storedSessionId||current?.state!==frozenThread.state||JSON.stringify(this.references.list())!==originalRefs||JSON.stringify(this.workController.contextChoice)!==originalChoice)throw new Error('发送前工作区、会话、连接或资料已变化；草稿已保留');
+   if(this.workController.currentWorkId!==workId||this.activeThreadId!==frozenThread.id||this.currentDocumentId()!==documentRootId||this.bridgeUrl!==frozenBridgeUrl||this.bridgeToken!==frozenBridgeToken||current?.connectionId!==frozenThread.connectionId||current?.storedSessionId!==frozenThread.storedSessionId||current?.state!==frozenThread.state||JSON.stringify(this.references.list())!==originalRefs||JSON.stringify(this.workController.contextChoice)!==originalChoice)throw new Error('发送前项目、会话、连接或资料已变化；草稿已保留');
    const latest=await this.workStore.chatLink(t.id);
    if(this.preSubmitCancelled)return;
    if(!latest||latest.workId!==link.workId||latest.documentRootId!==link.documentRootId||latest.connectionId!==link.connectionId||latest.adapter!==link.adapter||latest.profile!==link.profile||latest.installId!==link.installId||latest.storedSessionId!==link.storedSessionId||latest.state!==link.state)throw new Error('发送前会话关联已变化；草稿已保留');
@@ -1662,7 +1685,7 @@ export default class HermesWorkbench extends Plugin {
   const waitingNotice='消息已接受，正在等待回复';
   const activityConnection=this.connectionIdentity(),activityKey=JSON.stringify([activityConnection,t.id]);let activityRevision:number|undefined;
   const finishActivity=(state:'unread'|'review')=>{if(activityRevision!==undefined&&!this.disposed){this.replyActivities.update(activityKey,activityRevision,state,assistantId);this.renderReplyActivities();}};
-  const renderObservedMessages=()=>{if(!this.disposed&&this.activeThreadId===t.id&&this.workController.currentWorkId===workId&&this.connectionIdentity()===activityConnection)for(const panel of this.roomViews.keys())if(panel.isConnected)this.renderMessages(panel);};
+  const renderObservedMessages=()=>{if(!this.disposed&&this.activeThreadId===t.id&&this.workController.currentWorkId===workId&&this.connectionIdentity()===activityConnection)for(const panel of this.chatViews.keys())if(panel.isConnected)this.renderMessages(panel);};
   const ownsMaterials=()=>JSON.stringify(sendReferences.list())===originalRefs&&JSON.stringify(this.workController.contextChoice)===originalChoice;
   const accept=()=>{if(accepted)return;accepted=true;if(sendCurrent()&&textarea.value===draftText&&ownsMaterials()){prepareOutgoingMessage(textarea);consumedDraft=true;}updateOriginalThread(item=>appendUserTurn(item,text,refs,{documentId:snapshot.documentId,focusBlockId:snapshot.focusBlockId,nearby:snapshot.nearby}));renderObservedMessages();if(sendCurrent())this.setStatus(root,waitingNotice);};
   const update=(content:string,status?:'complete'|'cancelled'|'error')=>{
@@ -1717,7 +1740,7 @@ export default class HermesWorkbench extends Plugin {
    else update(result.text,'complete');
    finishActivity(result.text.trim()?'unread':'review');
    // Only consume the unchanged materials of the draft accepted by this request.
-   if(consumedDraft&&sendCurrent()&&textarea.value===''&&ownsMaterials()){sendReferences.clear();this.workController.clearOnceContext();for(const panel of this.roomViews.keys())if(panel.isConnected)this.renderReferences(panel);}
+   if(consumedDraft&&sendCurrent()&&textarea.value===''&&ownsMaterials()){sendReferences.clear();this.workController.clearOnceContext();for(const panel of this.chatViews.keys())if(panel.isConnected)this.renderReferences(panel);}
    if(sendCurrent())this.updateConnectionUI(true);
   }catch(e:any){
    if(blockerDurable&&!legacyRoute&&!accepted&&e instanceof BridgeRunRejectedError){
@@ -1740,9 +1763,9 @@ export default class HermesWorkbench extends Plugin {
   const available=()=>!this.disposed&&root.isConnected&&this.viewCleanup.get(root)===view&&this.connectionIdentity()===connection;
   const idle=()=>!this.chatBusy()&&!this.pendingProposal&&!this.workController.isTransitioning;
   const check=()=>{if(!available()||!idle())throw Error('当前视图、连接或操作状态已变化，请稍后重新打开原会话');};
-  check();let navigation=this.workController.navigationVersion,activeChat=this.activeThreadId,history=this.historyVersion,generation=this.workLoadSeq,room=this.roomViews.get(root)?.activeLink;
-  const sceneCurrent=()=>navigation===this.workController.navigationVersion&&activeChat===this.activeThreadId&&history===this.historyVersion&&generation===this.workLoadSeq&&room===this.roomViews.get(root)?.activeLink;
-  const ownScene=()=>{activeChat=this.activeThreadId;history=this.historyVersion;generation=this.workLoadSeq;room=this.roomViews.get(root)?.activeLink;};
+  check();let navigation=this.workController.navigationVersion,activeChat=this.activeThreadId,history=this.historyVersion,generation=this.workLoadSeq;
+  const sceneCurrent=()=>navigation===this.workController.navigationVersion&&activeChat===this.activeThreadId&&history===this.historyVersion&&generation===this.workLoadSeq;
+  const ownScene=()=>{activeChat=this.activeThreadId;history=this.historyVersion;generation=this.workLoadSeq;};
   const readOriginal=async()=>{
    const link=await this.workStore.chatLink(expected.chatId);check();
    if(!sceneCurrent())throw Error('文档或会话选择已变化，请重新打开原会话');
@@ -1757,12 +1780,12 @@ export default class HermesWorkbench extends Plugin {
    if(!link.workId){const preparation=this.prepareChatOperation(root,link.documentRootId,undefined,available);navigation=this.workController.navigationVersion;const owner=await preparation.scope;if(!preparation.isCurrent()||owner!==null)throw Error('原文档归属已变化，请核对原会话');}
    ownScene();link=await readOriginal();
   }
-  if(!this.chatScopeCurrent(link.workId,link.documentRootId))throw Error('原文档或工作区未确认，请重新核对');
+  if(!this.chatScopeCurrent(link.workId,link.documentRootId))throw Error('原文档或项目未确认，请重新核对');
   const thread=this.threads.find(item=>item.id===link.chatId);
   if(!thread||thread.connectionId!==link.connectionId||thread.documentRootId!==link.documentRootId||thread.adapter!==link.adapter||thread.profile!==link.profile||(thread.installId||null)!==link.installId||(thread.storedSessionId||null)!==link.storedSessionId||thread.legacyBridgeUrl!==link.legacyBridgeUrl)throw Error('原会话本地身份已变化，请重新核对');
   this.documentPanels.get(root)?.show('chat');
   if(this.activeThreadId!==link.chatId){await this.selectChat(root,link.chatId,link.connectionId);check();}
-  else{this.roomViews.get(root)?.leave();this.renderThreads(root);this.renderMessages(root);}
+  else{this.renderThreads(root);this.renderMessages(root);}
   if(this.activeThreadId!==link.chatId)throw Error('原会话暂未打开，提示已保留');
   const area=root.querySelector<HTMLElement>('[data-messages]');
   if(area&&row.messageId)this.messageRenderers.get(area)?.revealMessage(row.messageId);
@@ -1774,7 +1797,7 @@ export default class HermesWorkbench extends Plugin {
   const proposal=structuredClone(source),connection=this.connectionIdentity(),navigation=this.workController.navigationVersion,workId=this.workController.currentWorkId,view=this.viewCleanup.get(root);
   const current=()=>!this.disposed&&root.isConnected&&this.viewCleanup.get(root)===view&&this.pendingProposal===source&&this.activeThreadId===proposal.threadId&&this.connectionIdentity()===connection&&this.workController.navigationVersion===navigation&&this.workController.currentWorkId===workId&&this.currentDocumentId()===proposal.chatRootId;
   const check=()=>{if(!current())throw Error('原会话、目标文档或视图已变化，请重新核对修改建议');};
-  const render=()=>{if(!this.disposed)for(const panel of this.roomViews.keys())this.renderProposal(panel);};
+  const render=()=>{if(!this.disposed)for(const panel of this.chatViews.keys())this.renderProposal(panel);};
   const report=(message:string)=>{if(!this.disposed&&root.isConnected&&this.viewCleanup.get(root)===view)this.setStatus(root,message);};
   const intent={id:`write:${proposal.threadId}:${proposal.targetDocumentId}`,kind:'write' as const,workId,state:'unknown' as const,details:`修改建议写入意图；目标文档=${proposal.targetDocumentId}，${proposal.items.length} 块；attemptId=${crypto.randomUUID()}。结果未确认时请核对原文，勿重复写入。`,updatedAt:new Date().toISOString()};
   let fenced=false,attempted=false;
@@ -1811,7 +1834,7 @@ export default class HermesWorkbench extends Plugin {
  }
  private async openDockReading(root:HTMLElement,workId=this.workController.currentWorkId,current=()=>true):Promise<void>{
   if(this.disposed||!root.isConnected)return;
-  if(this.workController.isTransitioning)throw Error('工作区正在切换，完成后请再打开。');
+  if(this.workController.isTransitioning)throw Error('项目正在切换，完成后请再打开。');
   if(!workId){await this.quickPickers.get(root)?.openFor('read');return;}
   if(!this.readerFeature)throw Error('阅读页暂不可用，请核对思源版本及插件加载状态。');
   await this.readerFeature.openWork(workId);
@@ -1823,11 +1846,11 @@ export default class HermesWorkbench extends Plugin {
    verifyScope:async scope=>{
     if(!isValidDocumentRootId(scope.id)||await this.workHost.getDocumentRoot(scope.id)!==scope.id)throw Error('当前原生文档已变化，请重新打开。');
     if(scope.kind!=='document'&&(!(await this.workStore.listWorksReadOnly(this.workflowStorage)).includes(scope.id)
-       ||(await this.workHost.getAttrs(scope.id))['custom-ai-work-v0']!=='1'))throw Error('此工作区的正式归属已变化，请重新选择。');
+       ||(await this.workHost.getAttrs(scope.id))['custom-ai-work-v0']!=='1'))throw Error('此项目的正式归属已变化，请重新选择。');
    }});
  }
  private openOrdinaryChat(element:HTMLElement,context:ModelChatMountContext){
-  const panel=new ModelChatPanel({...context,element,pluginName:this.identity.name,service:this.ordinaryChatService(),
+  const panel=new ModelChatPanel({...context,element,defaultTarget:()=>this.chatPreferences.resolve(context.scope),pluginName:this.identity.name,service:this.ordinaryChatService(),
    current:()=>!this.disposed&&context.current(),manageProviders:(opener,useCodex)=>this.openChatProviders(opener,useCodex)});
   this.modelChatPanels.add(panel);
   void panel.open().catch(()=>{if(element.isConnected&&context.current())element.textContent='未能打开模型对话，请重开后核对本机记录。';});
@@ -1880,15 +1903,14 @@ export default class HermesWorkbench extends Plugin {
  private async openDockRooms(root:HTMLElement,initial?:DockRoom){
   this.setChatMenuOpen(root,false);
   const dock=this.dockRooms.get(root),doc=root.ownerDocument;
-  if(!dock||this.associationOpen||this.closeRoomAssociation)return;
+  if(!dock||this.associationOpen)return;
   const origin=foregroundNativeTabPanel(doc);
   const visible=()=>!this.disposed&&root.isConnected&&this.dockRooms.get(root)===dock&&foregroundNativeTabPanel(doc)===origin;
   let current=visible;
   try{
-   if(this.chatBusy()||this.pendingProposal||this.workController.isTransitioning||this.ekkoSettings.isPairing||
-      [...this.roomViews.values()].some(room=>room.isSending))throw Error('请先完成当前发送、修改或工作区切换。');
+   if(this.chatBusy()||this.pendingProposal||this.workController.isTransitioning)throw Error('请先完成当前发送、修改或项目切换。');
    const target=this.dockRoomScope(doc);
-   if(!target)throw Error('请先打开一篇思源文档或进入工作区，再关联 Hermes 群聊。');
+   if(!target)throw Error('请先打开一篇思源文档或进入项目，再关联 Hermes 群聊。');
    // Custom tabs own their Work. An ordinary document may have an unrelated chat retained on screen.
    let scope:RoomScope;
    if(origin&&!origin.matches('.protyle')&&target.workId!==null){
@@ -1901,7 +1923,7 @@ export default class HermesWorkbench extends Plugin {
     if(!current())return;
     scope=workId?{workId}:{workId:null,documentRootId:id};
    }
-   if(initial&&!sameRoomScope(initial.scope,scope))throw Error('群聊所属的文档或工作区已变化，请重新选择。');
+   if(initial&&!sameRoomScope(initial.scope,scope))throw Error('群聊所属的文档或项目已变化，请重新选择。');
    const base=current,connection=this.connectionIdentity();
    current=()=>{
     if(!base()||this.settingsSaving||connection!==this.connectionIdentity())return false;
@@ -1934,17 +1956,13 @@ export default class HermesWorkbench extends Plugin {
  }
  private showModelConversation(root:HTMLElement){
   this.dockRooms.get(root)?.close();
-  const room=this.roomViews.get(root);
-  if(room?.isSending)throw Error('当前房间正在发送，请等待发送完成。');
-  if(root.querySelector<HTMLElement>('.hwb-chat')?.dataset.surface==='ekko')room?.leave();
   this.documentPanels.get(root)?.show('model-chat');
  }
  private showWorkConversation(root:HTMLElement):void{
   this.dockRooms.get(root)?.close();
-  const room=this.roomViews.get(root);
-  if(!this.isHermesSurface(root)){
-   if(room?.isSending)throw Error('当前房间正在发送消息，完成后可返回工作对话。');
-   room?.leave();
+  const shell=this.chatViews.get(root);
+  if(shell&&shell.dataset.surface!=='chat'){
+   shell.dataset.surface='chat';this.renderThreads(root);
   }
   this.documentPanels.get(root)?.show('chat');
  }
@@ -1954,9 +1972,9 @@ export default class HermesWorkbench extends Plugin {
   const targetActive=()=>this.workController.currentWorkId===workId&&this.threadWorkId===workId&&this.threadConnection===connection&&this.threads.some(thread=>thread.id===this.activeThreadId);
   const reveal=()=>this.showWorkConversation(this.showChatDock('work'));
   const chooseChat=()=>this.openWorkPage({kind:'detail',workId,section:'sessions'});
-  const blocked=()=>this.chatBusy()||this.pendingProposal||this.activeDraft?.pending||this.newChatInFlight||this.ekkoSettings.isPairing||this.associationOpen||[...this.roomViews.values()].some(view=>view.isSending);
+  const blocked=()=>this.chatBusy()||this.pendingProposal||this.activeDraft?.pending||this.newChatInFlight||this.associationOpen;
   if(origin===workId){
-   if(this.workController.isTransitioning)throw Error('工作区正在切换，完成后可回到工作对话。');
+   if(this.workController.isTransitioning)throw Error('项目正在切换，完成后可回到工作对话。');
    if(targetActive()){reveal();return;}
    if(blocked())throw Error('请先处理当前对话中的生成、关联或待核对操作。');
    return chooseChat();
@@ -1983,13 +2001,13 @@ export default class HermesWorkbench extends Plugin {
      const linked=fresh.find(link=>link.chatId===id);
      const bindingKeys=['workId','documentRootId','connectionId','adapter','profile','installId','storedSessionId','legacyBridgeUrl','state'] as const;
      const intact=original?linked&&bindingKeys.every(key=>original[key]===linked[key]):!fresh.length&&memory.threads.includes(remembered!);
-     if(!sameOrigin()||this.workController.navigationVersion!==restore.navigation||!intact)throw Error('原对话关系已变化，请回到工作区详情核对。');
+     if(!sameOrigin()||this.workController.navigationVersion!==restore.navigation||!intact)throw Error('原对话关系已变化，请回到项目详情核对。');
      restore.links=fresh;this.readerChatRestore=restore;
     }
    });
    restore.navigation=this.workController.navigationVersion;await entering;
    if(this.disposed||this.connectionIdentity()!==connection||this.workController.navigationVersion!==restore.navigation)return;
-   if(!targetActive()||this.activeThreadId!==id)throw Error('原对话已变化，请从工作区详情重新核对。');
+   if(!targetActive()||this.activeThreadId!==id)throw Error('原对话已变化，请从项目详情重新核对。');
    reveal();
   }finally{if(this.readerChatRestore===restore)this.readerChatRestore=undefined;}
  }
@@ -2008,39 +2026,49 @@ export default class HermesWorkbench extends Plugin {
  }
  private async preparePageSession(workId:string,association=false):Promise<HTMLElement>{
   if(this.disposed||this.chatBusy()||this.pendingProposal)throw new Error('当前生成或待处理修改期间不能切换会话；请先完成当前操作');
-  if(association&&this.workController.currentWorkId!==workId)throw new Error('请先进入此工作区，再关联会话。当前会话和草稿已保留。');
+  if(association&&this.workController.currentWorkId!==workId)throw new Error('请先进入此项目，再关联会话。当前会话和草稿已保留。');
   if(this.workController.currentWorkId!==workId)await this.workController.enterWork(workId);
-  if(this.disposed||this.chatBusy()||this.pendingProposal||this.workController.currentWorkId!==workId)throw new Error('当前工作区或生成状态已变化，请重新打开会话');
+  if(this.disposed||this.chatBusy()||this.pendingProposal||this.workController.currentWorkId!==workId)throw new Error('当前项目或生成状态已变化，请重新打开会话');
   return this.showChatDock('work');
  }
- private mountWorkPage(element:HTMLElement,context:WorkPageContext|null):WorkPage{
+ private mountWorkPage(element:HTMLElement,context:WorkPageContext|null,editors?:Protyle[]):WorkPage{
   markPluginRoot(element,this.name);
   const openMaterial=async(id:string,documentId:string,current:()=>boolean,mode:'document'|'pdf')=>{
    if(this.disposed||!current())return;
    const reader=this.readerFeature;
-   if(!reader)throw Error('阅读页暂不可用，请重新打开工作区。');
-   await reader.openWorkSource(id,documentId,{label:'返回工作区资料',open:async visible=>{
+   if(!reader)throw Error('阅读页暂不可用，请重新打开项目。');
+   await reader.openWorkSource(id,documentId,{label:'返回项目资料',open:async visible=>{
     if(visible()&&!this.disposed)await this.openWorkPage({kind:'detail',workId:id,section:'documents'});
    }},undefined,mode);
   };
   const preview=homeTodoSource(this.todoService);
-  const page:WorkPage=new WorkPage(element,{taskIntegration,catalog:this.workCatalog,context,focusTimer:this.focusTimer,
+  const page:WorkPage=new WorkPage(element,{taskIntegration,catalog:this.workCatalog,context,focusTimer:this.focusTimer,projectColors:this.projectColors,
    scenes:{
     calendar:(host,state,group,closed)=>new CalendarPanel({
      ...this.calendarOptions(host.ownerDocument),host,initialDay:state.day,plan:state.planning,
      intent:{kind:'browse',view:state.view,category:state.category,group},closed,
+     openProjectTimeline:(id,day)=>page.openProjectTimeline(id,day),
      addTask:(dueDay,category)=>this.openTodos({compose:true,dueDay,category,group})
     }),
     tasks:(host,seed,onSection,closed)=>new TodoPanel(this.todoService,{...this.todoOptions(host.ownerDocument),host,onSection},seed,closed)
    },
-   homeCalendar:{history:this.calendarHistory,agenda:{...preview,verifyGroupWork:this.verifyGroupWork,reschedule:(...args)=>this.todoService.reschedule(...args)},
+   homeCalendar:{history:this.calendarHistory,agenda:{...preview,dailyNotes:this.dailyLinks,verifyGroupWork:this.verifyGroupWork,reschedule:(...args)=>this.todoService.reschedule(...args)},
     enabled:()=>this.calendarUsage?.enabled??false,
     dueDays:(start,end,current,group,category)=>dueDays(preview,start,end,current,group,category)},
+   graphService:this.todoService,projectService:this.todoService,
+   diary:{
+    notes:this.dailyNotes,editors,
+    tasks:{service:this.todoService,storage:this.workflowStorage,projects:(id?:string)=>this.selectableWorks(id),
+     projectNames:()=>page.workNames(),openBlock:async(id:string)=>{if(!this.disposed)await openTab({app:this.app,doc:{id,action:['cb-get-focus']}});}},
+    create:(host,id,ready)=>new Protyle(this.app,host,{blockId:id,rootId:id,action:[],
+     render:{title:false,breadcrumb:false,gutter:true,scroll:true,background:false},after:ready}),
+    openWindow:id=>openWindow({doc:{id}}),report:message=>{if(!this.disposed)showMessage(message,5000,'error');}
+   },
    homeTodos:{service:preview,taskFocus:this.taskFocus,verifyGroupWork:this.verifyGroupWork,open:seed=>this.openTodos(seed),
     openBlock:async id=>{if(!this.disposed)await openTab({app:this.app,doc:{id,action:['cb-get-focus']}});}},
    pluginName:this.name,botRooms:(workId,pageCurrent,signal)=>this.hermesRoomPort({workId},pageCurrent,signal),
    shelf:this.canReadInWorkbench()?{
-    choose:()=>{void this.readerFeature?.open().catch(()=>showMessage('无法打开阅读工作区列表，请重试。',5000,'error'));},
+    choose:()=>{void this.readerFeature?.open().catch(()=>showMessage('无法打开阅读项目列表，请重试。',5000,'error'));},
     start:(snapshot,home)=>this.readingShelf.start(snapshot,home),
     setOnShelf:(entry,on)=>this.readingShelf.setOnShelf(entry,on),
     open:async(entry,current)=>{
@@ -2052,10 +2080,11 @@ export default class HermesWorkbench extends Plugin {
    recentReading:this.canReadInWorkbench()?(id,titleOf)=>this.readerFeature!.recentReading(id,titleOf):undefined,
    documentResumes:()=>this.workStore.listResume(),
    hasReadingProgress:id=>this.readerFeature?.hasReadingProgress(id)??Promise.resolve(false),actions:{
+   todayNote:()=>{void this.openDiary();},
    calendar:(day,plan,intent)=>this.openCalendar(day,plan,intent),shortcuts:()=>this.showActions(),
    todos:workId=>this.openTodos({workId}),
    addTodo:workId=>this.openTodos({workId,compose:true}),
-   modelChat:(id,current)=>{if(this.disposed||!current())return;const root=this.showChatDock('work');const scope=this.dockChatScope(root.ownerDocument);if(scope?.kind!=='work'||scope.id!==id)throw Error('请在此工作区的详情页重新打开模型对话。');this.showModelConversation(root);},
+   modelChat:(id,current)=>{if(this.disposed||!current())return;const root=this.showChatDock('work');const scope=this.dockChatScope(root.ownerDocument);if(scope?.kind!=='work'||scope.id!==id)throw Error('请在此项目的详情页重新打开模型对话。');this.showModelConversation(root);},
    resumeReading:this.canReadInWorkbench()?(id,reading,current)=>this.readerFeature!.resumeReading(id,reading,()=>!this.disposed&&current()):undefined,
    resumeDocument:async(id,documentId,current)=>{
     await this.workController.resumeWork(id,{documentId,isCurrent:()=>!this.disposed&&current(),beforeSelect:async()=>{
@@ -2072,14 +2101,14 @@ export default class HermesWorkbench extends Plugin {
    addPdfMaterial:this.canReadInWorkbench()?async(workId,file,current)=>{
     if(this.disposed||!current())return;
     const reader=this.readerFeature;
-    if(!reader)throw Error('阅读页暂不可用，请重新打开工作区。');
+    if(!reader)throw Error('阅读页暂不可用，请重新打开项目。');
     const sourceId=await reader.importWorkPdf(workId,file,current);
     await openMaterial(workId,sourceId,current,'pdf');
    }:undefined,
    addEpubMaterial:this.canReadInWorkbench()?async(workId,file,current,navigationCopy)=>{
     if(this.disposed||!current())return;
     const reader=this.readerFeature;
-    if(!reader)throw Error('阅读页暂不可用，请重新打开工作区。');
+    if(!reader)throw Error('阅读页暂不可用，请重新打开项目。');
     const sourceId=await reader.importWorkEpub(workId,file,current,navigationCopy);
     await openMaterial(workId,sourceId,current,'document');
    }:undefined,
@@ -2102,10 +2131,10 @@ export default class HermesWorkbench extends Plugin {
    setGroup:(id,group,expected,current)=>this.workService.setGroup(id,group,expected,()=>!this.disposed&&current()),
    setStatus:async(id,status,expectedStatus,current)=>{
     const canChange=()=>!this.disposed&&current()&&!this.chatBusy()&&!this.pendingProposal;
-    if(!canChange())throw Error('请先处理正在回复或待接受的修改，再更改工作状态');
+    if(!canChange())throw Error('请先处理正在回复或待接受的修改，再更改项目状态');
     const work=await this.workService.readWork(id);
-    if(!work)throw Error('工作区已移除或暂时无法读取');
-    if(!canChange()||work.status!==expectedStatus)throw Error('页面或工作状态已变化，请刷新后重新确认');
+    if(!work)throw Error('项目已移除或暂时无法读取');
+    if(!canChange()||work.status!==expectedStatus)throw Error('页面或项目状态已变化，请刷新后重新确认');
     await this.workService.setStatus(id,status,true,{expectedStatus,isCurrent:canChange});
     return true;
    },
@@ -2117,13 +2146,13 @@ export default class HermesWorkbench extends Plugin {
     if(current&&current!==captured.documentId)throw new Error('当前编辑器已切换文档；请重新从目标文档打开主页，再关联资料');
     const work=await this.workService.readWork(id);
     if(!currentPage())return false;
-    if(!work)throw new Error('工作区已移除，请刷新后重新选择');
+    if(!work)throw new Error('项目已移除，请刷新后重新选择');
     if(this.chatBusy()||this.pendingProposal||this.currentDocumentId()!==current)throw new Error('当前文档或会话状态已变化，请重新核对关联目标');
-    if(!await askDecision(element,{title:'关联工作区资料',accept:'关联资料',
+    if(!await askDecision(element,{title:'关联项目资料',accept:'关联资料',
       message:documentLinkConfirmation({id:captured.documentId,title:captured.title},work)}))return false;
     if(!currentPage())return false;
     const checkCurrent=()=>{
-     if(!currentPage())throw new Error('资料选择已改变，请重新选择工作区');
+     if(!currentPage())throw new Error('资料选择已改变，请重新选择项目');
      if(this.chatBusy()||this.pendingProposal)throw new Error('当前会话状态已变化；未关联资料，请处理后重新确认');
      const after=this.currentDocumentId();
      if(after&&after!==captured.documentId)throw new Error('当前编辑器已切换文档；未关联旧文档');
@@ -2132,57 +2161,43 @@ export default class HermesWorkbench extends Plugin {
     await this.workService.linkExternalDocument(id,captured.documentId,true,checkCurrent);
     return true;
    },
-   newChat:async id=>{const root=await this.preparePageSession(id);this.roomViews.get(root)?.leave();await this.startNewChat(root);},
+   newChat:async id=>{const root=await this.preparePageSession(id);await this.startNewChat(root);},
    associateChat:async(id,current)=>{const root=this.showChatDock('work');await this.associateStudio(root,id,current);},
-   openChat:async(id,link)=>{const root=await this.preparePageSession(id);this.roomViews.get(root)?.leave();await this.selectChat(root,link.chatId,link.connectionId);},
-   associateRoom:(id,current)=>this.openWorkRoom(element,id,current),
-   openRoom:(id,link,current)=>this.openWorkRoom(element,id,current,link),
+   openChat:async(id,link)=>{const root=await this.preparePageSession(id);await this.selectChat(root,link.chatId,link.connectionId);},
   }});
   return page;
  }
- private disposeRoomView(root:HTMLElement){
+ private disposeChatView(root:HTMLElement){
   this.dockNavigation.get(root)?.dispose();this.dockNavigation.delete(root);
   this.sidebars.unmount(root);
-  this.modelChatDocks.get(root)?.dispose();this.modelChatDocks.delete(root);this.modelControls.get(root)?.dispose();this.modelControls.delete(root);this.adoptionPanels.get(root)?.dispose();this.adoptionPanels.delete(root);this.adoptionSources.delete(root);this.knowledgePanels.get(root)?.dispose();this.knowledgePanels.delete(root);this.replySyncPanels.get(root)?.dispose();this.replySyncPanels.delete(root);this.activityPanels.get(root)?.dispose();this.activityPanels.delete(root);this.settingsDialog?.dispose();this.documentPanels.get(root)?.dispose();this.documentPanels.delete(root);this.quickPickers.get(root)?.dispose();this.quickPickers.delete(root);this.statusRetry.delete(root);this.operationNotices.delete(root);if(this.associationRoot===root)this.closeAssociation();if(this.roomViews.has(root))this.saveDraft(root);this.viewCleanup.get(root)?.();this.viewCleanup.delete(root);this.sessionVersions.set(root,(this.sessionVersions.get(root)||0)+1);this.workController.detachRoot(root);this.roomViews.get(root)?.dispose();this.roomViews.delete(root);}
- private chatBusy(){return Boolean(this.workPageRoomView?.isSending)||[...this.modelControls.values()].some(control=>control.isSaving)||this.settingsSaving||this.sendInFlight||this.preparing||Boolean(this.abortController)||this.accepting||Boolean(this.answerAdoption?.isBusy);}
+  this.modelChatDocks.get(root)?.dispose();this.modelChatDocks.delete(root);this.modelControls.get(root)?.dispose();this.modelControls.delete(root);this.adoptionPanels.get(root)?.dispose();this.adoptionPanels.delete(root);this.adoptionSources.delete(root);this.knowledgePanels.get(root)?.dispose();this.knowledgePanels.delete(root);this.replySyncPanels.get(root)?.dispose();this.replySyncPanels.delete(root);this.activityPanels.get(root)?.dispose();this.activityPanels.delete(root);this.settingsDialog?.dispose();this.documentPanels.get(root)?.dispose();this.documentPanels.delete(root);this.quickPickers.get(root)?.dispose();this.quickPickers.delete(root);this.statusRetry.delete(root);this.operationNotices.delete(root);if(this.associationRoot===root)this.closeAssociation();if(this.chatViews.has(root))this.saveDraft(root);this.viewCleanup.get(root)?.();this.viewCleanup.delete(root);this.workController.detachRoot(root);this.chatViews.delete(root);}
+ private chatBusy(){return [...this.modelControls.values()].some(control=>control.isSaving)||this.settingsSaving||this.sendInFlight||this.preparing||Boolean(this.abortController)||this.accepting||Boolean(this.answerAdoption?.isBusy);}
  private bindChatActions(root:HTMLElement):void{
   root.querySelector<HTMLButtonElement>('[data-action="chat-actions-menu"]')!.onclick=()=>this.setChatMenuOpen(root,root.querySelector<HTMLElement>('[data-chat-menu]')!.hidden);
-  root.querySelector<HTMLButtonElement>('[data-action="associate-ekko"]')!.onclick=()=>{this.setChatMenuOpen(root,false);void this.associateRoom(undefined,()=>true,root);};
   root.querySelector<HTMLButtonElement>('[data-action="chat-menu-new"]')!.onclick=()=>{this.setChatMenuOpen(root,false);void this.startNewChat(root);};
   root.querySelector<HTMLButtonElement>('[data-action="open-associated-chat"]')!.onclick=()=>this.openAssociatedChat(root);
  }
  private updateAssociationButtons(disabled:boolean):void {
-  for(const root of this.roomViews.keys())root.querySelectorAll<HTMLButtonElement>('[data-action="associate-studio"],[data-action="chat-actions-menu"]').forEach(button=>button.disabled=disabled);
+  for(const root of this.chatViews.keys())root.querySelectorAll<HTMLButtonElement>('[data-action="associate-studio"],[data-action="chat-actions-menu"]').forEach(button=>button.disabled=disabled);
  }
  private closeAssociation(){this.associationGeneration++;this.associationDirectory?.dispose();this.associationDirectory=undefined;this.associationOverlay?.remove();this.associationOverlay=undefined;this.associationRoot=undefined;this.associationOpen=false;this.updateAssociationButtons(false);}
  private chatScopeKey(workId=this.workController.currentWorkId,documentId=this.workController.activeDocumentId||this.currentDocumentId()){return workId||JSON.stringify(['document',documentId]);}
- private captureRoomScopeRetention(documentId:string):()=>void {
-  const bridge=this.connectionIdentity(),connectionVersion=this.roomConnectionVersion;
-  const rooms=[...this.roomViews].map(([root,view])=>({root,view,link:view.activeLink,cleanup:this.viewCleanup.get(root)}));
-  return ()=>{
-   if(this.disposed||this.settingsSaving||this.ekkoSettings.isPairing||this.currentDocumentId()!==documentId||this.connectionIdentity()!==bridge||this.roomConnectionVersion!==connectionVersion)return;
-   for(const room of rooms)if(room.root.isConnected&&this.roomViews.get(room.root)===room.view&&this.viewCleanup.get(room.root)===room.cleanup)room.view.retainActiveRoomAfterScopePreparation(room.link,documentId);
-  };
- }
  private prepareChatOperation(root:HTMLElement,documentRootId:string,targetWorkId?:string,pageCurrent:()=>boolean=()=>true){
-  const retainRooms=this.captureRoomScopeRetention(this.currentDocumentId());
-  const originalRoomView=this.roomViews.get(root),originalRoom=originalRoomView?.activeLink,roomConnectionVersion=this.roomConnectionVersion;
+  const chatConnectionVersion=this.chatConnectionVersion;
   const operation=++this.chatScopePreparationVersion,documentId=this.currentDocumentId(),connection=this.connectionIdentity(),view=this.viewCleanup.get(root),selected=this.selectedConnectionId,confirmed=this.confirmedConnectionId;
   const targetIdentity=()=>{const target=this.selectedConnection();return target?JSON.stringify([target.id,target.kind,target.profile,target.installId]):'';},identity=targetIdentity();
-  let workId=this.workController.currentWorkId,scene=this.chatScopeKey(),generation=this.workLoadSeq,navigation=this.workController.navigationVersion,expectedRoom=originalRoom,scopePreparing=true;
-  const isCurrent=()=>!this.disposed&&pageCurrent()&&!this.settingsSaving&&!this.ekkoSettings.isPairing&&this.roomConnectionVersion===roomConnectionVersion&&operation===this.chatScopePreparationVersion&&this.roomViews.get(root)===originalRoomView&&(!scopePreparing||originalRoomView?.activeLink===expectedRoom)&&root.isConnected&&this.roomViews.has(root)&&this.viewCleanup.get(root)===view&&this.currentDocumentId()===documentId&&this.connectionIdentity()===connection&&this.selectedConnectionId===selected&&this.confirmedConnectionId===confirmed&&targetIdentity()===identity&&this.workController.navigationVersion===navigation&&this.workController.currentWorkId===workId&&this.chatScopeKey()===scene&&this.workLoadSeq===generation;
+  let workId=this.workController.currentWorkId,scene=this.chatScopeKey(),generation=this.workLoadSeq,navigation=this.workController.navigationVersion;
+  const isCurrent=()=>!this.disposed&&pageCurrent()&&!this.settingsSaving&&this.chatConnectionVersion===chatConnectionVersion&&operation===this.chatScopePreparationVersion&&root.isConnected&&this.chatViews.has(root)&&this.viewCleanup.get(root)===view&&this.currentDocumentId()===documentId&&this.connectionIdentity()===connection&&this.selectedConnectionId===selected&&this.confirmedConnectionId===confirmed&&targetIdentity()===identity&&this.workController.navigationVersion===navigation&&this.workController.currentWorkId===workId&&this.chatScopeKey()===scene&&this.workLoadSeq===generation;
   const beforeSceneChange=(owner:string|null)=>{
    if(!isCurrent())throw new Error('文档、连接或视图已变化，请重新操作');
    // Only the controller's proven transition may own one scene load. An external
    // reload during that load increments the version again and invalidates this action.
-   workId=owner;scene=this.chatScopeKey(owner,documentRootId);generation++;expectedRoom=null;
+   workId=owner;scene=this.chatScopeKey(owner,documentRootId);generation++;
   };
   const preparing=targetWorkId?Promise.resolve(targetWorkId):this.workController.prepareChatScope(documentRootId,{isCurrent,beforeSceneChange});
   // prepareChatScope increments navigation synchronously before its first read.
   navigation=this.workController.navigationVersion;
-  const retainRoom=()=>{if(isCurrent())retainRooms();};
-  const scope=preparing.then(owner=>{if(isCurrent()){retainRoom();scopePreparing=false;}return owner;},error=>{if(isCurrent()){retainRoom();scopePreparing=false;}throw error;});
-  return {scope,isCurrent};
+  return {scope:preparing,isCurrent};
  }
  private chatScopeCurrent(workId:string|null,documentId:string){return !this.disposed&&this.workController.currentWorkId===workId&&(workId!==null||this.workController.activeDocumentId===documentId)&&this.currentDocumentId()===documentId;}
  private connectionIdentity(){return this.sessionMemory.connection(this.bridgeUrl,this.bridgeToken);}
@@ -2195,139 +2210,19 @@ export default class HermesWorkbench extends Plugin {
   if(!scope.threads.length){scope.threads=this.threads.map(thread=>({...thread,messages:[]}));scope.selected=this.activeThreadId;}
   this.threads=scope.threads;this.activeThreadId=this.threads.some(thread=>thread.id===scope.selected)?scope.selected:this.threads[0]?.id||'';
   this.threadWorkId=scopeId;this.threadConnection=connection;this.activateDraft();this.rememberThreads();
-  for(const root of this.roomViews.keys()){this.renderThreads(root);this.renderMessages(root);}
+  for(const root of this.chatViews.keys()){this.renderThreads(root);this.renderMessages(root);}
  }
  private activateDraft(){
   if(!this.threadConnection){this.threadWorkId=this.chatScopeKey();this.threadConnection=this.connectionIdentity();this.rememberThreads();}
   this.activeDraft=this.sessionMemory.draft(this.chatScopeKey(),this.draftIdentity(),this.activeThreadId);
   this.references=this.activeDraft.references;
   this.workController.restoreContext(this.activeDraft.context);
-  for(const root of this.roomViews.keys()){const textarea=root.querySelector<HTMLTextAreaElement>('[data-composer] textarea');if(textarea)textarea.value=this.activeDraft.text;this.renderReferences(root);this.closeMentionPicker(root);this.operationNotices.delete(root);this.statusRetry.delete(root);this.renderStatus(root);this.syncModelControls(root,true);}
+  for(const root of this.chatViews.keys()){const textarea=root.querySelector<HTMLTextAreaElement>('[data-composer] textarea');if(textarea)textarea.value=this.activeDraft.text;this.renderReferences(root);this.closeMentionPicker(root);this.operationNotices.delete(root);this.statusRetry.delete(root);this.renderStatus(root);this.syncModelControls(root,true);}
  }
- private refreshSessionViews(){this.rememberThreads();for(const root of this.roomViews.keys())this.renderThreads(root);this.workTab?.refresh();}
  private setScopePreparationStatus(root:HTMLElement,message:string):void {
-  if(this.isHermesSurface(root))this.setStatus(root,message);else this.roomViews.get(root)?.showScopePreparationError(message);
+  this.setStatus(root,message);
  }
- private async openWorkRoom(root:HTMLElement, workId:string, pageCurrent:()=>boolean, link?:RoomLink):Promise<void> {
-  const bridge=this.connectionIdentity(), version=this.roomConnectionVersion;
-  const current=()=>!this.disposed && root.isConnected && pageCurrent() && !this.settingsSaving && !this.ekkoSettings.isPairing
-    && this.connectionIdentity()===bridge && this.roomConnectionVersion===version;
-  if(!current()||this.closeRoomAssociation)return;
-  if(this.chatBusy()||this.pendingProposal||[...this.roomViews.values()].some(view=>view.isSending))throw Error('请先完成当前生成、发送或修改。');
-  const verify=async(id:string|null,stillCurrent:()=>boolean)=>{
-   if(!stillCurrent()||id!==workId||!isValidDocumentRootId(id))throw Error('工作区或连接已变化，请重新打开房间。');
-   const [registered,record]=await Promise.all([this.workStore.listWorksReadOnly(),this.workService.readWork(id)]);
-   if(!stillCurrent())throw Error('工作区或连接已变化，请重新打开房间。');
-   if(!registered.includes(id)||record?.id!==id)throw Error('工作区已移除或标记已变化，请重新核对。');
-   return record.title;
-  };
-  let title:string;
-  try { title=await verify(link ? link.workId : workId,current); }
-  catch(error){if(current())throw error;return;}
-  await this.showRoomDialog(root,current,dialogCurrent=>{
-   const check=async(id:string|null)=>{await verify(id,dialogCurrent);};
-   const sources=async()=>{
-    await check(workId);
-    const rows=await this.roomAvailableSources(workId,false);
-    if(!dialogCurrent())throw Error('工作区或连接已变化，请重新选择资料。');
-    return rows;
-   };
-   const checkSource=async(source:SelectedRoomSource)=>{
-    if(source.kind!=='document'||!(await sources()).some(row=>row.source.documentId===source.documentId))
-     throw Error('资料已移出这个工作区，请重新选择。');
-   };
-   let drafts=this.workPageRoomDrafts.get(bridge);
-   if(!drafts){drafts=new Map();this.workPageRoomDrafts.set(bridge,drafts);}
-   return {
-    getWorkId:()=>workId,getDocumentRootId:()=>workId,drafts,availableSources:sources,
-    loadSource:async source=>{await checkSource(source);const value=await this.roomLoadSource(source);await checkSource(source);return value;},
-    store:{
-     listForWork:async id=>{await check(id);return this.roomStore.listForWork(id);},
-     linkRoom:async row=>{await this.roomStore.linkRoom(row,()=>check(row.workId));if(dialogCurrent())this.refreshSessionViews();},
-     unlinkRoom:async row=>{await this.roomStore.unlinkRoom(row,()=>check(row.workId));if(dialogCurrent())this.refreshSessionViews();},
-     assertLinked:async(id,identity,roomId,doc)=>{await check(id);return this.roomStore.assertLinked(id,identity,roomId,doc);},
-    },
-   };
-  },{id:workId,title,link});
- }
- private async associateRoom(targetWorkId?:string|null,pageCurrent:()=>boolean=()=>true,originRoot?:HTMLElement){
-  if(this.closeRoomAssociation)return;
-  const root=originRoot||this.showChatDock('work'),documentId=this.currentDocumentId(),retainRooms=this.captureRoomScopeRetention(this.currentDocumentId());
-  const viewIdentity=this.roomViews.get(root),cleanup=this.viewCleanup.get(root),bridgeUrl=this.bridgeUrl,bridgeToken=this.bridgeToken,connectionVersion=this.roomConnectionVersion,originalRoom=viewIdentity?.activeLink;
-  let workId=this.workController.currentWorkId,navigation=this.workController.navigationVersion,scene=this.chatScopeKey(),generation=this.workLoadSeq,expectedRoom=originalRoom,scopePreparing=true;
-  const current=()=>!this.disposed&&pageCurrent()&&!this.settingsSaving&&!this.ekkoSettings.isPairing&&this.roomConnectionVersion===connectionVersion&&root.isConnected&&this.roomViews.get(root)===viewIdentity&&(!scopePreparing||viewIdentity?.activeLink===expectedRoom)&&this.viewCleanup.get(root)===cleanup&&this.currentDocumentId()===documentId&&this.bridgeUrl===bridgeUrl&&this.bridgeToken===bridgeToken&&this.workController.currentWorkId===workId&&this.workController.navigationVersion===navigation&&this.chatScopeKey()===scene&&this.workLoadSeq===generation;
-  try {
-   if(!isValidDocumentRootId(documentId))throw Error('请先打开一个思源文档');
-   if(this.chatBusy()||this.pendingProposal||this.workController.isTransitioning||this.ekkoSettings.isPairing||[...this.roomViews.values()].some(view=>view.isSending))throw Error('请先完成当前生成、发送、修改或文档归属核对');
-   if(targetWorkId!==undefined&&targetWorkId!==workId)throw Error('请先进入此工作区，再关联房间');
-   const prepared=this.workController.prepareChatScope(documentId,{isCurrent:current,beforeSceneChange:owner=>{
-    if(!current())throw Error('文档、连接或视图已变化，请重新关联');
-    workId=owner;scene=this.chatScopeKey(owner,documentId);generation++;expectedRoom=null;
-   }});
-   navigation=this.workController.navigationVersion;
-   const owner=await prepared;if(!current())return;
-   if(targetWorkId!==undefined&&owner!==targetWorkId)throw Error('当前文档不属于所选工作区，请核对后再关联');
-   workId=owner;
-   retainRooms();
-   scopePreparing=false;
-  }catch(error){if(current()){retainRooms();this.setScopePreparationStatus(root,error instanceof Error?error.message:String(error));}return;}
-  await this.showRoomDialog(root,current,(dialogCurrent,close)=>({
-   store:this.roomStore,getWorkId:()=>workId,getDocumentRootId:()=>documentId,availableSources:id=>this.roomAvailableSources(id),
-   loadSource:source=>this.roomLoadSource(source),onChanged:()=>this.refreshSessionViews(),onOpenLink:async link=>{
-   if(!dialogCurrent()||this.chatBusy()||this.pendingProposal||this.workController.isTransitioning)return;
-   const active=this.roomViews.get(root);if(!active)throw Error('房间侧栏暂不可用，请重新打开');
-   this.saveDraft(root);await active.enter();
-   if(!dialogCurrent()||this.roomViews.get(root)!==active)return;
-   await active.openRoom(link.roomId,link);
-   if(dialogCurrent()&&this.roomViews.get(root)===active&&active.activeLink){close();this.renderThreads(root);}
-  }}));
- }
- private async showRoomDialog(root:HTMLElement,current:()=>boolean,options:(dialogCurrent:()=>boolean,close:()=>void)=>RoomDialogOptions,work?:{id:string;title:string;link?:RoomLink}):Promise<void>{
-  if(!current()||this.closeRoomAssociation)return;
-  const doc=root.ownerDocument,invoker=doc.activeElement as HTMLElement|null;
-  const bridgeUrl=this.bridgeUrl,capabilityToken=this.bridgeToken;
-  const overlay=doc.createElement('div');markPluginRoot(overlay,this.name);overlay.className='sac-room-association';overlay.dataset.workbenchRoomAssociation='';
-  overlay.innerHTML='<div role="dialog" aria-modal="true" aria-label="关联 EKKO 房间"><button type="button" data-close-room>关闭</button><section data-ekko-panel></section></div>';
-  doc.body.append(overlay);
-  const closeButton=overlay.querySelector<HTMLButtonElement>('[data-close-room]')!;
-  let observer: MutationObserver|undefined;
-  const checkPage=()=>{if(!current())close();};
-  const close=()=>{
-   observer?.disconnect();doc.removeEventListener('visibilitychange',checkPage);
-   if(this.closeRoomAssociation===close)this.closeRoomAssociation=undefined;
-   if(this.workPageRoomView===view)this.workPageRoomView=undefined;
-   view.dispose();overlay.remove();
-   if(work&&current()){
-    const origin=invoker?.isConnected&&root.contains(invoker)?invoker:root.querySelector<HTMLElement>('[data-page-action="associate-room"]');
-    origin?.focus({preventScroll:true});
-   }
-  };
-  const dialogCurrent=()=>this.closeRoomAssociation===close && overlay.isConnected && current();
-  const view=new EkkoRoomUI(overlay,{...options(dialogCurrent,close),taskIntegration,isCurrent:dialogCurrent,
-   getBridgeIdentity:()=>JSON.stringify([this.connectionIdentity(),this.roomConnectionVersion]),openConnectionSettings:()=>{close();this.openSettings(root,'ekko');},
-   client:()=>new EkkoBridgeClient({bridgeUrl,capabilityToken}),pendingStore:this.pendingRoomSendStore,
-  });
-  this.closeRoomAssociation=close;
-  closeButton.addEventListener('click',close);
-  if(work){
-   this.workPageRoomView=view;overlay.dataset.workRoom=work.id;
-   const heading=doc.createElement('h2'),header=doc.createElement('header');
-   heading.textContent=work.title+' · Ekko 房间';closeButton.before(header);header.append(heading,closeButton);
-   overlay.querySelector('[role="dialog"]')!.setAttribute('aria-label',heading.textContent);
-   overlay.addEventListener('keydown',event=>trapDialogKey(event,overlay,false,close));
-   closeButton.focus();
-   const Observer=doc.defaultView?.MutationObserver;
-   if(Observer){
-    observer=new Observer(checkPage);
-    for(let parent:HTMLElement|null=root;parent;parent=parent.parentElement)
-     observer.observe(parent,{childList:true,attributes:true,attributeFilter:['class','hidden','aria-hidden','style']});
-   }
-   doc.addEventListener('visibilitychange',checkPage);
-  }
-  await view.enter();
-  if(work?.link&&dialogCurrent())await view.openRoom(work.link.roomId,work.link);
- }
- private workflowIdle(root:HTMLElement):boolean{return !this.disposed&&root.isConnected&&this.roomViews.has(root)&&!this.chatBusy()&&!this.pendingProposal&&!this.workController.isTransitioning;}
+ private workflowIdle(root:HTMLElement):boolean{return !this.disposed&&root.isConnected&&this.chatViews.has(root)&&!this.chatBusy()&&!this.pendingProposal&&!this.workController.isTransitioning;}
  private async openAnswerWorkflow(root:HTMLElement,button:HTMLButtonElement):Promise<void>{
   if(!this.workflowIdle(root)||!this.isHermesSurface(root))throw Error('请先处理当前生成、导航或修改建议');
   const thread=this.threads.find(item=>item.id===this.activeThreadId),id=button.closest<HTMLElement>('[data-message-id]')?.dataset.messageId,message=thread?.messages.find(item=>item.id===id);
@@ -2336,21 +2231,11 @@ export default class HermesWorkbench extends Plugin {
   const current=()=>this.iterationScene(root)===scene&&this.threads.find(item=>item.id===thread.id)?.messages.some(item=>item.id===id&&item.role==='assistant'&&item.status==='complete'&&item.content===body)===true;
   if(button.dataset.messageAction==='adopt'){
    const url=this.bridgeUrl,token=this.bridgeToken,documentId=this.currentDocumentId();if(!isValidDocumentRootId(documentId))throw Error('请先打开要追加的原文档');
-   const namespace=await pairedBridgeNamespace(url,token);if(!current()||!this.workflowIdle(root)||url!==this.bridgeUrl||token!==this.bridgeToken)throw Error('回答来源已变化');
+   const namespace=await pairedBridgeNamespace(this.privateDesktop?.pairingOrigin??url,token);if(!current()||!this.workflowIdle(root)||url!==this.bridgeUrl||token!==this.bridgeToken)throw Error('回答来源已变化');
    const source:AdoptionSource={conversationKey:JSON.stringify(['hermes-answer-v1',namespace,thread.adapter,thread.connectionId,thread.profile,thread.installId||null,thread.storedSessionId||thread.id,thread.legacyBridgeUrl||null]),...(message.remoteMessageId?{messageId:message.remoteMessageId}:{}),role:'assistant',complete:true,content:body,documentId};
-   const sourceCurrent=()=>current()&&!this.disposed&&root.isConnected&&this.roomViews.has(root)&&!this.settingsSaving&&!this.sendInFlight&&!this.preparing&&!this.abortController&&!this.accepting&&!this.pendingProposal&&!this.workController.isTransitioning;
+   const sourceCurrent=()=>current()&&!this.disposed&&root.isConnected&&this.chatViews.has(root)&&!this.settingsSaving&&!this.sendInFlight&&!this.preparing&&!this.abortController&&!this.accepting&&!this.pendingProposal&&!this.workController.isTransitioning;
    this.showAnswerAdoption(root,source,sourceCurrent);
   }
- }
- private async openRoomAnswerWorkflow(root:HTMLElement,action:'adopt'|'task-draft',answer:RoomAnswerSource,isRoomCurrent:()=>boolean):Promise<void>{
-  const scene=this.iterationScene(root),url=this.bridgeUrl,token=this.bridgeToken;
-  const current=()=>this.iterationScene(root)===scene&&isRoomCurrent()&&this.currentDocumentId()===answer.documentId;
-  if(!current()||!this.workflowIdle(root)||this.isHermesSurface(root))throw Error('原回答或房间状态已变化，请重新选择');
-  if(action!=='adopt')return;
-  if(!isValidDocumentRootId(answer.documentId))throw Error('请先打开要追加的原文档');
-  const namespace=await pairedBridgeNamespace(url,token);if(!current()||!this.workflowIdle(root)||url!==this.bridgeUrl||token!==this.bridgeToken)throw Error('回答来源已变化');
-  const link=answer.link,source:AdoptionSource={conversationKey:JSON.stringify(['ekko-answer-v1',namespace,link.connectionId,link.deviceId,link.accountUserId,link.roomId]),messageId:answer.messageId,role:'assistant',complete:true,content:answer.content,documentId:answer.documentId};
-  this.showAnswerAdoption(root,source,()=>current()&&!this.disposed&&root.isConnected&&this.roomViews.has(root)&&!this.settingsSaving&&!this.sendInFlight&&!this.preparing&&!this.abortController&&!this.accepting&&!this.pendingProposal&&!this.workController.isTransitioning);
  }
  private getAnswerAdoption():AnswerAdoptionController {
   return this.answerAdoption??=new AnswerAdoptionController({storage:this.workflowStorage,pendingStore:this.workStore.pendingPort(this.workflowStorage),native:new SiYuanAnswerAdoptionNative({api:(path,body)=>this.api(path,body),document,lute:window.Lute}),isCurrent:source=>[...this.adoptionSources.values()].some(value=>value.key===JSON.stringify(source)&&value.current())});
@@ -2364,15 +2249,15 @@ export default class HermesWorkbench extends Plugin {
   const panel=new AnswerAdoptionPanel(overlay,{controller:this.getAnswerAdoption(),source,target:source?{documentId:source.documentId,title:readEditorDocumentTitle(this.currentEditor()?.protyle?.element)||'当前文档'}:undefined,listNotebooks:()=>this.workHost.listNotebooks(),copyText:async text=>{const clipboard=root.ownerDocument.defaultView?.navigator.clipboard;if(!clipboard?.writeText)throw Error('剪贴板不可用，请选择原文复制');await clipboard.writeText(text);},isCurrent,onClose:()=>{overlay.remove();if(this.adoptionPanels.get(root)===panel){this.adoptionPanels.delete(root);this.adoptionSources.delete(root);}}});
   this.adoptionPanels.set(root,panel);overlay.querySelector<HTMLButtonElement>('[data-adoption-action="close"]')?.focus({preventScroll:true});
  }
- private iterationScene(root:HTMLElement):string {return JSON.stringify([this.disposed,root.isConnected,this.currentDocumentId(),this.workController.currentWorkId,this.workController.navigationVersion,this.workLoadSeq,this.activeThreadId,this.connectionIdentity(),this.roomViews.get(root)?.activeLink,root.querySelector<HTMLElement>('.hwb-chat')?.dataset.surface]);}
+ private iterationScene(root:HTMLElement):string {return JSON.stringify([this.disposed,root.isConnected,this.currentDocumentId(),this.workController.currentWorkId,this.workController.navigationVersion,this.workLoadSeq,this.activeThreadId,this.connectionIdentity(),root.querySelector<HTMLElement>('.hwb-chat')?.dataset.surface]);}
  private getKnowledgeScope(choice:KnowledgeScopeChoice,signal?:AbortSignal):Promise<KnowledgeScope>{return boundedKnowledgeRead(readSignal=>this.readKnowledgeScope(choice,readSignal),signal);}
  private async readKnowledgeScope(choice:KnowledgeScopeChoice,signal:AbortSignal):Promise<KnowledgeScope>{
   signal?.throwIfAborted();if(choice==='all')return freezeKnowledgeScope({kind:'all'});
   const documentId=this.currentDocumentId(),workId=this.workController.currentWorkId,navigation=this.workController.navigationVersion;
-  const check=()=>{signal?.throwIfAborted();if(this.disposed||documentId!==this.currentDocumentId()||workId!==this.workController.currentWorkId||navigation!==this.workController.navigationVersion)throw Error('当前文档或工作区已变化，请重新检索');};
+  const check=()=>{signal?.throwIfAborted();if(this.disposed||documentId!==this.currentDocumentId()||workId!==this.workController.currentWorkId||navigation!==this.workController.navigationVersion)throw Error('当前文档或项目已变化，请重新检索');};
   const host=new SiYuanWorkHost((path,body)=>{check();return this.api(path,body,signal);});const service=new WorkService(host,this.workStore);
   let ids=[documentId];
-  if(choice==='work'){if(!workId)throw Error('当前没有选定工作区，可检索当前文档');const children=await boundedKnowledgeRead(()=>host.listDescendantDocuments(workId),signal);check();const external=await boundedKnowledgeRead(()=>service.listExternalDocuments(workId),signal);check();ids=[documentId,workId,...children,...external];}
+  if(choice==='work'){if(!workId)throw Error('当前没有选定项目，可检索当前文档');const children=await boundedKnowledgeRead(()=>host.listDescendantDocuments(workId),signal);check();const external=await boundedKnowledgeRead(()=>service.listExternalDocuments(workId),signal);check();ids=[documentId,workId,...children,...external];}
   const roots=[...new Set(ids.filter(isValidDocumentRootId))];if(!roots.length||roots.length>200)throw Error('请先选择有效且不超过 200 篇的文档范围');
   const documents:KnowledgeDocument[]=[];
   for(const rootId of roots){const info=await boundedKnowledgeRead(readSignal=>this.api('/api/block/getBlockInfo',{id:rootId},readSignal),signal);check();if(!info||info.rootID!==rootId||info.id!==undefined&&info.id!==rootId)throw Error('文档来源未核实');const title=await boundedKnowledgeRead(()=>host.getDocumentTitle(rootId),signal);check();documents.push({rootId,box:info.box,path:info.path,title});}
@@ -2383,11 +2268,10 @@ export default class HermesWorkbench extends Plugin {
   this.knowledgePanels.set(root,panel);
  }
  private async addKnowledgeReference(root:HTMLElement,block:KnowledgeBlock,isCurrent:()=>boolean):Promise<void>{
-  const current=()=>!this.disposed&&root.isConnected&&this.roomViews.has(root)&&isCurrent()&&!this.chatBusy()&&!this.pendingProposal&&!this.workController.isTransitioning;
+  const current=()=>!this.disposed&&root.isConnected&&this.chatViews.has(root)&&isCurrent()&&!this.chatBusy()&&!this.pendingProposal&&!this.workController.isTransitioning;
   if(!current())throw Error('页面或操作状态已变化，引用未加入');
-  if(!this.isHermesSurface(root)){const view=this.roomViews.get(root)!;await view.addReferenceSource({label:block.title||'检索原文',source:{kind:'selection',documentId:block.rootId,blockId:block.id,selectedText:block.markdown,originalBlock:block.markdown}},current);return;}
   this.references.add({id:`quote-${++this.quoteSeq}`,blockId:block.id,documentRootId:block.rootId,documentTitle:block.title,selectedText:block.markdown,startOffset:null,endOffset:null,capturedBlockKramdown:block.markdown,expectedOriginal:block.markdown,createdAt:new Date().toISOString()});
-  for(const view of this.roomViews.keys())this.renderReferences(view);
+  for(const view of this.chatViews.keys())this.renderReferences(view);
  }
  private async replyTargetCurrent(expected:ChatLink):Promise<boolean>{
   const actual=(await this.workStore.listAllChatsReadOnly(this.workflowStorage)).find(link=>link.chatId===expected.chatId);
@@ -2423,7 +2307,7 @@ export default class HermesWorkbench extends Plugin {
  private mountQuickPicker(root:HTMLElement,shell:HTMLElement):void {
   const picker=new WorkQuickPicker(shell,{taskIntegration,
    load:async()=>readWorkRows(await this.workStore.listWorks(),4,async id=>{
-    try{const work=await this.workService.readWork(id);return work?{id,title:work.title,goal:work.goal,group:work.group,status:work.status}:{id,title:id,goal:'',status:'',error:'工作区已移除或主文档暂时无法读取'};}
+    try{const work=await this.workService.readWork(id);return work?{id,title:work.title,goal:work.goal,group:work.group,status:work.status}:{id,title:id,goal:'',status:'',error:'项目已移除或主文档暂时无法读取'};}
     catch(error){return {id,title:id,goal:'',status:'',error:error instanceof Error?error.message:String(error)};}
    }),
    currentDocument:()=>{const id=this.currentDocumentId();if(!id)return null;return {id,title:readEditorDocumentTitle(this.currentEditor()?.protyle?.element)};},
@@ -2435,7 +2319,7 @@ export default class HermesWorkbench extends Plugin {
    link:async(id,doc,current)=>{
     const navigation=this.workController.navigationVersion;
     const beforeWrite=()=>{
-     if(this.disposed||!root.isConnected||!current()||this.workController.isTransitioning||navigation!==this.workController.navigationVersion)throw Error('文档或工作区已变化，请重新确认关联。');
+     if(this.disposed||!root.isConnected||!current()||this.workController.isTransitioning||navigation!==this.workController.navigationVersion)throw Error('文档或项目已变化，请重新确认关联。');
      if(this.chatBusy()||this.pendingProposal)throw Error('生成或待处理修改期间不能关联资料');
     };
     beforeWrite();
@@ -2444,7 +2328,7 @@ export default class HermesWorkbench extends Plugin {
    create:()=>this.createWorkFromDock(),
    browse:current=>this.openWorkFromDock(root,workListRoute,current),
    status:message=>this.setScopePreparationStatus(root,message),
-   confirm:message=>askDecision(shell,{title:'关联工作区资料',message,accept:'关联资料'}),
+   confirm:message=>askDecision(shell,{title:'关联项目资料',message,accept:'关联资料'}),
   });
   this.quickPickers.set(root,picker);
  }
@@ -2461,7 +2345,7 @@ export default class HermesWorkbench extends Plugin {
   if(retry&&(sourceToken||sourceUrl!==DEFAULT_BRIDGE_URL||recoveryId!==retry.id||settings.hermesConnectionId!==retry.preference))return;
   let restored;
   if(typeof recoveryId==='string'&&/^[a-f0-9]{64}$/.test(recoveryId)&&this.desktopBridge.available()){
-   try{restored=await this.desktopBridge.ensure(sourceUrl,'restore',recoveryId);}
+   try{restored=await this.desktopBridge.ensure(sourceUrl,'restore',recoveryId,undefined,false,true);}
    catch(error){
     // A private pairing need not have a primary token. If its listener is
     // still booting there is no authenticated catalog yet to drive retries.
@@ -2487,7 +2371,7 @@ export default class HermesWorkbench extends Plugin {
    if(!current())return;
   }
   this.privateDesktop=restored&&privateEndpoint(restored)&&restored.url!==sourceUrl&&restored.recoveryId===recoveryId&&typeof recoveryId==='string'
-   ?{id:recoveryId,sourceUrl,sourceToken}:undefined;
+   ?{id:recoveryId,sourceUrl,sourceToken,pairingOrigin:restored.pairingOrigin}:undefined;
   this.managedEndpoint=undefined;
   this.bridgeUrl=this.privateDesktop?restored!.url:sourceUrl;
   this.bridgeToken=this.privateDesktop?restored!.token:sourceToken;
@@ -2553,7 +2437,7 @@ export default class HermesWorkbench extends Plugin {
  }
  private settingsGuard(expectedChat?:()=>string){
   const url=this.bridgeUrl,token=this.bridgeToken,selected=this.selectedConnectionId,confirmed=this.confirmedConnectionId,documentId=this.currentDocumentId(),workId=this.workController.currentWorkId,navigation=this.workController.navigationVersion,chatId=this.activeThreadId;
-  return ()=>!this.disposed&&this.bridgeUrl===url&&this.bridgeToken===token&&this.selectedConnectionId===selected&&this.confirmedConnectionId===confirmed&&this.currentDocumentId()===documentId&&this.workController.currentWorkId===workId&&this.workController.navigationVersion===navigation&&this.activeThreadId===(expectedChat?expectedChat():chatId)&&!this.sendInFlight&&!this.preparing&&!this.abortController&&!this.accepting&&!this.pendingProposal&&!this.workController.isTransitioning&&!this.ekkoSettings.isPairing&&![...this.roomViews.values()].some(view=>view.isSending);
+  return ()=>!this.disposed&&this.bridgeUrl===url&&this.bridgeToken===token&&this.selectedConnectionId===selected&&this.confirmedConnectionId===confirmed&&this.currentDocumentId()===documentId&&this.workController.currentWorkId===workId&&this.workController.navigationVersion===navigation&&this.activeThreadId===(expectedChat?expectedChat():chatId)&&!this.sendInFlight&&!this.preparing&&!this.abortController&&!this.accepting&&!this.pendingProposal&&!this.workController.isTransitioning;
  }
  private async inspectSettingsBridge(url:string,detect=false):Promise<BridgeInspection>{
   return this.inspectSettingsCandidate({url,token:'',detect},()=>true);
@@ -2579,7 +2463,7 @@ export default class HermesWorkbench extends Plugin {
   this.settingsInspectionScopes.set(inspection,{url:result.url,token:config.capabilityToken,connectionId:this.confirmedConnectionId});
   return inspection;
  }
- private async connectSettingsBridge(input:BridgeSettingsInput,isCurrent:()=>boolean=()=>true,recoveryId?:string,expectedLocal?:string):Promise<BridgeInspection>{
+ private async connectSettingsBridge(input:BridgeSettingsInput,isCurrent:()=>boolean=()=>true,recoveryId?:string,expectedLocal?:string,pairingOrigin?:string):Promise<BridgeInspection>{
   const pluginCurrent=this.settingsGuard(),current=()=>pluginCurrent()&&isCurrent();
   if(this.settingsSaving||!current())throw Object.assign(Error('请先完成当前生成、发送、导航或配对，再更改连接'),{saveOutcome:'stale'});
   if(input.connectionId&&!validConnectionId(input.connectionId))throw Object.assign(Error('请选择检测到的有效服务'),{saveOutcome:'failed'});
@@ -2587,9 +2471,9 @@ export default class HermesWorkbench extends Plugin {
   const previous=this.privateDesktop;
   const {bridgeUrl,capabilityToken:candidateToken,inspect}=this.settingsPairing(input);
   const retainedId=recoveryId??(bridgeUrl===originalUrl&&candidateToken===originalToken?previous?.id:undefined);
-  // Invalidate late room association results at the beginning of a replacement,
+  // Invalidate late chat association results at the beginning of a replacement,
   // even when the final read fails or the address ultimately stays the same.
-  this.roomConnectionVersion++;
+  this.chatConnectionVersion++;
   this.settingsSaving=true;let writeStarted=false,changed=false,result:BridgeInspection|undefined;
   const check=()=>{if(!current())throw Object.assign(Error(writeStarted?'设置可能已写入，但当前状态已变化；请重新打开设置核对，未切换当前会话':'文档、连接偏好或操作状态已变化，候选连接未保存，请重新核对'),{saveOutcome:writeStarted?'unknown':'stale'});};
   try{
@@ -2607,7 +2491,7 @@ export default class HermesWorkbench extends Plugin {
    }else if(recoveryId&&!this.recoveryReady(result))return this.recoveryFailure(result,'recovery_offline');
    const saved=await this.readPluginSettings();check();
    const sourceToken=previous?.sourceToken??originalToken,sourceUrl=previous?.sourceUrl??originalUrl;
-   if(firstPrivate&&(saved.desktopRecoveryId!==undefined||saved.bridgeToken||saved.hermesConnectionId||resolveBridgeUrl(saved)!==sourceUrl))
+   if(firstPrivate&&(saved.desktopRecoveryId!==undefined&&saved.desktopRecoveryId!==recoveryId||saved.bridgeToken||saved.hermesConnectionId||resolveBridgeUrl(saved)!==sourceUrl))
     throw Object.assign(Error('原连接已变化，请重新检查。'),{saveOutcome:'stale'});
    if(input.component&&(saved.bridgeToken!==sourceToken||resolveBridgeUrl(saved)!==sourceUrl||saved.desktopRecoveryId!==previous?.id))
     throw Object.assign(Error('原连接已变化，请重新检查。'),{saveOutcome:'stale'});
@@ -2627,16 +2511,18 @@ export default class HermesWorkbench extends Plugin {
    const readback=await this.readPluginSettings();check();
    if(readback.bridgeUrl!==next.bridgeUrl||readback.bridgeToken!==next.bridgeToken||readback.desktopRecoveryId!==next.desktopRecoveryId||readback.hermesConnectionId!==preference)throw Error('设置写入结果未确认，请重新打开设置核对，未切换当前会话');
    changed=result.url!==originalUrl||candidateToken!==originalToken;
-   this.rememberThreads();for(const root of this.roomViews.keys())this.saveDraft(root);
+   this.rememberThreads();for(const root of this.chatViews.keys())this.saveDraft(root);
    if(changed)this.managedEndpoint=undefined;
    this.bridgeUrl=result.url;this.bridgeToken=candidateToken;
-   this.privateDesktop=retainedId?{id:retainedId,sourceUrl,sourceToken}:undefined;
+   this.privateDesktop=retainedId?{id:retainedId,sourceUrl,sourceToken,
+    pairingOrigin:pairingOrigin??(retainedId===previous?.id?previous.pairingOrigin:undefined)}:undefined;
+   this.rejectedPairing=undefined;
    this.recoverLocalDesktop=false;clearTimeout(this.desktopRetry);this.pendingDesktop=undefined;this.resumePrivateStartup=undefined;
    if(preference){this.confirmedConnectionId=preference;this.selectedConnectionId=preference;}
    result={...result,saveOutcome:confirmService?'saved':'bridge-only',message:`${result.message}。Bridge 配对已保存；${confirmService?'新建与关联目标已保留或确认':'原目标保持，未确认新的服务目标'}`};
    this.companionEvidence={url:this.bridgeUrl,token:this.bridgeToken,metadata:parseCompanionMetadata(result.evidence?.companion)};
    this.connectionViews=result.connections||this.connectionViews;this.connectionOk=this.currentConnectionReady();this.connectionText=result.message;
-   if(changed){++this.historyVersion;++this.workLoadVersion;this.closeAssociation();for(const view of this.roomViews.values())view.connectionChanged();this.activateBridgeScope();}
+   if(changed){++this.historyVersion;++this.workLoadVersion;this.closeAssociation();this.activateBridgeScope();}
   }catch(error){
    const outcome=writeStarted?'unknown':(error as {saveOutcome?:string})?.saveOutcome||'failed';
    if(writeStarted)throw Object.assign(Error('设置保存结果未确认；请核对已保存设置，不要重复提交；未切换当前会话'),{saveOutcome:outcome});
@@ -2650,7 +2536,7 @@ export default class HermesWorkbench extends Plugin {
    try{await this.onWorkChanged(this.workController.currentWorkId,currentCommitted,chatId=>{expectedChat=chatId;});}catch{throw Object.assign(Error('设置已保存，会话范围读取未完成；请核对连接，未回写旧设置'),{saveOutcome:'unknown'});}
    if(!currentCommitted())throw Object.assign(Error('设置已保存，页面已变化；未更新原页面结果'),{saveOutcome:'unknown'});
   }
-  for(const root of this.roomViews.keys()){this.renderConnectionChoices(root);this.renderConnection(root);this.renderStatus(root);}
+  for(const root of this.chatViews.keys()){this.renderConnectionChoices(root);this.renderConnection(root);this.renderStatus(root);}
   this.workTab?.refresh();this.settingsInspectionScopes.set(result!,{url:result!.url,token:candidateToken,connectionId:this.confirmedConnectionId});return result!;
  }
  private async rememberSettingsInspection(run:()=>Promise<BridgeInspection>,current:()=>boolean,confirming=false,input?:BridgeSettingsInput):Promise<BridgeInspection>{
@@ -2690,14 +2576,15 @@ export default class HermesWorkbench extends Plugin {
   return privateAddress(report.url)&&report.bridgeAuthenticated&&
    (report.hermesReady||Boolean(automaticHermes(report.connections||[],this.confirmedConnectionId)));
  }
- private recoveryFailure(report:BridgeInspection|undefined,code:'recovery_offline'|'recovery_unavailable'):BridgeInspection{
+ private recoveryFailure(report:BridgeInspection|undefined,code:'recovery_offline'|'recovery_unavailable',cause?:unknown):BridgeInspection{
   // The saved address is still unauthenticated. Retain only a safe reason
   // from the separate, verified private listener, never its token or URL.
   const local=report?.connections?.find(localHermes);
   const localIssue=code==='recovery_offline'&&local&&local.state!=='ready'?localProblem(local):undefined;
   const offeredLocal=Boolean(code==='recovery_offline'&&report&&this.verifiedLocal(report));
-  const failed:BridgeInspection={url:this.bridgeUrl,...(offeredLocal?{offeredLocal}:{}),bridgeAuthenticated:false,hermesReady:false,saveOutcome:'failed',
-   message:code==='recovery_offline'?'内置组件已就绪，正在等待 Hermes 服务。':'暂时无法启用内置连接。原设置已保留。',
+  const desktopIssue=cause instanceof DesktopBridgeError?cause.code:undefined;
+  const failed:BridgeInspection={url:this.bridgeUrl,...(desktopIssue?{desktopIssue}:{}),...(offeredLocal?{offeredLocal}:{}),bridgeAuthenticated:false,hermesReady:false,saveOutcome:'failed',
+   message:code==='recovery_offline'?'内置组件已就绪，正在等待 Hermes 服务。':cause instanceof DesktopBridgeError?cause.message:'本机配对未通过，请在「全局设置 → Hermes 连接」重新连接。',
    evidence:{checkedAt:new Date().toISOString(),code,reads:report?.evidence?.reads||[],companion:report?.evidence?.companion??null,...(localIssue?{localIssue}:{})}};
   this.settingsInspectionScopes.set(failed,{url:this.bridgeUrl,token:this.bridgeToken,connectionId:this.confirmedConnectionId});
   return failed;
@@ -2750,8 +2637,8 @@ export default class HermesWorkbench extends Plugin {
    progress('正在确认 Hermes 会话可用…');
    report=await this.inspectSettingsCandidate({url:local.url,token:local.token,detect:false},current);
    check();
-  }catch{
-   check();return failed(this.recoveryFailure(undefined,'recovery_unavailable'));
+  }catch(cause){
+   check();return failed(this.recoveryFailure(original,'recovery_unavailable',cause));
   }
   // A refused saved service is never silently replaced. The in-place
   // alternative must still be the same installation at both verification reads.
@@ -2759,7 +2646,7 @@ export default class HermesWorkbench extends Plugin {
    const choice=this.verifiedLocal(report,retry.explicitLocal);
    if(!choice)return failed(this.recoveryFailure(report,'recovery_unavailable'));
    const input={url:local.url,token:local.token,detect:false,connectionId:choice.id};
-   return this.rememberSettingsInspection(()=>this.connectSettingsBridge(input,isCurrent,local.recoveryId,retry.explicitLocal),isCurrent,true,input);
+   return this.rememberSettingsInspection(()=>this.connectSettingsBridge(input,isCurrent,local.recoveryId,retry.explicitLocal,local.pairingOrigin),isCurrent,true,input);
   }
   if(!this.recoveryReady(report)){
    const result=await failed(this.recoveryFailure(report,report.bridgeAuthenticated?'recovery_offline':'recovery_unavailable'));
@@ -2776,7 +2663,7 @@ export default class HermesWorkbench extends Plugin {
   const connectionId=this.confirmedConnectionId||report.selectedConnectionId||automaticHermes(report.connections||[])?.id;
   const next={url:local.url,token:local.token,detect:false,connectionId};
   progress('正在记住本机连接…');
-  return this.rememberSettingsInspection(()=>this.connectSettingsBridge(next,isCurrent,local.recoveryId),isCurrent,true,next);
+  return this.rememberSettingsInspection(()=>this.connectSettingsBridge(next,isCurrent,local.recoveryId,undefined,local.pairingOrigin),isCurrent,true,next);
  }
  private componentChoice():BridgeSettingsInput['component']{
   if(!this.desktopBridge.available()||this.lastSettingsSaveOutcome==='unknown')return;
@@ -2815,7 +2702,7 @@ export default class HermesWorkbench extends Plugin {
   check();
   if(!this.bundledVerified(verified))return this.rememberSettingsInspection(async()=>this.recoveryFailure(verified,'recovery_unavailable'),isCurrent);
   progress('正在保存内置连接…');
-  return this.rememberSettingsInspection(()=>this.connectSettingsBridge(candidate,isCurrent,local.recoveryId),isCurrent,true,candidate);
+  return this.rememberSettingsInspection(()=>this.connectSettingsBridge(candidate,isCurrent,local.recoveryId,undefined,local.pairingOrigin),isCurrent,true,candidate);
  }
  private async autoConnectDesktop(input:BridgeSettingsInput,isCurrent:()=>boolean,progress:(message:string)=>void):Promise<BridgeInspection>{
   const guard=this.settingsGuard(),current=()=>guard()&&isCurrent();
@@ -2854,10 +2741,16 @@ export default class HermesWorkbench extends Plugin {
   let candidate={url,token:this.settingsPairing(input).capabilityToken,detect:false};
   let inspected:BridgeInspection|undefined;
   if(!input.token&&this.privateDesktop&&url===this.bridgeUrl){
-   const local=await this.desktopBridge.ensure(this.privateDesktop.sourceUrl,'restore',this.privateDesktop.id,message=>{if(current())progress(message);});
+   const previous=this.privateDesktop;
+   const local=await this.desktopBridge.ensure(previous.sourceUrl,'restore',previous.id,message=>{if(current())progress(message);},false,true);
    check();
-   if(local?.url!==url||local.recoveryId!==this.privateDesktop.id||local.token!==this.bridgeToken)
+   if(!local||!privateEndpoint(local)||local.recoveryId!==previous.id||local.token!==this.bridgeToken||
+      local.url===previous.sourceUrl||(local.pairingOrigin??local.url)!==(previous.pairingOrigin??url))
     return failure(this.recoveryFailure(undefined,'recovery_unavailable'));
+   if(local.url!==url){
+    const moved={url:local.url,token:local.token,detect:false,connectionId:this.confirmedConnectionId};
+    return this.rememberSettingsInspection(()=>this.connectSettingsBridge(moved,isCurrent,previous.id,undefined,local.pairingOrigin),isCurrent,true,moved);
+   }
    inspected=await inspect(local.token);
    if(!inspected.bridgeAuthenticated)return failure(this.recoveryFailure(inspected,'recovery_unavailable'));
   }
@@ -2878,7 +2771,7 @@ export default class HermesWorkbench extends Plugin {
   }
   check();
   const initial=!this.bridgeToken&&!this.confirmedConnectionId&&!this.privateDesktop&&url===DEFAULT_BRIDGE_URL&&url===this.bridgeUrl;
-  let firstRecoveryId:string|undefined,desktopUrl:string|undefined;
+  let firstRecoveryId:string|undefined,desktopUrl:string|undefined,pairingOrigin:string|undefined;
   if(!input.token&&!inspected?.bridgeAuthenticated){
    const prior=inspected;
    progress('正在查找这台电脑的配对…');
@@ -2901,7 +2794,7 @@ export default class HermesWorkbench extends Plugin {
    if(!local)throw new DesktopBridgeError('setup_failed');
    if(local.recoveryId){
     if(!initial||!privateEndpoint(local)||!/^[a-f0-9]{64}$/.test(local.recoveryId))throw new DesktopBridgeError('setup_failed');
-    firstRecoveryId=local.recoveryId;
+    firstRecoveryId=local.recoveryId;pairingOrigin=local.pairingOrigin;
    }else desktopUrl=local.url;
    if(prior&&prior.url===local.url&&candidate.token===local.token&&!local.started)return failure(prior,true);
    candidate={url:local.url,token:local.token,detect:false};
@@ -2925,14 +2818,25 @@ export default class HermesWorkbench extends Plugin {
   progress('正在保存并核对连接…');
   // connectSettingsBridge guards the old scope until commit and the new scope
   // after verified readback. The dialog guard must not freeze the old token.
-  const result=await this.rememberSettingsInspection(()=>this.connectSettingsBridge(next,isCurrent,firstRecoveryId),isCurrent,true,next);
+  const result=await this.rememberSettingsInspection(()=>this.connectSettingsBridge(next,isCurrent,firstRecoveryId,undefined,pairingOrigin),isCurrent,true,next);
   if(desktopUrl===this.bridgeUrl&&candidate.token===this.bridgeToken)this.managedEndpoint=desktopUrl;
   return result;
  }
- private openSettings(root:HTMLElement,pane:'work'|'hermes'|'ekko'='work',onReturn?:()=>void):void {
+ private openSettings(root:HTMLElement,pane:'work'|'hermes'|'agents'='work',onReturn?:()=>void,scope?:ModelChatScope):void {
   if(this.disposed||this.settingsDialog?.isBusy){onReturn?.();return;}
   this.settingsDialog?.dispose();
-  this.settingsDialog=new SettingsDialog(document,{
+  const context=scope??this.dockChatScope(root.ownerDocument)??undefined;
+  this.settingsDialog=new SettingsDialog(root.ownerDocument,{
+   mountAgents:!onReturn?host=>mountAgentSettings(host,{
+    service:this.ordinaryChatService(),preferences:this.chatPreferences,context,
+    active:()=>{
+     if(scope)return root.isConnected;
+     const now=this.dockChatScope(root.ownerDocument);
+     return now?.kind===context?.kind&&now?.id===context?.id;
+    },
+    hermesStatus:()=>this.connectionOk?'已连接 Hermes':'请先检查 Hermes 连接',
+    changed:()=>{for(const panel of this.modelChatPanels)panel.preferencesChanged();}
+   }):undefined,
    openModelProviders:!onReturn?source=>this.openChatProviders(source):undefined,
    openReadingAI:!onReturn&&this.canReadInWorkbench()?source=>this.readerFeature?.openGenerationSettings(source):undefined,
    onClose:onReturn,
@@ -2945,6 +2849,20 @@ export default class HermesWorkbench extends Plugin {
    connectBridge:(input,current)=>this.rememberSettingsInspection(()=>this.connectSettingsBridge(input,current),current,true,input),
    startingLocal:()=>this.startingLocal,usingPrivate:()=>!!this.privateDesktop,componentChoice:()=>this.componentChoice(),
    autoConnectBridge:this.desktopBridge.available()?(input,current,progress)=>this.autoConnectDesktop(input,current,progress):undefined,
+   dailyNotebookId:()=>this.dailyNotes.notebook(),
+   saveDailyNotebook:async(id,expected)=>{
+    if(id&&!(await this.workHost.listNotebooks()).some(n=>n.id===id))throw Error('请选择已打开的笔记本。');
+    await this.dailyNotes.setNotebook(id,expected);
+   },
+   inboxNotebook:async()=>{
+    const {inbox,pendingInbox}=await this.todoService.read();
+    return inbox?{book:inbox.box,created:true}:{book:pendingInbox?.box,created:false};
+   },
+   createInbox:async id=>{
+    if(!(await this.workHost.listNotebooks()).some(n=>n.id===id))throw Error('请选择已打开的笔记本。');
+    if(this.disposed)throw Error();
+    return (await this.todoService.inbox(id)).box;
+   },
    defaultNotebookId:()=>this.defaultWorkNotebookId,
    listNotebooks:async()=>{await this.readWorkNotebookSetting();return this.workHost.listNotebooks();},
    saveDefaultNotebook:async id=>{
@@ -2955,13 +2873,11 @@ export default class HermesWorkbench extends Plugin {
    },
    checkBridge:async url=>(await this.inspectSettingsBridge(url)).message,
    detectBridge:()=>this.inspectSettingsBridge(this.bridgeUrl,true),
-   checkEkko:()=>this.ekkoSettings.check(),pairEkko:input=>this.ekkoSettings.pair(input),
-   pairingUnknown:()=>this.ekkoSettings.unknown,clearPairingUnknown:()=>this.ekkoSettings.clearUnknown(),
   });
   this.settingsDialog.open(root,pane);
   this.checkLocalOwner();
  }
- private isHermesSurface(root:HTMLElement){const shell=root.matches('.hwb-chat')?root:root.querySelector<HTMLElement>('.hwb-chat');return shell?.dataset.surface!=='ekko';}
+ private isHermesSurface(root:HTMLElement){const shell=root.matches('.hwb-chat')?root:root.querySelector<HTMLElement>('.hwb-chat');return !shell?.dataset.surface||shell.dataset.surface==='chat';}
  private renderStatus(root:HTMLElement){
   this.syncModelControls(root);
   const inChat=this.isHermesSurface(root),pending=inChat?this.activeDraft?.pending:undefined,retry=inChat?this.statusRetry.get(root):undefined;
@@ -2978,36 +2894,54 @@ export default class HermesWorkbench extends Plugin {
   const draft=this.activeDraft,thread=this.ensureThread();if(!this.isHermesSurface(root)||!draft?.pending||!thread||this.chatBusy())return;
   const button=root.querySelector<HTMLButtonElement>('[data-action="review-send"]')!;if(button.disabled)return;button.disabled=true;
   let reviewVersion=this.historyVersion;
-  const current=()=>this.historyVersion===reviewVersion&&this.isHermesSurface(root)&&this.activeDraft===draft&&this.roomViews.has(root);
+  const current=()=>this.historyVersion===reviewVersion&&this.isHermesSurface(root)&&this.activeDraft===draft&&this.chatViews.has(root);
   try{const reading=this.loadThreadMessages(thread);reviewVersion=this.historyVersion;if(await reading===false)return;if(current()){this.operationNotices.delete(root);this.renderMessages(root);this.renderStatus(root);}}
   catch(error){if(current())this.setStatus(root,`原会话读取失败：${connectionFailureMessage(error)}`);}
-  finally{if(this.roomViews.has(root))button.disabled=false;}
+  finally{if(this.chatViews.has(root))button.disabled=false;}
+ }
+ // A normal refresh is read-only. Only an explicit retry after a catalog
+ // refusal can repeat desktop pairing. Never replay a message or a model call.
+ private async retryHermesConnection(){
+  if(this.resumePrivateStartup){await this.resumePrivateStartup();return;}
+  if(this.rejectedPairing!==this.connectionIdentity()||!this.desktopBridge.available()||
+     this.lastSettingsSaveOutcome==='unknown'||this.bridgeUrl!==DEFAULT_BRIDGE_URL&&!this.privateDesktop)
+   return this.refreshConnection();
+  if(this.startingLocal||this.settingsSaving||this.settingsDialog?.isBusy||!this.settingsGuard()())return;
+  this.startingLocal=true;
+  this.settingsDialog?.startupChanged();
+  let report:BridgeInspection|undefined;
+  try{
+   report=await this.autoConnectDesktop({url:this.bridgeUrl,token:'',detect:false},()=>!this.disposed&&!this.settingsDialog?.isBusy,()=>{});
+  }catch(error){
+   if((error as {saveOutcome?:string})?.saveOutcome!=='stale')this.updateConnectionUI(false,error);
+   return;
+  }finally{this.startingLocal=false;this.settingsDialog?.startupChanged(report);}
+  if(report.bridgeAuthenticated&&['saved','bridge-only'].includes(report.saveOutcome||''))await this.refreshConnection();
+  else this.updateConnectionUI(false,Error(report.offeredLocal?'已找到本机 Hermes。请在「全局设置 → Hermes 连接」确认使用。':report.message));
  }
  private async retryStatus(root:HTMLElement):Promise<void>{
   const button=root.querySelector<HTMLButtonElement>('[data-action="retry-connection"]');
   if(!this.isHermesSurface(root)||!button||button.hidden||button.disabled)return;
   const retry=this.statusRetry.get(root);
   button.disabled=true;
-  try{if(retry)await retry();else await this.refreshConnection();}
+  try{if(retry)await retry();else await this.retryHermesConnection();}
   catch(error){this.setStatus(root,`重连失败：${connectionFailureMessage(error)}`,retry);}
-  finally{if(this.roomViews.has(root))button.disabled=false;}
+  finally{if(this.chatViews.has(root))button.disabled=false;}
  }
  private async selectSession(root:HTMLElement){
   const room=this.dockRooms.get(root)?.selected();
   if(room){this.renderThreads(root);await this.openDockRooms(root,room);return;}
   const value=root.querySelector<HTMLSelectElement>('[data-thread-selector]')!.value;
   const choice=this.sessionRows.get(root)?.find(row=>sessionKey(row)===value);if(!choice)return;
-  if(choice.kind==='hermes'){await this.selectChat(root,choice.link.chatId,choice.link.connectionId);return;}
-  if(this.chatBusy()||this.pendingProposal||this.workController.isTransitioning){this.setStatus(root,'请先处理正在生成或待接受的建议');this.renderThreads(root);return;}
-  const view=this.roomViews.get(root),documentId=this.currentDocumentId(),navigation=this.workController.navigationVersion,bridge=this.connectionIdentity();this.saveDraft(root);await view?.enter();if(this.disposed||this.roomViews.get(root)!==view||this.currentDocumentId()!==documentId||this.workController.navigationVersion!==navigation||this.connectionIdentity()!==bridge)return;await view?.openRoom(choice.link.roomId,choice.link);this.renderThreads(root);
+  await this.selectChat(root,choice.link.chatId,choice.link.connectionId);
  }
  private renderChatViews(origin?:HTMLElement){
   if(this.disposed)return;
-  const roots=new Set(this.roomViews.keys());
+  const roots=new Set(this.chatViews.keys());
   for(const root of roots){this.renderMessages(root);this.renderReferences(root);}
  }
  private messageRenderers=new WeakMap<HTMLElement,MessageRenderer<any>>();
- private async restoreDurableNotice(isCurrent:()=>boolean=()=>true){const draft=this.activeDraft,chatId=this.activeThreadId,identity=this.draftIdentity();if(!draft)return;try{const pending=(await this.workStore.listPending()).find(item=>item.id===`chat-run:${chatId}`);if(!isCurrent()||this.disposed||this.activeDraft!==draft||identity!==this.draftIdentity())return;if(pending)draft.pending={kind:'unknown',message:pending.details};for(const root of this.roomViews.keys())this.renderStatus(root);}catch{if(isCurrent()&&this.activeDraft===draft){draft.pending={kind:'unknown',message:'未决请求记录无法读取，请核对后继续'};for(const root of this.roomViews.keys())this.renderStatus(root);}}}
+ private async restoreDurableNotice(isCurrent:()=>boolean=()=>true){const draft=this.activeDraft,chatId=this.activeThreadId,identity=this.draftIdentity();if(!draft)return;try{const pending=(await this.workStore.listPending()).find(item=>item.id===`chat-run:${chatId}`);if(!isCurrent()||this.disposed||this.activeDraft!==draft||identity!==this.draftIdentity())return;if(pending)draft.pending={kind:'unknown',message:pending.details};for(const root of this.chatViews.keys())this.renderStatus(root);}catch{if(isCurrent()&&this.activeDraft===draft){draft.pending={kind:'unknown',message:'未决请求记录无法读取，请核对后继续'};for(const root of this.chatViews.keys())this.renderStatus(root);}}}
  private draftIdentity(t=this.threads.find(x=>x.id===this.activeThreadId),connection=this.connectionIdentity()){return JSON.stringify([connection,t?.connectionId,t?.adapter,t?.profile,t?.installId]);}
  private sessionChat(t:ChatThread,workId:string|null):SessionChat{return {workId,chatId:t.id,documentRootId:t.documentRootId,connectionId:t.connectionId||'unresolved',adapter:t.adapter,profile:t.profile,installId:t.installId||null,storedSessionId:t.storedSessionId||null,title:t.title,state:t.state,local:!t.connectionId};}
  private listSessionChats(workId:string,links:SessionChat[]):SessionChat[]{const threads=this.threadWorkId===workId?this.threads:this.sessionMemory.peekThreads(workId,this.connectionIdentity());return links.map(link=>({...link,title:threads.find(t=>t.id===link.chatId&&t.connectionId===link.connectionId)?.title||link.title}));}

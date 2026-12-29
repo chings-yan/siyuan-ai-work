@@ -1,8 +1,9 @@
+import {bindDates} from '../work/date-menu.ts';
 import {CodexConnection} from '../model-chat/subscription.ts';
 import {taskDestination,taskLabels} from './labels.ts';
 import {isValidDocumentRootId} from '../core.ts';
 import type {AiChoice,TodoAssistant} from './assistant.ts';
-import {categoryInput,categoryName,categoryNames} from '../category.ts';
+import {categoryInput,categoryName,categoryNames,bindCategory} from '../category.ts';
 import {todayKey} from './date.ts';
 import {validDate} from './timing.ts';
 import {UnconfirmedAppend} from './inbox-id.ts';
@@ -67,7 +68,7 @@ export class ExtractPanel {
       <div data-candidates></div>
       <div data-dest class="to-line">
         <span data-write-target></span><select data-notebook class="to-spacer" aria-label="存放收集箱的笔记本" hidden></select>
-        <label hidden>归属 <select data-batch-work aria-label="所选任务的工作区"></select></label>
+        <label hidden>归属 <select data-batch-work aria-label="所选任务的项目"></select></label>
         <label data-batch-category></label>
         <label hidden><input type="checkbox" data-work><span data-work-title></span></label>
         <label hidden><input type="checkbox" data-source>保留来源链接</label>
@@ -79,7 +80,7 @@ export class ExtractPanel {
     this.subscription=new CodexConnection(this.get('[data-subscription]'),assistant,()=>void this.loadModels(),
       busy=>{this.get('[data-reload]').disabled=busy;});
     opts.signal.addEventListener('abort',()=>this.subscription?.hide(),{once:true});
-    this.get('[data-work-title]').textContent='关联工作区「'+(opts.workTitle||'未命名')+'」';
+    this.get('[data-work-title]').textContent='关联项目「'+(opts.workTitle||'未命名')+'」';
     root.append(host);
     opts.signal.addEventListener('abort',()=>{this.catalog?.abort();this.models=[];host.remove();},{once:true});
     const text=this.get('textarea');
@@ -192,7 +193,7 @@ export class ExtractPanel {
       const {group,workId}=this.opts;
       const owner=this.get<HTMLSelectElement>('[data-batch-work]');
       if(group&&!owner.childElementCount){
-        const placeholder=this.option(group.works.size?'请选择工作区':'本组暂无工作区','');
+        const placeholder=this.option(group.works.size?'请选择项目':'本组暂无项目','');
         placeholder.disabled=true;
         owner.append(placeholder);
         for(const [id,name] of group.works)if(isValidDocumentRootId(id))owner.append(this.option(name,id));
@@ -200,7 +201,10 @@ export class ExtractPanel {
         owner.parentElement!.hidden=false;
       }
       const category=this.get('[data-batch-category]');
-      if(!category.childElementCount)category.innerHTML='所选分类 '+categoryInput('category',this.opts.category,categoryNames(state.items,group));
+      if(!category.childElementCount){
+        category.innerHTML='所选分类 '+categoryInput('category',this.opts.category);
+        bindCategory(category.querySelector('input')!,categoryNames(state.items,group));
+      }
       if(!state.inbox){
         const books=await this.api.kernel.notebooks();
         if(signal.aborted)return;
@@ -234,7 +238,7 @@ export class ExtractPanel {
       day.onchange=()=>{if(!day.value)time.value='';};
       return day;
     };
-    populate('',s.due);
+    populate('',s.due);bindDates(row);
     const add=this.get('[data-add-deadline]',row);
     const expand=(value?:string)=>{
       if(add.hidden)return;
@@ -245,7 +249,7 @@ export class ExtractPanel {
         <button type="button" data-remove-deadline aria-label="移除第 ${n} 项截止日期">移除</button>`;
       add.hidden=true;add.parentElement!.after(line);
       this.get('[data-remove-deadline]',line).onclick=()=>{line.remove();add.hidden=false;add.focus();};
-      const day=populate('deadline-',value);
+      const day=populate('deadline-',value);bindDates(line);
       if(!value)day.focus();
     };
     add.onclick=()=>expand();
@@ -279,7 +283,7 @@ export class ExtractPanel {
     const deadline=row.querySelector('[data-deadline-day]')?readDate('deadline-','截止'):'';
     const book=this.get('[data-notebook]');
     const workId=this.opts.group?this.get('[data-batch-work]').value:this.get('[data-work]').checked?this.opts.workId:undefined;
-    if(this.opts.group&&(!isValidDocumentRootId(workId)||!this.opts.group.works.has(workId)))throw Error('请选择本组的工作区。');
+    if(this.opts.group&&(!isValidDocumentRootId(workId)||!this.opts.group.works.has(workId)))throw Error('请选择本组的项目。');
     return {title,notebook:book.hidden?undefined:book.value,source:this.get('[data-source]').checked?this.opts.source:undefined,
       fields:{category:categoryName(this.get('[name=category]').value)||undefined,important:field('important').checked,due:due||undefined,deadline,workId}};
   }
@@ -306,7 +310,7 @@ export class ExtractPanel {
           // Resolve the chosen workspace immediately before each append.
           // Previously acknowledged rows must never be repeated after a move.
           if(this.opts.group||input.fields.workId){
-            if(!this.opts.verifyWork||!isValidDocumentRootId(input.fields.workId))throw Error('请重新选择工作区。');
+            if(!this.opts.verifyWork||!isValidDocumentRootId(input.fields.workId))throw Error('请重新选择项目。');
             await this.opts.verifyWork(input.fields.workId,this.opts.group);
             if(signal.aborted)return;
           }

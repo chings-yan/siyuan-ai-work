@@ -1,3 +1,4 @@
+import {setChoices} from '../select-options.ts';
 import {connectionFailureMessage} from '../status.ts';
 import {interruptedRead} from '../transport.ts';
 import {BridgeError} from '../bridge.ts';
@@ -104,13 +105,9 @@ export class ReaderChatConnections {
   const dock=this.options.service.preferredConnection?.(this.choices);
   const shared=dock&&this.choices.find(c=>c.id===dock.id&&c.kind===dock.kind&&c.profile===dock.profile&&c.installId===dock.installId);
   const choice=previous?this.choices.find(c=>sameTarget(c,previous))??(lostStudio?local:undefined):shared??local??this.choices[0];
-  const doc=this.select.ownerDocument;
-  const items=this.choices.map(c=>{const o=doc.createElement('option');o.value=c.id;o.textContent=c.displayName+' · '+c.profile;return o;});
-  if(!choice){
-   const prompt=doc.createElement('option');prompt.value='';prompt.disabled=true;
-   prompt.textContent=items.length?'请选择 Hermes 连接':'暂无已就绪连接';items.unshift(prompt);
-  }
-  this.select.replaceChildren(...items);this.select.value=choice?.id??'';
+  const items=this.choices.map(c=>({value:c.id,label:c.displayName+' · '+c.profile,disabled:false}));
+  if(!choice)items.unshift({value:'',label:items.length?'请选择 Hermes 连接':'暂无已就绪连接',disabled:true});
+  setChoices(this.select,items,choice?.id??'');
   if(choice){this.preferred=choice;this.notice('');return;}
   const matching=previous?catalog.unavailable.filter(row=>row.id===previous.id):[];
   const supported=catalog.unavailable.filter(row=>row.kind!=='legacy-api');

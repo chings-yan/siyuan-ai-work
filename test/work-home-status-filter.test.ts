@@ -60,7 +60,7 @@ test('returning from a native document picks up its new collaboration position w
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 function quick(f: ReturnType<typeof home>, id: string) {
   const field = f.root.querySelector<HTMLSelectElement>('select[data-quick-work-status][data-work-id="' + id + '"]');
-  assert.ok(field, '应有独立的工作区状态下拉框 ' + id);
+  assert.ok(field, '应有独立的项目状态下拉框 ' + id);
   return field;
 }
 function choose(f: ReturnType<typeof home>, field: HTMLSelectElement, status: WorkStatus) {
@@ -68,6 +68,18 @@ function choose(f: ReturnType<typeof home>, field: HTMLSelectElement, status: Wo
   field.dispatchEvent(new f.dom.window.Event('input', {bubbles:true}));
   field.dispatchEvent(new f.dom.window.Event('change', {bubbles:true}));
 }
+
+test('项目状态菜单用键盘确认后，焦点跟随项目回到新按钮',async t=>{
+  const row=workspace(1,'active');
+  const f=home(t,[row],{setStatus:async(_id,next)=>{row.record.value!.status=next;return true;}});
+  await f.page.refresh();
+  const field=quick(f,row.id),option=field.options[1];
+  option.tabIndex=-1;option.focus();
+  assert.equal(f.dom.window.document.activeElement,option);
+  choose(f,field,'planned');await settle();
+  assert.equal(quick(f,row.id).value,'planned');
+  assert.equal(f.dom.window.document.activeElement,quick(f,row.id));
+});
 
 test('快捷状态 · 工作区状态选择独立于整行入口，更新后按原筛选重算结果', async t => {
   const a = workspace(1,'active'), b = workspace(2,'paused'), records = [a,b];
@@ -215,7 +227,7 @@ test('从详情返回和刷新保留首页选择，文档关联单独筛选并�
   await refresh;
   assert.equal(f.dom.window.document.activeElement, f.filter('planned'), '目录刷新完成时保留筛选按钮上的键盘焦点');
   f.action('link-list').click();
-  assert.equal(f.root.querySelector('[data-work-page="list"] h2')?.textContent,'选择要关联的工作区');
+  assert.equal(f.root.querySelector('[data-work-page="list"] h2')?.textContent,'选择要关联的项目');
   assert.equal(f.root.querySelector('[data-home-status], [data-page-action="detail"]'),null);
   const listStatus = f.root.querySelector<HTMLSelectElement>('[data-work-status]')!;
   assert.equal(listStatus.value, 'all'); assert.deepEqual(f.cards(), [planned.id, paused.id]);
@@ -312,7 +324,7 @@ test('首页分别处理目录读取失败、状态未核实和真正的首次�
   await f.page.refresh(); f.filter('planned').click();
   assert.deepEqual(f.cards(), []);
   const results = () => f.root.querySelector<HTMLElement>('[data-home-work-results]')!;
-  assert.match(results().textContent!, /1 个工作区.{0,6}状态.{0,5}(?:读取|核实|核对)/);
+  assert.match(results().textContent!, /1 个项目.{0,6}状态.{0,5}(?:读取|核实|核对)/);
   assert.ok(results().querySelector('[data-page-action="refresh"]'));
   assert.equal(f.root.querySelector('[data-first-use]'), null);
   f.filter('all').click(); assert.match(results().textContent!, /原文档属性读取失败/);
@@ -341,7 +353,7 @@ test('用户可在工作区设置直接改为待进行，并从同一工作区�
   assert.deepEqual(changes, ['planned']);
   f.action('home').click();
   await f.page.refresh(); f.filter('planned').click(); f.action('detail').click();
-  assert.deepEqual(changes, ['planned'], '进入工作区本身不更改状态');
+  assert.deepEqual(changes, ['planned'], '进入项目本身不更改状态');
   f.action('work-settings').click();
   const start = f.button('[data-work-lifecycle] [data-next-status="active"]');
   assert.match(start.textContent!, /开始工作/); start.click();

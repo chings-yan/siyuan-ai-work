@@ -1,3 +1,4 @@
+import {setChoices} from '../select-options.ts';
 import {hermesConnectionLabel} from '../work/destinations.ts';
 import {ReadingThread,lensLabel} from './guide-thread.ts';
 import {RecallDeck,recallScope} from './chapter-recall.ts';
@@ -191,8 +192,6 @@ export class ReaderStudyGuidePanel {
      this.selected=value.chapters.find(c=>c.unit===previous.unit)?.id??'';
    }
    this.snapshot=value;
-   const select=this.q<HTMLSelectElement>('chapter');select.replaceChildren();
-   for(const c of value.chapters){const opt=this.element('option',c.title+(c.ready?(c.questions.length?' · '+c.questions.length+' 题':' · 无自测题'):' · 待准备')) as HTMLOptionElement;opt.value=c.id;select.append(opt);}
    if(!value.chapters.some(c=>c.id===this.selected)){
      const {chapterId,chapterTitle,page}=this.options;
      const pageRange=page===undefined?undefined:value.chapters.find(c=>{
@@ -203,10 +202,10 @@ export class ReaderStudyGuidePanel {
        chapterTitle?(matches.length===1?matches[0]:undefined):pageRange??value.chapters.find(c=>c.ready&&c.questions.length)??value.chapters[0];
      this.selected=target?.id??'';this.resetCard();
    }else if(previous&&JSON.stringify(previous.questions)!==JSON.stringify(this.currentChapter()?.questions))this.resetCard();
-   if(!this.selected&&value.chapters.length){
-     const empty=this.element('option','请确认要复习的章节') as HTMLOptionElement;empty.value='';select.prepend(empty);
-   }
-   select.value=this.selected;select.disabled=!value.chapters.length;
+   const select=this.q<HTMLSelectElement>('chapter');
+   const choices=value.chapters.map(c=>({value:c.id,label:c.title+(c.ready?(c.questions.length?' · '+c.questions.length+' 题':' · 无自测题'):' · 待准备')}));
+   if(!this.selected&&choices.length)choices.unshift({value:'',label:'请确认要复习的章节'});
+   setChoices(select,choices,this.selected);select.disabled=!value.chapters.length;
    const upgrade=value.complete&&value.learningVersion==='guided-v3';
    const state=this.options.analysis.activity(this.options.document)?.state;
    this.regenerate?.update(this.submitting||this.rechecking,state==='running');

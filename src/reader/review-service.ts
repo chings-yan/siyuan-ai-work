@@ -33,7 +33,7 @@ export interface ReviewServiceOptions {
   withWriter?:<T>(scopeKey:string,run:()=>Promise<T>)=>Promise<T>;
 }
 const staleOperation=()=>Error('本篇复习任务已变化，请重新打开当前原文的复习');
-const wrongNotes=()=>Error('本篇阅读笔记与当前 Work、原文或阅读工作区的绑定不符，请重新打开');
+const wrongNotes=()=>Error('本篇阅读笔记与当前项目、原文或阅读记录的绑定不符，请重新打开');
 const versionOf=(run:Pick<StoredReview,'reviewVersion'>):ReviewVersion=>run.reviewVersion??1;
 const updateBridge=(version:CatalogRequirement)=>{
   const unsupported=(message:string)=>new BridgeError(message,404,'reader_generation_unsupported');
@@ -70,7 +70,7 @@ class ScopedReviews implements ReviewPort {
   private get newVersion():4|5 {return this.notes?5:4;}
   private get linkedNotes(){return !!this.notes&&this.notes.notesDocumentId!==this.notes.canonicalNotesDocumentId;}
   private key(workId:string,sourceId:string){
-    if(!isValidDocumentRootId(workId)||!isValidDocumentRootId(sourceId))throw Error('Work 或原文标识无效');
+    if(!isValidDocumentRootId(workId)||!isValidDocumentRootId(sourceId))throw Error('项目或原文标识无效');
     if(this.notes&&(workId!==this.notes.workId||sourceId!==this.notes.sourceId))throw wrongNotes();
     if(this.notes&&this.linkedNotes)return (this.pdf?'reader-work-pdf-linked-note-review-v1-':'reader-work-linked-note-review-v1-')+workId+'-'+sourceId+'-'+this.notes.notesDocumentId;
     return (this.pdf?(this.notes?'reader-work-pdf-note-review-v1-':'reader-work-pdf-review-v1-'):(this.notes?'reader-work-note-review-v1-':'reader-work-review-v1-'))+workId+'-'+sourceId;
@@ -81,7 +81,7 @@ class ScopedReviews implements ReviewPort {
   }
   private async work(workId:string,isCurrent?:Current){
     this.current(isCurrent);
-    if(!isValidDocumentRootId(workId))throw Error('Work 标识无效');
+    if(!isValidDocumentRootId(workId))throw Error('项目标识无效');
     if(this.notes&&workId!==this.notes.workId)throw wrongNotes();
     await this.options.checkWork(workId);this.current(isCurrent);
   }
@@ -89,14 +89,14 @@ class ScopedReviews implements ReviewPort {
     if(!isValidDocumentRootId(sourceId))throw Error('原文标识无效');
     if(this.notes&&(sourceId!==this.notes.sourceId||workspaceId!==undefined&&workspaceId!==this.notes.workspaceId))throw wrongNotes();
     const id=workspaceId??this.notes?.workspaceId;
-    if(id!==undefined&&!isValidDocumentRootId(id))throw Error('阅读工作区标识无效');
+    if(id!==undefined&&!isValidDocumentRootId(id))throw Error('阅读记录标识无效');
     await this.work(workId,isCurrent);
     // For combined review, make the active native note binding the final asynchronous scope check.
     if(this.notes){await this.options.context.revalidate(workId,sourceId);this.current(isCurrent);}
     let workspace:ReaderWorkspace|undefined;
     if(id!==undefined){
       workspace=await this.options.workspace(workId,sourceId,id);this.current(isCurrent);
-      if(workspace.workspaceId!==id||workspace.sourceDocumentId!==sourceId||workspace.state!=='ready')throw Error('原生阅读记录与当前 Work 或原文不符');
+      if(workspace.workspaceId!==id||workspace.sourceDocumentId!==sourceId||workspace.state!=='ready')throw Error('原生阅读记录与当前项目或原文不符');
       if(this.notes){
         const selected=readerNoteId(workspace),reserved=[workId,sourceId,id,workspace.containerId,workspace.outlineMapDocumentId];
         if(workspace.notesDocumentId!==this.notes.canonicalNotesDocumentId||selected!==this.notes.notesDocumentId||
@@ -138,7 +138,7 @@ class ScopedReviews implements ReviewPort {
   private async session():Promise<Session>{
     this.current();const config=catalogConfig(this.options.config());
     if(!config.capabilityToken)throw new BridgeError('请先在「全局设置 → Hermes 连接」中配对 Bridge',401,'reader_bridge_unpaired');
-    return {config,pairing:await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken)};
+    return {config,pairing:await pairedBridgeNamespace(config.pairingOrigin??config.bridgeUrl,config.capabilityToken)};
   }
   private assertSession(s:Session,isCurrent?:Current){
     this.current(isCurrent);const now=this.options.config();
@@ -217,7 +217,7 @@ class ScopedReviews implements ReviewPort {
     });
   }
   private change<T>(workId:string,sourceId:string,run:()=>Promise<T>):Promise<T>{
-    if(!isValidDocumentRootId(workId)||!isValidDocumentRootId(sourceId))return Promise.reject(Error('Work 或原文标识无效'));
+    if(!isValidDocumentRootId(workId)||!isValidDocumentRootId(sourceId))return Promise.reject(Error('项目或原文标识无效'));
     return this.changeKey(this.key(workId,sourceId),run);
   }
   private changeKey<T>(key:string,run:()=>Promise<T>):Promise<T>{

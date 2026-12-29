@@ -42,7 +42,7 @@ test('one Work catalog never looks up another Work or globally enumerates pendin
   assert.deepEqual(snapshot.works.map(row=>row.id),[B]);
   assert.deepEqual(lookups,['task-'+B]);assert.deepEqual(documents,[B]);assert.equal(recentCalls,0);
   const missing=await catalog.load(C);
-  assert.deepEqual(missing.works,[]);assert.match(missing.error||'',/工作区/);
+  assert.deepEqual(missing.works,[]);assert.match(missing.error||'',/项目/);
   assert.deepEqual(lookups,['task-'+B]);assert.deepEqual(documents,[B]);assert.equal(recentCalls,0);
 });
 
@@ -285,7 +285,7 @@ for (const surface of ['link list','workspace materials'] as const) test(`captur
     link.click();await tick();
     assert.deepEqual(links,[[B,DOC]]);assert.equal(entries,0);
     if(surface==='link list') {
-      assert.match(root.querySelector('h2')?.textContent||'',/关联.*工作区/);
+      assert.match(root.querySelector('h2')?.textContent||'',/关联.*项目/);
       assert.ok(root.querySelector(`[data-work-card="${B}"] [data-page-action="link"]`));
     } else assert.equal(root.querySelector('h2')?.textContent,'暂停项目');
     assert.match(root.textContent||'',/当前文档已关联/);
@@ -330,7 +330,7 @@ test('task with a broken formal Work still opens its existing document without c
   const controller=new WorkController({...f,host:f.host as any,service:f.service as any,taskReader:{getTask:async()=>({kind:'found',value:{id:'task',title:'待办',completed:false,documentId:A}})} as any,currentDocumentId:()=>DOC,currentFocusBlockId:()=>null,currentChatId:()=>null,isBusy:()=>false,hasPendingWrite:()=>false,openDocument:async(id:string)=>{opened.push(id);},onWorkChanged:async()=>{},onLinkCurrentChat:async()=>{},status:(message:string)=>{messages.push(message);}});
   await controller.enterTask('task');controller.detach();
   assert.deepEqual(opened,[A]);assert.equal(controller.currentWorkId,null,'broken Work remains unselected');
-  assert.match(messages.at(-1)||'',/已打开任务文档.*无法读取关联的工作区信息.*未切换工作区/);
+  assert.match(messages.at(-1)||'',/已打开任务文档.*无法读取关联的项目信息.*未切换项目/);
   assert.deepEqual(await f.store.listTasks(A),[{workId:A,taskId:'task',connectionId:'siyuan-native-local'}]);
 });
 
@@ -357,7 +357,7 @@ test('opening an unowned task only navigates to its document without offering as
     assert.deepEqual(opened,[DOC]);
     assert.equal(controller.currentWorkId,A);
     assert.equal(controller.currentTask,null);
-    assert.match(messages.at(-1)||'',/已打开任务文档.*任务未关联工作区/);
+    assert.match(messages.at(-1)||'',/已打开任务文档.*任务未关联项目/);
   } finally {controller.detach();(globalThis as any).window=previousWindow;}
 });
 
@@ -479,7 +479,7 @@ test('Resume path read failure stays visible with retry and never overwrites sav
   } finally {page.dispose();dom.window.close();}
 });
 
-test('catalog reads one validated relationship set per refresh, scopes links and preserves separate read failures',async()=>{
+test('catalog reads one validated relationship set per refresh, scopes links and skips retired room storage',async()=>{
   const {WorkCatalog}=await modules(),f=fixture();
   for(const id of [A,B])await f.store.registerWork(id);
   await f.store.linkChat({chatId:'one',workId:A,documentRootId:A,connectionId:'local'});
@@ -488,20 +488,20 @@ test('catalog reads one validated relationship set per refresh, scopes links and
   await f.store.saveResume({workId:A,documentId:DOC,focusBlockId:null,chatId:null,taskId:null,updatedAt:'2026-09-29'});
   const reads:string[]=[];
   const storage={loadData:(k:string)=>{reads.push(k);return structuredClone(f.disk.get(k));},saveData:()=>assert.fail('unexpected write')};
-  const catalog=new WorkCatalog({...f,store:new WorkStore(storage),rooms:new RoomLinkStore(storage,async()=>[]),
+  const catalog=new WorkCatalog({...f,store:new WorkStore(storage),
     sessionTitles:(id,links)=>links.map(link=>({...link,title:'已打开 '+id}))});
   const first=await catalog.load();
-  assert.deepEqual(reads.sort(),['work-formal-v2','work-resume-v1','work-rooms-v1']);
-  assert.deepEqual(first.works.map(row=>[row.id,row.chats.value?.map(link=>link.title),row.tasks.value?.length,row.rooms.value?.length]),
-    [[A,['已打开 '+A],0,0],[B,[],1,1]]);
+  assert.deepEqual(reads.sort(),['work-formal-v2','work-resume-v1']);
+  assert.deepEqual(first.works.map(row=>[row.id,row.chats.value?.map(link=>link.title),row.tasks.value?.length,row.rooms]),
+    [[A,['已打开 '+A],0,undefined],[B,[],1,undefined]]);
   assert.deepEqual(first.continueWorks.map(r=>r.id),[A]);
   reads.length=0;
   await f.store.registerWork(C);
   f.disk.set('work-rooms-v1',{schema:99});
   const second=await catalog.load();
   assert.deepEqual(second.works.map(row=>row.id),[A,B,C]);
-  assert.ok(second.works.every(row=>row.rooms.error&&row.documents.value&&row.chats.value));
-  assert.deepEqual(reads.sort(),['work-formal-v2','work-resume-v1','work-rooms-v1']);
+  assert.ok(second.works.every(row=>!row.rooms&&row.documents.value&&row.chats.value));
+  assert.deepEqual(reads.sort(),['work-formal-v2','work-resume-v1']);
 });
 
 test('catalog bounds native reads, preserves order and resolves goals and external documents in one scan',async()=>{

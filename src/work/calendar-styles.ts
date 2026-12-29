@@ -29,6 +29,7 @@ export const calendarStyles=`
 .hwb-calendar svg{width:16px;height:16px;flex-shrink:0}
 .hwb-calendar header,.hwb-calendar footer,.hwb-calendar .cal-head{display:flex;align-items:center;gap:5px}
 .hwb-calendar header{padding:12px 17px 12px 23px;border-bottom:1px solid var(--hwb-line)}
+.hwb-calendar [data-month-overview]:empty{display:none}
 .hwb-calendar .cal-title{display:flex;align-items:center;gap:8px;min-width:0;max-width:min(37cqw,20em)}
 .hwb-calendar .cal-title strong{flex:none}
 .hwb-calendar [data-cal-group],.hwb-calendar [data-task-group]{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;color:var(--hwb-label);font-size:13px}
@@ -79,6 +80,7 @@ export const calendarStyles=`
 .hwb-calendar [data-item] span{flex:1;display:grid;min-width:0;gap:2px}
 .hwb-calendar [data-item] b{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-weight:500}
 .hwb-calendar [data-item] small,.hwb-calendar h3 small,.hwb-calendar [data-item] svg{color:var(--hwb-label);font-size:12px}
+.hwb-calendar [data-item][data-project-color] svg:first-child{color:var(--hwb-project)}
 .hwb-calendar [data-item] svg:last-child{width:14px}
 .hwb-calendar .cal-linked{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
 .hwb-calendar .cal-linked [data-source]{font-size:12px;color:var(--hwb-link)}

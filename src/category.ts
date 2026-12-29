@@ -1,3 +1,4 @@
+import {choiceInput,bindChoices} from './work/choice-input.ts';
 import {inWorkGroup,type WorkGroupScope} from './todos/types.ts';
 
 // Categories are just optional metadata on native todos. Suggestions are built
@@ -23,17 +24,8 @@ export function categoryNames(items:Readonly<Record<string,{category?:string;wor
   collator??=new Intl.Collator('zh-CN',{numeric:true});
   return [...names].sort(collator.compare);
 }
-let sequence=0;
-export function categorySuggestions(names:readonly string[]):string {
-  const suggestions=new Set([...names.slice(0,96),'工作','学习','生活']);
-  return Array.from(suggestions,s=>'<option value="'+escape(s)+'"></option>').join('');
-}
-export function categoryInput(name:string,value:string|undefined,names:readonly string[]):string {
-  const id='sac-todo-category-'+(++sequence);
-  return '<input type="text" autocomplete="off" name="'+escape(name)+'" aria-label="分类" list="'+id+
-    '" placeholder="选择或输入分类" maxlength="24" value="'+escape(value??'')+'">'+
-    '<datalist id="'+id+'">'+categorySuggestions(names)+'</datalist>';
-}
+export const categoryInput=(name:string,value?:string)=>choiceInput('分类',name,value);
+export const bindCategory=(field:HTMLInputElement,names:readonly string[])=>bindChoices(field,names,['工作','学习','生活']);
 export function categoryOptions(names:readonly string[],selected?:string):string {
   const options=new Set(['*','',...names]);
   if(selected)options.add(selected);

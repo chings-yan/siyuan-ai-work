@@ -11,11 +11,16 @@ export interface TodoFilter extends TodoFilters {group?:WorkGroupScope; category
 export interface TodoPage {rows:NativeTodo[]; next?:string}
 export interface TodoRequest extends TodoFilter {
   view:TodoView;
+  // Board columns partition by plan date only, with one local day across all queries.
+  planAsOf?:string;
   limit?:number;
   workId?:string;
   cursor?:string;
   search?:string;
 }
+
+export const plannedLane=(due:string|undefined,today:string)=>
+  !due?'unscheduled':due.slice(0,10)<=today?'today':'later';
 
 const PAGE=48;
 const BATCHES=3;
@@ -50,11 +55,12 @@ export async function projectTodos(kernel:TodoKernel,state:TodoState,request:Tod
   const pending=view==='unscheduled';
   const byDue=workId || important || hasReminder || repeating || day || period || view==='today' || view==='later';
   if(byDue || category || group){
-    const today=todayKey();
+    const today=request.planAsOf??todayKey();
     const span=period&&periodWindow(period,today);
     const when=(id:string)=>{
       const m=items[id];
       if(period&&span)return periodDate(m,period,span);
+      if(request.planAsOf && (view==='today'||view==='later'))return plannedLane(m.due,today)===view?m.due:undefined;
       if(view==='today')return todayTime(m,today);
       if(view==='later')return laterTime(m,today,day);
       return m.due||m.deadline;

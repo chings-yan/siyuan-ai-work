@@ -92,7 +92,7 @@ test('saved AI maps enumerate and load only their native Workspace, without gene
   assert.deepEqual((await lib.listAiMaps(a)).map(m=>m.mapDocumentId),[one.map.mapDocumentId,two.map.mapDocumentId]);
   assert.equal((await lib.listAiMaps(b))[0].mapDocumentId,other.map.mapDocumentId);
   assert.equal((await lib.loadAiMap(a,two.map.mapDocumentId)).title,two.map.title);
-  await assert.rejects(lib.loadAiMap(a,other.map.mapDocumentId),/工作区|归属/);assert.equal(f.state.createCalls,before);
+  await assert.rejects(lib.loadAiMap(a,other.map.mapDocumentId),/项目|归属/);assert.equal(f.state.createCalls,before);
 });
 test('AI map read rejects disguised notes references, false Workspace payloads and absent provenance',async()=>{
   const {lib,a,one}=await aiFixture(),original=clone(one.map);

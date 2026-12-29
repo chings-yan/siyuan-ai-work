@@ -198,7 +198,7 @@ export class ReaderAiContext implements ReaderAiContextPort {
     if(object(scope)&&scope.kind==='pdf-pages'){
       if(!isReaderPdfQuestionScope(scope))throw Error('PDF 问答需要已核验的附件身份和有效物理页范围。');
       const selected={...scope};
-      if(!this.pdf)throw Error('当前宿主无法读取 PDF 文字，请先更新或重新打开阅读工作区。');
+      if(!this.pdf)throw Error('当前宿主无法读取 PDF 文字，请先更新或重新打开阅读项目。');
       const {title}=await this.material(workId,sourceId);
       const pdf=await this.pdf.capture(workId,sourceId,{fromPage:selected.fromPage,toPage:selected.toPage});
       if(pdf.workId!==workId||pdf.sourceDocumentId!==sourceId||pdf.attachmentDocumentId!==selected.attachmentDocumentId||pdf.sha256!==selected.sha256||

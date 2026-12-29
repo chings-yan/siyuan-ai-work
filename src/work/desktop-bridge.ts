@@ -13,11 +13,11 @@ const messages:Record<string,string>={
  timeout:'本机组件准备结果尚未确认。请先检查连接，避免重复准备。',
 };
 export class DesktopBridgeError extends Error {
- constructor(readonly code:string){super(messages[code]||messages.setup_failed);this.name='DesktopBridgeError';}
+ constructor(readonly code:string){super(Object.hasOwn(messages,code)?messages[code]:messages.setup_failed);this.name='DesktopBridgeError';}
 }
 export const PRIVATE_DESKTOP_URL='http://127.0.0.1:18782';
 type Mode='connect'|'resume'|'recover'|'restore';
-type Result={url:string;token:string;started:boolean;recoveryId?:string;allocated?:boolean};
+type Result={url:string;token:string;started:boolean;recoveryId?:string;allocated?:boolean;pairingOrigin?:string};
 function localEndpoint(value:unknown):value is string{
  if(typeof value!=='string'||!/^http:\/\/(?:127\.0\.0\.1|\[::1\]):[1-9]\d{0,4}$/.test(value))return false;
  try{return new URL(value).origin===value;}catch{return false;}
@@ -34,27 +34,27 @@ const progress:Record<string,string>={checking:'正在检查本机连接…',pai
 // Native access is obtained only inside SiYuan's desktop renderer. No Node code
 // executes when this module loads in a browser or on a mobile frontend.
 export class DesktopBridge {
- private pending?:{url:string;mode:Mode;token:string;initial:boolean;result:Promise<Result|null>};
+ private pending?:{url:string;mode:Mode;token:string;initial:boolean;allowRebind:boolean;result:Promise<Result|null>};
  constructor(private readonly pluginName:string,private readonly host:()=>DesktopWindow|undefined=()=>typeof window==='undefined'?undefined:window as DesktopWindow){}
  available():boolean {
   const host=this.host();
   return Boolean(host?.require&&host.siyuan?.config?.system?.workspaceDir&&/^[a-z0-9][a-z0-9-]*$/.test(this.pluginName));
  }
- ensure(url:string,mode:Mode,token='',onProgress:(message:string)=>void=()=>{},initial=false):Promise<Result|null>{
+ ensure(url:string,mode:Mode,token='',onProgress:(message:string)=>void=()=>{},initial=false,allowRebind=false):Promise<Result|null>{
   const active=this.pending;
   if(active){
-   if(active.url===url&&active.mode===mode&&active.token===token&&active.initial===initial)return active.result;
+   if(active.url===url&&active.mode===mode&&active.token===token&&active.initial===initial&&active.allowRebind===allowRebind)return active.result;
    // Startup and a user click can overlap. Never substitute a response from
    // another mode, pairing, or listener.
-   const next=()=>this.ensure(url,mode,token,onProgress,initial);
+   const next=()=>this.ensure(url,mode,token,onProgress,initial,allowRebind);
    return active.result.then(next,next);
   }
-  const pending=this.run(url,mode,token,onProgress,initial);
-  this.pending={url,mode,token,initial,result:pending};
+  const pending=this.run(url,mode,token,onProgress,initial,allowRebind);
+  this.pending={url,mode,token,initial,allowRebind,result:pending};
   void pending.finally(()=>{if(this.pending?.result===pending)this.pending=undefined;}).catch(()=>{});
   return pending;
  }
- private async run(url:string,mode:Mode,token:string,onProgress:(message:string)=>void,initial:boolean):Promise<Result|null>{
+ private async run(url:string,mode:Mode,token:string,onProgress:(message:string)=>void,initial:boolean,allowRebind:boolean):Promise<Result|null>{
   if(!this.available())throw new DesktopBridgeError('unsupported');
   const recovery=mode==='recover'||mode==='restore';
   if(initial&&(mode!=='connect'||url!==DEFAULT_BRIDGE_URL||token))throw new DesktopBridgeError('custom_address');
@@ -80,7 +80,7 @@ export class DesktopBridge {
     /^https?:\/\/(?:127\.0\.0\.1|localhost):\d+$/.test(top.origin))ownerOrigin=top.origin;
   }catch{/* Older desktop builds use only the standard kernel origins. */}
   onProgress(recovery?'正在连接内置组件…':'正在准备自动连接…');
-  const input={mode,token:mode==='resume'||mode==='restore'?token:'',parentPid,expectedUrl:endpoint,...(initial?{initial:true}:{}),...(ownerOrigin?{ownerOrigin}:{})};
+  const input={mode,token:mode==='resume'||mode==='restore'?token:'',parentPid,expectedUrl:endpoint,...(initial?{initial:true}:{}),...(mode==='restore'&&allowRebind?{allowRebind:true}:{}),...(ownerOrigin?{ownerOrigin}:{})};
   const env={...proc.env,ELECTRON_RUN_AS_NODE:'1'};
   const launch=(embedded:boolean):Promise<Result|null>=>new Promise((resolve,reject)=>{
    let settled=false,progressed=false;
@@ -146,9 +146,9 @@ export class DesktopBridge {
     else if(message?.type==='ready'){
      const isolated=recovery||initial&&message.recoveryId!==undefined;
      const validEndpoint=isolated?privateEndpoint(message)&&message.url!==endpoint:initial?localEndpoint(message.url):message.url===endpoint;
-     if(!validEndpoint||typeof message.token!=='string'||! /^[a-f0-9]{64,4096}$/.test(message.token)
+     if(!validEndpoint||message.pairingOrigin!==undefined&&(!isolated||!privateAddress(message.pairingOrigin))||typeof message.token!=='string'||! /^[a-f0-9]{64,4096}$/.test(message.token)
         ||isolated&&(typeof message.recoveryId!=='string'||!/^[a-f0-9]{64}$/.test(message.recoveryId)||mode==='restore'&&message.recoveryId!==token))finish(new DesktopBridgeError('setup_failed'));
-     else finish(undefined,{url:message.url,token:message.token,started:message.started===true,...(isolated?{recoveryId:message.recoveryId,...(message.allocated===true?{allocated:true}:{})}:{})});
+     else finish(undefined,{url:message.url,token:message.token,started:message.started===true,...(isolated?{recoveryId:message.recoveryId,...(message.pairingOrigin?{pairingOrigin:message.pairingOrigin}:{}),...(message.allocated===true?{allocated:true}:{})}:{})});
     }
    };
    child.on('error',onError);child.on('exit',onExit);child.on('message',onMessage);

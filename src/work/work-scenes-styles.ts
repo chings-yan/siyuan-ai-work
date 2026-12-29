@@ -16,7 +16,7 @@ export const sceneStyles=`
 }
 .sac-nav-pages,.sac-nav-actions{display:flex;flex-direction:column;gap:3px;min-width:0}
 .sac-nav-actions{margin-top:auto}
-.sac-work-nav :is(button,select){
+.sac-work-nav button{
   min-width:0;min-height:35px;display:flex;align-items:center;justify-content:flex-start;gap:10px;
   padding:5px 11px;font:inherit;font-size:14px;line-height:1.45;white-space:nowrap;text-overflow:ellipsis;
   color:inherit;background:transparent;border:none;border-radius:8px;cursor:pointer
@@ -24,9 +24,12 @@ export const sceneStyles=`
 .sac-work-nav .sac-page-icon{color:var(--hwb-link)}
 .sac-work-nav button:hover{background:var(--hwb-wash)}
 .sac-work-nav button[aria-current]{background:color-mix(in srgb,var(--hwb-accent) 14%,transparent);font-weight:600}
-.sac-work-nav select{display:block;flex:none;font-size:13px;background:var(--hwb-wash);width:100%}
-.sac-work-nav select[data-selected]{background:var(--hwb-soft);color:var(--hwb-link)}
-.sac-work-nav select option{background:var(--hwb-paper);color:var(--hwb-ink)}
+.sac-nav-groups{display:flex;flex-direction:column;gap:2px;flex:0 1 auto;min-height:84px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.sac-nav-caption{font-size:12px;color:var(--hwb-label);padding:3px 11px 6px}
+.sac-work-nav .sac-nav-groups button{justify-content:space-between;flex:none;font-size:13px;min-height:32px;color:var(--hwb-label)}
+.sac-nav-groups button span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.sac-nav-groups small{font-size:12px;font-variant-numeric:tabular-nums}
+.sac-work-nav .sac-nav-groups [aria-pressed=true]{color:var(--hwb-link);background:var(--hwb-soft);font-weight:550}
 .sac-work-nav .sac-nav-actions button{color:var(--hwb-label);font-size:13px}
 .sac-work-nav :focus-visible{outline:2px solid var(--hwb-accent);outline-offset:1px}
 .sac-work-nav [hidden]{display:none}
@@ -41,8 +44,14 @@ export const sceneStyles=`
 }
 .sac-resume-list [data-work-card]>button strong{font-size:14px;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sac-resume-list [data-work-card]>button span{font-size:12px;color:var(--hwb-label);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.sac-resume-list [data-work-card]>button svg:first-child{color:var(--hwb-link)}
+.sac-resume-list [data-work-card]>button svg:first-child{color:var(--hwb-project,var(--hwb-link))}
 .sac-resume-list [data-work-card]>button svg:last-child{margin-inline-start:auto;width:14px;color:var(--hwb-label)}
+.sac-desk .sac-resume-list [data-work-card]>[data-page-action=project-color]{
+  flex:none;padding:6px;min-height:30px;margin-inline-end:-8px
+}
+.sac-resume-list [data-work-card]>[data-page-action=project-color] svg:last-child{
+  width:18px;margin:auto;color:var(--hwb-project)
+}
 .sac-resume-list .sac-home-entries{max-width:100%;padding:0;gap:2px}
 .sac-resume-list .sac-home-entries button{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:min(100%,28em)}
 .sac-desk .sac-page-header [data-area=works]{display:inline-flex;align-items:center;gap:4px}
@@ -54,31 +63,34 @@ export const sceneStyles=`
   .sac-work-nav{height:auto;flex-direction:row;flex-wrap:wrap;align-items:center;gap:5px 10px;padding:7px 12px;border-inline-end:0;border-bottom:1px solid var(--hwb-line)}
   .sac-nav-pages,.sac-nav-actions{flex-direction:row}
   .sac-nav-pages{gap:2px}
-  .sac-nav-actions{margin:0 0 0 auto}
-  .sac-work-nav :is(button,select){gap:5px;min-height:32px;padding:4px 8px;font-size:13px;justify-content:center}
-  .sac-work-nav select{width:clamp(96px,18cqw,154px)}
+  .sac-work-nav:has(.sac-nav-groups:not([hidden])) .sac-nav-pages{flex-basis:100%}
+  .sac-nav-actions{order:2;flex-shrink:0;margin:0 0 0 auto}
+  .sac-work-nav button{gap:5px;min-height:32px;padding:4px 8px;font-size:13px;justify-content:center}
+  .sac-nav-groups{flex:1 1 0%;min-width:0;order:1;min-height:0;flex-direction:row;align-items:center;max-width:100%;overflow-y:hidden}
+  .sac-nav-caption{display:none}
+  .sac-work-nav .sac-nav-groups button{min-height:27px;max-width:65%;font-size:12px;padding:3px 9px}
+  .sac-work-nav .sac-nav-groups small{font-size:11px}
   .sac-work-nav .sac-nav-actions span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
   .sac-work-nav .sac-page-icon{width:16px;height:16px}
 }
 @container work-page (max-width:622px){
   .sac-work-nav .sac-nav-pages svg{display:none}
   .sac-work-nav{padding:6px 10px;gap:4px 6px}
-  .sac-work-nav select{flex:1 1 88px;max-width:180px}
+  .sac-nav-pages{flex-wrap:wrap}
   .sac-work-nav button{padding:4px 7px}
   .sac-desk .sac-page-header .sac-page-actions{gap:3px}
   .sac-desk .sac-page-header .sac-page-actions button{padding-inline:5px}
 }
 @container work-page (max-width:472px){
-  .sac-work-nav .sac-nav-pages{width:100%;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
-  .sac-work-nav .sac-nav-pages button{padding-inline:0}
+  .sac-work-nav .sac-nav-pages{width:100%;display:grid;grid-auto-flow:column;grid-auto-columns:auto;justify-content:space-between}
+  .sac-work-nav .sac-nav-pages button{padding-inline:clamp(0px,calc(5cqw - 16px),7px)}
   .sac-work-nav .sac-nav-actions button{padding-inline:5px}
   .sac-work-page[data-scene=inbox] .sac-work-nav::before{content:"不受分组筛选影响";order:1;color:var(--hwb-label);font-size:12px;padding-inline-start:5px}
-  .sac-work-nav .sac-nav-actions{order:2}
   .sac-desk .sac-page-header [data-area=works] svg{display:none}
 }
-@container work-page (max-width:305px){
-  .sac-work-nav .sac-nav-pages{grid-auto-flow:row;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px 3px}
+@container work-page (max-width:304px){
+  .sac-work-nav .sac-nav-pages{grid-auto-flow:row;grid-template-columns:repeat(4,minmax(0,1fr));gap:1px 3px}
   .sac-work-nav .sac-nav-pages button{min-height:29px}
 }
-@media(forced-colors:active){.sac-work-nav [aria-current],.sac-desk .sac-home-statuses [aria-pressed=true]{outline:1px solid Highlight}}
+@media(forced-colors:active){.sac-work-nav [aria-current],.sac-nav-groups [aria-pressed=true],.sac-desk .sac-home-statuses [aria-pressed=true]{outline:1px solid Highlight}}
 `;

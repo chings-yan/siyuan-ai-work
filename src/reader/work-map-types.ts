@@ -117,7 +117,7 @@ const codexFailures=new Map([
   ['chat_codex_login','请用 ChatGPT 登录本机 Codex，再刷新阅读模型。'],
   ['chat_codex_unavailable','本机 Codex CLI 不可用，请确认已安装并能运行 codex。'],
   ['chat_codex_unsupported','本机 Codex CLI 版本或配置不兼容，请核对后再试。'],
-  ['chat_codex_target','Codex 账号、工作区或模型已变化，请重新选择阅读模型。'],
+  ['chat_codex_target','Codex 账号、ChatGPT 工作空间或模型已变化，请重新选择阅读模型。'],
   ['chat_codex_input','本次材料过长或无法发送，请缩小阅读范围。'],
   ['chat_codex_timeout','Codex 等待超时，原请求未自动重发。'],
   ['chat_codex_interrupted','Codex 生成已停止，原请求未自动重发。'],
@@ -156,7 +156,7 @@ export function readGeneratedTree(output:string,sourceId:string,digest:string,so
 }
 
 export function validateWorkMapPreview(v:unknown):WorkMapPreview {
-  const invalid=()=>Error('AI 导图的工作区、来源、执行记录或树结构不完整');
+  const invalid=()=>Error('AI 导图的项目、来源、执行记录或树结构不完整');
   if(!record(v)||!operation(v.operationId)||![v.workId,v.workspaceId,v.sourceDocumentId].every(isValidDocumentRootId)||
      !label(v.sourceTitle)||!plain(v.title,256)||!hash(v.sourceSnapshotDigest)||!hash(v.agentIdentity))throw invalid();
   const scope=Object.hasOwn(v,'scope')?checkedMapScope(v.scope,v.sourceDocumentId as string):undefined;

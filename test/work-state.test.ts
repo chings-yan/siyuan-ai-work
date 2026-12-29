@@ -59,7 +59,7 @@ test('一个 Chat 只属于一个 Work，正式关系和固定资料跨重启保
   assert.equal((await b.listChats('w1'))[0].chatId, 's1');
   assert.equal((await b.getPins('s1'))[0].documentId, 'd2');
   assert.equal((await b.getResume('w1'))?.focusBlockId, 'b1');
-  await assert.rejects(b.linkChat({ chatId: 's1', workId: 'w2', documentRootId: 'd1', connectionId: 'bridge-a' }), /已有主 Work/);
+  await assert.rejects(b.linkChat({ chatId: 's1', workId: 'w2', documentRootId: 'd1', connectionId: 'bridge-a' }), /已有主项目/);
 });
 
 test('连续保存 Resume 和正式关系不丢更新', async () => {

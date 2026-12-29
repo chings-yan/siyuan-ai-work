@@ -4,19 +4,26 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const defaultProjectRoot = dirname(dirname(fileURLToPath(import.meta.url)));
-const pathKeys = ['SIYUAN_BRIDGE_PROJECT_ROOT','SIYUAN_BRIDGE_DATA_DIR','SIYUAN_BRIDGE_ENV_FILE','SIYUAN_HERMES_ENV','SIYUAN_BRIDGE_TOKEN_FILE','HERMES_STUDIO_TOKEN_FILE','SIYUAN_BRIDGE_BINDINGS_FILE','SIYUAN_BRIDGE_BINDINGS_V2_FILE','SIYUAN_EKKO_CONNECTION_FILE','SIYUAN_EKKO_PENDING_DIR','SIYUAN_BRIDGE_LOG','SIYUAN_BRIDGE_LOCK','SIYUAN_HERMES_SERVE_TOKEN_FILE','HERMES_SERVE_TOKEN_FILE'];
+const pathKeys = ['SIYUAN_BRIDGE_PROJECT_ROOT','SIYUAN_BRIDGE_DATA_DIR','SIYUAN_BRIDGE_ENV_FILE','SIYUAN_HERMES_ENV','SIYUAN_BRIDGE_TOKEN_FILE','HERMES_STUDIO_TOKEN_FILE','SIYUAN_BRIDGE_BINDINGS_FILE','SIYUAN_BRIDGE_BINDINGS_V2_FILE','SIYUAN_BRIDGE_LOG','SIYUAN_BRIDGE_LOCK','SIYUAN_HERMES_SERVE_TOKEN_FILE','HERMES_SERVE_TOKEN_FILE'];
 
 // A higher source's primary path also owns its derived defaults. A lower
 // source cannot inject a token file over an explicitly supplied inline token.
 function mergeLayers(higher, lower, localDefaults = false) {
   const values = { ...lower, ...higher };
-  for (const [primary,derived] of [['SIYUAN_BRIDGE_BINDINGS_FILE','SIYUAN_BRIDGE_BINDINGS_V2_FILE'],['SIYUAN_EKKO_CONNECTION_FILE','SIYUAN_EKKO_PENDING_DIR'],['SIYUAN_BRIDGE_TOKEN','SIYUAN_BRIDGE_TOKEN_FILE']]) {
+  for (const [primary,derived] of [['SIYUAN_BRIDGE_BINDINGS_FILE','SIYUAN_BRIDGE_BINDINGS_V2_FILE'],['SIYUAN_BRIDGE_TOKEN','SIYUAN_BRIDGE_TOKEN_FILE']]) {
     if ((localDefaults || primary === 'SIYUAN_BRIDGE_TOKEN') && higher[primary] !== undefined && higher[derived] === undefined) delete values[derived];
   }
   return values;
 }
+// Accept old installations without passing retired account paths to the worker.
+// The on-disk configuration and any historical credentials stay untouched.
+function omitRetiredPaths(values) {
+  delete values.SIYUAN_EKKO_CONNECTION_FILE;
+  delete values.SIYUAN_EKKO_PENDING_DIR;
+  return values;
+}
 function absolutePaths(values, cwd) {
-  const result = { ...values };
+  const result = omitRetiredPaths({ ...values });
   for (const key of pathKeys) if (typeof result[key] === 'string' && result[key]) result[key] = resolve(cwd,result[key]);
   return result;
 }
@@ -31,7 +38,6 @@ export function resolveBridgeConfig(env = process.env, { projectRoot = defaultPr
   const port = Number(rawPort);
   if (!/^\d+$/.test(String(rawPort)) || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Bridge 端口无效');
   const bindingsFile = values.SIYUAN_BRIDGE_BINDINGS_FILE || join(dataRoot,'siyuan-ai-collab-bindings.json');
-  const ekkoFile = values.SIYUAN_EKKO_CONNECTION_FILE || join(dataRoot,'ekko-connection.json');
   return {
     projectRoot:root, dataRoot, host, port,
     envFile:values.SIYUAN_BRIDGE_ENV_FILE || values.SIYUAN_HERMES_ENV || null,
@@ -39,8 +45,6 @@ export function resolveBridgeConfig(env = process.env, { projectRoot = defaultPr
     studioTokenFile:values.HERMES_STUDIO_TOKEN_FILE || join(home,'.hermes-web-ui','profiles','default','.model-run-token'),
     bindingsFile,
     bindingsV2File:values.SIYUAN_BRIDGE_BINDINGS_V2_FILE || join(dirname(bindingsFile),'siyuan-ai-collab-bindings-v2.json'),
-    ekkoFile,
-    pendingDirectory:values.SIYUAN_EKKO_PENDING_DIR || join(dirname(ekkoFile),'ekko-pending-sends'),
     logPath:values.SIYUAN_BRIDGE_LOG || join(dataRoot,'bridge.log'),
     lockPath:values.SIYUAN_BRIDGE_LOCK || join(dataRoot,'bridge.lock'),
   };
@@ -49,7 +53,7 @@ export function resolveBridgeConfig(env = process.env, { projectRoot = defaultPr
 function readLocalPaths(projectRoot) {
   try {
     const local = JSON.parse(readFileSync(join(projectRoot,'bridge.local.json'),'utf8'));
-    if (!local || typeof local !== 'object' || Array.isArray(local) || Object.entries(local).some(([key,value]) => !pathKeys.includes(key) || typeof value !== 'string' || !value.trim())) throw new Error('invalid');
+    if (!local || typeof local !== 'object' || Array.isArray(local) || Object.entries(omitRetiredPaths(local)).some(([key,value]) => !pathKeys.includes(key) || typeof value !== 'string' || !value.trim())) throw new Error('invalid');
     return absolutePaths(local,projectRoot);
   } catch (error) {
     if (error?.code === 'ENOENT') return {};
@@ -101,7 +105,6 @@ export function bridgeChildEnvironment(config, env = process.env) {
     ...(inlineBridgeCapability(env) ? {} : {SIYUAN_BRIDGE_TOKEN_FILE:config.tokenFile}), HERMES_STUDIO_TOKEN_FILE:config.studioTokenFile,
     ...(config.envFile ? {SIYUAN_BRIDGE_ENV_FILE:config.envFile} : {}),
     SIYUAN_BRIDGE_BINDINGS_FILE:config.bindingsFile, SIYUAN_BRIDGE_BINDINGS_V2_FILE:config.bindingsV2File,
-    SIYUAN_EKKO_CONNECTION_FILE:config.ekkoFile, SIYUAN_EKKO_PENDING_DIR:config.pendingDirectory,
     SIYUAN_BRIDGE_LOG:config.logPath, SIYUAN_BRIDGE_LOCK:config.lockPath,
     SIYUAN_BRIDGE_HOST:config.host, SIYUAN_BRIDGE_PORT:String(config.port) };
 }

@@ -18,7 +18,9 @@ export type CatalogWork = {
   documents: CatalogRead<CatalogDocument[]>; tasks: CatalogRead<(TaskLink & { lookup: TaskLookup })[]>;
   supplementalTaskLinks?: CatalogRead<DocumentTaskLink[]>;
   materials?: CatalogRead<MaterialListing>;
-  chats: CatalogRead<SessionChat[]>; rooms: CatalogRead<RoomLink[]>;
+  chats: CatalogRead<SessionChat[]>;
+  /** Older cached snapshots may still include links. No longer queried or displayed. */
+  rooms?: CatalogRead<RoomLink[]>;
 };
 export type CatalogSnapshot = { works: CatalogWork[]; continueWorks: CatalogWork[]; recentTasks: Awaited<ReturnType<NativeTaskReader['listRecent']>>; error?: string };
 // Structural ports keep the catalog independent of the formal relationship schema.
@@ -33,7 +35,6 @@ export type CatalogPorts = {
   originalDescendants?(id:string):Promise<string[]>;
   canOpenReader?(): boolean;
   readSupplementalTaskLinks?(documentIds: readonly string[]): Promise<DocumentTaskLink[]>;
-  rooms: { listForWork(id: string): Promise<RoomLink[]>; catalogRooms?(): Promise<RoomLink[]> };
   taskReader?: Pick<NativeTaskReader, 'listRecent' | 'getTask'>;
 };
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -52,13 +53,12 @@ function byWork<T extends {workId:string|null}>(links:T[]) {
 }
 
 // These promises belong to exactly one load. Concurrent refreshes never
-// share stale relationships, and a failed room read cannot hide the works.
-function catalogReaders({store,rooms}:CatalogPorts) {
+// share stale relationships.
+function catalogReaders({store}:CatalogPorts) {
   const formal = store.catalogLinks?.().then(({works,chats,tasks})=>({
     works,chats:byWork(chats),tasks:byWork(tasks),
   }));
   let resume: Promise<Record<string,ResumeState>>|undefined;
-  let roomIndex: Promise<Map<string,RoomLink[]>>|undefined;
   return {
     listWorks: async()=>formal ? (await formal).works : store.listWorks(),
     listChats: async(id:string)=>formal ? (await formal).chats.get(id)??[] : store.listChats(id),
@@ -68,11 +68,6 @@ function catalogReaders({store,rooms}:CatalogPorts) {
       const items=await (resume??=store.catalogResumes());
       return Object.hasOwn(items,id)?items[id]:null;
     },
-    listForWork: async(id:string)=>{
-      if(!rooms.catalogRooms)return rooms.listForWork(id);
-      const index=await (roomIndex??=rooms.catalogRooms().then(byWork));
-      return index.get(id)??[];
-    },
   };
 }
 
@@ -81,7 +76,7 @@ export async function loadSupplementalTaskLinks(works: readonly CatalogWork[], r
   const owners = new Map<string, Scope | undefined>();
   for (const work of works) {
     if (!isValidDocumentRootId(work.id) || work.record.value?.id !== work.id || !work.documents.value || !work.tasks.value) {
-      work.supplementalTaskLinks = {error: work.record.error ?? work.documents.error ?? work.tasks.error ?? '工作区身份暂不可核对'};
+      work.supplementalTaskLinks = {error: work.record.error ?? work.documents.error ?? work.tasks.error ?? '项目身份暂不可核对'};
       continue;
     }
     const documents = new Set(work.documents.value.filter(doc =>
@@ -119,11 +114,11 @@ export class WorkCatalog {
   private get taskReader() { return this.ports.taskIntegration === false ? undefined : this.ports.taskReader; }
   private async work(id: string, index?: ReturnType<typeof catalogReaders>): Promise<CatalogWork> {
     const { host, service, sessionTitles } = this.ports;
-    const store = index ?? this.ports.store, rooms = index ?? this.ports.rooms;
+    const store = index ?? this.ports.store;
     const taskReader = this.taskReader;
     const shared=service.readCatalogWork?.(id);
-    const [record, resume, documents, tasks, chats, roomLinks] = await Promise.all([
-      read(async () => { const work = shared ? (await shared).work : await service.readWork(id); if (!work) throw new Error('Work 文档缺失或标记已移除，请核对'); return work; }),
+    const [record, resume, documents, tasks, chats] = await Promise.all([
+      read(async () => { const work = shared ? (await shared).work : await service.readWork(id); if (!work) throw new Error('项目文档缺失或标记已移除，请核对'); return work; }),
       read(async () => {
         const saved = await store.getResume(id);
         if (!saved || saved.workId !== id || !isValidDocumentRootId(saved.documentId) || !Number.isFinite(Date.parse(saved.updatedAt))) return null;
@@ -143,9 +138,9 @@ export class WorkCatalog {
       read(async () => {
         const links = await store.listChats(id);
         return sessionTitles ? sessionTitles(id,links) : links;
-      }), read(() => rooms.listForWork(id)),
+      }),
     ]);
-    return { id, record, resume, documents, tasks, chats, rooms: roomLinks };
+    return { id, record, resume, documents, tasks, chats };
   }
   private async classifySources(works: CatalogWork[]): Promise<void> {
     const { readableDocuments } = this.ports;
@@ -173,9 +168,9 @@ export class WorkCatalog {
   }
   async load(workId?:string,includeMaterials=false): Promise<CatalogSnapshot> {
     if (workId !== undefined) {
-      const recentTasks = {kind:'unavailable' as const, reason:'当前页只读取这个工作区的任务'};
+      const recentTasks = {kind:'unavailable' as const, reason:'当前页只读取这个项目的任务'};
       const match = await read(async () => {
-        if (!(await this.ports.store.listWorks()).includes(workId)) throw new Error('工作区已移除或尚未关联，请重新选择。');
+        if (!(await this.ports.store.listWorks()).includes(workId)) throw new Error('项目已移除或尚未关联，请重新选择。');
         return this.work(workId);
       });
       if (!match.value) return {works:[],continueWorks:[],recentTasks,error:match.error};
@@ -183,7 +178,7 @@ export class WorkCatalog {
       const work=match.value,materials=this.ports.materials;
       if(includeMaterials&&materials){
         work.materials=await read(async()=>{
-          if(work.record.value?.id!==workId||!work.documents.value)throw Error(work.record.error??work.documents.error??'工作区身份无法核验');
+          if(work.record.value?.id!==workId||!work.documents.value)throw Error(work.record.error??work.documents.error??'项目身份无法核验');
           return materials.list(workId,work.documents.value);
         });
       }

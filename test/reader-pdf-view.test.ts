@@ -311,14 +311,14 @@ test('failure during an explicit cold PDF lookup leaves a recovery message while
 test('a pending standalone import shows how to resume in Work and holds article tools even on an explicit document entry',async()=>{
   const h=await fixture(),ai=await aiFixture();await ai.work.registerWork(W);
   let catalogs=0;ai.ai.connectionCatalog=async()=>{catalogs++;return {choices:[],unavailable:[]};};
-  const message='这份 PDF 资料尚未导入完成。请返回工作区的「资料」，点击「添加 PDF」并重新选择同一个文件。';
+  const message='这份 PDF 资料尚未导入完成。请返回项目的「资料」，点击「添加 PDF」并重新选择同一个文件。';
   h.library.readPdfAttachment=async()=>{throw Object.assign(Error(message),{code:'reader_primary_pdf_pending'});};
   try {
     const {view,q,owner}=h.mount(h.workspace,{initialMaterial:'document',ai:ai.ai});await view.ready;await settle();
     assert.equal(q('[data-reader-source-editor]').hidden,true,'the empty source identity never becomes a readable article');
     assert.equal(q('[data-reader-notes-editor]').hidden,false);assert.equal(q('[data-reader-panel="ai"]').hidden,true);
     assert.equal(catalogs,0);assert.equal(owner.editors[1].protyle.contentElement!.textContent,'合成笔记');
-    assert.match(q('[data-reader-pdf-notice]').textContent!,/工作区.*资料.*添加 PDF.*同一个文件/);
+    assert.match(q('[data-reader-pdf-notice]').textContent!,/项目.*资料.*添加 PDF.*同一个文件/);
     assert.ok(q('[data-reader-material-current]').hidden);assert.ok(q('[data-reader-tool-document]').hidden);
     await view.showDocument();assert.equal(q('[data-reader-source-editor]').hidden,true);
   }finally{h.close();}

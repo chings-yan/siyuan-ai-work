@@ -81,16 +81,16 @@ export class ReaderPdfImports {
     const material = await verify.call(this.options.context,workId,sourceId);
     check();
     if (material.documentId !== sourceId || material.kind !== (workId === sourceId ? 'root' : 'child')) {
-      throw Error('PDF 资料的工作区归属已变化');
+      throw Error('PDF 资料的项目归属已变化');
     }
   }
   private async requireSpace(workId:string) {
-    if ((await this.documents.list(workId)).length >= WORK_SOURCE_LIMIT) throw Error(`此工作区已有 ${WORK_SOURCE_LIMIT} 篇资料，无法再添加 PDF 原件`);
+    if ((await this.documents.list(workId)).length >= WORK_SOURCE_LIMIT) throw Error(`此项目已有 ${WORK_SOURCE_LIMIT} 篇资料，无法再添加 PDF 原件`);
   }
   private async source(entry: PdfImport) {
     const [work,doc] = await Promise.all([readPdfWork(this.kernel,entry.workId),this.kernel.read.readDocument(entry.sourceId)]);
     const creating = entry.state === 'creating' && (!doc || Object.keys(pendingAttributes(doc,entry)).length>0);
-    if (creating && work.notebookId !== entry.notebookId) throw Error('工作区笔记本已变化，请核对原 PDF 资料');
+    if (creating && work.notebookId !== entry.notebookId) throw Error('项目笔记本已变化，请核对原 PDF 资料');
     if (!doc) return null;
     assertPdfDocument(doc,entry.sourceId);
     await assertPdfChild(this.kernel,doc,work,!creating);
@@ -102,7 +102,7 @@ export class ReaderPdfImports {
   }
   private async confirmWorkspace(entry:PdfImport) {
     const reading=parseWorkReadingState(await this.options.storage.loadData('reader-work-v1-'+entry.workId),entry.workId);
-    if (!entry.workspaceId || reading.bindings[entry.sourceId]?.workspaceId!==entry.workspaceId) throw Error('原有 PDF 的 Work 阅读绑定已变化');
+    if (!entry.workspaceId || reading.bindings[entry.sourceId]?.workspaceId!==entry.workspaceId) throw Error('原有 PDF 的项目阅读绑定已变化');
   }
   private async reserve(work: ReaderNativeDocument, file: FileIdentity, check:()=>void): Promise<PdfImport> {
     // A synced native source can arrive before the plugin-private journal. Both its original paragraph
@@ -115,7 +115,7 @@ export class ReaderPdfImports {
       join attributes o on o.block_id=b.id and o.name='${PDF_ORIGIN.operation}'
       where h.name='${PDF_ORIGIN.digest}' and h.value='${file.sha256}' and w.value='${work.id}' limit 2`});
     check();
-    if (!Array.isArray(rows) || rows.length > 1 || (rows.length && !record(rows[0]))) throw Error('当前 Work 的 PDF 原件身份有冲突');
+    if (!Array.isArray(rows) || rows.length > 1 || (rows.length && !record(rows[0]))) throw Error('当前项目的 PDF 原件身份有冲突');
     const prior = rows[0];
     const entry = parsePdfImport({
       schemaVersion:1, workId:work.id, sha256:file.sha256, bytes:file.bytes, fileName:file.fileName, notebookId:work.notebookId,
@@ -164,14 +164,14 @@ export class ReaderPdfImports {
   }
   async add(workId:string, file:File, isCurrent:()=>boolean): Promise<string> {
     if (!isValidDocumentRootId(workId)) throw invalid();
-    const check = () => { if (!isCurrent()) throw Error('工作区或阅读页面已变化，PDF 导入已暂停'); };
+    const check = () => { if (!isCurrent()) throw Error('项目或阅读页面已变化，PDF 导入已暂停'); };
     check();
     const identity = await fingerprintPdf(file);
     check();
     const key = journalKey(workId,identity.sha256);
     const run = async () => {
       const bind = this.options.library.bindPdfAttachment?.bind(this.options.library);
-      if (!bind) throw Error('当前阅读工作区不能保存 PDF 附件');
+      if (!bind) throw Error('当前阅读项目不能保存 PDF 附件');
       await this.scope(workId,workId,check);
       if (!supportsReaderVersion(await this.kernel.read.version())) throw Error('导入 PDF 需要思源 3.8.10 或以上');
       const work = await readPdfWork(this.kernel,workId);
@@ -189,7 +189,7 @@ export class ReaderPdfImports {
       check();
       if (workspace.sourceDocumentId !== entry.sourceId || !isValidDocumentRootId(workspace.workspaceId) ||
           !isValidDocumentRootId(workspace.notesDocumentId) || (entry.workspaceId && (workspace.workspaceId !== entry.workspaceId ||
-          workspace.notesDocumentId !== entry.notesDocumentId))) throw Error('PDF 原件与原有阅读工作区或笔记不一致');
+          workspace.notesDocumentId !== entry.notesDocumentId))) throw Error('PDF 原件与原有阅读项目或笔记不一致');
       if (entry.state === 'created') {
         await this.scope(workId,entry.sourceId,check);
         entry = {...entry,state:'prepared',workspaceId:workspace.workspaceId,notesDocumentId:workspace.notesDocumentId};

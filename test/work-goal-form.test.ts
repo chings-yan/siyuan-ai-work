@@ -28,9 +28,9 @@ test('工作目标显示所属工作区，主文档 ID 可展开，已有目标�
   const form=new WorkGoalForm({goalPending:async()=>null,addGoal:async()=>assert.fail('已有目标不能写入')},async()=>{});
   t.after(()=>{form.dispose();dom.window.close();});
   await form.open(workId,'阅读计划','读完《思考，快与慢》');
-  const dialog=doc.querySelector<HTMLElement>('[role="dialog"][aria-label="工作目标"]')!;
+  const dialog=doc.querySelector<HTMLElement>('[role="dialog"][aria-label="项目目标"]')!;
   assert.match(dialog.textContent!,/阅读计划/);
-  assert.match(dialog.textContent!,/工作区主文档.*编辑/);
+  assert.match(dialog.textContent!,/项目主文档.*编辑/);
   assert.match(dialog.textContent!,/读完《思考，快与慢》/);
   assert.equal(dialog.querySelector('textarea,[data-goal-action="submit"]'),null);
   const details=dialog.querySelector('details')!;

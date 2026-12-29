@@ -4,7 +4,7 @@ import { open, readFile, mkdir, lstat, unlink } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveBridgeConfig, loadBridgeEnvironment } from './bridge-config.mjs';
-import { verifyPrivatePath, restrictPrivatePath } from './ekko-private-file.mjs';
+import { verifyPrivatePath, restrictPrivatePath } from './bridge-private-file.mjs';
 
 async function checkAncestors(path) {
   let current = resolve(path);

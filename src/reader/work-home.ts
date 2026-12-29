@@ -24,7 +24,7 @@ export function workCard(doc:Document,row:ReaderWorkSummary,options:CardOptions)
   options.onCheck?.('checking');
   try{
    const state=await options.reading.read(row.id);if(!options.current())return;
-   action.textContent=row.error?'工作区暂不可读':state.activeSourceId?'继续阅读 →':'阅读资料 →';
+   action.textContent=row.error?'项目暂不可读':state.activeSourceId?'继续阅读 →':'阅读资料 →';
    button.disabled=!!row.error;
    button.onclick=async()=>{
     if(button.disabled||!button.isConnected||!options.current())return;
@@ -54,14 +54,14 @@ export class ReaderWorkHome {
   const current=()=>!this.disposed&&generation===this.generation;
   element.innerHTML=`<div class="reader-picker reader-home"><header class="reader-home-hero">
    <div class="reader-home-section-head">
-    <h1>选择阅读工作区</h1>
-    <div role="group" aria-label="工作区操作">
+    <h1>选择阅读项目</h1>
+    <div role="group" aria-label="项目操作">
      <button type="button" class="reader-button" data-reader-manage-works>${workListLabel}</button>
      <button type="button" class="reader-button reader-quiet" data-reader-refresh-works>刷新</button>
     </div>
    </div>
    <p>首次阅读时选择资料。继续阅读时，原文和笔记会回到上次的位置。</p>
-  </header><section class="reader-home-resume" aria-label="阅读工作区列表"><div class="reader-workspace-grid" data-reader-work-list>正在读取工作区…</div></section><p data-reader-work-home-status role="status"></p><details class="reader-advanced" data-reader-legacy><summary>旧版单篇阅读记录</summary><p>从独立保存的单篇记录恢复笔记、阅读位置和导图。</p><div class="reader-workspace-grid" data-reader-legacy-list>正在核对各工作区的阅读记录…</div></details><p class="reader-home-capabilities">在工作区的「资料」中可添加 PDF 或 EPUB，边读边记。</p></div>`;
+  </header><section class="reader-home-resume" aria-label="阅读项目列表"><div class="reader-workspace-grid" data-reader-work-list>正在读取项目…</div></section><p data-reader-work-home-status role="status"></p><details class="reader-advanced" data-reader-legacy><summary>旧版单篇阅读记录</summary><p>从独立保存的单篇记录恢复笔记、阅读位置和导图。</p><div class="reader-workspace-grid" data-reader-legacy-list>正在核对各项目的阅读记录…</div></details><p class="reader-home-capabilities">在项目的「资料」中可添加 PDF 或 EPUB，边读边记。</p></div>`;
   const status=element.querySelector<HTMLElement>('[data-reader-work-home-status]')!;
   const list=element.querySelector<HTMLElement>('[data-reader-work-list]')!,legacy=element.querySelector<HTMLElement>('[data-reader-legacy-list]')!;
   const error=(e:unknown)=>{if(current()){status.textContent=reason(e);status.setAttribute('role','alert');}};
@@ -71,8 +71,8 @@ export class ReaderWorkHome {
    const rows=await context.list();if(!current())return;
    const records=new Map<string,ReaderWorkReadingState>(),failed=new Set<string>();
    const updateLegacy=()=>{
-    if(failed.size){legacy.textContent='部分阅读记录无法加载。请在对应工作区点击「重新核对阅读记录」。';return;}
-    if(records.size<rows.length){legacy.textContent='正在核对各工作区的阅读记录…';return;}
+    if(failed.size){legacy.textContent='部分阅读记录无法加载。请在对应项目点击「重新核对阅读记录」。';return;}
+    if(records.size<rows.length){legacy.textContent='正在核对各项目的阅读记录…';return;}
     void this.showLegacy(legacy,records.values(),current,error);
    };
    const cards=rows.map(row=>workCard(doc,row,{
@@ -85,10 +85,10 @@ export class ReaderWorkHome {
     },
    }));
    list.replaceChildren(...cards);
-   if(!rows.length){list.textContent='还没有工作区。点击「'+workListLabel+'」新建，再回到这里刷新。';updateLegacy();}
+   if(!rows.length){list.textContent='还没有项目。点击「'+workListLabel+'」新建，再回到这里刷新。';updateLegacy();}
   }catch(e){
    if(!current())return;
-   list.textContent='工作区列表暂不可读取，请刷新重试。';legacy.textContent='工作区列表恢复后，会重新核对旧版阅读记录。';error(e);
+   list.textContent='项目列表暂不可读取，请刷新重试。';legacy.textContent='项目列表恢复后，会重新核对旧版阅读记录。';error(e);
   }
  }
  private async showLegacy(list:HTMLElement,records:Iterable<ReaderWorkReadingState>,current:()=>boolean,onError:(e:unknown)=>void){

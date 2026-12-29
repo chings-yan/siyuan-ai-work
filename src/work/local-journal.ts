@@ -9,12 +9,12 @@ export function journalId(fields: unknown[]): string {
 // Queue only outstanding mutations. Each change reads the latest record under
 // the lock, so two views never replace the whole file from an old snapshot.
 const pending = new WeakMap<StoragePort, Map<string,Promise<unknown>>>();
-export function changeLocal<T>(store: StoragePort, key: string, change: (raw: unknown) => T): Promise<T> {
+export function changeLocal<T>(store: StoragePort, key: string, change: (raw: unknown) => T | Promise<T>): Promise<T> {
   const writes = pending.get(store) ?? new Map<string,Promise<unknown>>();
   pending.set(store,writes);
   const run = async () => {
     const raw = await store.loadData(key);
-    const next = change(raw);
+    const next = await change(raw);
     if(next!==raw)await store.saveData(key,next);
     return next;
   };

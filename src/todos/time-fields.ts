@@ -1,3 +1,4 @@
+import {bindDates} from '../work/date-menu.ts';
 import type {TodoPlan} from './service.ts';
 import {todayKey} from './date.ts';
 import {alarmTime,deadlineOf,nextRepeatDay,reminderNames,repeatLabel,repeatNames,timingError,validDate} from './timing.ts';
@@ -148,6 +149,7 @@ function changed(e:Event){
 export function bindTimeFields(form:HTMLFormElement){
   // The add form survives multiple resets. Reusing the same listener on
   // the form also covers the plan controls outside the disclosure.
+  bindDates(form);
   form.addEventListener('input',changed);
   form.addEventListener('change',changed);
   refreshTimeFields(form);

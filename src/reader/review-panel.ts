@@ -362,7 +362,7 @@ export class ReaderReviewPanel {
       });
       if (!this.current()) return;
       this.verify(result);
-      if (result.workspaceId !== workspace.workspaceId || !sameReviewChoice(result.agent, agent)) throw Error('返回的复习任务与所选工作区或 Agent 不符。');
+      if (result.workspaceId !== workspace.workspaceId || !sameReviewChoice(result.agent, agent)) throw Error('返回的复习任务与所选项目或 Agent 不符。');
     } catch (error) {
       if (!this.current()) return;
       // A lost receipt can leave a durably reserved request. Read it before enabling any new submission.

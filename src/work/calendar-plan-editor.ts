@@ -1,7 +1,8 @@
+import {bindDependencies,dependencyChanges} from '../todos/dependency-picker.ts';
 import {taskDestination,taskLabels} from '../todos/labels.ts';
 import {bindTimeFields,focusTimeError,timeFields,timeFieldValues} from '../todos/time-fields.ts';
 import {timingError} from '../todos/timing.ts';
-import {categoryInput,categoryName,categoryNames,categorySuggestions} from '../category.ts';
+import {categoryInput,categoryName,categoryNames,bindCategory} from '../category.ts';
 import {isValidDocumentRootId as validId} from '../core.ts';
 import type {WorkGroupScope} from '../todos/types.ts';
 import {action,safe} from './calendar-plan-view.ts';
@@ -10,10 +11,10 @@ import {checkDay,fieldsFor,minutes,timeString,type ScheduleRow,type ScheduleServ
 
 function workspace(group:WorkGroupScope,row?:ScheduleRow){
   const {works}=group,name=safe(group.name||'未分组');
-  if(row)return '<small class="plan-owner">'+name+' · '+safe(works.get(row.meta?.workId??'')||'工作区暂不可用')+'</small>';
+  if(row)return '<small class="plan-owner">'+name+' · '+safe(works.get(row.meta?.workId??'')||'项目暂不可用')+'</small>';
   const options=Array.from(works,([id,title])=>'<option value="'+safe(id)+'">'+safe(title)+'</option>').join('');
-  return '<label>工作区 · '+name+'<select name="work" aria-label="工作区" required>'+
-    (works.size===1?'':'<option value="">选择工作区</option>')+options+'</select></label>';
+  return '<label>项目 · '+name+'<select name="work" aria-label="项目" required>'+
+    (works.size===1?'':'<option value="">选择项目</option>')+options+'</select></label>';
 }
 
 export type PlanWorks=(id?:string)=>Promise<{id:string;title:string;unavailable?:boolean}[]>;
@@ -25,7 +26,7 @@ export class PlanEditor {
   private previousStart?:number;
   constructor(host:HTMLElement,api:ScheduleService,slot:Slot,readonly row?:ScheduleRow,
       category?:string,names:readonly string[]=[],private readonly group?:WorkGroupScope,works?:PlanWorks,canOpenSource=false,
-      focus?:TaskFocusPort){
+      focus?:TaskFocusPort,canOpenTimeline=false,private readonly optionalPlan=false){
     const editing=!!row;
     this.ready=editing;
     this.previousStart=slot.start??540;
@@ -43,19 +44,20 @@ export class PlanEditor {
       (row?'<div class="plan-title"><small>'+taskLabels.name+(row.task.marker==='/'?' · 进行中':'')+'</small>'+safe(row.task.title)+'</div>':
         '<label>'+taskLabels.name+'<input name="title" maxlength="500" placeholder="要做什么？" autocomplete="off" required></label>')+
       '<label class="plan-check plan-star"><input name="important" type="checkbox" '+(row?.meta?.important?'checked':'')+'>重要</label></div>'+
-      '<div class="plan-pair"><label>计划日期<input type="date" name="date" value="'+slot.day+'" required></label>'+
+      '<div class="plan-pair"><label>计划日期<input type="date" name="date" value="'+(optionalPlan?'':slot.day)+'"'+(optionalPlan?'':' required')+'></label>'+
       '<label class="plan-check"><input name="allDay" type="checkbox" '+(slot.start===undefined?'checked':'')+'>全天</label></div>'+
       '<div class="plan-times"><div class="plan-pair"><label>开始<input name="start" type="time" value="'+start+'"></label>'+
       '<label>结束（可选）<input name="end" type="time" value="'+end+'"></label></div>'+
       '<label class="plan-check"><input name="midnight" type="checkbox" '+(slot.end===1440?'checked':'')+'>至当日 24:00</label></div>'+
       timeFields(row?.meta)+
       '<div class="plan-pair">'+(group?workspace(group,row):row?
-        '<small class="plan-owner" data-plan-owner>归属 · '+(row.meta?.workId?'工作区':'收集箱')+'</small>':works?
-        '<label>归属'+action('assign',taskLabels.unassigned+' ▾','选择工作区')+'</label>':'')+
-      '<label>分类'+categoryInput('category',row?row.meta?.category:category,names)+'</label></div>'+
+        '<small class="plan-owner" data-plan-owner>归属 · '+(row.meta?.workId?'项目':'收集箱')+'</small>':works?
+        '<label>归属'+action('assign',taskLabels.unassigned,'选择项目')+'</label>':'')+
+      '<label>分类'+categoryInput('category',row?row.meta?.category:category)+'</label></div>'+
       '<label>备注<textarea name="note" maxlength="500" rows="2" placeholder="选填，仅显示在工作台">'+safe(row?.meta?.note||'')+'</textarea></label>'+
       (editing?'':'<div class="plan-book">正在读取收集箱…</div>')+
-      (row?'<div class="plan-extras">'+action('original','打开任务块')+
+      (row?'<div class="plan-extras">'+(canOpenTimeline?action('timeline','查看项目时间线'):'')+
+        action('original','打开任务块')+
         (row.meta?.source&&canOpenSource?action('source','查看来源'):'')+
         action('toggle',row.task.done?taskLabels.reopen:row.meta?.repeat?taskLabels.completeOnce:taskLabels.complete)+
         (row.meta?.repeat&&!row.task.done?action('skip-repeat',taskLabels.skipOnce):'')+
@@ -63,7 +65,9 @@ export class PlanEditor {
       '<div class="plan-submit"><div class="plan-error" role="alert"></div>'+
       action('cancel','取消')+'<button type="submit" data-plan="save">'+(editing?'保存':'添加')+'</button></div>';
     host.append(form);
+    const updateSuggestions=bindCategory(this.field('category'),names);
     bindTimeFields(form);
+    if(row)bindDependencies(form,api,row.task,row.meta);
     // Watch only the open editor, never each event on the board. Keep the
     // same button and input nodes when the toolbar or a peer changes state.
     if(focus&&row&&!row.task.done){
@@ -92,7 +96,7 @@ export class PlanEditor {
     };
     this.sync();
     this.field(row?'date':'title').focus();
-    if(!editing)void this.destination(api,!names.length);
+    if(!editing)void this.destination(api,names.length?undefined:updateSuggestions);
     else if(!group && row?.meta?.workId && works)void this.showOwner(row.meta.workId,works);
   }
   focusResult(message:string){
@@ -106,7 +110,10 @@ export class PlanEditor {
     try {
       if(validId(id))title=(await works(id)).find(w=>w.id===id&&!w.unavailable)?.title??'';
     }catch{ /* Keep the existing assignment. */ }
-    if(label.isConnected)label.textContent='归属 · '+(title||'工作区暂不可用');
+    if(label.isConnected){
+      label.textContent='归属 · '+(title||'项目暂不可用');
+      if(!title)this.form.querySelector('[data-plan=timeline]')?.remove();
+    }
   }
   private field(name:string){return this.form.elements.namedItem(name) as HTMLInputElement;}
   private end(){
@@ -114,7 +121,9 @@ export class PlanEditor {
     return this.field('midnight').checked?1440:val?minutes(val):undefined;
   }
   private sync(){
-    this.form.querySelector<HTMLElement>('.plan-times')!.hidden=this.field('allDay').checked;
+    const unscheduled=this.optionalPlan&&!this.field('date').value;
+    this.field('allDay').disabled=unscheduled;
+    this.form.querySelector<HTMLElement>('.plan-times')!.hidden=unscheduled||this.field('allDay').checked;
     this.field('end').disabled=this.field('midnight').checked;
     this.setSaving(false);
   }
@@ -132,7 +141,7 @@ export class PlanEditor {
       const rows=await works();
       if(!this.form.isConnected)return;
       const options=rows.filter(w=>!w.unavailable&&validId(w.id));
-      if(!options.length){this.error('没有可用工作区，可直接添加到收集箱。');return;}
+      if(!options.length){this.error('没有可用项目，可直接添加到收集箱。');return;}
       const select=this.form.ownerDocument.createElement('select');
       select.name='work';
       select.innerHTML='<option value="">'+taskLabels.unassigned+'</option>'+
@@ -142,17 +151,17 @@ export class PlanEditor {
       select.focus();
       try{select.showPicker?.();}catch{/* User activation can expire during lookup. */}
     }catch{
-      if(this.form.isConnected)this.error('暂时无法读取工作区，可重试或直接添加到收集箱。');
+      if(this.form.isConnected)this.error('暂时无法读取项目，可重试或直接添加到收集箱。');
     }finally{
       this.loadingWorks=false;
       button.disabled=false;
       if(this.form.isConnected)this.setSaving(false);
     }
   }
-  private async destination(api:ScheduleService,loadCategories:boolean){
+  private async destination(api:ScheduleService,updateSuggestions?:(names:readonly string[])=>void){
     const book=this.form.querySelector<HTMLElement>('.plan-book')!;
     if(this.group&&!this.group.works.size){
-      book.textContent='本组没有可用工作区，请返回首页选择其他分组。';
+      book.textContent='本组没有可用项目，请返回首页选择其他分组。';
       return;
     }
     try{
@@ -160,7 +169,7 @@ export class PlanEditor {
       if(!this.form.isConnected)return;
       // Quick add has no schedule board. Reuse the inbox read without
       // replacing the input or discarding text typed while it was loading.
-      if(loadCategories)this.field('category').list!.innerHTML=categorySuggestions(categoryNames(state.items,this.group));
+      updateSuggestions?.(categoryNames(state.items,this.group));
       if(state.inbox||state.pendingInbox)book.textContent=taskDestination((state.inbox||state.pendingInbox!).title);
       else{
         const books=await api.kernel.notebooks();
@@ -183,13 +192,14 @@ export class PlanEditor {
     if(!this.row&&!title){this.error('请填写任务名称。');this.field('title').focus();return;}
     const workId=this.field('work')?.value;
     if(this.group&&!this.row&&(!workId||!this.group.works.has(workId))){
-      this.error('请选择本组内的工作区。');this.field('work')?.focus();return;
+      this.error('请选择本组内的项目。');this.field('work')?.focus();return;
     }
     if(notebook===''){this.error('请选择存放收集箱的笔记本。');return;}
     const day=this.field('date').value;
-    if(!checkDay(day)){this.error('请填写有效日期。');return;}
+    const unscheduled=this.optionalPlan&&!day&&!this.field('date').validity.badInput;
+    if(!unscheduled&&!checkDay(day)){this.error('请填写有效日期。');return;}
     const slot:Slot={day};
-    if(!this.field('allDay').checked){
+    if(!unscheduled&&!this.field('allDay').checked){
       const value=this.field('start').value;
       if(!value){this.error('请选择开始时间，或改为全天。');return;}
       slot.start=minutes(value);slot.end=this.end();
@@ -199,7 +209,7 @@ export class PlanEditor {
     let timing:ReturnType<typeof timeFieldValues>;
     try{
       timing=timeFieldValues(this.form);
-      const error=timingError({...fieldsFor(slot),...timing});
+      const error=timingError({...fieldsFor(unscheduled?undefined:slot),...timing});
       if(error)throw Error(error);
     }catch(err){
       this.form.querySelector('details')!.open=true;
@@ -211,7 +221,7 @@ export class PlanEditor {
       const category=categoryName(this.field('category').value)||undefined;
       const important=this.field('important').checked||undefined;
       const note=this.field('note').value.trim()||undefined;
-      return {title,notebook,slot,category,important,note,workId,...timing};
+      return {title,notebook,slot,unscheduled,category,important,note,workId,...timing,...dependencyChanges(this.form,this.row?.meta)};
     }catch(err){
       this.error(err instanceof Error?err.message:'请检查分类。');
       this.field('category').focus();

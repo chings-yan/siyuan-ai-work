@@ -99,7 +99,7 @@ export class DailyPanel{
         <button type="button" data-daily-refresh-model>刷新模型</button>
       </div>
       <div data-daily-subscription hidden></div>
-      <p>列出已逾期、今天截止和今天计划的未完成任务，最多 24 条。使用你的收集范围，不受当前工作区和筛选影响。</p>
+      <p>列出已逾期、今天截止和今天计划的未完成任务，最多 24 条。使用你的收集范围，不受当前项目和筛选影响。</p>
       <p data-daily-privacy hidden></p>
       <label class="to-permission" data-daily-approval hidden>
         <input type="checkbox" data-daily-consent><span data-daily-recipient></span>

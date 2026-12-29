@@ -49,7 +49,34 @@ function projectModels(reply, protocol, secrets) {
   return { models: [...models], truncated };
 }
 
-async function listModels(fetchImpl, { baseUrl, protocol, apiKey, secrets }, signal) {
+// On-demand capability lookup for exactly one previously paired API model.
+// The standard /models endpoint often has IDs only. Missing evidence means
+// use the service default; never infer support from a model name.
+function declaredLevels(reply, model, secrets) {
+  if (reply.data.length > rowLimit) return null;
+  const matches = reply.data.filter(row => row?.id === model);
+  if (matches.length !== 1) return null;
+  const row = matches[0], caps = row.capabilities;
+  if (row.reasoning === false || caps?.reasoning === false) return null;
+  const values = caps?.reasoning_efforts ?? row.reasoning_efforts;
+  if (!Array.isArray(values) || values.length > 32) return null;
+  const efforts = [...new Set(values.filter(e => ['low','medium','high','xhigh'].includes(e) && safeReadingText(e, secrets)))];
+  if (!efforts.length) return null;
+  const defaultEffort = caps?.default_reasoning_effort ?? row.default_reasoning_effort;
+  return {efforts, ...(efforts.includes(defaultEffort) ? {defaultEffort} : {})};
+}
+export async function readProviderReasoning(fetchImpl, config, model, secrets, signal) {
+  const { origin:baseUrl, token:apiKey, protocol='openai-chat' } = config;
+  if (!['openai-chat','openai-responses'].includes(protocol)) return null;
+  try {
+    return await listModels(fetchImpl, {baseUrl, apiKey, protocol, secrets}, signal, model);
+  } catch (error) {
+    if (error instanceof DiscoveryFault && error.code === 'reader_api_models_unsupported') return null;
+    throw error;
+  }
+}
+
+async function listModels(fetchImpl, { baseUrl, protocol, apiKey, secrets }, signal, selectedModel) {
   if (restrictedModelApiBase(baseUrl)) throw new DiscoveryFault('reader_api_models_unsupported');
   // The private settings store canonicalized this exact endpoint and bound its key.
   // A provider's pagination metadata never supplies a request destination.
@@ -67,7 +94,10 @@ async function listModels(fetchImpl, { baseUrl, protocol, apiKey, secrets }, sig
       if (error instanceof ReaderApiFault) throw new DiscoveryFault('reader_api_models_unsupported');
       throw error;
     }
-    return projectModels(reply, protocol, secrets);
+    const projected = projectModels(reply, protocol, secrets);
+    if (selectedModel !== undefined)
+      return projected.models.includes(selectedModel) ? declaredLevels(reply, selectedModel, secrets) : null;
+    return projected;
   } finally {
     if (response?.body && !response.bodyUsed) void response.body.cancel().catch(() => {});
   }

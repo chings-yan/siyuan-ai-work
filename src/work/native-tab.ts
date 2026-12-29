@@ -1,4 +1,4 @@
-import type { Plugin, getAllTabs, openTab as sdkOpenTab } from 'siyuan';
+import type { Plugin, Protyle, getAllTabs, openTab as sdkOpenTab } from 'siyuan';
 import {hasCompetingTabFactory,registerNativeTab,type NativeTabPlugin} from '../native-tab.ts';
 import {pluginIdentity,publicPluginName,publicWorkIcon} from '../plugin-identity.ts';
 import { isWorkPageVisible, type WorkPage, type WorkPageContext, type WorkPageRoute } from './page.ts';
@@ -25,15 +25,15 @@ export class WorkNativeTab {
     else this.refreshTasks();
   };
   constructor(private readonly plugin: NativeTabPlugin & Pick<Plugin,'app'>, private readonly openTab: typeof sdkOpenTab,
-    private readonly mount: (element: HTMLElement, context: WorkPageContext | null) => WorkPage,
+    private readonly mount: (element: HTMLElement, context: WorkPageContext | null, editors?:Protyle[]) => WorkPage,
     private readonly listTabs?: typeof getAllTabs, private readonly options:{taskIntegration?:boolean}={}) {
     const owner=this;
-    this.id=registerNativeTab(plugin,'work',{init:function(this:{element:HTMLElement}) {
+    this.id=registerNativeTab(plugin,'work',{init:function(this:{element:HTMLElement; editors?:Protyle[]}) {
       if(owner.disposed)return;
       owner.bindEvents();
       owner.stopObserving();
       owner.page?.dispose(); owner.element=this.element;
-      owner.page=owner.mount(this.element,owner.context);owner.page.show(owner.route);void owner.page.refresh();
+      owner.page=owner.mount(this.element,owner.context,this.editors??=[]);owner.page.show(owner.route);void owner.page.refresh();
       owner.observeVisibility(this.element);
     },destroy:function(this:{element:HTMLElement}) {
       if(owner.element!==this.element)return;
@@ -57,7 +57,7 @@ export class WorkNativeTab {
     this.route=route;this.context=context;
     const existing=this.page;
     this.refreshOnReturn=false;
-    existing?.setContext(context);
+    if(route.kind!=='home'||!route.diary)existing?.setContext(context);
     const startedRefresh=existing?.show(route);
     const identity=pluginIdentity(this.plugin.name);
     const open=(id:string)=>this.openTab({app:this.plugin.app,custom:{id,data:{},title:identity.workTitle,icon:identity.iconId},openNewTab:false});
@@ -81,6 +81,7 @@ export class WorkNativeTab {
   focusScene(area:'tasks'|'calendar'|'inbox'){
     return !this.disposed&&this.page?.focusScene?.(area);
   }
+  projectNames(){if(!this.disposed)return this.page?.workNames?.();}
   calendarSelection(){if(!this.disposed)return this.page?.calendarSelection?.();}
   restoreCalendar(day:string,category:string|undefined,changed:boolean,writing:boolean){
     if(!this.disposed)this.page?.restoreCalendar?.(day,category,changed,writing);

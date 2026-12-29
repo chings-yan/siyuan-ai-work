@@ -287,7 +287,7 @@ test('a failed local completion receipt still opens the confirmed native workspa
   await h.feature.open();await tick();const root=h.customs[0].element;
   root.querySelector<HTMLFormElement>('[data-reader-create-form]')!.dispatchEvent(new h.dom.window.Event('submit',{bubbles:true,cancelable:true}));await tick();
   assert.ok(h.opens.some(o=>o.custom.data.workspaceId===workspace('2').workspaceId));
-  assert.match(h.dom.window.document.body.textContent??'',/Workspace 已创建；请求完成记录未能核验/);
+  assert.match(h.dom.window.document.body.textContent??'',/阅读项目已创建；请求完成记录未能核验/);
   assert.doesNotMatch(root.textContent??'',/创建或恢复未完成/);
   assert.equal((h.data.get('reader-v1-request-'+source) as {state:string}).state,'pending');
   h.feature.dispose();await tick();h.dom.window.close();
@@ -329,7 +329,7 @@ test('top right switches an existing workspace by identity and reuses the same n
  const h=harness({source:async()=>({sourceDocumentId:source,title:'原文',workspaces:[workspace(),workspace('2')]}),recent:async()=>[workspace('2'),workspace()]});
  await h.feature.openWorkspace(workspace().workspaceId);await tick();const root=h.customs[0].element;
  const button=root.querySelector<HTMLButtonElement>('.reader-toolbar [data-reader-switch-workspace]');assert.ok(button,'workspace navigation belongs in the toolbar');button.click();await tick();
- const dialog=root.querySelector('[role="dialog"][aria-label="切换工作区"]');assert.ok(dialog);
+ const dialog=root.querySelector('[role="dialog"][aria-label="切换项目"]');assert.ok(dialog);
  dialog.querySelector<HTMLButtonElement>('[data-reader-workspace-choice="'+workspace('2').workspaceId+'"]')!.click();await tick();
  assert.equal(h.customs[1].data.workspaceId,workspace('2').workspaceId);assert.deepEqual(h.editors.map(e=>e.options.rootId),[source,notes,source,notes]);assert.equal(h.customs[0].data.workspaceId,workspace().workspaceId);
  h.feature.dispose();h.dom.window.close();

@@ -129,8 +129,21 @@ export const READER_GENERATION_SETTINGS_CSS = `
 .reader-provider-directory p,.reader-provider-search-actions{grid-column:1/-1}
 .reader-provider-directory:has(select[size]){grid-template-columns:minmax(0,1fr)}
 .reader-provider-search-actions{display:flex;flex-wrap:wrap;gap:6px}
-.reader-provider-directory select[size]{padding:4px;height:auto}
-.reader-provider-directory select[size] option{padding:4px}
+.reader-provider-directory select[size]{padding:4px;height:auto;overflow:auto;overscroll-behavior:contain}
+.reader-provider-directory select[size] option{padding:5px 8px;border-radius:6px;white-space:normal;overflow-wrap:anywhere}
+.reader-provider-directory select[size] option:enabled{cursor:pointer}
+.reader-provider-directory select[size] option:enabled:hover{background-color:var(--b3-list-hover)}
+/* Chromium forces the system foreground and background-color for a focused
+   listbox. Keep native listbox navigation and leave forced colors untouched. */
+@supports (color:color-mix(in srgb,currentColor,transparent)){
+  @media (forced-colors:none){
+    .reader-provider-directory select[size] option:checked{
+      --reader-selected:color-mix(in srgb,var(--b3-theme-primary) 13%,var(--b3-theme-background));
+      background-image:linear-gradient(var(--reader-selected),var(--reader-selected));
+      -webkit-text-fill-color:var(--b3-theme-on-background);font-weight:550
+    }
+  }
+}
 .reader-provider-guide a{color:var(--b3-theme-primary);text-underline-offset:2px;white-space:nowrap}
 .reader-provider-model-picker{display:grid;gap:7px;min-width:0}
 .reader-provider-model-picker>button{justify-self:start}

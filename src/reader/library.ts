@@ -100,7 +100,7 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
       saveIntent:(key,entry)=>this.save(key,entry),
     });
     this.writer=options.withWriter??(async run=>{
-      if(!globalThis.navigator?.locks)throw Error('当前环境缺少 Reader 管理写入锁；仍可打开已有工作区');
+      if(!globalThis.navigator?.locks)throw Error('当前环境缺少 Reader 管理写入锁；仍可打开已有项目');
       return navigator.locks.request('hermes-reader-v1-writer',{ifAvailable:true},async lock=>{
         if(!lock)throw Error('另一个窗口正在修改 Reader 管理数据，请稍后恢复原操作');return run();
       });
@@ -478,12 +478,12 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
     if(!index)await this.supported();
     const known=index?await this.inspection(index.sourceId,index.inventory):undefined;
     const doc=observed?observed.get(workspaceId):await this.document(workspaceId);
-    if(!doc)throw Error('Reader Workspace 归属不可核实');
+    if(!doc)throw Error('阅读记录归属不可核实');
     const a=doc.attrs;
-    if(doc.id!==workspaceId||a.id!==workspaceId||a.type!=='doc'||a[A.role]!=='reader-workspace'||a[A.workspace]!==workspaceId||a[A.schema]!=='1')throw Error('Reader Workspace 身份不符');
-    if(expectedOperationId!==undefined&&a[A.operation]!==expectedOperationId)throw Error('Reader 阅读记录创建操作与 Work 归属不符');
+    if(doc.id!==workspaceId||a.id!==workspaceId||a.type!=='doc'||a[A.role]!=='reader-workspace'||a[A.workspace]!==workspaceId||a[A.schema]!=='1')throw Error('阅读记录身份不符');
+    if(expectedOperationId!==undefined&&a[A.operation]!==expectedOperationId)throw Error('Reader 阅读记录创建操作与项目归属不符');
     const identity=observed?known:await this.inspection(id(a[A.source]));
-    if(!identity||identity.sourceDocumentId!==a[A.source]||!identity.workspaces.some(w=>w.workspaceId===workspaceId))throw Error('Reader Workspace 归属不可核实');
+    if(!identity||identity.sourceDocumentId!==a[A.source]||!identity.workspaces.some(w=>w.workspaceId===workspaceId))throw Error('阅读记录归属不可核实');
     if(creation&&index&&this.kernel.read.readCreationPayloadProofs&&this.kernel.read.readDocumentAttrs){
       const parent=index.docs.get(identity.containerId),map=index.docs.get(id(identity.outlineMapDocumentId));
       if(!parent||!map)throw Error('Reader 载荷归属已变化');
@@ -495,7 +495,7 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
       this.readSourceRecord(identity,false,index),
       index?.payloads?this.decodePayload(index.payloads.get(workspaceId)??''):this.payload(doc,'reader-workspace-v1',index?.proofs?.get(workspaceId))
     ]);
-    if(!object(value)||value.schemaVersion!==1||value.state!=='ready'||value.workspaceId!==workspaceId||value.sourceDocumentId!==identity.sourceDocumentId||value.defaultAgent!==null)throw Error('Reader Workspace 载荷身份或格式不符');
+    if(!object(value)||value.schemaVersion!==1||value.state!=='ready'||value.workspaceId!==workspaceId||value.sourceDocumentId!==identity.sourceDocumentId||value.defaultAgent!==null)throw Error('阅读记录载荷身份或格式不符');
     const source=observed?.get(identity.sourceDocumentId)??await this.original(identity.sourceDocumentId);
     if(source.attrs[A.role]||source.attrs[NOTEBOOK_ATTR])throw Error('Reader 角色文档不能作为新的原文');
     const canonical=observed?.get(identity.notesDocumentId)??await this.canonicalNote(identity);
@@ -613,7 +613,7 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
   }
   async recent():Promise<ReaderWorkspace[]>{
     await this.supported();const value=await this.storage.loadData('reader-v1-recent');if(value===undefined||value==='')return [];
-    if(!object(value)||value.schemaVersion!==1||!Array.isArray(value.workspaceIds)||value.workspaceIds.length>100||value.workspaceIds.some(v=>!isValidDocumentRootId(v)))throw Error('Reader 最近工作区索引损坏；可从原文重新打开，未覆盖索引');
+    if(!object(value)||value.schemaVersion!==1||!Array.isArray(value.workspaceIds)||value.workspaceIds.length>100||value.workspaceIds.some(v=>!isValidDocumentRootId(v)))throw Error('Reader 最近项目索引损坏；可从原文重新打开，未覆盖索引');
     const result:ReaderWorkspace[]=[];for(const w of value.workspaceIds)result.push(await this.loadWorkspace(w));return result;
   }
   async searchSources(query:string):Promise<{items:ReaderSourceCandidate[];hasMore:boolean}>{
@@ -631,7 +631,7 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
     // Native identity is checked again on explicit selection; never use a search row as creation authority.
     return {items:rows.filter(r=>!r.reader_role).slice(0,25).map(r=>({documentId:r.id,title:r.content.trim()||'未命名文档',path:r.hpath})),hasMore:rows.length>25};
   }
-  private async remember(workspaceId:string):Promise<void>{const old=await this.storage.loadData('reader-v1-recent');if(old!==undefined&&old!==''&&(!object(old)||old.schemaVersion!==1||!Array.isArray(old.workspaceIds)||old.workspaceIds.some(v=>!isValidDocumentRootId(v))))throw Error('Reader 最近工作区索引损坏');const ids=object(old)?old.workspaceIds as string[]:[];await this.save('reader-v1-recent',{schemaVersion:1,workspaceIds:[workspaceId,...ids.filter(x=>x!==workspaceId)].slice(0,100)});}
+  private async remember(workspaceId:string):Promise<void>{const old=await this.storage.loadData('reader-v1-recent');if(old!==undefined&&old!==''&&(!object(old)||old.schemaVersion!==1||!Array.isArray(old.workspaceIds)||old.workspaceIds.some(v=>!isValidDocumentRootId(v))))throw Error('Reader 最近项目索引损坏');const ids=object(old)?old.workspaceIds as string[]:[];await this.save('reader-v1-recent',{schemaVersion:1,workspaceIds:[workspaceId,...ids.filter(x=>x!==workspaceId)].slice(0,100)});}
   async sourceOutline(sourceId:string):Promise<ReaderHeading[]>{
     await this.original(sourceId);return this.readOutline(sourceId);
   }
@@ -704,7 +704,7 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
     if(proof[A.operation]!==intent.operation)throw Error('缺少原生创建归属证明，不接管已有文档');
     const expected:Record<string,string>={[A.schema]:'1',[A.role]:plan.role,[A.source]:intent.sourceId,[A.operation]:intent.operation};
     if(plan.role==='reader-workspace')expected[A.workspace]=plan.id;
-    else if(existing.attrs[A.workspace])throw Error('共享角色意外带有 Workspace 归属');
+    else if(existing.attrs[A.workspace])throw Error('共享角色意外带有阅读记录归属');
     if(plan.payloadKind){expected[PAYLOAD]=plan.proofId;if(proof[MARKER]!==plan.payloadKind)throw Error('创建载荷证明不符');}
     if(plan.role==='reader-notes'){
       // Pending journals from earlier releases contain only H2 and no
@@ -791,7 +791,7 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
         await this.inventory();
         const observed=await this.kernel.read.findRoleDocuments(sourceId);
         const matches=observed.filter(d=>d.attrs[A.role]==='reader-workspace'&&d.attrs[A.operation]===operation);
-        if(matches.length>1)throw Error('Reader 创建操作对应多个 Workspace，已停止写入');
+        if(matches.length>1)throw Error('Reader 创建操作对应多个阅读记录，已停止写入');
         if(matches.length===1){const workspace=await this.createdWorkspace(source.id,matches[0].id,operation);if(options.remember!==false)await this.remember(workspace.workspaceId);return workspace;}
         intent=await this.prepare(checked,title(workspaceTitle),operation,observed);await this.save(key,intent);
       } else if(intent.state==='pending')await this.inventory();
@@ -1048,14 +1048,14 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
   }
   async listAiMaps(workspace:ReaderWorkspace):Promise<ReaderAiMapSummary[]>{
     const w=await this.loadWorkspace(workspace.workspaceId),identity=await this.inspection(w.sourceDocumentId);
-    const owned=identity?.workspaces.find(item=>item.workspaceId===w.workspaceId);if(!owned)throw Error('AI 导图的工作区归属无法核验');
+    const owned=identity?.workspaces.find(item=>item.workspaceId===w.workspaceId);if(!owned)throw Error('AI 导图的项目归属无法核验');
     const result:ReaderAiMapSummary[]=[];
     for(const mapId of [...owned.aiMapDocumentIds].sort()){const doc=await this.document(mapId);if(doc.attrs[A.role]!=='reader-ai-map'||doc.attrs[A.workspace]!==w.workspaceId||doc.attrs[A.source]!==w.sourceDocumentId)throw Error('AI 导图归属发生变化');result.push({mapDocumentId:mapId,title:title(doc.attrs.title||'AI 导图')});}
     return result;
   }
   async loadAiMap(workspace:ReaderWorkspace,mapDocumentId:string):Promise<ReaderAiMap>{
     const w=await this.loadWorkspace(workspace.workspaceId);id(mapDocumentId);
-    if(!(await this.listAiMaps(w)).some(m=>m.mapDocumentId===mapDocumentId))throw Error('AI 导图不属于当前工作区');
+    if(!(await this.listAiMaps(w)).some(m=>m.mapDocumentId===mapDocumentId))throw Error('AI 导图不属于当前项目');
     const doc=await this.document(mapDocumentId);if(doc.attrs[A.schema]!=='1'||doc.attrs[A.role]!=='reader-ai-map'||doc.attrs[A.source]!==w.sourceDocumentId||doc.attrs[A.workspace]!==w.workspaceId)throw Error('AI 导图原生归属发生变化');
     const workId=workMapOwner(doc.attrs);
     if(workId){
@@ -1064,7 +1064,7 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
       return saved;
     }
     const map=await this.payload(doc,'map-json-v1');
-    if(hasWorkMapPayload(map))throw Error('AI 导图缺少原生 Work 归属凭证');
+    if(hasWorkMapPayload(map))throw Error('AI 导图缺少原生项目归属凭证');
     if(!object(map)||map.schemaVersion!==1||map.mapDocumentId!==doc.id||map.kind!=='ai'||map.sourceDocumentId!==w.sourceDocumentId||map.workspaceId!==w.workspaceId||!object(map.scope)||map.scope.kind!=='full-document'||typeof map.sourceSnapshotDigest!=='string'||!/^[a-f0-9]{64}$/.test(map.sourceSnapshotDigest))throw Error('AI 导图身份或范围不支持；当前只读取原文全文范围的已保存树图');
     title(map.title);const provenance=map.generatedBy,agent=object(map.generatedBy)?map.generatedBy.agent:null;
     const label=(x:unknown)=>typeof x==='string'&&x.trim().length>0&&x.length<=512;

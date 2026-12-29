@@ -7,12 +7,12 @@ export function workspaceScreenSelector(withNavigation:boolean){
 }
 
 const feedback = '<span data-focus-feedback role="status"></span><button type="button" data-focus-retry hidden>重试读取计时</button>';
-export const focusSummary = `<div class="sac-focus-summary"><span>所有工作区累计专注时长</span><strong data-focus-total tabindex="-1">读取中…</strong>${feedback}</div>`;
+export const focusSummary = `<div class="sac-focus-summary"><span>所有项目累计专注时长</span><strong data-focus-total tabindex="-1">读取中…</strong>${feedback}</div>`;
 
 export function focusDetail(workId: string, {compact = false}: {compact?: boolean} = {}): string {
   if (!isValidDocumentRootId(workId) && !(compact && workId === UNASSIGNED_CLOCK)) return '';
-  const total = `<span class="sac-focus-cumulative">本工作区累计专注时长 <span data-focus-work-total="${workId}">读取中…</span></span>`;
-  return `<section data-focus-work="${workId}" class="sac-work-focus${compact ? ' sac-focus-compact' : ''}" aria-label="工作区番茄钟">
+  const total = `<span class="sac-focus-cumulative">本项目累计专注时长 <span data-focus-work-total="${workId}">读取中…</span></span>`;
+  return `<section data-focus-work="${workId}" class="sac-work-focus${compact ? ' sac-focus-compact' : ''}" aria-label="项目番茄钟">
     <div class="sac-focus-face">${compact ? '' : '<h3>番茄钟</h3>'}<strong data-focus-clock role="timer" aria-label="本轮时间，分和秒">--:--</strong><span data-focus-phase role="status">读取中…</span></div>
     <span data-focus-task hidden><span data-focus-task-name></span><span data-focus-task-total></span></span>
     <div data-focus-choices class="sac-focus-choices"></div>
@@ -204,7 +204,7 @@ export class WorkFocusPanel {
   private otherLabel(id: string): string {
     if (id === UNASSIGNED_CLOCK) return '未分配任务';
     const title = this.workTitle(id);
-    return title ? '「' + title + '」' : '另一工作区';
+    return title ? '「' + title + '」' : '另一项目';
   }
 
   private paintChoices(choices: HTMLElement, state: FocusView | undefined, workId?: string): number | undefined {

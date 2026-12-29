@@ -143,7 +143,9 @@ test('筛选预填分类，编辑可清除，切换筛选保留手填草稿，�
   f.enter('[data-title]','资料归档');f.enter(addCategory,custom);await f.click('.to-submit');
   assert.ok(!f.get(picker).hidden);
   assert.equal(f.get('[data-item-category]').textContent,custom);
-  assert.equal(f.get('[data-add-category] option').value,custom);
+  f.get(addCategory).click();
+  assert.equal(f.get('[data-add-category] [role=option]').textContent,custom);
+  f.get(addCategory).click();
   assert.equal(f.doc.querySelector('script'),null);
   f.enter(picker,custom,'change');await f.idle();
   assert.equal(f.get(addCategory).value,custom);

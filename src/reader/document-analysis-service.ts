@@ -1,5 +1,6 @@
 import {hasVerifiedReadback} from '../work/plugin-storage.ts';
 import type {ReaderAiTasks} from './ai-tasks.ts';
+import {aiTaskChanged} from './ai-task-labels.ts';
 import {beginRevision,guideBatch,guidePasses,guideHistoryKey,guideSources,guideUnits,guideVersions,readGuideHistory,switchRevision,type GuideChange,type GuideHistory,type GuideVersions} from './guide-revisions.ts';
 import {analysisWorkers,batchSourceChecks,mergeGroups,planSize} from './analysis-schedule.ts';
 import {catalogInterrupted,guideError,interruptedRead,receiptInterrupted,retryAnalysisRead} from './analysis-connection.ts';
@@ -198,7 +199,7 @@ export class ReaderDocumentAnalysisService {
         task.controller.abort();return;
       }
     }
-    throw Error('分析任务已变化，请重新查看任务列表。');
+    throw Error(aiTaskChanged('分析任务'));
   }
   /** Resume the exact reservation. Never re-create a missing job, switch
    * models, or silently authorize a rejected step from the task list. */
@@ -400,7 +401,7 @@ export class ReaderDocumentAnalysisService {
     if(!record(reply)||!record(reply.data))throw invalid();
     const catalog=readReadingModelCatalog(reply.data);
     if(!catalog.agents.some(a=>JSON.stringify(a)===JSON.stringify(agent)))throw Error('阅读模型已变化，请重新选择。');
-    const selected=await this.selection(doc,agent,await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken),reply.data,prepareGuides);
+    const selected=await this.selection(doc,agent,await pairedBridgeNamespace(config.pairingOrigin??config.bridgeUrl,config.capabilityToken),reply.data,prepareGuides);
     return {...selected,...planSize(analysisIndex(doc).batches(selected.plan).length,selected.plan),concurrency:analysisWorkers(agent,catalog,Array.isArray(reply.data.analysisPlans)?reply.data.analysisPlans:[])};
   }
   async analyze(doc:AnalysisDocument,options:{onReserved?:(jobId:string)=>void;guideChange?:GuideChange;onPublish?:(study:GuideSnapshot)=>void;signal?:AbortSignal;retryRejected?:boolean;prepareGuides?:boolean;continueJobId?:string;focus?:()=>ReadingFocus|undefined;onProgress?:(p:DocumentAnalysisProgress,section?:{jobId:string;key:string})=>void}={}):Promise<ReaderDocumentAnalysis>{
@@ -429,8 +430,8 @@ export class ReaderDocumentAnalysisService {
     }
     const config=catalogConfig(this.options.config());
     if(!config.capabilityToken)throw Error('请先连接本机 Bridge，再选择阅读模型。');
-    const pairing=await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken);check();
-    const preferred=await this.options.preferredAgent(doc.workId);check();if(!preferred)throw Error('请先选择工作区的阅读模型。');
+    const pairing=await pairedBridgeNamespace(config.pairingOrigin??config.bridgeUrl,config.capabilityToken);check();
+    const preferred=await this.options.preferredAgent(doc.workId);check();if(!preferred)throw Error('请先选择项目的阅读模型。');
     const agent=validateChoice(preferred);check();
     const checkConnection=()=>{check();const live=this.options.config();if(checkedBridgeUrl(live.bridgeUrl)!==config.bridgeUrl||live.capabilityToken!==config.capabilityToken)throw Error('Bridge 配对已变化，已保留全文分析进度。');};
     const readSource=()=>this.binding(doc,{signal});

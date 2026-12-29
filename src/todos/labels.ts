@@ -1,10 +1,11 @@
+import {projectLabel} from '../work/destinations.ts';
 import type {TodoPlan} from './service.ts';
 import {reminderNames,repeatLabel} from './timing.ts';
 
 // The home preview, full page, dialog and calendar operate on the same task.
 // Keep labels independent of stored IDs and of titles supplied by the user.
 export const taskLabels = {
-  tasks:'任务', inbox:'收集箱', work:'工作区任务',
+  tasks:'任务', inbox:'收集箱', work:projectLabel+'任务',
   name:'任务名称', unassigned:'收集箱（未分配）',
   create:'新建任务', edit:'编辑任务', complete:'标记完成', reopen:'标记为未完成',
   completeOnce:'完成本次', skipOnce:'跳过本次',

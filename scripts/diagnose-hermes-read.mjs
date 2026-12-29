@@ -160,7 +160,7 @@ async function independentProbe(createBridgeServer, studioBase, token, fetchImpl
   const { server } = createBridgeServer({ capability, studioBase, tokenProvider: async () => token, fetchImpl: wrappedFetch, probeTimeoutMs: ms,
     hermesBase: studioBase, bindingsFile: join(directory, 'bindings-unused'), bindingsV2File: join(directory, 'v2-unused'),
     connections: { defaultConnectionId: 'studio-default', connections: [{ id: 'studio-default', kind: 'studio', profile: 'default' }] },
-    ekko: { authStore: { read: deny, write: deny }, pendingDirectory: join(directory, 'ekko-unused') }, studioRun: deny, gatewayFactory: deny, origins: [] });
+    studioRun: deny, gatewayFactory: deny, origins: [] });
   try {
     const body = await bounded(() => new Promise((resolveResult, reject) => {
       const req = Object.assign(new EventEmitter(), { url: '/connections', method: 'GET', headers: { 'x-siyuan-collab-token': capability } });

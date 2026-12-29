@@ -8,7 +8,7 @@ import {createReaderApiSettings} from '../scripts/reader-api-settings.mjs';
 // @ts-expect-error Runtime Bridge module.
 import {apiModelTarget} from '../scripts/reader-api-identity.mjs';
 // @ts-expect-error Runtime Bridge module.
-import {restrictPrivatePath} from '../scripts/ekko-private-file.mjs';
+import {restrictPrivatePath} from '../scripts/bridge-private-file.mjs';
 
 const baseUrl = 'https://api.example.test/v1';
 const loopback = 'http://127.0.0.1:9901/v1';

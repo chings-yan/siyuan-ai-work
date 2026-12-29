@@ -17,7 +17,7 @@ interface DockMaterials {
   canInspectReader?(): boolean;
 }
 type ReadKernel = (path: string, body: Record<string, unknown>) => Promise<unknown>;
-const invalid = () => new Error('无法核实当前工作区或原文的归属，请重新选择');
+const invalid = () => new Error('无法核实当前项目或原文的归属，请重新选择');
 const unavailable = () => new Error('部分资料的归属或阅读笔记绑定暂不可核验，请使用仅提问或重新选择资料');
 const changed = () => new Error('原文、资料归属或当前页面已变化，请核对后重新发送');
 const safeTitle = (value: unknown): value is string => typeof value === 'string' && !!value.trim()
@@ -145,7 +145,7 @@ export function dockModelChatContext(input: ModelChatScope, current: () => boole
         if (rows.get(key) !== title) throw changed();
       }
     }
-    return { title: '本工作区内的文档', text: '', sourceDocumentId: null,
+    return { title: '本项目内的文档', text: '', sourceDocumentId: null,
       revalidate: async () => {
         verifyOffered(await allowed());
         for (const [key, text] of opened) {
@@ -183,7 +183,7 @@ export function dockModelChatContext(input: ModelChatScope, current: () => boole
     };
   }
   const shares = kind === 'work'
-    ? [{ id: 'work-materials', label: '查阅本工作区内的文档', available: () => deps.canInspectReader?.() !== false }]
+    ? [{ id: 'work-materials', label: '查阅本项目内的文档', available: () => deps.canInspectReader?.() !== false }]
     : [{ id: 'document', label: '共享当前文档的原文' }];
   return { scope: { kind, id }, shares, current, prepare };
 }

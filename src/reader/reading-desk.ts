@@ -192,7 +192,7 @@ export class ReadingDesk {
         const label=el('label','','reading-check'),box=el('input');box.type='checkbox';
         label.append(box,d.createTextNode(text));body.append(label);return box;
       };
-      const personal=check('用我的判断带读 · 仅在本工作区本地匹配');
+      const personal=check('用我的判断带读 · 仅在本项目本地匹配');
       const review=check('加入间隔复习');
       for(const field of [topic,question,quote,thought,personal,review])field.oninput=()=>{edits++;};
       const save=btn('保存',async()=>{
@@ -204,13 +204,13 @@ export class ReadingDesk {
         const seed:ReadingSeed={...base,topic:topic.value.trim(),question:question.value.trim(),quote:quote.value.trim(),thought:own,
           ...(previous?{previous:previous.id}:{})};
         const allowed=o.allowed();
-        if(!allowed.has(seed.book))throw Error('这本书已不在当前工作区。');
+        if(!allowed.has(seed.book))throw Error('这本书已不在当前项目。');
         rows=(await this.memory.save(seed,personal.checked,review.checked)).filter(r=>allowed.has(r.book));
         if(!live())return;
         const match=rows.find(r=>r.id===recordId(seed));if(!match)throw Error('资料已切换，请重新打开。');
         if(previous)clearCue(previous.id);
         tabs();detail(match);
-        notice.textContent='已保存到工作区回顾';
+        notice.textContent='已保存到项目回顾';
       },'reading-primary');
       body.append(actionBar(save));(topic.value?thought:topic).focus();
     };
@@ -231,7 +231,7 @@ export class ReadingDesk {
     };
     const loadDiscussion=async(item?:ReadingSeed,where?:Pick<Discussion,'room'|'turn'>&ReadingPlace)=>{
       if(!o.rooms)return;
-      reset();body.append(tip('正在读取本工作区的群聊…'));
+      reset();body.append(tip('正在读取本项目的群聊…'));
       roomController?.abort();roomController=new AbortController();
       const signal=roomController.signal;
       const port=o.rooms(()=>live()&&!signal.aborted,signal);
@@ -297,7 +297,7 @@ export class ReadingDesk {
       more.setAttribute('aria-expanded','false');actions.append(more);body.append(actions,secondary);
       if(item.compared){
         const pair=rows.find(r=>r.id===item.compared);
-        body.append(title('对照来源'),pair?savedRow(pair):tip('另一条记录已移除或不在本工作区。'));
+        body.append(title('对照来源'),pair?savedRow(pair):tip('另一条记录已移除或不在本项目。'));
       }
       const changes=revisions(rows,item.id);
       if(changes.length){body.append(title('判断的变化'));for(const r of changes.slice(0,20))body.append(savedRow(r));}

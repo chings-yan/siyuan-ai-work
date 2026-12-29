@@ -21,7 +21,7 @@ interface Options {positions?:(workspaceId:string)=>string[];storage:StoragePort
 const id=(v:unknown):v is string=>typeof v==='string'&&/^\d{14}-[a-z0-9]{7}$/.test(v);
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
 const exact=(v:Record<string,unknown>,keys:string[])=>Object.keys(v).length===keys.length&&Object.keys(v).every(k=>keys.includes(k));
-const invalid=()=>Error('Work 阅读索引无效或损坏，已停止覆盖；旧阅读记录保留');
+const invalid=()=>Error('项目阅读索引无效或损坏，已停止覆盖；旧阅读记录保留');
 const empty=(workId:string):ReaderWorkReadingState=>({schemaVersion:1,workId,activeSourceId:null,activeTaskId:null,rightTab:'ai',mapMode:'outline',updatedAt:null,bindings:{}});
 export function parseWorkReadingState(value:unknown,workId:string):ReaderWorkReadingState{
  if(!id(workId))throw invalid();if(value===undefined||value==='')return empty(workId);
@@ -44,7 +44,7 @@ export class ReaderWorkReading {
   const safe=parseWorkReadingState(value,value.workId),key='reader-work-v1-'+value.workId;
   await this.options.storage.saveData(key,safe);
   if(hasVerifiedReadback(this.options.storage))return;
-  if(JSON.stringify(await this.read(value.workId))!==JSON.stringify(safe))throw Error('Work 阅读索引写后读回失败；原创建请求已保留');
+  if(JSON.stringify(await this.read(value.workId))!==JSON.stringify(safe))throw Error('项目阅读索引写后读回失败；原创建请求已保留');
  }
  private mutate<T>(workId:string,run:()=>Promise<T>):Promise<T>{
   if(!id(workId))return Promise.reject(invalid());
@@ -52,8 +52,8 @@ export class ReaderWorkReading {
   return enqueueReaderWrite(this.queues,workId,execute);
  }
  private async lock<T>(workId:string,run:()=>Promise<T>):Promise<T>{
-  if(!globalThis.navigator?.locks)throw Error('当前宿主缺少 Work 阅读状态写入锁');
-  return navigator.locks.request('hermes-reader-work-v1:'+workId,{ifAvailable:true},async lock=>{if(!lock)throw Error('另一个窗口正在更新此工作区，请稍后重试原操作');return run();});
+  if(!globalThis.navigator?.locks)throw Error('当前宿主缺少项目阅读状态写入锁');
+  return navigator.locks.request('hermes-reader-work-v1:'+workId,{ifAvailable:true},async lock=>{if(!lock)throw Error('另一个窗口正在更新此项目，请稍后重试原操作');return run();});
  }
  update(workId:string,patch:Patch):Promise<void>{return this.mutate(workId,async()=>{
   if(Object.keys(patch).some(k=>!['activeTaskId','rightTab','mapMode'].includes(k)))throw invalid();

@@ -99,7 +99,7 @@ export class WorkService {
     const goal = markdown.replace(/\n\{:[^}]*\}\s*$/u, '').replace(/^\*\*目标\*\*：/u, '').trim();
     if (goals.length && !goal) throw new Error('主文档的目标块内容为空，请先在文档中核对该块');
     const stored = attrs['custom-ai-work-status'] || 'active';
-    if (!isStoredStatus(stored)) throw new Error('工作区状态未知，请核对原文档属性');
+    if (!isStoredStatus(stored)) throw new Error('项目状态未知，请核对原文档属性');
     const status = stored === 'paused' && attrs[plannedAttribute] === '1' ? 'planned' : stored;
     const external=rows.filter(row=>row.attrs['custom-ai-work-role']==='external-ref')
       .map(row=>row.attrs['custom-ai-work-document-id']).filter(isValidDocumentRootId);
@@ -109,7 +109,7 @@ export class WorkService {
     return {work:{id:workId,title,goal,status,...group&&{group},...period&&{period}},external};
   }
   async createFromDocument(input: { documentId: string; goal: string; group?:string; period?:WorkPeriod; approved: boolean }): Promise<WorkRecord> {
-    if (!input.approved) throw new Error('请先确认将当前文档设为工作区');
+    if (!input.approved) throw new Error('请先确认将当前文档设为项目');
     if (!isValidDocumentRootId(input.documentId)) throw new Error('需要有效的思源根文档');
     const group=groupName(input.group),period=encodePeriod(input.period);
     const goal = input.goal.trim().replace(/\s+/g, ' ');
@@ -118,11 +118,11 @@ export class WorkService {
     if (existing) {
       // A previous attempt may have written the native marker but not yet
       // registered this Work. Preserve metadata changed in the meantime.
-      if (goal && !existing.goal) throw new Error('这篇文档已经是工作区，请在「目标与计划」中添加目标');
+      if (goal && !existing.goal) throw new Error('这篇文档已经是项目，请在「目标与计划」中添加目标');
       await this.store.registerWork(input.documentId); return existing;
     }
     const goalBlocks = await this.roleBlocks(input.documentId, 'goal');
-    if (goalBlocks.length > 1) throw new Error('检测到多个工作区目标块，请人工核对');
+    if (goalBlocks.length > 1) throw new Error('检测到多个项目目标块，请人工核对');
     if (!goalBlocks.length && goal) {
       await this.host.prependMarkdown(input.documentId, `**目标**：${goal}\n{: custom-ai-work-role="goal"}`);
       if ((await this.roleBlocks(input.documentId, 'goal')).length !== 1) throw new Error('目标块未能读回角色标记；已停止创建，请核对原文档');
@@ -131,7 +131,7 @@ export class WorkService {
     if(group||period){
       const attrs=await this.host.getAttrs(input.documentId);
       if((Object.hasOwn(attrs,'id')&&attrs.id!==input.documentId)||attrs['custom-ai-work-v0']==='1')
-        throw Error('工作区已变化，请重新核对。');
+        throw Error('项目已变化，请重新核对。');
       // An unfamiliar value may be from another version. Leave it intact.
       if(group&&!attrs[groupAttribute])mark[groupAttribute]=encodeGroup(group);
       if(period&&!attrs[periodAttribute])mark[periodAttribute]=period;
@@ -140,23 +140,23 @@ export class WorkService {
     const work = await this.readWork(input.documentId);
     // An optional metadata mismatch is reported by WorkCreator, not a reason
     // to leave a verified document outside the catalog and block all creation.
-    if (!work) throw new Error('工作区标记写入后未能读回，请核对文档');
+    if (!work) throw new Error('项目标记写入后未能读回，请核对文档');
     await this.store.registerWork(input.documentId);
     return work;
   }
   async repairMissingGoal(workId: string, pendingGoal: string, approved: boolean, beforeWrite?: () => Promise<void>): Promise<WorkRecord> {
-    if (!approved) throw new Error('请先确认修复这个工作区 的目标');
+    if (!approved) throw new Error('请先确认修复这个项目的目标');
     if (!isValidDocumentRootId(workId)) throw new Error('需要有效的思源根文档');
     const goal = pendingGoal.trim().replace(/\s+/g, ' ');
-    if (!goal) throw new Error('旧创建记录没有可恢复的工作目标，请人工核对');
+    if (!goal) throw new Error('旧创建记录没有可恢复的项目目标，请人工核对');
     if (!(await this.host.getDocumentPath(workId))) throw new Error('问题文档不存在或暂不可读取');
     const rootAttrs = await this.host.getAttrs(workId);
-    if (rootAttrs['custom-ai-work-v0'] !== '1') throw new Error('原文档已没有工作区标记，请使用核对并继续');
+    if (rootAttrs['custom-ai-work-v0'] !== '1') throw new Error('原文档已没有项目标记，请使用核对并继续');
     const marked = await this.roleBlocks(workId, 'goal');
     if (marked.length > 1) throw new WorkGoalError(workId, marked.length);
     if (marked.length === 1) {
       const recovered = (await this.readWork(workId))!;
-      if (recovered.goal !== goal) throw new Error('工作区目标已变化，请先核对文档和旧创建记录');
+      if (recovered.goal !== goal) throw new Error('项目目标已变化，请先核对文档和旧创建记录');
       return recovered;
     }
 
@@ -165,7 +165,7 @@ export class WorkService {
     for (const child of children) {
       const text = normalizeForReadback(await this.host.getBlockMarkdown(child));
       const comparable = text.replace(/\s+/gu, ' ');
-      if (comparable.includes(goal) || /(?:^|\n)\s*(?:#{1,6}\s*|[-*]\s+)?(?:\*\*|__)?(?:工作目标|目标)(?:\*\*|__)?\s*(?:[：:]|$)/mu.test(text))
+      if (comparable.includes(goal) || /(?:^|\n)\s*(?:#{1,6}\s*|[-*]\s+)?(?:\*\*|__)?(?:工作目标|项目目标|目标)(?:\*\*|__)?\s*(?:[：:]|$)/mu.test(text))
         throw new Error('文档可能已有未标记的目标内容，请先人工核对，避免重复写入');
     }
     await beforeWrite?.();
@@ -183,14 +183,14 @@ export class WorkService {
     await this.updateMetadata(workId,periodAttribute,encodePeriod(value),encodePeriod(expected),current);
   }
   private async updateMetadata(workId:string,key:typeof groupAttribute|typeof periodAttribute,next:string,expected:string,current:()=>boolean):Promise<void>{
-    if(!isValidDocumentRootId(workId)||!current())throw Error('请选择当前工作区。');
+    if(!isValidDocumentRootId(workId)||!current())throw Error('请选择当前项目。');
     const label=key===groupAttribute?'分组':'计划周期';
     const valid=(attrs:Record<string,string>)=>attrs['custom-ai-work-v0']==='1'&&(!Object.hasOwn(attrs,'id')||attrs.id===workId);
     await writeMetadata(workId,async()=>{
-      if(!current())throw Error('请选择当前工作区。');
+      if(!current())throw Error('请选择当前项目。');
       const attrs=await this.host.getAttrs(workId);
       if(!valid(attrs)||!current()||(attrs[key]||'')!==expected){
-        throw Error('工作区或'+label+'已变化，请刷新后重试。');
+        throw Error('项目或'+label+'已变化，请刷新后重试。');
       }
       if(next===expected)return;
       await this.host.setAttrs(workId,{[key]:next});
@@ -199,15 +199,15 @@ export class WorkService {
     });
   }
   async setStatus(workId: string, status: WorkStatus, approved: boolean, guard:{expectedStatus?:WorkStatus;isCurrent?:()=>boolean}={}): Promise<void> {
-    if (!approved) throw new Error('请先确认修改工作区状态');
-    if (status !== 'planned' && !isStoredStatus(status)) throw new Error('工作区状态无效');
+    if (!approved) throw new Error('请先确认修改项目状态');
+    if (status !== 'planned' && !isStoredStatus(status)) throw new Error('项目状态无效');
     if(guard.isCurrent && !guard.isCurrent())throw new Error('页面或操作状态已变化，请重新确认');
     const work=await this.readWork(workId);
-    if (!work) throw new Error('工作区不存在');
+    if (!work) throw new Error('项目不存在');
     if(guard.isCurrent && !guard.isCurrent())throw new Error('页面或操作状态已变化，请重新确认');
-    if(guard.expectedStatus && work.status!==guard.expectedStatus)throw new Error('工作区状态已变化，请刷新后重新确认');
+    if(guard.expectedStatus && work.status!==guard.expectedStatus)throw new Error('项目状态已变化，请刷新后重新确认');
     await this.host.setAttrs(workId, statusAttributes(status));
-    if ((await this.readWork(workId))?.status !== status) throw new Error('未能确认工作区状态，请刷新后查看');
+    if ((await this.readWork(workId))?.status !== status) throw new Error('未能确认项目状态，请刷新后查看');
   }
   async listExternalDocuments(workId: string): Promise<string[]> {
     return (await this.readCatalogWork(workId)).external;
@@ -221,7 +221,7 @@ export class WorkService {
     checkCurrent();
     if (!approved) throw new Error('请先确认关联资料');
     if (!isValidDocumentRootId(documentId)) throw new Error('需要有效文档 ID');
-    if (!(await this.readWork(workId))) throw new Error('工作区不存在');
+    if (!(await this.readWork(workId))) throw new Error('项目不存在');
     checkCurrent();
     if (!(await this.host.getDocumentPath(documentId))) throw new Error('关联文档不存在或无法读取');
     checkCurrent();

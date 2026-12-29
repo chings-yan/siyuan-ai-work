@@ -28,11 +28,11 @@ export class ReaderWorkspacePicker {
     this.focus=doc.activeElement as HTMLElement;
     this.overlay=doc.createElement('div');
     this.overlay.className='reader-overlay';
-    this.overlay.innerHTML=`<section class="reader-dialog reader-workspace-dialog" role="dialog" aria-modal="true" aria-label="切换工作区" tabindex="-1">
-      <header><span class="reader-eyebrow">继续一次阅读</span><h2>切换工作区</h2><p>工作区保留各自的阅读位置。同一篇资料的工作区共享阅读笔记。</p></header>
-      <section><h3>本篇资料的工作区</h3><p data-reader-workspace-source></p><div class="reader-picker-list" data-reader-workspaces-current>正在读取…</div></section>
-      <details class="reader-advanced" data-reader-workspace-create><summary>为本篇另建工作区</summary><p>继续使用本篇共享笔记，单独记录阅读位置。</p><form data-reader-new-workspace-form><label>工作区名称<input data-reader-new-workspace-name maxlength="120" required value="新阅读工作区"></label><button class="reader-button reader-primary" data-reader-new-workspace type="submit" disabled>创建并打开</button></form></details>
-      <section><h3>其他资料的工作区</h3><div class="reader-picker-list" data-reader-workspaces-other>正在读取…</div></section>
+    this.overlay.innerHTML=`<section class="reader-dialog reader-workspace-dialog" role="dialog" aria-modal="true" aria-label="切换项目" tabindex="-1">
+      <header><span class="reader-eyebrow">继续一次阅读</span><h2>切换项目</h2><p>每个项目单独保存阅读进度。同一篇资料的阅读笔记可以跨项目共用。</p></header>
+      <section><h3>本篇资料的项目</h3><p data-reader-workspace-source></p><div class="reader-picker-list" data-reader-workspaces-current>正在读取…</div></section>
+      <details class="reader-advanced" data-reader-workspace-create><summary>为本篇另建项目</summary><p>继续使用本篇共享笔记，单独记录阅读位置。</p><form data-reader-new-workspace-form><label>项目名称<input data-reader-new-workspace-name maxlength="120" required value="新阅读项目"></label><button class="reader-button reader-primary" data-reader-new-workspace type="submit" disabled>创建并打开</button></form></details>
+      <section><h3>其他资料的项目</h3><div class="reader-picker-list" data-reader-workspaces-other>正在读取…</div></section>
       <p data-reader-workspace-status role="status"></p><div class="reader-dialog-actions"><button class="reader-button" data-reader-workspace-cancel>取消</button></div>
     </section>`;
     this.query('[data-reader-workspace-source]').textContent=options.current.sourceTitle;
@@ -77,11 +77,11 @@ export class ReaderWorkspacePicker {
     let validSource=false;
     try{
       if(source.status==='rejected')throw source.reason;
-      if(source.value.sourceDocumentId!==sourceId||source.value.workspaces.some(w=>w.sourceDocumentId!==sourceId))throw Error('资料与工作区归属不一致');
-      this.list('[data-reader-workspaces-current]',source.value.workspaces,'本篇暂无可恢复的工作区。');validSource=true;
-    }catch(error){this.query('[data-reader-workspaces-current]').textContent='本篇工作区暂不可读取。';errors.push(message(error));}
-    if(recent.status==='fulfilled')this.list('[data-reader-workspaces-other]',recent.value.filter(w=>w.sourceDocumentId!==sourceId),'还没有其他资料的工作区。选择新资料请使用原文栏的“选择资料”。');
-    else{this.query('[data-reader-workspaces-other]').textContent='其他工作区暂不可读取。';errors.push(message(recent.reason));}
+      if(source.value.sourceDocumentId!==sourceId||source.value.workspaces.some(w=>w.sourceDocumentId!==sourceId))throw Error('资料与项目归属不一致');
+      this.list('[data-reader-workspaces-current]',source.value.workspaces,'本篇暂无可恢复的项目。');validSource=true;
+    }catch(error){this.query('[data-reader-workspaces-current]').textContent='本篇项目暂不可读取。';errors.push(message(error));}
+    if(recent.status==='fulfilled')this.list('[data-reader-workspaces-other]',recent.value.filter(w=>w.sourceDocumentId!==sourceId),'还没有其他资料的项目。选择新资料请使用原文栏的“选择资料”。');
+    else{this.query('[data-reader-workspaces-other]').textContent='其他项目暂不可读取。';errors.push(message(recent.reason));}
     try{
       if(pending.status==='rejected')throw pending.reason;
       this.setPending(pending.value);this.creationReady=validSource||!!pending.value;
@@ -96,26 +96,26 @@ export class ReaderWorkspacePicker {
       const button=doc.createElement('button');button.className='reader-button reader-workspace-card';button.dataset.readerWorkspaceChoice=workspace.workspaceId;
       const name=doc.createElement('strong'),source=doc.createElement('span'),action=doc.createElement('span');
       name.textContent=workspace.title;source.textContent='资料 · '+workspace.sourceTitle;source.className='reader-card-caption';
-      action.className='reader-card-action';action.textContent=workspace.workspaceId===this.options.current.workspaceId?'当前工作区':'切换到此工作区 →';
+      action.className='reader-card-action';action.textContent=workspace.workspaceId===this.options.current.workspaceId?'当前项目':'切换到此项目 →';
       if(workspace.workspaceId===this.options.current.workspaceId)button.setAttribute('aria-current','true');
       button.append(name,source,action);button.onclick=()=>void this.open(workspace);el.append(button);
     }
     if(!seen.size)el.textContent=empty;
   }
   private check(workspace:ReaderWorkspace,expected:ReaderWorkspace){
-    if(workspace.workspaceId!==expected.workspaceId||workspace.sourceDocumentId!==expected.sourceDocumentId||workspace.notesDocumentId!==expected.notesDocumentId)throw Error('工作区归属已变化，请关闭后重新选择');
+    if(workspace.workspaceId!==expected.workspaceId||workspace.sourceDocumentId!==expected.sourceDocumentId||workspace.notesDocumentId!==expected.notesDocumentId)throw Error('项目归属已变化，请关闭后重新选择');
     if((workspace.sourceDocumentId===this.options.current.sourceDocumentId)!==(workspace.notesDocumentId===this.options.current.notesDocumentId))throw Error('共享笔记归属不一致，未切换');
   }
   private async open(expected:ReaderWorkspace){
-    if(this.disposed||this.busy)return;this.busy=true;this.controls();this.status('正在打开工作区…');
+    if(this.disposed||this.busy)return;this.busy=true;this.controls();this.status('正在打开项目…');
     try{const fresh=await this.options.library.loadWorkspace(expected.workspaceId);if(this.disposed)return;this.check(fresh,expected);await this.options.open(fresh.workspaceId);this.dispose();}
     catch(error){this.status(message(error),true);}finally{this.busy=false;this.controls();}
   }
   private async create(){
     if(this.disposed||this.busy||!this.creationReady)return;
     if(this.openOnly){await this.open(this.openOnly);return;}
-    const title=this.query<HTMLInputElement>('[data-reader-new-workspace-name]').value.trim();if(!title){this.status('请填写工作区名称。',true);return;}
-    this.busy=true;this.controls();this.status(this.pending?'正在恢复上次创建…':'正在为本篇创建工作区…');
+    const title=this.query<HTMLInputElement>('[data-reader-new-workspace-name]').value.trim();if(!title){this.status('请填写项目名称。',true);return;}
+    this.busy=true;this.controls();this.status(this.pending?'正在恢复上次创建…':'正在为本篇创建项目…');
     try{
       // A displayed recovery is pinned to its operation. resume() rejects completed/replaced receipts.
       if(!this.pending){
@@ -123,12 +123,12 @@ export class ReaderWorkspacePicker {
         if(pending){this.setPending(pending);this.status('发现另一页签未完成的创建，请确认名称后点击“恢复并打开”。');return;}
         const current=this.options.current,source=await this.options.library.source(current.sourceDocumentId);if(this.disposed)return;
         const mounted=source.workspaces.find(w=>w.workspaceId===current.workspaceId);
-        if(source.sourceDocumentId!==current.sourceDocumentId||!mounted||source.workspaces.some(w=>w.sourceDocumentId!==current.sourceDocumentId||w.notesDocumentId!==current.notesDocumentId))throw Error('当前资料或共享笔记归属已变化，请关闭后重新打开工作区；未新建');
+        if(source.sourceDocumentId!==current.sourceDocumentId||!mounted||source.workspaces.some(w=>w.sourceDocumentId!==current.sourceDocumentId||w.notesDocumentId!==current.notesDocumentId))throw Error('当前资料或共享笔记归属已变化，请关闭后重新打开项目；未新建');
         this.check(mounted,current);
       }
       const workspace=this.pending?await this.options.resume(this.pending.sourceId,this.pending.operationId):await this.options.create(this.options.current.sourceDocumentId,title);
       if(this.disposed)return;
-      if(workspace.sourceDocumentId!==this.options.current.sourceDocumentId||workspace.notesDocumentId!==this.options.current.notesDocumentId)throw Error('新工作区与本篇资料或共享笔记归属不一致，未打开');
+      if(workspace.sourceDocumentId!==this.options.current.sourceDocumentId||workspace.notesDocumentId!==this.options.current.notesDocumentId)throw Error('新项目与本篇资料或共享笔记归属不一致，未打开');
       this.openOnly=workspace;this.setPending(null);await this.options.open(workspace.workspaceId);this.dispose();
     }catch(error){this.status('操作未完成，可重试：'+message(error),true);}finally{this.busy=false;this.controls();}
   }

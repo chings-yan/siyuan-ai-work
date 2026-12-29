@@ -58,7 +58,7 @@ test('opening auxiliary help preserves candidates and evidence, and keyboard exi
   close.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true,cancelable:true}));assert.equal(f.doc.activeElement,later);
  }finally{f.close();}
 });
-test('failed inspections and unknown saves remain outside auxiliary help and EKKO expiry remains visible',async()=>{
+test('failed inspections and unknown saves remain outside auxiliary help',async()=>{
  for(const options of [
   {inspectBridge:async()=>{throw new BridgeInspectionError({checkedAt,code:'health_unreachable',reads:[],companion:null});}},
   {connectBridge:async()=>{throw Object.assign(Error('fictional-private'),{saveOutcome:'unknown'});}}
@@ -68,8 +68,6 @@ test('failed inspections and unknown saves remain outside auxiliary help and EKK
    const help=f.doc.querySelector<HTMLDetailsElement>('[data-settings-help="diagnostics"]');assert.ok(help);assert.equal(help.open,false);
   }finally{f.close();}
  }
- const f=ui({checkEkko:async()=>({id:'fictional',deviceId:'fictional',accountUserId:7,accountName:'虚构账户',state:'auth_failed',authorization:{source:'app-login-record',expiresAt:1}})});
- try{f.click('ekko');await tick();assert.equal(shownOutsideFold(f.doc.querySelector('[data-ekko-status]')!),true);assert.equal(shownOutsideFold(f.doc.querySelector('[data-ekko-authorization]')!),true);}finally{f.close();}
 });
 test('preview and copy use exactly the same whitelist with no requests or writes',async()=>{
  const f=ui();try{f.click('detect-bridge');await tick();const before=f.requests();f.click('view-diagnostic');const preview=f.doc.querySelector('[data-diagnostic-preview]')!.textContent!;const report=JSON.parse(preview);
@@ -97,19 +95,13 @@ test('inspection error keeps safe HTTP evidence and unknown services; other erro
 test('failed clipboard offers manual selection and preserves inspection',async()=>{
  const f=ui();try{Object.defineProperty(f.dom.window.navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw Error('fictional-token');}}});f.click('detect-bridge');await tick();f.click('view-diagnostic');const preview=f.doc.querySelector<HTMLElement>('[data-diagnostic-preview]')!,before=preview.textContent,label=f.doc.querySelector('[data-hermes-results-label]')!.textContent;f.click('copy-diagnostic');await tick();assert.match(f.doc.querySelector('[data-diagnostic-status]')!.textContent||'',/手动选择.*复制/);assert.equal(preview.textContent,before);assert.equal(f.doc.querySelector('[data-hermes-results-label]')!.textContent,label);assert.ok(preview.tabIndex>=0);}finally{f.close();}
 });
-for(const state of ['connected','auth_failed','expired'])test(`EKKO ${state} explains recorded expiry without treating it as live authentication`,async()=>{
- const now=Date.now(),expiresAt=Math.floor(now/1000)+(state==='expired'?-1:3*86400);
- const f=ui({checkEkko:async()=>({id:'fictional-account',deviceId:'fictional-device',accountUserId:7,accountName:'虚构账户',state:state==='connected'?'connected':'auth_failed',authorization:{source:'app-login-record',expiresAt}})});try{f.click('ekko');await tick();const status=f.doc.querySelector('[data-ekko-status]')!.textContent!,record=f.doc.querySelector('[data-ekko-authorization]')!.textContent!;assert.match(record,/签发记录/);assert.match(record,/核对时间/);if(state==='expired'){assert.match(status,/已过期，本次未验证服务认证/);assert.doesNotMatch(status,/已核对连接/);}else if(state==='auth_failed'){assert.match(status,/拒绝|暂不可用/);assert.doesNotMatch(status,/已核对连接/);}else assert.match(record,/七天|7 天/);assert.match(record,/不代表实时认证/);}finally{f.close();}
-});
 test('connect-first settings open on real controls without a maintenance or expiry prompt',async()=>{
- const f=ui({checkEkko:async()=>null});try{
+ const f=ui();try{
+  assert.equal(f.doc.querySelector('[data-settings-action="ekko"]'),null);
   assert.equal(f.doc.querySelector('[data-settings-action^="help-"],[data-connection-help]'),null);
   assert.equal(shownOutsideFold(f.doc.querySelector('[data-setting="bridgeToken"]')!),true);
   assert.equal(shownOutsideFold(f.doc.querySelector('[data-settings-action="change-bridge"]')!),false);
   assert.equal(f.requests(),0);assert.equal(f.writes(),0);
-  f.click('ekko');await tick();
-  assert.equal(shownOutsideFold(f.doc.querySelector('[data-settings-action="pair-ekko"]')!),true);
-  assert.equal(shownOutsideFold(f.doc.querySelector('[data-ekko-authorization]')!),false);
  }finally{f.close();}
 });
 test('actual plugin supplies manifest version and remembers read-only inspection as previous on reopen',async()=>{

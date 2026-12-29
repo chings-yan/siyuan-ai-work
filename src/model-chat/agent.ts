@@ -25,7 +25,7 @@ const instructions = [
   '文档改写只提供用户可审阅的草案。不要声称已保存内容、执行命令或完成未实际执行的工作。',
 ].join('\n');
 const toolInstructions = [
-  '用户为本轮开放了当前工作区的资料。确需查证时，用独立 JSON 请求一步操作。',
+  '用户为本轮开放了当前项目的资料。确需查证时，用独立 JSON 请求一步操作。',
   '按标题检索：{"workbenchTool":"search_materials","query":"关键词"}。空关键词可列出部分资料。',
   '阅读检索结果：{"workbenchTool":"read_material","id":"上一步返回的资料ID"}。只可以请求结果列表中的 ID。',
   '每次只请求一个操作，每轮最多四次。能回答时直接输出最终答复；工具结果由工作台提供。',
@@ -51,7 +51,7 @@ function toolRequest(text:string) {
     if(obj.workbenchTool==='read_material'&&isValidDocumentRootId(obj.id))
       return {name:'read_material' as const,argument:obj.id};
   }
-  throw Error('模型返回了无法核对的工作区资料请求。');
+  throw Error('模型返回了无法核对的项目资料请求。');
 }
 
 /** Every search and document read is performed by the host in the explicitly selected Work. */

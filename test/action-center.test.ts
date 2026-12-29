@@ -1,21 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
-import {WorkbenchActionCenter,type CenterTask} from '../src/work/action-center.ts';
+import {WorkbenchActionCenter,type CenterTask,type Shortcut} from '../src/work/action-center.ts';
 import {SiYuanWorkHost} from '../src/work/siyuan-host.ts';
 
 const tick=()=>new Promise<void>(resolve=>setImmediate(resolve));
-function setup(view:'actions'|'tasks'='actions'){
+function setup(view:'actions'|'tasks'='actions',project=false,shortcuts?:Shortcut[]){
  const dom=new JSDOM('<body><button id="opener">返回</button></body>');
  const doc=dom.window.document;
  const opener=doc.querySelector('button')!;opener.focus();
  const actions:string[]=[];
  let watch=()=>{},reads=0,unsubs=0,request:AbortSignal|undefined;
  let jobs:CenterTask[]=[];
- const center=new WorkbenchActionCenter({doc,name:'test',captureTodo:draft=>{actions.push('draft='+draft);},shortcuts:[
+ const center=new WorkbenchActionCenter({doc,name:'test',captureTodo:draft=>{actions.push('draft='+draft);},
+  captureProjectTodo:project?draft=>{actions.push('project='+draft);}:undefined,shortcuts:shortcuts??[
   {label:'收集箱',keywords:'待办收集箱',hint:'全局',run(){actions.push('inbox');}},
   {label:'打开群聊',hint:'Hermes',run(){actions.push('rooms');}},
- ],tasks:()=>jobs,works:async signal=>{reads++;request=signal;return [{label:'<b>工作</b>',hint:'打开',run(){actions.push('work');}}];},
+ ],tasks:()=>jobs,works:async signal=>{reads++;request=signal;return [{label:'<b>工作区设计</b>',hint:'打开',run(){actions.push('work');}}];},
  observe:notify=>{watch=notify;return ()=>{unsubs++;};},closed:()=>actions.push('closed'),report:t=>actions.push(t)},view);
  const input=doc.querySelector('input')!;
  const query=(value:string)=>{input.value=value;input.dispatchEvent(new dom.window.Event('input'));};
@@ -23,6 +24,30 @@ function setup(view:'actions'|'tasks'='actions'){
  return {dom,doc,center,input,key,query,opener,actions,update:(ts:CenterTask[])=>{jobs=ts;watch();},get reads(){return reads;},get signal(){return request;},get unsubs(){return unsubs;}};
 }
 
+test('搜索项目旧称和任务时优先定位入口本身，清空搜索恢复导航顺序',()=>{
+ const t=setup('actions',false,[
+  {label:'工作台首页',hint:'查看项目和任务',run(){}},
+  {label:'项目列表',hint:'查看和筛选所有项目',run(){}},
+  {label:'任务',hint:'查看任务列表',run(){}}
+ ]);
+ for(const [query,expected] of [['工作区','项目列表'],['任务','任务'],['项目','项目列表'],['','工作台首页']]){
+  t.query(query);
+  assert.equal(t.doc.querySelector('[data-current] span')!.textContent,expected);
+ }
+ assert.equal(t.reads,0);
+ t.center.dispose();t.dom.window.close();
+});
+test('当前项目可用时加号可选项目，默认仍为独立收集箱，输入时不读取项目列表',()=>{
+ const t=setup('actions',true);
+ t.query('＋ 周五分享读书笔记');
+ assert.match(t.doc.querySelector('[data-current]')!.textContent!,/收集箱/);
+ t.key('ArrowDown');
+ assert.match(t.doc.querySelector('[data-current]')!.textContent!,/添加到当前项目/);
+ t.key('Enter');
+ assert.deepEqual(t.actions,['closed','project=周五分享读书笔记']);
+ assert.equal(t.reads,0);
+ t.dom.window.close();
+});
 test('shortcuts respect IME and restore focus, local search never probes Hermes or work titles',()=>{
  const t=setup();
  t.query('@');assert.equal(t.doc.querySelectorAll('article').length,1);
@@ -36,7 +61,7 @@ test('search describes its current shortcuts, keeps keyboard selection, and swit
  const t=setup(),doc=t.doc;
  const prefixes=doc.getElementById(t.input.getAttribute('aria-describedby')!)!;
  const list=doc.getElementById(t.input.getAttribute('aria-controls')!)!;
- assert.deepEqual(Array.from(prefixes.querySelectorAll('kbd'),key=>key.textContent),['+','#','@']);
+ assert.deepEqual(Array.from(prefixes.querySelectorAll('kbd'),key=>key.textContent),['#','+','@']);
  assert.equal(list.querySelector('[data-current] [data-main]')?.id,t.input.getAttribute('aria-activedescendant'));
  assert.equal(list.querySelector('article svg')?.getAttribute('aria-hidden'),'true');
  t.key('ArrowDown');
@@ -67,10 +92,17 @@ test('actions and task colors follow the host theme without a separate palette',
  t.center.dispose();t.dom.window.close();
 });
 test('work titles are text, loaded only once per view, released on close',async()=>{
- const t=setup();t.query('#');t.query('#工');await tick();assert.equal(t.reads,1);
+ const t=setup();t.query('#');t.query('#工作区设计');await tick();assert.equal(t.reads,1);
  assert.equal(t.doc.querySelector('article b'),null);
- assert.match(t.doc.querySelector('article')!.textContent!,/<b>工作/);
+ assert.match(t.doc.querySelector('article')!.textContent!,/<b>工作区设计/);
  t.key('Enter');assert.deepEqual(t.actions,['closed','work']);assert.equal(t.signal?.aborted,true);
+ t.dom.window.close();
+});
+test('快捷操作保留任务名称里的原文，不把旧称替换成项目',()=>{
+ const t=setup();
+ t.query('+ 重新规划工作区');t.key('Enter');
+ assert.deepEqual(t.actions,['closed','draft=重新规划工作区']);
+ assert.equal(t.reads,0);
  t.dom.window.close();
 });
 test('closing during a read cancels remaining batches and ignores the late result',async()=>{

@@ -7,7 +7,7 @@ import type {TodoService,TodoMeta} from '../todos/service.ts';
 type Source=Pick<TodoService,'read'|'kernel'>;
 export interface Due {
   kind:'task';day:string;id:string;title:string;time:string;endTime?:string;done:boolean;category?:string;
-  inProgress?:boolean;deadline?:string;source?:string;
+  inProgress?:boolean;deadline?:string;source?:string;workId?:string;
 }
 
 // The home agenda and calendar start together. Share that one read only.
@@ -69,7 +69,7 @@ export async function dueItems(service:Source,month:string,current:()=>boolean,g
   const items:Due[]=[];
   await visitDue(service,month+'-01',month+'-31',current,(t,m)=>items.push({
     kind:'task',id:t.id,title:t.title,done:t.done,day:m.due!.slice(0,10),time:m.due!.slice(11),
-    ...m.endTime&&{endTime:m.endTime},...m.category&&{category:m.category},
+    ...m.workId&&{workId:m.workId},...m.endTime&&{endTime:m.endTime},...m.category&&{category:m.category},
     ...t.marker==='/'&&{inProgress:true},deadline:deadlineOf(m),...m.source&&{source:m.source}
   }),undefined,category,undefined,group);
   return items.sort((x,y)=>Number(x.done)-Number(y.done)||(x.time||'~').localeCompare(y.time||'~'));

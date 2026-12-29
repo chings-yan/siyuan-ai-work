@@ -29,6 +29,6 @@ export function updateTaskFocusButton(button:HTMLButtonElement,state?:State){
   return true;
 }
 export function taskFocusError(error:unknown){
-  return error instanceof Error && /^(?:专注计时|专注状态已变化|工作区已移组|工作区暂不可用|任务或归属|任务归属|已有计时|此工作区|正在更新专注|请先保存|请先在顶部)/.test(error.message)
+  return error instanceof Error && /^(?:专注计时|专注状态已变化|项目已移组|项目暂不可用|任务或归属|任务归属|已有计时|此项目|正在更新专注|请先保存|请先在顶部)/.test(error.message)
     ?error.message:'无法更新专注，请在顶部番茄钟核对。';
 }

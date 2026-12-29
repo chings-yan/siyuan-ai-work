@@ -29,7 +29,7 @@ interface Options {
 }
 type State = {schemaVersion:1;workId:string;classes:Classes};
 const key = (workId:string) => 'work-material-kinds-v1-'+workId;
-const changed = () => Error('资料、分类或工作区归属已变化，请刷新后重新选择。');
+const changed = () => Error('资料、分类或项目归属已变化，请刷新后重新选择。');
 const reason = (error:unknown) => error instanceof Error ? error.message : String(error);
 const record = (value:unknown):value is Record<string,unknown> => !!value && typeof value==='object' && !Array.isArray(value);
 export const isDocumentCategory = (value:unknown):value is DocumentCategory => value==='document'||value==='note'||value==='appendix';
@@ -39,7 +39,7 @@ export function parseWorkMaterialKinds(value:unknown,workId:string):State{
     if(value===undefined||value==='')return {schemaVersion:1,workId,classes:{}};
     if(!record(value)||Object.keys(value).length!==3||value.schemaVersion!==1||value.workId!==workId||!record(value.classes)||
        !Object.entries(value.classes).every(([id,category])=>isValidDocumentRootId(id)&&id!==workId&&(category==='note'||category==='appendix')))
-      throw Error('此工作区的资料分类记录无法核验，原记录已保留。');
+      throw Error('此项目的资料分类记录无法核验，原记录已保留。');
     return {schemaVersion:1,workId,classes:{...value.classes} as Classes};
 }
 
@@ -95,7 +95,7 @@ export class WorkMaterials {
       if(pdfResult.status==='rejected'){
         if(isPendingPrimaryPdf(pdfResult.reason)){
           primaryPdfSources.add(sourceId);
-          issues.push('《'+original.title.value+'》尚未完成导入。请在最初添加它的工作区，从「资料 → 添加 PDF」重新选择同一份文件。');
+          issues.push('《'+original.title.value+'》尚未完成导入。请在最初添加它的项目，从「资料 → 添加 PDF」重新选择同一份文件。');
         }else if(isUnavailablePrimaryPdf(pdfResult.reason)){
           primaryPdfSources.add(sourceId);
           issues.push('《'+original.title.value+'》'+reason(pdfResult.reason));
@@ -120,7 +120,7 @@ export class WorkMaterials {
           issues.push('《'+original.title.value+'》的目录图暂不可核验。');
       }
     }
-    if(maps.status==='rejected')issues.push('本工作区的 AI 导图暂不可核验。'+reason(maps.reason));
+    if(maps.status==='rejected')issues.push('本项目的 AI 导图暂不可核验。'+reason(maps.reason));
     else for(const summary of maps.value){
       const original=originals.get(summary.sourceDocumentId);
       if(!original)continue;
@@ -223,7 +223,7 @@ export class WorkMaterials {
       }
     };
     if(this.options.withWriter)return this.options.withWriter(workId,update);
-    if(!globalThis.navigator?.locks)throw Error('当前宿主暂不能锁定工作区资料分类。');
+    if(!globalThis.navigator?.locks)throw Error('当前宿主暂不能锁定项目资料分类。');
     await navigator.locks.request(key(workId),update);
   }
 }

@@ -195,7 +195,7 @@ export class TaskDraftPanel {
     prepareHelp.textContent = '仅在原插件核对过此前入口后，才准备下一次创建。这不证明任务已创建或已保存，也不撤销原任务；准备后仍需另行点击打开。';
     const history = doc.createElement('p'); history.dataset.taskDraftNativeHistory = ''; history.className = 'sac-task-draft-help';
     history.textContent = '此前有一次打开结果未知；继续操作不会把那次结果改称已成功或已取消，请保留核对。';
-    const help = doc.createElement('p'); help.className = 'sac-task-draft-help'; help.textContent = '任务保存后，请准确选择那条已有任务。普通文档仅关联为补充资料；不会改变任务主文档、进度或 Work 状态。';
+    const help = doc.createElement('p'); help.className = 'sac-task-draft-help'; help.textContent = '任务保存后，请准确选择那条已有任务。普通文档仅关联为补充资料；不会改变任务主文档、进度或项目状态。';
     dialog.append(header, introduction, source, listLabel, titleLabel, descriptionLabel, count, issue, original, status, actions, prepareHelp, history, help);
     overlay.append(dialog);
     overlay.addEventListener('keydown', event => {

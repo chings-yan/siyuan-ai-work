@@ -1,0 +1,266 @@
+import {test,type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import {JSDOM} from 'jsdom';
+import {TodoService,type TodoState,type TodoMeta} from '../src/todos/service.ts';
+import type {NativeTodo,TodoKernel} from '../src/todos/types.ts';
+import {ProjectTasks} from '../src/work/project-tasks.ts';
+import {taskCards,taskTree} from '../src/work/project-tasks-data.ts';
+import {UnconfirmedAppend} from '../src/todos/inbox-id.ts';
+
+const id=(n:number)=>'20261230120000-'+String(n).padStart(7,'0');
+const box=id(9000),rootId=id(9001),work=id(9002),other=id(9003);
+const current=()=>true;
+const tick=()=>new Promise<void>(resolve=>setImmediate(resolve));
+function fake(){
+  const state:TodoState={schema:1,inbox:{id:rootId,box,title:'收集箱'},items:{},scopes:[]};
+  const rows=new Map<string,NativeTodo>();
+  const stats={reads:0,writes:0,links:[] as number[],titles:[] as number[],creates:[] as string[],changes:0,moves:0};
+  const make=(n:number,meta:Partial<TodoMeta>={},parent?:number,done=false)=>{
+    const key=id(n),task={id:key,title:'名称 <img> '+n,box,rootId,done,updated:'1',parentId:parent?id(parent):undefined};
+    rows.set(key,task);
+    state.items[key]={box,rootId,workId:work,...meta};
+    return task;
+  };
+  const read=(ids:readonly string[])=>ids.flatMap(k=>rows.has(k)?[{...rows.get(k)!}]:[]);
+  const kernel:TodoKernel={
+    get:async k=>rows.get(k)??null,notebooks:async()=>[{id:box,title:'选择测试'}],
+    document:async()=>null,createInbox:async(b,k,title)=>({id:k!,box:b,title:title!}),
+    list:async q=>{assert.equal(q.limit,q.ids?.length);stats.titles.push(q.limit);return read(q.ids!);},
+    links:async ids=>{stats.links.push(ids.length);return read(ids).map(({updated,title,...rest})=>rest);},
+    create:async(key,title)=>{
+      stats.creates.push(key);
+      const t={id:id(4000+stats.creates.length),title,box,rootId,updated:'1',done:false};
+      rows.set(t.id,t);return t;
+    },
+    toggle:async (task,done)=>{
+      assert.equal(rows.get(task.id)?.done,task.done);stats.changes++;
+      const saved={...task,done,updated:task.updated+'1'};rows.set(task.id,saved);
+      return saved;
+    },
+    reparent:async(task,parent)=>{
+      stats.moves++;
+      const saved={...task,parentId:parent?.id,updated:task.updated+'1'};
+      rows.set(task.id,saved);return saved;
+    }
+  };
+  const service=new TodoService({loadData:()=>{stats.reads++;return structuredClone(state);},
+    saveData:(_,value)=>{stats.writes++;delete state.pendingInbox;Object.assign(state,structuredClone(value));}},kernel,()=>rootId);
+  return {service,stats,state,rows,make,kernel};
+}
+function tab(t:TestContext,f:ReturnType<typeof fake>,detail=true){
+  const markup=detail?'<section data-project-todos></section>':[work,other].map(k=>
+    '<article data-work-card="'+k+'"><div data-work-id="'+k+'" data-project-summary></div></article>').join('');
+  const dom=new JSDOM('<main class="sac-page-inner">'+markup+'</main>',{pretendToBeVisual:true});
+  const doc=dom.window.document,root=doc.querySelector('main')!;
+  const edits:string[][]=[],drafts=new Map<string,string>();
+  const mount=()=>new ProjectTasks(root,f.service,detail?work:undefined,'2026-12-30',current,(...args)=>edits.push(args),drafts);
+  let ui=mount();
+  const remount=()=>{ui.dispose();ui=mount();};
+  t.after(()=>{ui.dispose();dom.window.close();});
+  const one=(s:string)=>{const btn=root.querySelector<HTMLButtonElement>(s);assert.ok(btn,s+' in '+root.textContent);return btn;};
+  const item=(n:number)=>'[data-project-task="'+id(n)+'"]';
+  const button=(key:string,n?:number)=>one((n?item(n)+' ':'')+'[data-pt="'+key+'"]');
+  const click=async(key:string,n?:number)=>{button(key,n).click();await tick();};
+  const type=(value:string)=>{
+    const input=root.querySelector<HTMLInputElement>('[name=title]')!;
+    input.value=value;
+    input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+  };
+  const shown=()=>[...root.querySelectorAll<HTMLElement>('[data-project-task]')].map(e=>e.dataset.projectTask);
+  const drag=(a:number,b:number,child=false)=>{
+    const event=(type:string)=>new dom.window.MouseEvent(type,{bubbles:true,cancelable:true,clientY:-2});
+    button('drag',a).dispatchEvent(event('dragstart'));
+    const target=one(item(b)+(child?' [data-pt-child]':''));
+    target.dispatchEvent(event('dragover'));target.dispatchEvent(event('drop'));
+  };
+  return {ui,root,one,item,click,button,shown,type,edits,remount,drag,drafts};
+}
+
+test('项目卡片批量加载，每项只获取三条任务名称；只查询所选项目',async()=>{
+  const f=fake();
+  for(let n=1;n<=512;n++)f.make(n,{workId:n%2?work:other});
+  f.make(513,{workId:id(9004)});
+  f.make(514,{workId:work},undefined,true);
+  f.state.items[id(1)].due='2026-12-31';
+  const cards=await taskCards(f.service,new Set([work,other]),current);
+  assert.equal(f.stats.reads,1);
+  assert.deepEqual(f.stats.links,[128,128,128,128]);
+  assert.deepEqual(f.stats.titles,[1,6]);
+  assert.deepEqual(cards.get(work)!.rows.map(r=>r.task.id),[1,511,509].map(id));
+  assert.equal(cards.get(work)?.done,1);
+  const more=await taskCards(f.service,new Set([work]),current,id(3));
+  assert.equal(more.get(work)?.rows[0].task.id,id(3));
+});
+test('任务全部完成时卡片保留勾选行，可直接恢复，全部可见时隐藏查看全部',async t=>{
+  const f=fake();f.make(1,{deadline:'2026-12-07'},undefined,true);
+  const v=tab(t,f,false);await new Promise(r=>setTimeout(r,95));
+  assert.deepEqual(v.shown(),[id(1)]);
+  assert.equal(v.button('toggle',1).getAttribute('aria-checked'),'true');
+  assert.equal(v.button('date',1).textContent,'截止 12-07');
+  assert.equal(v.root.querySelector('.sac-pt-more'),null);
+  assert.equal(v.root.querySelector('[data-pt=drag]'),null);
+  assert.deepEqual(f.stats.titles,[1]);
+  await v.click('toggle',1);
+  assert.equal(f.rows.get(id(1))?.done,false);
+  assert.equal(v.button('toggle',1).getAttribute('aria-checked'),'false');
+  assert.equal(v.button('date',1).textContent,'逾期 12-07');
+  await v.click('undo');
+  assert.equal(v.button('toggle',1).getAttribute('aria-checked'),'true');
+  assert.equal(f.stats.changes,2);
+});
+test('已完成候选只读最近三项，跨批遇到未完成时优先处理未完成任务',async()=>{
+  const f=fake();
+  for(let i=1;i<=256;i++)f.make(i,{workId:i%2?work:other},undefined,i!==255);
+  const cards=await taskCards(f.service,new Set([work,other]),current);
+  assert.deepEqual(f.stats.links,[128,128]);
+  assert.deepEqual(f.stats.titles,[4]);
+  assert.deepEqual(cards.get(work)?.rows.map(r=>r.task.id),[id(255)]);
+  assert.deepEqual(cards.get(other)?.rows.map(r=>r.task.id),[256,254,252].map(id));
+  for(const card of cards.values())assert.ok(card.more);
+});
+test('项目详情初次打开只有已完成任务时直接显示完成页，仍能切回未完成页',async t=>{
+  const f=fake();f.make(1,{},undefined,true);
+  const v=tab(t,f);await tick();
+  assert.equal(v.button('done').getAttribute('aria-pressed'),'true');
+  assert.deepEqual(v.shown(),[id(1)]);
+  assert.deepEqual(f.stats.titles,[1]);
+  await v.click('open');
+  assert.equal(v.button('open').getAttribute('aria-pressed'),'true');
+  assert.deepEqual(v.shown(),[]);
+});
+test('列表中勾选、撤销和日期编辑不进入详情，不触碰另一个项目',async t=>{
+  const f=fake();
+  for(let n=1;n<=5;n++)f.make(n);
+  f.state.items[id(1)].due='2026-12-31T09:30';
+  f.make(6,{workId:other});
+  const v=tab(t,f,false);
+  await new Promise(r=>setTimeout(r,95));
+  assert.deepEqual(v.shown(),[1,5,4,6].map(id));
+  assert.equal(v.root.querySelector('img'),null);
+  await v.click('date',1);await v.click('edit',6);
+  assert.deepEqual(v.edits,[[work,id(1),'2026-12-31'],[other,id(6),'2026-12-30']]);
+  await v.click('toggle',1);
+  assert.equal(f.rows.get(id(1))?.done,true);
+  assert.deepEqual(v.shown(),[5,4,3,6].map(id));
+  await v.click('undo');
+  assert.deepEqual(v.shown(),[1,5,4,6].map(id));
+  assert.equal(f.stats.changes,2);
+});
+test('行内添加保留草稿，解析时间，添加在独立收集箱，新条目立即可见',async t=>{
+  const f=fake();
+  for(let n=1;n<=4;n++)f.make(n,{due:'2026-12-30'});
+  const v=tab(t,f,false);
+  assert.ok(v.ui.compose(other));await tick();
+  v.type('明天下午3点回访');
+  v.remount();await new Promise(r=>setTimeout(r,95));
+  assert.equal(v.root.querySelector<HTMLInputElement>('[name=title]')?.value,'明天下午3点回访');
+  v.one('[type=submit]').click();await tick();
+  assert.deepEqual(f.stats.creates,[rootId]);
+  assert.equal(f.rows.get(id(4001))?.title,'回访');
+  assert.equal(f.state.items[id(4001)].workId,other);
+  assert.equal(f.state.items[id(4001)].due,'2026-12-31T15:00');
+  assert.equal(v.drafts.size,0);assert.ok(v.shown().includes(id(4001)));
+});
+test('首次添加选择笔记本，结果未确认时不重发',async t=>{
+  const f=fake();
+  delete f.state.inbox;
+  f.kernel.create=async k=>{f.stats.creates.push(k);throw new UnconfirmedAppend();};
+  const v=tab(t,f);await tick();v.ui.compose(work);await tick();
+  v.type('记下问题');
+  v.one('[type=submit]').click();await tick();
+  assert.equal(f.stats.creates.length,0);
+  v.root.querySelector<HTMLSelectElement>('[name=notebook]')!.value=box;
+  const submit=v.one('[type=submit]');
+  submit.click();submit.click();await tick();
+  assert.deepEqual(f.stats.creates,[rootId]);
+  assert.equal(v.drafts.size,0);
+  assert.equal(v.root.querySelector('form'),null);assert.match(v.root.textContent!,/写入结果未确认/);
+});
+test('任务树折叠后仅隐藏子任务，完成父任务先确认范围，子任务保持未完成',async t=>{
+  const f=fake();f.make(1);f.make(2,{},1);f.make(3,{},2);
+  const v=tab(t,f);await tick();
+  assert.deepEqual(v.shown(),[1,2,3].map(id));
+  await v.click('fold',1);assert.deepEqual(v.shown(),[id(1)]);
+  await v.click('toggle',1);
+  assert.equal(f.stats.changes,0);
+  await v.click('dismiss');assert.equal(f.stats.changes,0);
+  await v.click('toggle',1);await v.click('confirm');
+  assert.equal(f.stats.changes,1);
+  assert.deepEqual(v.shown(),[id(2),id(3)]);
+  await v.click('done');assert.deepEqual(v.shown(),[id(1)]);
+  await v.click('undo');assert.equal(f.stats.changes,2);
+});
+test('同级排序只变展示顺序，层级调整经明确确认，再次读取后仍可见',async t=>{
+  const f=fake();for(let n=1;n<=4;n++)f.make(n);
+  const v=tab(t,f);await tick();
+  assert.deepEqual(v.shown(),[4,3,2,1].map(id));
+  v.drag(1,4);await tick();
+  assert.deepEqual(v.shown(),[1,4,3,2].map(id));
+  assert.equal(f.stats.moves,0);
+  assert.equal(f.stats.writes,1);
+  v.remount();await tick();
+  assert.deepEqual(v.shown(),[1,4,3,2].map(id));
+  v.drag(1,4,true);await tick();
+  assert.equal(f.stats.moves,0);
+  await v.click('confirm');assert.equal(f.stats.moves,1);
+  assert.equal(f.rows.get(id(1))?.parentId,id(4));
+  assert.deepEqual(v.shown(),[4,1,3,2].map(id));
+});
+test('跨项目、跨层级、过时数据和切换视图后的排序均被拒绝',async()=>{
+  const f=fake();
+  const a=f.make(1),b=f.make(2),c=f.make(3,{},1),d=f.make(4,{workId:other});
+  await assert.rejects(f.service.reorder(work,a,d,true),/刷新/);
+  await assert.rejects(f.service.reorder(work,a,c,true),/同级/);
+  await assert.rejects(f.service.reorder(work,a,b,true,()=>false),/刷新/);
+  await assert.rejects(f.service.reorder(work,{...a,title:'过期'},b,true),/刷新/);
+  assert.equal(f.stats.writes,0);
+  await f.service.reorder(work,a,b,false);
+  assert.deepEqual(f.state.items[a.id].projectOrder,{index:0});
+  await f.service.batch([a],await f.service.read(),{kind:'work',workId:other});
+  assert.equal(f.state.items[a.id]?.projectOrder,undefined);
+});
+test('大项目只挂载一页，离开页面中断读取与旧按钮操作',async t=>{
+  const f=fake();
+  for(let n=1;n<=520;n++)f.make(n);
+  await taskTree(f.service,work,()=>!f.stats.links.length,new Set(),false,0);
+  assert.deepEqual(f.stats.links,[256]);
+  const v=tab(t,f);await tick();
+  assert.equal(v.shown().length,48);
+  await v.click('next');assert.equal(v.shown()[0],id(472));
+  const button=v.button('toggle',472);
+  v.ui.dispose();button.click();await tick();
+  assert.deepEqual(v.shown(),[]);
+  assert.equal(f.stats.changes,0);
+});
+
+test('键盘向左只提升一层，保留原本的祖先链并确认后移动',async t=>{
+  const f=fake();f.make(1);f.make(2,{},1);f.make(3,{},2);
+  const v=tab(t,f);await tick();
+  const win=v.root.ownerDocument.defaultView!;
+  v.button('drag',3).dispatchEvent(new win.KeyboardEvent('keydown',{bubbles:true,altKey:true,key:'ArrowLeft'}));
+  await tick();
+  assert.equal(f.stats.moves,0);
+  await v.click('confirm');
+  assert.equal(f.rows.get(id(3))?.parentId,id(1));
+  assert.equal(f.rows.get(id(2))?.parentId,id(1));
+});
+
+test('读取中改为展开另一个项目，只查询仍然展开的任务并保留新建输入框',async t=>{
+  const f=fake();f.make(1);f.make(2,{workId:other});
+  const read=f.service.read.bind(f.service);
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  f.service.read=async()=>{await gate;return read();};
+  const v=tab(t,f,false);
+  const host=(id:string)=>v.one('[data-project-summary][data-work-id="'+id+'"]');
+  assert.ok(v.ui.setExpanded(other,host(other),false));
+  assert.ok(v.ui.compose(work)); // Starts the shared batch without waiting for the timer.
+  assert.ok(v.ui.setExpanded(other,host(other),true));
+  assert.ok(v.ui.setExpanded(work,host(work),false));
+  assert.ok(v.ui.compose(other));
+  release();await tick();
+  assert.deepEqual(f.stats.titles,[1]);
+  assert.deepEqual(v.shown(),[id(2)]);
+  assert.equal(host(work).childElementCount,0);
+  assert.ok(host(other).querySelector('[data-project-compose]'));
+});

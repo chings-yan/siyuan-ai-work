@@ -63,12 +63,12 @@ test('settings uses a document modal and explains local Bridge address without s
   assert.ok(overlay);
   assert.equal(overlay.querySelector('[data-settings-action=work]')?.textContent,'默认保存位置');
   assert.match(overlay.querySelector('[data-settings-pane=work]')!.textContent!,/默认笔记本.*已有文档不会移动/);
-  assert.doesNotMatch(overlay.textContent!,/工作区设置|Work 默认/);
+  assert.doesNotMatch(overlay.textContent!,/工作区设置|项目设置|Work 默认/);
   assert.equal(overlay.querySelector('[role="dialog"]')?.getAttribute('aria-modal'),'true');
   assert.match(overlay.textContent||'', /127\.0\.0\.1.*这台电脑/);
   assert.equal(overlay.querySelector('[data-settings-action="create"]'),null,'Work creation belongs in the Work flow');
   assert.equal(overlay.querySelector('[data-settings-action="link-chat"]'),null,'Chat association belongs in the conversation flow');
-  assert.ok(overlay.querySelector('[data-settings-action="ekko"]'),'EKKO connection configuration remains available');
+  assert.equal(overlay.querySelector('[data-settings-action="ekko"]'),null);
   await tick();
   const location=overlay.querySelector<HTMLSelectElement>('[data-setting="defaultNotebook"]')!;
   assert.match(location.textContent||'',/工作笔记本/);
@@ -113,7 +113,7 @@ test('关联确认未读到名称时明确给出文档 ID，避免把 ID 当成�
   assert.match(root.querySelector('.sac-quick-context')!.textContent||'',/名称待核对/);
   root.querySelector<HTMLButtonElement>('[data-quick-action="link"]')!.click();await tick();
   assert.match(confirmation,/资料文档：当前文档（名称待核对）\n文档 ID：20261009120000-aaaaaaa/);
-  assert.match(confirmation,/目标工作区：虚构工作/);
+  assert.match(confirmation,/目标项目：虚构工作/);
   picker.dispose();dom.window.close();
 });
 
@@ -127,18 +127,6 @@ test('quick Work search keeps the input node during Chinese composition', async 
   assert.equal(root.querySelector('[data-quick-search]'),input,'IME must retain its composition target');
   assert.match(root.querySelector('.sac-quick-results')?.textContent||'',/季度培训复盘/);
   picker.dispose();dom.window.close();
-});
-
-test('failed EKKO connection action keeps the settings modal open and shows a visible error', async () => {
-  const dom=new JSDOM(`<!doctype html><body>${createChatShell()}</body>`),root=dom.window.document.querySelector<HTMLElement>('.hwb-chat')!;
-  const dialog=new SettingsDialog(dom.window.document,{bridgeUrl:()=>'',bridgeStatus:()=>'',save:async()=>{},checkEkko:async()=>{throw new Error('fictional-token private-path');}});
-  dialog.open(root);dom.window.document.querySelector<HTMLButtonElement>('[data-settings-action="ekko"]')!.click();await tick();
-  const overlay=dom.window.document.querySelector<HTMLElement>('.sac-settings-overlay');
-  assert.ok(overlay,'connection failure must keep the dialog visible');
-  assert.match(overlay.querySelector('[role="alert"]')?.textContent||'',/EKKO 暂不可用/);
-  assert.doesNotMatch(overlay.querySelector('[role="alert"]')?.textContent||'',/fictional-token|private-path/);
-  dialog.close();
-  dom.window.close();
 });
 
 const workA='20260929120000-aaaaaaa',workB='20260929120000-bbbbbbb',missingWork='20260929120000-ccccccc';
@@ -167,9 +155,9 @@ function navigationPicker(overrides:Partial<ConstructorParameters<typeof WorkQui
 
 test('工作区选择器按行提供阅读或续读，显式关联、新建与管理各有独立动作',async()=>{
   const f=navigationPicker();try{
-    f.selector.click();await tick();assert.equal(f.menu.querySelector('h2')?.textContent,'选择工作区');
-    assert.equal(f.menu.getAttribute('aria-label'),'选择工作区');
-    assert.equal(f.button('browse')?.textContent,'工作区列表');
+    f.selector.click();await tick();assert.equal(f.menu.querySelector('h2')?.textContent,'选择项目');
+    assert.equal(f.menu.getAttribute('aria-label'),'选择项目');
+    assert.equal(f.button('browse')?.textContent,'项目列表');
     assert.equal(f.button('read',workA)?.textContent,'继续阅读');assert.equal(f.button('read',workB)?.textContent,'阅读资料');
     assert.equal(f.button('read',missingWork),null);assert.equal(f.button('enter',missingWork),null);
     assert.equal(f.button('settings',workA)?.textContent,'目标与计划');assert.equal(f.button('settings',workB),null);
@@ -185,7 +173,7 @@ test('待办请求重试后，直接按选中的工作区查看待办，不进�
   let attempt=0;const f=navigationPicker({load:async()=>{if(++attempt===1)throw Error('暂不可读');return quickRows;}});try{
     f.setWork(null);assert.equal(typeof f.picker.openFor,'function');await f.picker.openFor('tasks');
     assert.match(f.menu.querySelector('[role="alert"]')?.textContent||'',/暂不可读/);f.button('retry')!.click();await tick();
-    assert.match(f.menu.querySelector('h2')?.textContent||'',/选择工作区.*任务/);
+    assert.match(f.menu.querySelector('h2')?.textContent||'',/选择项目.*任务/);
     assert.equal(f.button('read',workA),null);assert.equal(f.button('link',workA),null);assert.equal(f.button('enter',workA),null);
     assert.equal(f.button('tasks',missingWork),null);f.button('tasks',workB)!.click();await tick();
     assert.deepEqual(f.calls,['tasks '+workB]);assert.equal(f.menu.hidden,true);assert.equal(f.messages.textContent,'原会话历史');
@@ -200,7 +188,7 @@ test('取消仍在加载的阅读选择将焦点交回阅读入口，旧列表�
     assert.equal(f.menu.hidden,true);assert.equal(f.doc.activeElement,f.root.querySelector('[data-action="work-read"]'));
     await f.picker.openFor('tasks');oldLoad([]);await old;assert.ok(f.button('tasks',workA));
     f.button('close')!.click();assert.equal(f.doc.activeElement,f.root.querySelector('[data-action="work-tasks"]'));
-    f.selector.click();await tick();assert.equal(f.menu.querySelector('h2')?.textContent,'选择工作区');assert.ok(f.button('enter',workA));
+    f.selector.click();await tick();assert.equal(f.menu.querySelector('h2')?.textContent,'选择项目');assert.ok(f.button('enter',workA));
     assert.deepEqual(f.calls,[]);assert.equal(f.input.value,'尚未发送的文档草稿');
   }finally{f.close();}
 });
@@ -271,7 +259,7 @@ test('disabled task integration turns an old quick-picker destination into a Wor
  try{
   f.root.querySelector('[data-action="work-tasks"]')?.remove();
   await f.picker.openFor('tasks');
-  assert.equal(f.menu.querySelector('h2')?.textContent,'选择工作区');
+  assert.equal(f.menu.querySelector('h2')?.textContent,'选择项目');
   assert.doesNotMatch(f.menu.textContent||'',/任务|待办/);
   assert.equal(f.button('tasks',workA),null);assert.ok(f.button('enter',workA));assert.ok(f.button('link',workB));
   const stale=f.doc.createElement('button');stale.dataset.quickAction='tasks';stale.dataset.workId=workA;f.menu.append(stale);

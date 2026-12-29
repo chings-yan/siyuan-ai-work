@@ -1,4 +1,8 @@
+import {SessionModelControls} from '../session-model-controls.ts';
+import {readSessionModelSettings,updateSessionModelSettings,modelSettingsError,settingsFailure,sameModelSource} from '../session-model-settings.ts';
+import {setChoices} from '../select-options.ts';
 import {hermesConnectionLabel,manageHermesGroupsLabel} from '../work/destinations.ts';
+import {aiTaskChanged} from './ai-task-labels.ts';
 import {askDecision} from '../decision.ts';
 import {mountHermesBotRooms} from '../work/hermes-bot-room-panel.ts';
 import type {BotRoomChoice} from '../work/hermes-bot-rooms.ts';
@@ -22,6 +26,8 @@ interface ReaderModelPanel {
  flushDraft?():Promise<void>;
 }
 export interface ReaderModelChatOptions {
+ defaultChatMode?:(workId:string)=>ReaderChatMode;
+ openAgentSettings?:(source:HTMLElement,workId:string)=>void;
  openModelChat?:(host:HTMLElement,context:ModelChatMountContext)=>ReaderModelPanel;
  readModelAnswer?:(scope:ModelChatScope,chatId:string,messageId:string,sourceId:string)=>Promise<{
   chatId:string;sessionId:string;messageId:string;content:string;
@@ -29,6 +35,7 @@ export interface ReaderModelChatOptions {
 }
 
 interface QuestionPanelOptions {
+ settings?:(source:HTMLElement)=>void;
  element:HTMLElement;
  mode:ReaderChatMode;
  current:()=>boolean;
@@ -56,8 +63,11 @@ export class ReaderQuestionPanel {
    root.classList.add('reader-question-panel');
    root.innerHTML=`<div class="reader-chat-modes" role="group" aria-label="阅读问答服务">
     <button type="button" class="reader-button" data-reader-chat-mode="hermes">Hermes</button>
-    <button type="button" class="reader-button" data-reader-chat-mode="model" title="选择服务商与模型，在当前工作区讨论这篇资料">模型对话</button>
+    <button type="button" class="reader-button" data-reader-chat-mode="model" title="选择服务商与模型，在当前项目讨论这篇资料">模型对话</button>
+    ${options.settings?'<button type="button" class="reader-button" data-reader-agents title="对话设置" aria-label="对话设置">⚙</button>':''}
    </div><div class="reader-chat-content" data-reader-hermes-chat></div><div class="reader-chat-content" data-reader-model-chat hidden></div>`;
+   const settings=root.querySelector<HTMLButtonElement>('[data-reader-agents]');
+   if(settings)settings.onclick=()=>options.settings?.(settings);
    this.hermesHost=root.querySelector('[data-reader-hermes-chat]')!;
    this.modelHost=root.querySelector('[data-reader-model-chat]')!;
    for(const button of root.querySelectorAll<HTMLButtonElement>('[data-reader-chat-mode]')){
@@ -132,6 +142,9 @@ interface Options {
 export class ReaderAiPanel {
  private disposed=false;private generation=0;private selectedId:string|null=null;private renderedId:string|null=null;private loadedId:string|null=null;
  private unsubscribe:()=>void;private timer?:ReturnType<typeof setTimeout>;private dirty=false;private editRevision=0;private saving?:Promise<void>;private actionBusy=false;private localNotice='';private state?:ReaderAiState;
+ private modelControls?:SessionModelControls;
+ private modelKey?:string;
+ private modelGeneration=0;
  private excerpt?:ReaderExcerpt;
  private directory?:ReaderSessionDirectory;
  private suspendedDirectory?:ReaderDirectoryPosition;
@@ -151,8 +164,9 @@ export class ReaderAiPanel {
    <div class="reader-ai-session"><select data-reader-ai-chat aria-label="当前聊天会话"><option value="">尚无会话</option></select><button class="reader-button" data-reader-ai-archived>已归档</button><details><summary aria-label="会话操作">···</summary><div><button data-reader-ai-archive>归档会话</button><button data-reader-ai-delete>从 Reader 删除</button></div></details></div>
    <div class="reader-ai-meta"><p class="reader-ai-binding" data-reader-ai-binding></p><button type="button" class="reader-button" data-reader-ai-restore hidden>恢复并继续</button></div><div class="reader-ai-history" data-reader-ai-history tabindex="0" aria-label="聊天消息"></div>
    <div class="reader-ai-notice" data-reader-ai-notice role="status"></div><button class="reader-button reader-ai-recover" data-reader-ai-recover>核对历史 / 恢复</button>
+   <details class="reader-session-model" hidden><summary>模型与思考强度</summary><div class="sac-model-settings"></div></details>
    <div class="reader-ai-composer"><label>本轮资料范围<select data-reader-ai-scope aria-label="本轮资料范围"><option value="document">当前资料全文</option><option value="selection">原文选区</option><option value="none">仅提问</option></select></label><p class="reader-ai-scope" data-reader-ai-source></p><textarea data-reader-ai-draft aria-label="阅读问题" placeholder="针对资料提问…" rows="3" maxlength="12000"></textarea><div class="reader-ai-send-row"><button class="reader-button" data-reader-ai-stop disabled>停止</button><button class="reader-button reader-primary" data-reader-ai-send disabled>发送</button></div></div>
-   <details class="reader-ai-capabilities"><summary>可用范围</summary><p>可在「全局设置 → Hermes 连接」中检查连接。可只发送原文中选定的一段。阅读问答不会取用阅读笔记。仅提问仍沿用本聊天历史。</p><p>问答可使用思源文档、导入后的 EPUB 和已准备的 PDF 页。长资料完成全文分析后，可结合整份资料提问。AI 导图与复习题卡共用工作区的阅读模型。Hermes 同会话切换 Agent 的完整历史连续性尚未验证。</p></details></div></div>`;
+   <details class="reader-ai-capabilities"><summary>可用范围</summary><p>可在「全局设置 → Hermes 连接」中检查连接。可只发送原文中选定的一段。阅读问答不会取用阅读笔记。仅提问仍沿用本聊天历史。</p><p>问答可使用思源文档、导入后的 EPUB 和已准备的 PDF 页。长资料完成全文分析后，可结合整份资料提问。AI 导图与复习题卡共用项目的阅读模型。Hermes 同会话切换 Agent 的完整历史连续性尚未验证。</p></details></div></div>`;
   if(options.pdf){
    this.q<HTMLSelectElement>('[data-reader-ai-scope]').innerHTML='<option value="pdf-pages">PDF 当前分析资料</option><option value="none">仅提问</option>';
    this.q('[data-reader-ai-draft]').setAttribute('placeholder','针对已读取的 PDF 页码提问…');
@@ -160,6 +174,7 @@ export class ReaderAiPanel {
    capabilities.replaceChildren();const summary=root.ownerDocument.createElement('summary');summary.textContent='可用范围';
    const detail=root.ownerDocument.createElement('p');detail.textContent='只发送已读取的物理页范围，最多 60000 字符；不代表已理解整本书。空白或扫描页没有可供问答的文字。引用可点回原 PDF。仅提问继续沿用本聊天历史；不会读取阅读笔记。';capabilities.append(summary,detail);
   }
+  this.q<HTMLDetailsElement>('.reader-session-model').ontoggle=()=>this.syncModels();
   this.connections=new ReaderChatConnections({root,workId:options.workId,service:options.service,isVisible:options.isVisible,openConnectionSettings:options.openConnectionSettings,changed:reload=>{this.buttons();this.directory?.sync(reload);this.offerFirstView();}});
   const existing=this.q<HTMLButtonElement>('[data-reader-ai-existing]');
   existing.onclick=()=>void this.action(async()=>{await this.flushDraft();if(this.live())this.showDirectory(!this.directory);});
@@ -194,7 +209,7 @@ export class ReaderAiPanel {
   await this.flushDraft();
   const lifecycle=await this.options.service.verifyQuestionTask(this.options.workId,id,attemptId);
   if(!available()||lifecycle==='deleted-local'||before!==this.selectedId||revision!==this.editRevision)
-   throw Error('原会话或草稿已变化，请重新打开任务。');
+   throw Error(aiTaskChanged('原会话或草稿'));
   this.offerDirectory=false;this.suspendedDirectory=undefined;
   if(this.directory)this.showDirectory(false);
   this.viewMode=lifecycle;
@@ -204,7 +219,7 @@ export class ReaderAiPanel {
   // current local state must not start another remote request.
   this.loadedId=id;
   await this.render();
-  if(this.selectedId!==id)throw Error('原会话已变化，请重新查看任务。');
+  if(this.selectedId!==id)throw Error(aiTaskChanged('原会话'));
  }
  private offerFirstView(){
   if(!this.offerDirectory||!this.state||!this.live()||this.rooms||this.directory||this.actionBusy)return;
@@ -219,6 +234,7 @@ export class ReaderAiPanel {
   this.directory?.dispose();this.directory=undefined;this.openingFromDirectory=false;
   this.connections.showDirectory(show);
   this.q('.reader-ai-home').hidden=show;
+  if(show)this.closeModels();
   this.q('.reader-ai-directory').hidden=!show;
   const header=this.q('.reader-ai-header'),connection=this.q('.reader-ai-connect');
   this.q('.reader-ai-core').classList.toggle('reader-ai-browsing',show);
@@ -256,6 +272,7 @@ export class ReaderAiPanel {
   const {service,workId,element,workTitle,pluginName,openConnectionSettings}=this.options;
   if(!service.botRooms||this.rooms||!this.live())return;
   this.showDirectory(false);
+  this.closeModels();
   const controller=this.rooms=new AbortController();
   const current=()=>this.rooms===controller&&!controller.signal.aborted&&this.live();
   const home=this.q('.reader-ai-core'),invoker=this.q('[data-reader-ai-rooms]');
@@ -269,7 +286,7 @@ export class ReaderAiPanel {
    home.hidden=true;
    mountHermesBotRooms(element,{port,current,signal:controller.signal,pluginName,invoker,onClose:close,
     memory:this.options.memory,reading:this.options.reading,
-    dock:{reader:true,initialRoom,document:false,title:workTitle??'当前工作区',drafts:this.roomDrafts,settings:()=>openConnectionSettings?.(invoker)}});
+    dock:{reader:true,initialRoom,document:false,title:workTitle??'当前项目',drafts:this.roomDrafts,settings:()=>openConnectionSettings?.(invoker)}});
   }catch(error){close();throw error;}
  }
  private q<T extends HTMLElement=HTMLElement>(selector:string):T{return this.options.element.querySelector<T>(selector)!;}
@@ -279,6 +296,7 @@ export class ReaderAiPanel {
  visibilityChanged(){
   this.connections.visibilityChanged();
   if(!this.live()){
+   this.closeModels();
    if(this.directory){
     this.suspendedDirectory=this.directory.position();
     this.showDirectory(false);
@@ -306,14 +324,62 @@ export class ReaderAiPanel {
     '选中一段原文，再点「就选段提问」。';
   }else label.textContent=kind==='document'?'将发送：'+source.title+' · 全文范围（长文使用分析及原文引句，不含笔记）':'本轮不附加文档；保留此聊天之前的讨论。';
  }
+ private closeModels(){
+  ++this.modelGeneration;this.modelKey=undefined;
+  const controls=this.modelControls;this.modelControls=undefined;
+  controls?.dispose();
+  const details=this.q<HTMLDetailsElement>('.reader-session-model');
+  if(details){details.open=false;details.querySelector('.sac-model-settings')?.replaceChildren();}
+ }
+ private syncModels(){
+  if(this.disposed)return;
+  const chat=this.current(),details=this.q<HTMLDetailsElement>('.reader-session-model');
+  const eligible=!!chat&&chat.lifecycle==='active'&&!!this.options.service.modelTarget;
+  details.hidden=!eligible;
+  if(!eligible||!details.open||!this.live()||this.rooms||this.directory){
+   if(this.modelKey)this.closeModels();
+   return;
+  }
+  const key=JSON.stringify([chat.id,chat.storedSessionId,chat.bindingState,chat.pairingNamespace]);
+  if(this.modelKey===key){this.modelControls?.updateLocks();return;}
+  if(this.modelControls){this.closeModels();return;}
+  const host=this.q('.reader-session-model .sac-model-settings');
+  if(!chat.storedSessionId||chat.bindingState!=='ready'){
+   host.textContent='此会话还未在 Hermes 建立。首次回复后可读取设置。';return;
+  }
+  const id=chat.id,{workId,service}=this.options;
+  const generation=++this.modelGeneration;this.modelKey=key;
+  const current=()=>this.live()&&this.modelGeneration===generation&&this.selectedId===id&&details.open;
+  const blocked=()=>this.actionBusy||!!service.view(id,0).busy||!!this.current()?.run;
+  host.textContent='正在核对会话…';
+  void service.modelTarget(workId,id).then(target=>{
+   if(!current())return;
+   const verify=async(signal:AbortSignal)=>{
+    const fresh=await service.modelTarget(workId,id);
+    if(signal.aborted||!current()||fresh.bridgeUrl!==target.bridgeUrl||fresh.capabilityToken!==target.capabilityToken||
+       !sameModelSource(fresh.source,target.source))throw settingsFailure('model_settings_source_mismatch');
+   };
+   const controls=this.modelControls=new SessionModelControls(host,{
+    read:async(t,signal)=>{const result=await readSessionModelSettings(t,signal);await verify(signal);return result;},
+    update:async(t,revision,change,signal)=>{
+     await verify(signal);if(blocked())throw settingsFailure('session_busy');
+     const result=await updateSessionModelSettings(t,revision,change,signal);
+     await verify(signal);return result;
+    },
+    blocked,onBusy:()=>{if(current())this.buttons();},onSaved:()=>{}
+   });
+   controls.setContext({key,visible:true,target,notice:'',current});
+  }).catch(error=>{if(current())host.textContent=modelSettingsError(error);});
+ }
  private buttons(){if(this.disposed)return;const c=this.current(),activity=c?this.options.service.view(c.id,0):undefined,busy=this.actionBusy||!!activity?.busy;
+  this.syncModels();
   const target=this.connections.selected;
   this.q('.reader-ai-meta').hidden=!c||(c.lifecycle==='active'&&c.connection.id===target?.id&&c.pairingNamespace===target.pairingNamespace&&c.connection.profile===target.profile&&c.connection.installId===target.installId);
   for(const key of ['existing','rooms'])this.q<HTMLButtonElement>('[data-reader-ai-'+key+']').disabled=this.actionBusy||this.openingFromDirectory;
   this.q<HTMLButtonElement>('[data-reader-ai-new]').disabled=this.actionBusy||this.openingFromDirectory||!this.connections.canCreate;
   const missingExcerpt=this.q<HTMLSelectElement>('[data-reader-ai-scope]').value==='selection' && this.excerpt?.documentId!==this.options.source().id;
   const missingPdf=this.q<HTMLSelectElement>('[data-reader-ai-scope]').value==='pdf-pages'&&!this.options.pdf?.scope();
-  this.q<HTMLButtonElement>('[data-reader-ai-send]').disabled=missingExcerpt||missingPdf||busy||!c||c.lifecycle!=='active'||c.bindingState==='creating'||!!c.run||!this.q<HTMLTextAreaElement>('textarea').value.trim();
+  this.q<HTMLButtonElement>('[data-reader-ai-send]').disabled=!!this.modelControls?.isSaving||missingExcerpt||missingPdf||busy||!c||c.lifecycle!=='active'||c.bindingState==='creating'||!!c.run||!this.q<HTMLTextAreaElement>('textarea').value.trim();
   this.q<HTMLTextAreaElement>('textarea').disabled=busy||!c||c.lifecycle!=='active'||!!c.run||c.bindingState==='creating';
   this.q<HTMLButtonElement>('[data-reader-ai-stop]').disabled=!activity?.canStop;
   for(const key of ['archive','restore','delete','recover'])this.q<HTMLButtonElement>('[data-reader-ai-'+key+']').disabled=busy||!c;
@@ -332,6 +398,7 @@ export class ReaderAiPanel {
   try{await saving;if(revision===this.editRevision)this.dirty=false;}finally{if(this.saving===saving)this.saving=undefined;}
  }
  private async send(){
+  if(this.modelControls?.isSaving)return;
   const id=this.selectedId;if(!id)return;
   const source=this.options.source().id,kind=this.q<HTMLSelectElement>('[data-reader-ai-scope]').value;
   const pdfScope=kind==='pdf-pages'?this.options.pdf?.scope():undefined;
@@ -370,7 +437,7 @@ export class ReaderAiPanel {
    // the user decides and remains a valid focus target on cancellation.
    if(next==='deleted-local'&&!await askDecision(this.q('.reader-ai-session summary'),{
     title:'从 Reader 删除会话？',accept:'从本地删除',danger:true,
-    message:'仅从 Reader 本地删除此聊天。Hermes 远端历史和工作区绑定仍会保留。笔记、附件和导图不会删除。'
+    message:'仅从 Reader 本地删除此聊天。Hermes 远端历史和项目绑定仍会保留。笔记、附件和导图不会删除。'
    }))return;
    if(!current())return;
    await this.flushDraft();
@@ -453,9 +520,10 @@ export class ReaderAiPanel {
   this.q('.reader-ai-session').hidden=!visible.length;
   this.q('[data-reader-ai-archived]').hidden=!archives.length;
   this.q('[data-reader-ai-archived]').textContent=this.viewMode==='archived'?'返回会话':`已归档 (${archives.length})`;
-  const select=this.q<HTMLSelectElement>('[data-reader-ai-chat]');select.replaceChildren();
-  for(let i=0;i<visible.length;i++){const c=visible[i],o=select.ownerDocument.createElement('option');o.value=c.id;o.textContent=`${i+1}. ${this.chatLabel(c)}${c.lifecycle==='archived'?' · 已归档':''}`;select.append(o);}
-  if(this.selectedId)select.value=this.selectedId;else{const empty=select.ownerDocument.createElement('option');empty.value='';empty.textContent=this.viewMode==='archived'?'暂无已归档会话':'选择连接，创建独立会话';select.prepend(empty);select.value='';}
+  const select=this.q<HTMLSelectElement>('[data-reader-ai-chat]');
+  const choices=visible.map((c,i)=>({value:c.id,label:`${i+1}. ${this.chatLabel(c)}${c.lifecycle==='archived'?' · 已归档':''}`}));
+  if(!this.selectedId)choices.unshift({value:'',label:this.viewMode==='archived'?'暂无已归档会话':'选择连接，创建独立会话'});
+  setChoices(select,choices,this.selectedId??'');
   const changedChat=this.renderedId!==this.selectedId;
   if(changedChat){this.historyLimit=historyPageSize;this.prependOffset=undefined;}
   const c=this.current(),activity=c?this.options.service.view(c.id,this.historyLimit):undefined,input=this.q<HTMLTextAreaElement>('textarea');
@@ -524,6 +592,7 @@ export class ReaderAiPanel {
  }
  dispose(){
   if(this.disposed)return;
+  this.closeModels();
   if(this.partialFrame!==undefined)this.options.element.ownerDocument.defaultView?.cancelAnimationFrame(this.partialFrame);
   void this.flushDraft().catch(()=>{});this.disposed=true;
   this.directory?.dispose();this.directory=undefined;this.suspendedDirectory=undefined;

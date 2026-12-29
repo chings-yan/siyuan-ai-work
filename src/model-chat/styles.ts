@@ -1,5 +1,15 @@
 /** Included in the owning plugin's scopePluginStyles sheet for the dock and Reader. */
 export const modelChatStyles=`
+.model-chat-panel [data-mc-effort]{grid-column:1/-1}
+.model-chat-panel :is([data-mc-effort],[data-mc-current-level]) label{display:flex;gap:6px;align-items:center}
+.model-chat-panel :is([data-mc-effort],[data-mc-current-level]) select{flex:1}
+.model-chat-panel :is([data-mc-effort],[data-mc-current-level]) small{display:block;color:var(--b3-theme-on-surface);line-height:1.5}
+.hermes-reader .reader-session-model{container-type:inline-size;flex:none;min-width:0;font-size:12px;margin:2px 8px}
+.hermes-reader .reader-session-model summary{cursor:pointer;padding-block:4px;color:var(--b3-theme-on-surface)}
+.hermes-reader .reader-session-model .sac-model-settings{padding:3px;max-width:100%;box-sizing:border-box}
+.model-chat-panel .mc-current-controls{display:flex;align-items:center;gap:6px;min-width:0}
+.model-chat-panel [data-mc-current-level]{min-width:0;flex:1}
+
 .model-chat-panel {position:relative;display:flex;flex-direction:column;gap:8px;min-width:0;min-height:0;max-width:100%;height:100%;box-sizing:border-box;padding:10px 12px;overflow:auto;overscroll-behavior:contain;color:var(--b3-theme-on-background);background:var(--b3-theme-background);font:inherit;}
 .model-chat-panel [hidden],.model-chat-panel[hidden]{display:none!important;}
 .model-chat-panel button,.model-chat-panel summary {font:inherit;font-size:12px;color:inherit;cursor:pointer;}

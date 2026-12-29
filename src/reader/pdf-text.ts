@@ -120,7 +120,7 @@ export class ReaderPdfTextService {
   private pageIndex?:{workId:string;stored:StoredPdf;count:number};
   private disposed=false;
   constructor(private readonly options:ReaderPdfTextOptions){
-    if(typeof options.verifySource!=='function')throw Error('PDF AI 阅读缺少 Work 资料归属核验。');
+    if(typeof options.verifySource!=='function')throw Error('PDF AI 阅读缺少项目资料归属核验。');
     this.request=options.request??((input,init)=>globalThis.fetch(input,init));this.loadPdfJs=options.loadPdfJs??hostPdfJs;
   }
   get localOcr():ReaderPdfOcrPort|undefined{return this.options.ocr;}
@@ -138,7 +138,7 @@ export class ReaderPdfTextService {
   }
   private async stored(workId:string,sourceId:string,signal:AbortSignal):Promise<StoredPdf>{
     this.check(signal);
-    if(!isValidDocumentRootId(workId)||!isValidDocumentRootId(sourceId))throw Error('PDF 的 Work 或资料身份无效。');
+    if(!isValidDocumentRootId(workId)||!isValidDocumentRootId(sourceId))throw Error('PDF 的项目或资料身份无效。');
     await this.options.verifySource(workId,sourceId);this.check(signal);
     if(!this.options.library.readPdfForAi)throw Error('当前 Reader 无法核验 PDF 的原件摘要。');
     const stored=metadata(await this.options.library.readPdfForAi(sourceId),sourceId);this.check(signal);return stored;

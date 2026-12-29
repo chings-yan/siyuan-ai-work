@@ -4,6 +4,7 @@ import {JSDOM} from 'jsdom';
 import {WorkPage,WORK_PAGE_CSS} from '../src/work/page.ts';
 import {CSS} from '../src/styles.ts';
 import {scopePluginStyles} from '../src/plugin-identity.ts';
+import {dropdown} from '../src/work/surface.ts';
 import {workStatusLabels} from '../src/work/status-ui.ts';
 import type {CatalogWork} from '../src/work/catalog.ts';
 
@@ -29,8 +30,8 @@ test('五个工作区只显示一个工作区列表，搜索与状态叠加，�
   };
   for(const action of ['settings','shortcuts','todos'])one('.sac-home-rail [data-page-action='+action+']');
   one('[data-page-action=create]');
-  assert.equal(one('h2').textContent,'工作区');
-  assert.doesNotMatch(root.textContent!,/我的工作区|全部工作区/);
+  assert.equal(one('h2').textContent,'项目');
+  assert.doesNotMatch(root.textContent!,/我的项目|全部项目/);
   assert.equal(root.querySelector('[data-page-action=list], [data-page-action=filtered-list], [data-page-action=show-more], [data-work-status]'),null);
   assert.equal(root.querySelectorAll('[data-work-card]').length,5);
   for(const status of ['all',...Object.keys(workStatusLabels)])one('.sac-home-rail [data-home-status='+status+']');
@@ -72,4 +73,17 @@ test('工作台和协作控件使用同一组思源主题值，尺寸取决于�
   assert.match(css,/@container work-page/);
   assert.match(css,/\[data-hermes-plugin="test-work"\] \.sac-home-rail/);
   assert.doesNotMatch(css,/#(?:[a-f0-9]{3,8})\b|\b(?:rgba?|hsla?)\(/i);
+});
+
+test('主题下拉菜单同时设置控件和弹层，保留高对比度及原生列表',()=>{
+  const css=scopePluginStyles(CSS,'test-work');
+  const field='[data-hermes-plugin="test-work"] '+dropdown;
+  assert.ok(css.includes('@supports (appearance:base-select)'));
+  assert.ok(css.includes('@media (forced-colors:none)'));
+  assert.ok(css.includes(field+'::picker(select){appearance:base-select}'));
+  assert.ok(css.includes(field+' option:checked'));
+  assert.ok(css.includes(field+' option::checkmark'));
+  const dom=new JSDOM('<select></select><select multiple></select><select size="3"></select><div class="reader-editor"><select></select></div>');
+  assert.deepEqual([...dom.window.document.querySelectorAll(dropdown)],[dom.window.document.querySelector('select')]);
+  dom.window.close();
 });

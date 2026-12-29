@@ -34,7 +34,7 @@ export class KnowledgePanel {
   const qLabel=el('label','检索词');this.query=el('input',undefined,'data-knowledge-query');this.query.type='search';this.query.maxLength=500;this.query.placeholder='输入关键词或要查找的问题';qLabel.append(this.query);
   const choices=el('div');choices.className='sac-knowledge-choices';
   const scopeLabel=el('label','范围');this.scope=el('select',undefined,'data-knowledge-scope');
-  for(const [value,text] of [['current','当前文档'],['work','当前工作区资料'],['all','全部笔记库']]){const option=el('option',text);option.value=value;this.scope.append(option)}scopeLabel.append(this.scope);
+  for(const [value,text] of [['current','当前文档'],['work','当前项目资料'],['all','全部笔记库']]){const option=el('option',text);option.value=value;this.scope.append(option)}scopeLabel.append(this.scope);
   const modeLabel=el('label','方式');this.mode=el('select',undefined,'data-knowledge-mode');
   for(const [value,text] of [['keyword','关键词'],['semantic','语义检索']]){const option=el('option',text);option.value=value;this.mode.append(option)}modeLabel.append(this.mode);
   this.search=el('button','检索','data-knowledge-search');this.search.type='submit';choices.append(scopeLabel,modeLabel,this.search);form.append(qLabel,choices);

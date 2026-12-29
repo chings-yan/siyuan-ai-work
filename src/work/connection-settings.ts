@@ -1,5 +1,4 @@
-import {BridgeError,checkedBridgeUrl as localUrl,DEFAULT_BRIDGE_URL,isValidByteStringHeaderValue,isValidDocumentRootId,validatedStudioReadWarning,validatedStudioIssue,validatedLocalIssue,type LocalHermesIssue,type ConnectionView,type BridgeConfig} from '../bridge.ts';
-import {EkkoBridgeClient,type EkkoConnection} from '../ekko/bridge.ts';
+import {checkedBridgeUrl as localUrl,DEFAULT_BRIDGE_URL,isValidByteStringHeaderValue,isValidDocumentRootId,validatedStudioReadWarning,validatedStudioIssue,validatedLocalIssue,type LocalHermesIssue,type ConnectionView,type BridgeConfig} from '../bridge.ts';
 import {parseCompanionMetadata,type InspectionEvidence,type InspectionCode,type ReadEvidence,type SaveOutcome} from './connection-report.ts';
 
 async function readJson(url:string,headers:Record<string,string>,fetcher:typeof fetch,read:ReadEvidence,timeout=10000,isCurrent:()=>boolean=()=>true):Promise<{response:Response;data:any}>{
@@ -17,7 +16,7 @@ async function readJson(url:string,headers:Record<string,string>,fetcher:typeof 
 }
 export type BridgeSettingsInput={url:string;token:string;detect:boolean;connectionId?:string;bridgeOnly?:boolean;useLocal?:boolean;component?:'bundled'|'original'};
 function checkInspectionCurrent(isCurrent:()=>boolean):void{if(!isCurrent())throw Object.assign(Error('文档、连接偏好或操作状态已变化，请重新检测'),{saveOutcome:'stale'});}
-export type BridgeInspection={url:string;message:string;hermesReady:boolean;bridgeAuthenticated:boolean;connections?:ConnectionView[];selectedConnectionId?:string;requiresSelection?:boolean;offeredLocal?:boolean;evidence?:InspectionEvidence;saveOutcome?:SaveOutcome};
+export type BridgeInspection={url:string;desktopIssue?:string;message:string;hermesReady:boolean;bridgeAuthenticated:boolean;connections?:ConnectionView[];selectedConnectionId?:string;requiresSelection?:boolean;offeredLocal?:boolean;evidence?:InspectionEvidence;saveOutcome?:SaveOutcome};
 const INSPECTION_ERRORS={invalid_address:'Bridge 地址无效，请填写本机 Bridge 地址',health_unreachable:'本机 Bridge 未响应，请启动 Bridge 后再检测',health_invalid:'这个地址未通过思源连接组件检查'};
 export class BridgeInspectionError extends Error{
  constructor(readonly evidence:InspectionEvidence){super(INSPECTION_ERRORS[evidence.code as keyof typeof INSPECTION_ERRORS]??'本机 Bridge 检测未完成，请核对后重试');this.name='BridgeInspectionError';}
@@ -90,9 +89,9 @@ export function connectionAdvice(view:Pick<ConnectionView,'state'|'kind'|'readWa
  if(view.kind==='studio'&&view.state==='offline'){
   switch(view.studioIssue){
    case 'timeout':return '读取 Studio 会话超时，稍后会自动重试';
-   case 'connection_refused':return 'Studio 连接被拒绝，请检查原来的 Ekko Studio 是否正在运行';
+   case 'connection_refused':return 'Studio 连接被拒绝，请检查原来的 Hermes Studio 是否正在运行';
    case 'http_error':return 'Studio 已响应，暂时无法读取会话';
-   default:return 'Studio 未连接，请确认原来的 Ekko Studio 正在运行';
+   default:return 'Studio 未连接，请确认原来的 Hermes Studio 正在运行';
   }
  }
  switch(view.state){
@@ -139,7 +138,7 @@ async function inspectBridgeAttempt(config:BridgeConfig & {selectedConnectionId?
   const selectedConnectionId=config.selectedConnectionId||(usable.length===1?usable[0].id:undefined);
   const selected=connections.find(v=>v.id===selectedConnectionId),requiresSelection=!selectedConnectionId&&usable.length>1;
   const ready=selected?.state==='ready'&&selected.kind!=='legacy-api';
-  const advice=requiresSelection?'检测到多个可用服务，请选择新建与关联的目标':selected?connectionAdvice(selected):selectedConnectionId?'原选择的服务未找到，请核对或明确选择其他服务':connections.length?'尚无可用的新建目标，请按下方检测结果核对；Work 可继续使用':'未找到已配置的 Hermes 服务，请先启动或配置服务';
+  const advice=requiresSelection?'检测到多个可用服务，请选择新建与关联的目标':selected?connectionAdvice(selected):selectedConnectionId?'原选择的服务未找到，请核对或明确选择其他服务':connections.length?'尚无可用的新建目标，请按下方检测结果核对；项目可继续使用':'未找到已配置的 Hermes 服务，请先启动或配置服务';
   return {...result('ok',`Bridge 已配对；${advice}${ready?'。已核验会话读取，生成与停止仍需实际操作确认':''}`,ready,true),connections,selectedConnectionId,requiresSelection};
  }catch{checkInspectionCurrent(isCurrent);return result('read_incomplete','Bridge 认证核对未完成，尚未保存；请检查服务后重试');}
 }
@@ -154,55 +153,4 @@ export async function detectLocalBridge(config:BridgeConfig & {selectedConnectio
  }
  if(first)return completed(first);
  throw new BridgeInspectionError({checkedAt:new Date().toISOString(),code:lastError?.evidence.code??'invalid_address',reads,companion:null});
-}
-const sameAccount=(a:EkkoConnection,b:EkkoConnection)=>a.id===b.id&&a.deviceId===b.deviceId&&a.accountUserId===b.accountUserId;
-function verified(connection:EkkoConnection|null):connection is EkkoConnection{
- return Boolean(connection&&/^[A-Za-z0-9_-]{1,160}$/.test(connection.id)&&/^[A-Za-z0-9_-]{1,160}$/.test(connection.deviceId)&&Number.isSafeInteger(connection.accountUserId)&&connection.accountUserId>0&&connection.state==='connected');
-}
-/** Settings never enters rooms. Uncertain application creation cannot be retried implicitly. */
-export class EkkoSettingsConnection{
- private busy=false;private unresolved=false;private expected?:EkkoConnection;
- constructor(private readonly config:()=>BridgeConfig,private readonly operationBusy:()=>boolean,private readonly invalidateRoomViews:()=>void){}
- get unknown():boolean{return this.unresolved;}
- get isPairing():boolean{return this.busy;}
- clearUnknown():void{if(!this.busy){this.unresolved=false;this.expected=undefined;}}
- private unchanged(config:BridgeConfig):boolean{const now=this.config();return now.bridgeUrl===config.bridgeUrl&&now.capabilityToken===config.capabilityToken;}
- private async bounded<T>(config:BridgeConfig,action:(client:EkkoBridgeClient)=>Promise<T>):Promise<T>{
-  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
-  try{return await action(new EkkoBridgeClient({...config,signal:controller.signal}));}finally{clearTimeout(timer);}
- }
- async check():Promise<EkkoConnection|null>{
-  if(this.busy)throw Error('正在配对，请等待结果');
-  const config={...this.config()},expected=this.expected;
-  const {connection}=await this.bounded(config,client=>client.connection());
-  if(!this.unchanged(config))throw Error('Bridge 连接已变化，请重新核对账号');
-  // An older existing account is not evidence that an unknown POST succeeded.
-  if(!this.busy&&expected&&this.expected===expected&&verified(connection)&&sameAccount(expected,connection)){this.unresolved=false;this.expected=undefined;}
-  return connection;
- }
- async pair(input:{baseUrl:string;username:string;password:string}):Promise<EkkoConnection>{
-  const preflight=(message:string)=>Object.assign(Error(message),{pairingUnknown:false});
-  if(this.busy||this.operationBusy())throw preflight('请先完成当前操作，再更改 EKKO 账号连接');
-  if(this.unresolved)throw Error('上次配对结果未确认，请先在 EKKO 核对应用连接');
-  let base:URL;try{base=new URL(input.baseUrl);}catch{throw preflight('EKKO 地址应为 http://127.0.0.1:8748');}
-  if(base.protocol!=='http:'||base.hostname!=='127.0.0.1'||!base.port||base.username||base.password||base.pathname!=='/'||base.search||base.hash)throw preflight('EKKO 地址应为 http://127.0.0.1:8748（使用实际端口）');
-  if(!input.username.trim()||!input.password||input.username.length>256||input.password.length>4096||input.baseUrl.length>128)throw preflight('请填写有效的 EKKO 地址、账号和本次密码');
-  const config={...this.config()};try{localUrl(config.bridgeUrl);}catch{throw preflight('请先配置本机 Bridge 地址');}
-  if(!config.capabilityToken||!isValidByteStringHeaderValue(config.capabilityToken))throw preflight('请先配对本机 Bridge');
-  this.busy=true;this.expected=undefined;let accountMayChange=true;
-  try{
-   const paired=await this.bounded(config,client=>client.pair({...input,baseUrl:base.origin}));
-   if(!verified(paired.connection))throw Error('配对身份尚未确认');
-   this.expected=paired.connection;
-   const checked=await this.bounded(config,client=>client.connection());
-   if(!this.unchanged(config)||!verified(checked.connection)||!sameAccount(paired.connection,checked.connection))throw Error('配对身份发生变化');
-   this.unresolved=false;this.expected=undefined;return checked.connection;
-  }catch(error){
-   if(!this.expected&&error instanceof BridgeError&&['ekko_auth_failed','unauthorized','origin_denied','bridge_capability_required','ekko_invalid_address','ekko_pairing_input_invalid'].includes(error.code||'')){
-    accountMayChange=false;throw preflight(error.code==='ekko_auth_failed'?'EKKO 账号或密码未通过，请核对后重新输入':'配对请求被拒绝，请核对本机 Bridge 配对配置和 EKKO 地址');
-   }
-   this.unresolved=true;throw Error('配对结果未确认；请先核对当前连接及 EKKO 的应用连接，不要重复提交');
-  }
-  finally{this.busy=false;if(accountMayChange)this.invalidateRoomViews();}
- }
 }

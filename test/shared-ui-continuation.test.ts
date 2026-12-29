@@ -15,7 +15,7 @@ test('Work 资料确认读取原生可编辑标题，分清资料文档与目标
   root.querySelector<HTMLButtonElement>('[data-action="work-picker"]')!.click();await tick();
   assert.match(root.querySelector('.sac-quick-context')!.textContent||'',/虚构访谈记录/);
   root.querySelector<HTMLButtonElement>(`[data-quick-action="link"][data-work-id="${W}"]`)!.click();await tick();
-  assert.match(await confirmation,/把当前文档添加到工作区\n\n资料文档：虚构访谈记录\n目标工作区：虚构工作计划/);
+  assert.match(await confirmation,/把当前文档添加到项目\n\n资料文档：虚构访谈记录\n目标项目：虚构工作计划/);
   assert.deepEqual(writes,[]);
   void answerNext(dom.window.document);root.querySelector<HTMLButtonElement>(`[data-quick-action="link"][data-work-id="${W}"]`)!.click();await tick();
   assert.deepEqual(writes,[[W,source,true]]);assert.equal(p.activeThreadId,chat);assert.equal(input.value,'虚构草稿');
@@ -139,15 +139,16 @@ test('工作状态直接写入且不弹系统确认，请求处理中和旧页�
  }finally{f.close();}
 });
 
-test('侧栏会话选择器按 AI 对话与协作房间分组，切换房间时更新类型标记',async()=>{
+test('侧栏会话列表不加载旧房间记录，也不改变原来的关联',async()=>{
  const f=await fixture();try{
-  const {p,root}=f;const room={workId:W,roomId:'test-room',connectionId:'ekko-test',deviceId:'device-test',accountUserId:7,roomNameAtLink:'复盘讨论室'};
-  p.roomStore.listForWork=async()=>[room];p.renderThreads(root);await tick();
+  const {p,root,data}=f;
+  const legacy={schema:1,links:[{workId:W,roomId:'old-room',connectionId:'old-account',deviceId:'d',accountUserId:1,roomNameAtLink:'旧房间'}]};
+  data.set('work-rooms-v1',structuredClone(legacy));
+  p.renderThreads(root);await tick();
   const select=root.querySelector<HTMLSelectElement>('[data-thread-selector]')!;
-  assert.deepEqual([...select.querySelectorAll('optgroup')].map(group=>group.label),['AI 对话 · Hermes','协作房间 · EKKO']);
-  const view=p.roomViews.get(root);view.active={link:room};root.querySelector<HTMLElement>('.hwb-chat')!.dataset.surface='ekko';p.renderThreads(root);await tick();
-  assert.equal(root.querySelector('[data-current-session-kind]')!.textContent,'协作房间');
-  assert.equal(JSON.parse(select.value)[0],'ekko');assert.equal(JSON.parse(select.value)[5],room.roomId);
+  assert.deepEqual([...select.querySelectorAll('optgroup')].map(group=>group.label),['AI 对话 · Hermes']);
+  assert.doesNotMatch(root.textContent||'',/旧房间|EKKO/);
+  assert.deepEqual(data.get('work-rooms-v1'),legacy);
  }finally{f.close();}
 });
 

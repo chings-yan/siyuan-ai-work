@@ -75,7 +75,7 @@ test('Hermes 群聊在工作区、侧栏和阅读页用同一套操作名称，�
     assert.equal(f.action('unlink')?.textContent, '解除关联');
     f.click('unlink');
     assert.equal(f.action('confirm-unlink')?.textContent, '确认解除关联');
-    assert.match(f.dialog.textContent!, surface === 'dock' ? /本文档/ : /本工作区/);
+    assert.match(f.dialog.textContent!, surface === 'dock' ? /本文档/ : /本项目/);
     assert.match(f.dialog.textContent!, /本机群聊草稿和阅读位置/);
     assert.match(f.dialog.textContent!, /群聊和消息仍保存在 Hermes/);
     f.click('cancel-unlink'); await setImmediate();
@@ -144,7 +144,7 @@ test('a room read for a different access identity or authority never exposes its
 
 test('unlinking asks for confirmation, permits cancellation, and removes only the local relation', async t => {
   const f = fixture(t); await setImmediate();
-  f.click('unlink'); assert.match(f.dialog.textContent!, /校对小组/); assert.match(f.dialog.textContent!, /本工作区/);
+  f.click('unlink'); assert.match(f.dialog.textContent!, /校对小组/); assert.match(f.dialog.textContent!, /本项目/);
   f.click('cancel-unlink'); await setImmediate(); assert.ok(f.action('open', f.row('room-a')));
   f.click('unlink'); const old = f.action('confirm-unlink')!; old.click(); old.click(); await setImmediate();
   assert.deepEqual(f.calls.filter(action => action === 'unlink'), ['unlink']);

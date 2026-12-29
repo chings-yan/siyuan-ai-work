@@ -46,7 +46,7 @@ function fixture() {
       listTasks:async()=>[...tasks].map(taskId=>({workId,taskId,connectionId:'siyuan-native-local'}))},
     service:{readWork:async id=>({id, title:'调研', status:'active', goal:''}), listExternalDocuments:async()=>[referenceId]},
     host:{getDocumentPath:async id=>'/'+id+'.sy', getDocumentTitle:async id=>members.get(id)!, listDescendantDocuments:async()=>[notesId]},
-    rooms:{listForWork:async()=>[]}, taskReader:{listRecent:async()=>({kind:'found',value:[]}),
+     taskReader:{listRecent:async()=>({kind:'found',value:[]}),
       getTask:async id=>tasks.has(id)?{kind:'found',value:{id,title:'核对手记',documentId:notesId,completed:false,createdAt:'2026-12-01',projectId:null}}:{kind:'missing'}},
     materials, readableDocuments
   });
@@ -128,7 +128,7 @@ async function openMaterials(f:ReturnType<typeof fixture>, documentId?:string) {
 test('each Notes row opens the selected native target using the clicked source, even when another source shares the same target',async()=>{
   const f=fixture(), v=await openMaterials(f);
   try{
-    assert.equal(v.relation(workId).closest('section')?.getAttribute('aria-label'),'本工作区的资料');
+    assert.equal(v.relation(workId).closest('section')?.getAttribute('aria-label'),'本项目的资料');
     assert.equal(v.relation(referenceId).closest('section')?.getAttribute('aria-label'),'已引用的资料');
     await v.click(v.relation(referenceId),'open-derived');
     assert.deepEqual(v.opened,[['note',notesId]]);

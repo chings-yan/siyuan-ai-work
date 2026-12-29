@@ -196,7 +196,7 @@ export function notebookDialog(options:Options){
         }
       }
       if(!tree)mapIssue=warning.textContent||(pending?'本篇 AI 导图正在生成。完成后刷新列表即可起稿。':
-        options.openAiMap?'本篇还没有 AI 导图。先生成一张，再从图上选择「用图建笔记」。':'本篇还没有 AI 导图。请在工作区生成后再打开。');
+        options.openAiMap?'本篇还没有 AI 导图。先生成一张，再从图上选择「用图建笔记」。':'本篇还没有 AI 导图。请在项目生成后再打开。');
     }catch(e){if(!closed&&revision===request)mapIssue=message(e);}
     if(revision===request)render();
   }

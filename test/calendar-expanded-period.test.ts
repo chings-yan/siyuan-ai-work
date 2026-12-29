@@ -54,7 +54,24 @@ test('首页从月历放大直接进入选中月，无额外周查询，保留�
   }finally{f.dom.window.close();}
 });
 
-test('窄屏和从使用记录返回尊重明确的月视图，单日入口及默认窄屏仍直达当天',async t=>{
+test('首次打开日历默认显示当月，窄屏不切换到单日，明确指定的视图优先',async t=>{
+  for(const width of [360,1100]){
+    const f=setup(t,width);
+    try{
+      const panel=new CalendarPanel({...f.api,initialDay:undefined});
+      await tick();
+      assert.equal(f.view(),'month');
+      assert.equal(f.get('[data-month-day][data-selected][data-today]').dataset.monthDay,'2028-02-05');
+      assert.deepEqual(f.stats,{history:0,reads:1});
+      panel.dispose();
+      await f.open({kind:'browse',view:'week'});
+      assert.equal(f.view(),'week');
+      await f.click('[data-cal=close]');
+    }finally{f.dom.window.close();}
+  }
+});
+
+test('窄屏从使用记录返回时尊重明确的月视图，单日入口仍直达当天',async t=>{
   const f=setup(t,360);
   try{
     await f.open(monthly,false);
@@ -66,7 +83,11 @@ test('窄屏和从使用记录返回尊重明确的月视图，单日入口及�
     await f.click('[data-cal=close]');
     await f.open({kind:'day',view:'month'});assert.equal(f.view(),'day');
     await f.click('[data-cal=close]');
-    await f.open();assert.equal(f.view(),'day');
+    await f.open({kind:'day',view:'week'});assert.equal(f.view(),'day');
+    await f.click('[data-cal=activity]');await f.click('[data-cal=activity]');
+    assert.equal(f.view(),'week');
+    await f.click('[data-cal=close]');
+    await f.open();assert.equal(f.view(),'month');
   }finally{f.dom.window.close();}
 });
 

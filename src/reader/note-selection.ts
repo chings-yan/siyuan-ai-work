@@ -29,7 +29,7 @@ export function isReaderNoteHeading(block:{type:string;subType?:string;readerLev
   return block.type==='h' && (linked ? /^h[1-6]$/.test(block.subType ?? '') : block.subType==='h'+(block.readerLevel??2));
 }
 
-const ordinaryOnly = () => Error('请选择普通思源笔记。原文、工作区主文档、任务和 Reader 管理文档不能作为关联笔记。');
+const ordinaryOnly = () => Error('请选择普通思源笔记。原文、项目主文档、任务和 Reader 管理文档不能作为关联笔记。');
 const readerAttribute = (key:string) => key.startsWith('custom-hermes-reader-');
 const controlPrefixes = ['custom-hermes-reader-','custom-ai-work-','custom-task-','custom-tasknote-'];
 const taskBindings = ['custom-bind-reminders','custom-bind-milestones'];

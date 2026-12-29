@@ -31,7 +31,7 @@ test('the overview coalesces updates, keeps running guides and bounds history wi
  off();
  jobs.analysis(doc,true,161,{state:'running',startedAt:161});
  jobs.analysis(doc,true,1,{state:'error',startedAt:1,error:'sensitive error'});
- assert.equal(jobs.list()[0].state,'running');assert.throws(()=>jobs.target(running.id,'pause'));
+ assert.equal(jobs.list()[0].state,'running');assert.throws(()=>jobs.target(running.id,'pause'),/「AI 任务」/);
  await Promise.resolve();assert.equal(paints,1);jobs.dispose();assert.deepEqual(jobs.list(),[]);
 });
 
@@ -51,8 +51,10 @@ test('reader questions follow the original Hermes receipt, retain native stop an
   const [row]=jobs.list();
   assert.equal(row.kind,'question');assert.equal(row.state,'running');assert.equal(row.canPause,false);
   assert.equal(service.view(chat.id).canStop,true);assert.equal(f.calls.length,1);
-  assert.throws(()=>jobs.target(row.id,'resume'));
-  release();await first;
+  try{
+   assert.throws(()=>jobs.target(row.id,'resume'),/「AI 任务」/);
+   await assert.rejects(service.verifyQuestionTask(W,chat.id,'obsolete'),/本次提问已变化.*「AI 任务」/);
+  }finally{release();await first;}
   assert.equal(jobs.list()[0].state,'done');assert.equal(jobs.list()[0].id,row.id);
   assert.doesNotMatch(JSON.stringify(jobs.list()),/private question|合成回答|attemptId|chatId/);
   const other=await service.create(W,'serve-local');

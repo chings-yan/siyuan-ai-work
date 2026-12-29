@@ -28,8 +28,9 @@ function localDate(day:string){
 
 // Use local calendar dates, including both endpoints. A week spanning a clock
 // change need not be 168 hours long.
-export function periodBounds(period:Period,day:string):{start:string;end:string}{
+export function periodBounds(period:Period|'day',day:string):{start:string;end:string}{
   const date=localDate(day);
+  if(period==='day')return {start:day,end:day};
   if(period==='week'){
     const offset=(date.getDay()+6)%7;
     return {start:dayOffset(-offset,day),end:dayOffset(6-offset,day)};
@@ -42,10 +43,11 @@ export function periodBounds(period:Period,day:string):{start:string;end:string}
   return {start:year+'-01-01',end:year+'-12-31'};
 }
 
-export function shiftPeriod(period:Period,day:string,by:number):string {
+export function shiftPeriod(period:Period|'day',day:string,by:number):string {
   const date=localDate(day);
   if(!Number.isSafeInteger(by))throw new RangeError('无效的翻页步数');
-  if(period==='week')date.setDate(date.getDate()+7*by);
+  if(period==='day')date.setDate(date.getDate()+by);
+  else if(period==='week')date.setDate(date.getDate()+7*by);
   else{
     const wanted=date.getDate();
     date.setMonth(date.getMonth()+by*(period==='year'?12:1)+1,0);

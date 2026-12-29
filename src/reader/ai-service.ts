@@ -1,4 +1,6 @@
+import {settingsFailure,type SessionModelTarget} from '../session-model-settings.ts';
 import type {ReaderAiTasks} from './ai-tasks.ts';
+import {aiTaskChanged} from './ai-task-labels.ts';
 import {linkedSessionIds,sessionSummaries} from '../hermes-session-list.ts';
 import type {HermesBotRoomPort} from '../work/hermes-bot-room-panel.ts';
 import {articleQuestionEvidence} from './article-whole.ts';
@@ -102,11 +104,11 @@ export class ReaderAiService {
   return {...status,messages,...(limit===undefined?{}:{earlier:(history?.visible??0)-messages.length}),answerSources,pdfSources};
  }
  async state(workId:string){return this.options.store.read(workId);}
- private async work(workId:string){if(this.disposed)throw fault('Reader AI 已关闭');if(!(await this.options.work.listWorks()).includes(workId))throw fault('Work 正式关系已变化，请返回工作区重新选择');}
+ private async work(workId:string){if(this.disposed)throw fault('Reader AI 已关闭');if(!(await this.options.work.listWorks()).includes(workId))throw fault('项目正式关系已变化，请返回项目重新选择');}
  private configuration(origin?:string):Config{
   const config=catalogConfig(this.options.config());
   if(!config.capabilityToken)throw fault('Hermes Bridge 尚未配对，请先在「全局设置 → Hermes 连接」中完成配对');
-  if(origin&&origin!==config.bridgeUrl)throw fault('当前 Bridge 地址与聊天原连接不同；请恢复原连接后核对');
+  if(origin&&origin!==(config.pairingOrigin??config.bridgeUrl))throw fault('当前 Bridge 地址与聊天原连接不同；请恢复原连接后核对');
   return config;
  }
  private current(c:Config){
@@ -114,7 +116,7 @@ export class ReaderAiService {
   if(!live||c.bridgeUrl!==live.bridgeUrl||c.capabilityToken!==live.capabilityToken)
    throw fault('Bridge 配置已变化；原请求结果须核对，未切换会话');
  }
- private async pairing(c:ReaderAiChat):Promise<Config>{const config=this.configuration(c.origin),namespace=await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken!);this.current(config);if(namespace!==c.pairingNamespace)throw fault('Bridge 配对已变化，请恢复此聊天的原配对；未创建或发送');return config;}
+ private async pairing(c:ReaderAiChat):Promise<Config>{const config=this.configuration(c.origin),namespace=await pairedBridgeNamespace(config.pairingOrigin??config.bridgeUrl,config.capabilityToken!);this.current(config);if(namespace!==c.pairingNamespace)throw fault('Bridge 配对已变化，请恢复此聊天的原配对；未创建或发送');return config;}
  private bump(id:string){const n=(this.publications.get(id)??0)+1;this.publications.set(id,n);return n;}
  private publication(id:string,n:number){if(this.disposed||this.publications.get(id)!==n){const error=fault('旧历史读取已失效，保留较新的结果');error.name='ReaderAiStaleReadError';throw error;}}
  private async request<T>(workId:string,config:Config,run:(client:ReaderAiClient)=>Promise<T>):Promise<T>{
@@ -125,7 +127,7 @@ export class ReaderAiService {
  }
  async connectionCatalog(workId:string):Promise<ReaderAiConnectionCatalog>{
   await this.work(workId);
-  const config=this.configuration(),pairingNamespace=await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken!);
+  const config=this.configuration(),pairingNamespace=await pairedBridgeNamespace(config.pairingOrigin??config.bridgeUrl,config.capabilityToken!);
   this.current(config);
   const result=await this.request(workId,config,c=>c.listConnections());
   if(!Array.isArray(result.data))throw fault('Bridge 连接目录不可核验');
@@ -143,6 +145,17 @@ export class ReaderAiService {
  async connections(workId:string){return (await this.connectionCatalog(workId)).choices;}
  private async chat(workId:string,id:string,allowArchived=false):Promise<ReaderAiChat>{await this.work(workId);const c=(await this.state(workId)).chats.find(c=>c.id===id);if(!c||c.lifecycle==='deleted-local'||!allowArchived&&c.lifecycle!=='active')throw fault('聊天不可用或已从 Reader 本地删除');return c;}
  private mutate<T>(workId:string,run:Parameters<ReaderAiStore['mutate']>[1]):Promise<T>{return this.options.store.mutate(workId,run).then(result=>{this.emit(workId);return result as T;});}
+ // Model settings share the same verified project/chat/installation as message dispatch.
+ async modelTarget(workId:string,id:string):Promise<SessionModelTarget>{
+  const chat=await this.chat(workId,id),{connection,storedSessionId}=chat;
+  if(chat.run||this.activities.get(id)?.busy)throw settingsFailure('session_busy');
+  if(chat.bindingState!=='ready'||!storedSessionId||(connection.kind!=='studio'&&connection.kind!=='serve'))
+    throw settingsFailure('model_settings_unsupported');
+  const config=await this.pairing(chat);
+  await this.formal(workId,chat);this.current(config);
+  return {bridgeUrl:config.bridgeUrl,capabilityToken:config.capabilityToken!,documentRootId:workId,route:{kind:'v2',chatId:id},
+   source:{connectionId:connection.id,kind:connection.kind,profile:connection.profile,installId:connection.installId,storedSessionId}};
+ }
  async select(workId:string,id:string){await this.chat(workId,id);await this.mutate(workId,s=>{const c=s.chats.find(c=>c.id===id);if(c?.lifecycle!=='active')throw fault('聊天已归档或删除');s.activeChatId=id;});}
  async draft(workId:string,id:string,text:string){await this.chat(workId,id);if(text.length>12000)throw fault('提问不能超过 12000 字符');await this.mutate(workId,s=>{const c=s.chats.find(c=>c.id===id)!;if(c.lifecycle!=='active')throw fault('聊天已归档或删除');c.draft=text;});}
  async lifecycle(workId:string,id:string,next:'active'|'archived'|'deleted-local'){
@@ -154,12 +167,12 @@ export class ReaderAiService {
   if(!v||v.chatId!==c.id||v.documentRootId!==workId||v.connectionId!==c.connection.id||v.kind!==c.connection.kind||v.profile!==c.connection.profile||v.installId!==c.connection.installId||!['pending','ready'].includes(v.state)||!(v.storedSessionId===null||typeof v.storedSessionId==='string'&&v.storedSessionId.length>0)||v.state==='ready'&&!v.storedSessionId||c.storedSessionId!==null&&v.storedSessionId!==c.storedSessionId||c.bindingState==='ready'&&v.state!=='ready')throw fault('Bridge Chat 身份或绑定状态不符；已停止发送');
  }
 
- private async formal(workId:string,c:ReaderAiChat){const link=await this.options.work.chatLink(c.id);if(!link||!same(link,readerChatLink(workId,c)))throw fault('Work Chat 正式绑定与 Reader 不符；已停止发送');return link;}
+ private async formal(workId:string,c:ReaderAiChat){const link=await this.options.work.chatLink(c.id);if(!link||!same(link,readerChatLink(workId,c)))throw fault('项目对话的关联与 Reader 不符；已停止发送');return link;}
  private async synchronize(workId:string,c:ReaderAiChat,remote:ChatView,config:Config,extraCheck:()=>void=()=>{}):Promise<ReaderAiChat>{
   const check=()=>{this.current(config);extraCheck();};this.checkView(workId,c,remote);check();let link=await this.options.work.chatLink(c.id);check();
   if(!link){await this.options.work.linkChat({...readerChatLink(workId,c),storedSessionId:remote.storedSessionId,state:remote.state as 'pending'|'ready'},check);}
   else{const expected=readerChatLink(workId,c);
-   for(const key of ['chatId','workId','documentRootId','connectionId','adapter','profile','installId'] as const)if(link[key]!==expected[key])throw fault('Work 正式会话身份不符');
+   for(const key of ['chatId','workId','documentRootId','connectionId','adapter','profile','installId'] as const)if(link[key]!==expected[key])throw fault('项目正式会话身份不符');
    if(link.storedSessionId!==null&&link.storedSessionId!==remote.storedSessionId)throw fault('权威历史容器发生变化');
    if(remote.state==='ready'&&remote.storedSessionId)await this.options.work.confirmChatSession(link,remote.storedSessionId,check);
    else if(link.state!=='pending'||link.storedSessionId!==remote.storedSessionId)throw fault('远端会话状态与正式绑定不符');
@@ -172,7 +185,7 @@ export class ReaderAiService {
  /** The Desktop directory is opt-in. Never fetch transcripts while enumerating titles. */
  async existingSessions(workId:string,choice:ReaderAiConnectionChoice){
   await this.work(workId);
-  const config=this.configuration(),pairing=await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken!);
+  const config=this.configuration(),pairing=await pairedBridgeNamespace(config.pairingOrigin??config.bridgeUrl,config.capabilityToken!);
   if(pairing!==choice.pairingNamespace)throw fault('连接已变化，请刷新后重新选择。');
   checkedReaderConnection(choice);
   const result=await this.request(workId,config,b=>{
@@ -211,18 +224,18 @@ export class ReaderAiService {
   if(!candidate)throw fault('此会话已不在当前连接中，请刷新列表。');
   const matches=(c:ReaderAiChat)=>c.connection.id===choice.id&&c.storedSessionId===sessionId;
   const previous=local.chats.find(matches);
-  if(previous&&(previous.pairingNamespace!==choice.pairingNamespace||previous.origin!==config.bridgeUrl||!same(previous.connection,connection)))
+  if(previous&&(previous.pairingNamespace!==choice.pairingNamespace||previous.origin!==(config.pairingOrigin??config.bridgeUrl)||!same(previous.connection,connection)))
    throw fault('此会话的原连接已变化，请核对原配对。');
-  if(previous?.lifecycle==='deleted-local')throw fault('此会话已从阅读页移除，可在工作区的「会话」中查看。');
-  if(!previous&&local.chats.length>=200)throw fault('阅读会话数量已达上限，请在工作区查看此会话。');
+  if(previous?.lifecycle==='deleted-local')throw fault('此会话已从阅读页移除，可在项目的「会话」中查看。');
+  if(!previous&&local.chats.length>=200)throw fault('阅读会话数量已达上限，请在项目查看此会话。');
   const linked=links.filter(link=>link.connectionId===choice.id&&link.adapter===choice.kind&&link.profile===choice.profile&&
    link.installId===choice.installId&&link.storedSessionId===sessionId);
   if(linked.length>1||linked.some(link=>link.workId!==workId||link.documentRootId!==workId))
-   throw fault('此会话已关联其他工作区或文档，请从原关联处打开。');
+   throw fault('此会话已关联其他项目或文档，请从原关联处打开。');
   const prior=linked[0];
   if(pending.some(item=>item.kind==='chat'&&item.workId===workId&&item.state==='unknown'&&
    (item.id==='chat:'+prior?.chatId||['connectionId='+choice.id,'documentRootId='+workId,'storedSessionId='+sessionId].every(key=>item.details.split(/\s+/).includes(key)))))
-   throw fault('已有一笔关联待核对，请先在工作区确认原会话。');
+   throw fault('已有一笔关联待核对，请先在项目确认原会话。');
   const existing=await this.request(workId,config,b=>{
    if(!b.listChats)throw fault('当前连接不支持核对已有会话。');
    return b.listChats(connection.id);
@@ -232,11 +245,11 @@ export class ReaderAiService {
   if(remote.length>1||prior&&prior.chatId!==remote[0]?.chatId||previous&&previous.id!==remote[0]?.chatId)
    throw fault('本地与 Hermes 的会话关联不一致，请核对原绑定。');
   const id=remote[0]?.chatId??crypto.randomUUID();
-  const chat:ReaderAiChat=previous??{id,connection,origin:config.bridgeUrl,pairingNamespace:choice.pairingNamespace,
+  const chat:ReaderAiChat=previous??{id,connection,origin:config.pairingOrigin??config.bridgeUrl,pairingNamespace:choice.pairingNamespace,
    storedSessionId:sessionId,bindingState:'ready',lifecycle:'active',title:prior?.title??candidate.title,lastScope:null,draft:'',run:null};
   if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)||!chat.title||chat.title.length>512||/[\0\r\n]/.test(chat.title)||
      chat.bindingState!=='ready'||prior&&!same(prior,readerChatLink(workId,chat))||
-     !previous&&local.chats.some(c=>c.id===id))throw fault('此会话需要从工作区的原关联打开。');
+     !previous&&local.chats.some(c=>c.id===id))throw fault('此会话需要从项目的原关联打开。');
   const bound=remote[0]??(await this.request(workId,config,b=>{
    if(!b.bindChat)throw fault('当前连接不支持关联已有会话。');
    return b.bindChat(id,connection.id,sessionId,candidate.title);
@@ -258,13 +271,13 @@ export class ReaderAiService {
   });
  }
  async create(workId:string,connectionId:string,selection?:ReaderAiConnectionChoice):Promise<ReaderAiChat>{
-  await this.work(workId);const config=this.configuration(),pairingNamespace=await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken!);this.current(config);
+  await this.work(workId);const config=this.configuration(),pairingNamespace=await pairedBridgeNamespace(config.pairingOrigin??config.bridgeUrl,config.capabilityToken!);this.current(config);
   const chosen=selection??this.catalogs.get(workId)?.find(c=>c.id===connectionId);if(chosen&&(chosen.id!==connectionId||chosen.pairingNamespace!==pairingNamespace))throw fault('连接目录的配对已变化，请刷新连接后重新选择');
   const fresh=(await this.connections(workId)).find(c=>c.id===connectionId);this.current(config);
   if(!fresh)throw fault('所选 Hermes 连接暂不可用，请查看连接状态。');
   if(chosen&&!same(chosen,fresh))throw fault('所选连接身份已变化，请刷新连接后重新选择');
   const connection=checkedReaderConnection(fresh);
-  const c:ReaderAiChat={id:crypto.randomUUID(),title:'Reader 阅读问答',origin:config.bridgeUrl,pairingNamespace,connection,storedSessionId:null,bindingState:'creating',lifecycle:'active',draft:'',lastScope:null,run:null};
+  const c:ReaderAiChat={id:crypto.randomUUID(),title:'Reader 阅读问答',origin:config.pairingOrigin??config.bridgeUrl,pairingNamespace,connection,storedSessionId:null,bindingState:'creating',lifecycle:'active',draft:'',lastScope:null,run:null};
   await this.mutate(workId,s=>{this.current(config);if(s.chats.some(c=>c.bindingState==='creating'&&c.lifecycle!=='deleted-local'))throw fault('已有新建会话待核对，请恢复原请求');s.chats.push(c);s.activeChatId=c.id;});
   try{const {chat}=await this.request(workId,config,b=>b.createChat(c.id,connection.id,c.title));return await this.synchronize(workId,c,chat,config);}
   catch{this.activity(c.id).notice='创建结果待核对；点击「核对历史 / 恢复」，沿用原聊天 ID。';this.emit(workId);throw fault('聊天创建结果待核对，原 ID 已保留，请恢复原请求');}
@@ -302,7 +315,7 @@ export class ReaderAiService {
  }
  async verifyQuestionTask(workId:string,id:string,attemptId:string){
   const c=await this.chat(workId,id,true);
-  if(c.run&&c.run.attemptId!==attemptId)throw fault('本次提问已变化，请重新查看任务。');
+  if(c.run&&c.run.attemptId!==attemptId)throw fault(aiTaskChanged('本次提问'));
   await this.pairing(c);
   await this.formal(workId,c);
   return c.lifecycle;
@@ -372,7 +385,7 @@ export class ReaderAiService {
   try{
    c=await this.chat(workId,id);if(c.run||c.bindingState==='creating')throw fault('上一请求未决，请先核对历史');const question=c.draft.trim();if(!question)throw fault('请先输入问题');
    config=await this.pairing(c);await this.formal(workId,c);
-   if((await this.options.pending.listPending()).some(p=>p.id==='chat-run:'+id))throw fault('Work 中有未决发送，请先核对');
+   if((await this.options.pending.listPending()).some(p=>p.id==='chat-run:'+id))throw fault('项目中有未决发送，请先核对');
    await beforeCapture?.();if(!isCurrent())throw fault('资料已切换，未提交；草稿保留');
    const context=await this.options.context.capture(workId,sourceId,scope,question);this.current(config);if(!isCurrent())throw fault('资料已切换，未提交；草稿保留');
    const {chat}=await this.request(workId,config,b=>b.chatForChat(id));this.checkView(workId,c,chat);

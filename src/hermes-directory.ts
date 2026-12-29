@@ -83,7 +83,7 @@ export class HermesSessionDirectory {
   }else{
    this.search.dataset.readerAiSearch='';
    const note=host.ownerDocument.createElement('small');
-   note.textContent='首次打开会关联到当前工作区，不会发送原文或笔记。';
+   note.textContent='首次打开会关联到当前项目，不会发送原文或笔记。';
    host.append(note);
   }
   this.retry.onclick=()=>this.retryFailed();

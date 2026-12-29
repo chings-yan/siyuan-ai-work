@@ -1,5 +1,6 @@
 import {hasVerifiedReadback} from '../work/plugin-storage.ts';
 import {PdfJobWatch} from './pdf-job-watch.ts';
+import {aiTaskChanged} from './ai-task-labels.ts';
 import type {StoragePort} from '../work/store.ts';
 import {isValidDocumentRootId} from '../core.ts';
 import {pdfAssetUrl,isPdfFileName} from './pdf-attachment.ts';
@@ -138,7 +139,7 @@ export class ReaderPdfJobs {
     const info=await this.options.pdf.inspect(workId,sourceId,{signal:this.lifetime.signal});if(this.closed)throw Error('资料处理已关闭。');
     await this.mutate(state=>{
       const old=state.jobs.find(j=>id(j)===key(workId,sourceId));
-      if(expectedRun&&(old?.runId!==expectedRun||old.state!=='paused'&&old.state!=='error'))throw Error('任务已变化，请重新查看任务列表。');
+      if(expectedRun&&(old?.runId!==expectedRun||old.state!=='paused'&&old.state!=='error'))throw Error(aiTaskChanged());
       if(old&&!samePdfJobOriginal(old.info,info))throw Error('PDF 原件或归属已变化，原处理记录已保留，请重新核对资料。');
       if(old&&(old.state==='running'||old.state==='queued'))return;
       if(!old&&state.jobs.length>=512)throw Error('本地资料处理记录已达上限，原记录已保留。');
@@ -150,7 +151,7 @@ export class ReaderPdfJobs {
     await this.start();if(this.closed)throw Error('资料处理已关闭。');
     await this.mutate(state=>{
       const j=state.jobs.find(j=>id(j)===key(workId,sourceId));
-      if(expectedRun&&j?.runId!==expectedRun)throw Error('任务已变化，请重新查看任务列表。');
+      if(expectedRun&&j?.runId!==expectedRun)throw Error(aiTaskChanged());
       if(j&&(j.state==='queued'||j.state==='running')){const a=this.active;if(a&&id(a.job)===id(j)&&a.job.runId===j.runId)Object.assign(j,a.job,{elapsedMs:this.elapsed(a)});j.state='paused';j.updatedAt=Date.now();}});
     if(this.active&&id(this.active.job)===key(workId,sourceId)&&(!expectedRun||expectedRun===this.active.job.runId))this.active.controller.abort();
   }

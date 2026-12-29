@@ -364,3 +364,22 @@ test('reasoning reset cannot claim confirmation when independent info omits the 
     await assert.rejects(update(serveSource, before.revision, { kind: 'reasoning', value: '' }, h.transport), code('model_settings_readback_failed'));
   } finally { h.gateway.close(); }
 });
+
+test('Serve narrows requests to the selected model’s declared levels and disables empty metadata',async()=>{
+  const h=serve();
+  try {
+    const meta=h.directory.providers[0].capabilities['model-a'];
+    meta.reasoning_efforts=['low','high','low'];
+    const before=await read(serveSource,h.transport);
+    assert.deepEqual(before.models[0].reasoningEfforts,['low','high']);
+    assert.deepEqual(before.reasoningOptions,['','low','high']);
+    await assert.rejects(update(serveSource,before.revision,{kind:'reasoning',value:'ultra'},h.transport),code('model_settings_invalid_change'));
+    assert.equal(h.frames.filter(row=>row.method==='session.mutate').length,0);
+    const changed=await update(serveSource,before.revision,{kind:'reasoning',value:'low'},h.transport);
+    assert.equal(changed.current.reasoningEffort,'low');
+    meta.reasoning_efforts=[];
+    const empty=await read(serveSource,h.transport);
+    assert.equal(empty.canSetReasoning,false);
+    assert.equal(empty.reasoningOptions,null);
+  } finally { h.gateway.close(); }
+});

@@ -58,7 +58,8 @@ async function setup(t:TestContext){
 test('日历和待办只有一个筛选入口，共用一次日志读取，未分类含无附加数据的原生任务',async t=>{
   const f=await setup(t);
   assert.equal(f.root.querySelector('em'),null);
-  assert.deepEqual(f.events(),['a','b','c']);
+  assert.deepEqual(f.events(),['a','b']);
+  assert.equal(f.find('[data-agenda-action=day]').textContent,'+2');
   assert.deepEqual(f.counters,{catalog:1,journal:1,history:0});
   f.requests.length=0;await f.filter('阅读');
   assert.deepEqual(f.events(),['a']);assert.deepEqual(f.rows(),['e','a']);
@@ -69,6 +70,8 @@ test('日历和待办只有一个筛选入口，共用一次日志读取，未�
   assert.equal(f.root.querySelector('em'),null);
   await f.click('[data-page-action=clear-todo-category]');
   assert.equal(f.find('[data-agenda-category]').value,'*');
+  assert.deepEqual(f.events(),['a','b']);
+  await f.click('[data-agenda-view=week]');
   assert.deepEqual(f.events(),['a','b','c']);
 });
 test('快速新增、放大日历、管理待办及预览的所属工作区沿用分类，独立工作区仍可看全部',async t=>{
@@ -76,7 +79,7 @@ test('快速新增、放大日历、管理待办及预览的所属工作区沿�
   await f.click('[data-agenda-action=new]');await f.click('[data-event=a]');
   await f.click('[data-trend-action=expand]');assert.equal(f.root.querySelector('[data-page-action=calendar]'),null);
   assert.deepEqual(f.plans,[{kind:'new',category:'阅读'},{kind:'edit',id:'a',category:'阅读'},
-    {kind:'browse',category:'阅读'}]);
+    {kind:'browse',view:'month',category:'阅读'}]);
   await f.click('[data-page-action=todo-add]');await f.click('[data-home-todos] [data-page-action=todos]');
   await f.click('[data-home-todo=a] [data-page-action=work-todos]');await f.click('[data-work-card] [data-page-action=work-todos]');
   assert.deepEqual(f.opened.map(s=>s.category),['阅读','阅读','阅读',undefined]);assert.ok(f.opened[0].compose);
@@ -103,7 +106,7 @@ test('最后一项改类后可清除空结果，选中分类不会静默扩大�
 
 test('放大与缩回共用日期和分类，无改动不重读，切换分类只刷新一次，清空分类可回到全部',async t=>{
   const f=await setup(t);
-  assert.deepEqual(f.page.calendarSelection(),{day,category:undefined,planning:true});
+  assert.deepEqual(f.page.calendarSelection(),{day,view:'month',category:undefined,planning:true});
   await f.filter('阅读');
   await f.click('[data-agenda-date="2028-03-02"]');
   const before=f.counters.journal;
@@ -117,20 +120,23 @@ test('放大与缩回共用日期和分类，无改动不重读，切换分类�
   f.page.restoreCalendar('2028-03-11',undefined,false,true);
   f.page.refreshHomeTodos(false,true,'2028-03-11');await tick();
   assert.equal(f.counters.journal,before+2);
-  assert.deepEqual(f.page.calendarSelection(),{day:'2028-03-11',category:undefined,planning:true});
-  assert.equal(f.find('[data-agenda-category]').value,'*');assert.deepEqual(f.events(),[]);
+  assert.deepEqual(f.page.calendarSelection(),{day:'2028-03-11',view:'month',category:undefined,planning:true});
+  assert.equal(f.find('[data-agenda-category]').value,'*');assert.deepEqual(f.events(),['a','b']);
+  assert.equal(f.find('[data-selected]').dataset.monthDay,'2028-03-11');
   assert.equal(f.counters.history,0);
 });
 test('热力图放大保留日期和任务分类，返回时显示选中的那一周',async t=>{
   const f=await setup(t);
+  await f.click('[data-agenda-view=week]');
   await f.filter('阅读');
   await f.click('[data-calendar-mode=heat]');
   assert.equal(f.page.calendarSelection()?.planning,false);
   await f.click('[data-trend-action=expand]');
-  assert.deepEqual(f.plans,[{kind:'browse',category:'阅读'}]);
+  assert.deepEqual(f.plans,[{kind:'browse',view:'week',category:'阅读'}]);
   f.page.restoreCalendar('2028-03-15','个人',false,false);await tick();
   await f.click('[data-calendar-mode=heat]');
   assert.equal(f.find('[data-selected]').dataset.monthDay,'2028-03-15');
+  assert.equal(f.page.calendarSelection()?.view,'week');
   assert.equal(f.find('[data-agenda-category]').value,'个人');
   assert.deepEqual(f.rows(),['b']);
 });

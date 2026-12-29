@@ -30,7 +30,7 @@ export class ReaderSessionDirectory {
  constructor(private readonly options:Options,private resume?:ReaderDirectoryPosition){
   const {service,workId,host,back}=options;
   this.view=new HermesSessionDirectory({
-   mode:'open',host,back,linkedHeading:'本工作区',
+   mode:'open',host,back,linkedHeading:'本项目',
    current:()=>options.current()&&this.choice===options.selected(),
    busy:value=>{this.binding=value;options.busy(value);},
    open:async(item,live)=>{

@@ -1,5 +1,5 @@
 import {taskLabels} from '../todos/labels.ts';
-import { workListLabel, workPlanLabel } from './destinations.ts';
+import { createProjectLabel, selectProjectLabel, workListLabel, workPlanLabel } from './destinations.ts';
 import { bindDismissibleMenu } from './dismissible-menu.ts';
 import { documentLinkName, documentLinkConfirmation } from './document-link.ts';
 
@@ -83,7 +83,7 @@ export class WorkQuickPicker {
   private sameWork(): boolean {
     if (this.options.currentWork() === this.workAtOpen) return true;
     this.close(true);
-    this.options.status('当前工作区已变化，请重新选择工作区');
+    this.options.status('当前项目已变化，请重新选择项目');
     return false;
   }
 
@@ -117,10 +117,10 @@ export class WorkQuickPicker {
       dismiss();
       this.dismiss = () => {};
     };
-    const heading = intent === 'read' ? '选择工作区阅读资料' : intent === 'tasks' ? '选择工作区查看任务' : '选择工作区';
+    const heading = intent === 'read' ? '选择项目阅读资料' : intent === 'tasks' ? '选择项目查看任务' : selectProjectLabel;
     this.menu.setAttribute('aria-label', heading);
-    this.menu.innerHTML = `<div class="sac-quick-heading"><h2>${heading}</h2><button type="button" data-quick-action="close" aria-label="关闭工作区列表">×</button></div>
-      <div data-quick-body><p role="status">正在读取工作区…</p></div>`;
+    this.menu.innerHTML = `<div class="sac-quick-heading"><h2>${heading}</h2><button type="button" data-quick-action="close" aria-label="关闭项目列表">×</button></div>
+      <div data-quick-body><p role="status">正在读取项目…</p></div>`;
     const body = this.menu.querySelector<HTMLElement>('[data-quick-body]')!;
     try {
       const rows = await this.options.load();
@@ -135,7 +135,7 @@ export class WorkQuickPicker {
       }
     } catch (error) {
       if (!this.current(version)) return;
-      body.innerHTML = `<p role="alert">工作区列表读取失败：${esc(errorText(error))}</p><button type="button" data-quick-action="retry">重试</button>`;
+      body.innerHTML = `<p role="alert">项目列表读取失败：${esc(errorText(error))}</p><button type="button" data-quick-action="retry">重试</button>`;
       body.querySelector('button')?.focus();
     }
   }
@@ -157,10 +157,10 @@ export class WorkQuickPicker {
     const currentWork = this.rows.find(row => row.id === this.workAtOpen && !row.error);
     const documentContext = !this.intent && this.captured ? `<p class="sac-quick-context">可关联的当前文档：${esc(documentLinkName(this.captured))}</p>` : '';
     const settings = currentWork && this.options.settings ? `<button type="button" data-quick-action="settings" data-work-id="${esc(currentWork.id)}">${workPlanLabel}</button>` : '';
-    body.innerHTML = `<label>查找工作区<input data-quick-search aria-label="查找工作区" placeholder="搜索名称、分组或目标"></label>
+    body.innerHTML = `<label>查找项目<input data-quick-search aria-label="查找项目" placeholder="搜索名称、分组或目标"></label>
       ${documentContext}<div class="sac-quick-results">${this.results('')}</div>
       <p data-quick-status role="alert" hidden></p>
-      ${this.intent ? '' : `<div class="sac-quick-footer">${settings}<button type="button" data-quick-action="create">新建工作区</button><button type="button" data-quick-action="browse">${workListLabel}</button></div>`}`;
+      ${this.intent ? '' : `<div class="sac-quick-footer">${settings}<button type="button" data-quick-action="create">${createProjectLabel}</button><button type="button" data-quick-action="browse">${workListLabel}</button></div>`}`;
   }
 
   private results(query: string): string {
@@ -173,12 +173,12 @@ export class WorkQuickPicker {
       if (row.error) return `<div class="sac-quick-row">${summary}<small role="alert">${esc(row.error)}</small></div>`;
       if (this.intent) {
         const label = this.intent === 'tasks' ? taskLabels.work : readingLabel(row);
-        return `<button type="button" class="sac-quick-choice" data-quick-action="${this.intent}" data-work-id="${id}" aria-label="${label}：${title}">${summary}${this.intent === 'read' ? progress : '<span>工作区任务</span>'}</button>`;
+        return `<button type="button" class="sac-quick-choice" data-quick-action="${this.intent}" data-work-id="${id}" aria-label="${label}：${title}">${summary}${this.intent === 'read' ? progress : '<span>项目任务</span>'}</button>`;
       }
       const read = this.options.read ? `<button type="button" data-quick-action="read" data-work-id="${id}" aria-label="${readingLabel(row)}：${title}">${progress}</button>` : '';
       const link = this.captured && this.captured.id !== row.id ? `<button type="button" data-quick-action="link" data-work-id="${id}" aria-label="关联当前文档到${title}">关联当前文档</button>` : '';
-      return `<div class="sac-quick-row">${summary}<div>${read}<button type="button" data-quick-action="enter" data-work-id="${id}" aria-label="进入工作区：${title}">进入工作区</button>${link}</div></div>`;
-    }).join('') || '<p role="status">没有符合条件的工作区</p>';
+      return `<div class="sac-quick-row">${summary}<div>${read}<button type="button" data-quick-action="enter" data-work-id="${id}" aria-label="进入项目：${title}">进入项目</button>${link}</div></div>`;
+    }).join('') || '<p role="status">没有符合条件的项目</p>';
   }
 
   private search = (event: Event): void => {
@@ -235,7 +235,7 @@ export class WorkQuickPicker {
         await this.options.enter(row.id, () => current() && this.options.currentWork() === this.workAtOpen);
       } else if (action === 'link') {
         const doc = this.captured;
-        if (!doc || this.options.currentDocument()?.id !== doc.id) throw Error('当前文档已变化，请重新打开工作区列表关联');
+        if (!doc || this.options.currentDocument()?.id !== doc.id) throw Error('当前文档已变化，请重新打开项目列表关联');
         const answer=this.options.confirm(documentLinkConfirmation(doc, row));
         if (!(typeof answer==='boolean'?answer:await answer)) return;
         if (!current() || !this.sameWork()) return;

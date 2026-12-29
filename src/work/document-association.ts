@@ -31,10 +31,10 @@ export class DocumentAssociations {
   if(!isValidDocumentRootId(documentId))throw Error('请先打开思源文档。');
   return Promise.all((await this.options.store.listWorks()).map(async id=>{
    try{
-    const work=await this.options.service.readWork(id);if(!work)throw Error('Work 文档缺失或标记已移除，请核对。');
+    const work=await this.options.service.readWork(id);if(!work)throw Error('项目文档缺失或标记已移除，请核对。');
     const relation=id===documentId?'root':(await this.options.host.listDescendantDocuments(id)).includes(documentId)?'child':(await this.options.service.listExternalDocuments(id)).includes(documentId)?'reference':'none';
     return {...work,relation} as AssociationWork;
-   }catch(e){return {id,title:'暂不可读的 Work',goal:'',relation:'none' as const,error:errorText(e)};}
+   }catch(e){return {id,title:'暂不可读的项目',goal:'',relation:'none' as const,error:errorText(e)};}
   }));
  }
  async listTaskLinks(documentId:string):Promise<AssociatedTask[]>{
@@ -61,16 +61,16 @@ export class DocumentAssociations {
  async linkWork(documentId:string,selected:AssociationWork,isCurrent:()=>boolean):Promise<void>{
   await this.checkDocument(documentId,isCurrent);
   const work=await this.options.service.readWork(selected.id);this.check(documentId,isCurrent);
-  if(!work||selected.error||work.title!==selected.title||work.goal!==selected.goal||work.status!==selected.status)throw Error('Work 已变化或无法读取，请刷新后重新选择。');
+  if(!work||selected.error||work.title!==selected.title||work.goal!==selected.goal||work.status!==selected.status)throw Error('项目已变化或无法读取，请刷新后重新选择。');
   if(selected.id===documentId)return;
   const children=await this.options.host.listDescendantDocuments(selected.id);this.check(documentId,isCurrent);if(children.includes(documentId))return;
   if((await this.options.service.listExternalDocuments(selected.id)).includes(documentId)){this.check(documentId,isCurrent);return;}
   this.check(documentId,isCurrent);
   await this.options.service.linkExternalDocument(selected.id,documentId,true,()=>this.check(documentId,isCurrent),async()=>{
    const fresh=await this.options.service.readWork(selected.id);this.check(documentId,isCurrent);
-   if(!fresh||fresh.title!==selected.title||fresh.goal!==selected.goal||fresh.status!==selected.status)throw Error('所选 Work 已变化，请刷新后重新确认。');
+   if(!fresh||fresh.title!==selected.title||fresh.goal!==selected.goal||fresh.status!==selected.status)throw Error('所选项目已变化，请刷新后重新确认。');
    const children=await this.options.host.listDescendantDocuments(selected.id);this.check(documentId,isCurrent);
-   if(children.includes(documentId))throw Error('当前文档已成为 Work 子文档，请刷新查看；未重复添加资料。');
+   if(children.includes(documentId))throw Error('当前文档已成为项目子文档，请刷新查看；未重复添加资料。');
   });
  }
 }

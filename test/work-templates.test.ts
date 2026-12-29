@@ -76,8 +76,8 @@ test('durably verified template recovery preserves later edits while finishing o
  f.mismatch=true;const second=await f.make().resume(first.operationId,true);assert.equal(second.kind,'complete');assert.equal(f.creates,1);assert.equal(f.verified,1);assert.equal((await f.store.listPending()).length,0);
 });
 
-function nativeFixture(){
- const blocks=['Work 创建记录',...readingMarkdown.split('\n\n')],ids=blocks.map((_,i)=>`202611060000${String(i+2).padStart(2,'0')}-ccccccc`);const calls:{path:string;body:Record<string,unknown>}[]=[];const changes={id:false,root:false,body:false,count:false,marker:false,notebook:false,duplicate:false,moved:false,lateTree:false,extraMarker:false,missingId:false};let childReads=0;
+function nativeFixture(marker='项目创建记录'){
+ const blocks=[marker,...readingMarkdown.split('\n\n')],ids=blocks.map((_,i)=>`202611060000${String(i+2).padStart(2,'0')}-ccccccc`);const calls:{path:string;body:Record<string,unknown>}[]=[];const changes={id:false,root:false,body:false,count:false,marker:false,notebook:false,duplicate:false,moved:false,lateTree:false,extraMarker:false,missingId:false};let childReads=0;
  const host=new SiYuanWorkHost(async(path,body)=>{calls.push({path,body});const id=String(body.id),index=ids.indexOf(id);
   if(path==='/api/filetree/createDocWithMd')return doc;
   if(path==='/api/block/getBlockInfo')return {rootID:changes.root?box:doc,box:changes.notebook?doc:box,path:`${changes.moved&&index===2?'/20261106000100-ddddddd':''}/${doc}.sy`};
@@ -87,9 +87,17 @@ function nativeFixture(){
   throw Error('unexpected native API '+path);
  });return {host,calls,changes};
 }
+test('旧项目创建记录可原地核对，仍要求原操作标记且不改文档',async()=>{
+ const f=nativeFixture('Work 创建记录');
+ await f.host.verifyCreatedTemplate(doc,box,op,reading);
+ f.changes.marker=true;
+ await assert.rejects(f.host.verifyCreatedTemplate(doc,box,op,reading),/标记/);
+ await assert.rejects(nativeFixture('自己写的标题').host.verifyCreatedTemplate(doc,box,op,reading),/模板正文/);
+ assert.ok(f.calls.every(c=>!/(createDoc|appendBlock|updateBlock)/.test(c.path)));
+});
 test('native template is included with the operation marker in one create request and verified by complete tree reads',async()=>{
  const f=nativeFixture();assert.equal(await f.host.createDocument(box,'虚构模板',op,reading),doc);
- assert.deepEqual(f.calls[0],{path:'/api/filetree/createDocWithMd',body:{notebook:box,path:'/虚构模板',markdown:`Work 创建记录\n{: custom-ai-work-create-op="${op}"}\n\n${readingMarkdown}`}});
+ assert.deepEqual(f.calls[0],{path:'/api/filetree/createDocWithMd',body:{notebook:box,path:'/虚构模板',markdown:`项目创建记录\n{: custom-ai-work-create-op="${op}"}\n\n${readingMarkdown}`}});
  await f.host.verifyCreatedTemplate(doc,box,op,reading);assert.equal(f.calls.filter(c=>c.path==='/api/filetree/createDocWithMd').length,1);assert.equal(f.calls.filter(c=>c.path==='/api/block/getBlockKramdown').length,9);
  assert.equal(f.calls.some(c=>c.path==='/api/query/sql'||c.path.includes('appendBlock')||c.path.includes('updateBlock')),false);
 });

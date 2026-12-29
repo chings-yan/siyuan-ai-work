@@ -226,6 +226,19 @@ export class ModelChatStore {
       state.activeChatId = chatId;
     });
   }
+  async setEffort(scope:ModelChatScope,chatId:string,expected:ModelChatTarget,value:string):Promise<void> {
+    const target={...expected};
+    if(value)target.reasoningEffort=value;
+    else delete target.reasoningEffort;
+    if(!isModelChatTarget(target))throw Error('无效的思考强度。');
+    await this.update(checkedScope(scope),state=>{
+      const chat=editableChat(state,chatId);
+      if(chat.target.identity!==expected.identity||chat.target.reasoningEffort!==expected.reasoningEffort)throw changed();
+      if(chat.target.reasoningEffort===target.reasoningEffort)return false;
+      // A strength change never rebinds an existing transcript to another model or service.
+      if(value)chat.target.reasoningEffort=value;else delete chat.target.reasoningEffort;
+    });
+  }
   async setDraft(scope: ModelChatScope, chatId: string, draft: string, expectedDraft?: string): Promise<void> {
     if (!text(draft, MAX_PROMPT)) throw new Error('草稿过长，请将问题控制在 12000 字以内');
     await this.update(checkedScope(scope), state => {

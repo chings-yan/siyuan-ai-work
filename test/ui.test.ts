@@ -70,11 +70,11 @@ test('chat shell is message-led with compact header, local Work picker, and fixe
   assert.ok(root.querySelector('.sac-header'));
   assert.ok(root.querySelector('.sac-header-primary'));
   assert.ok(root.querySelector('.sac-header-secondary'));
-  assert.equal(root.querySelector('[data-work-title]')?.textContent, '选择工作区');
-  const workNav=root.querySelector('nav[aria-label="工作区导航"]');
+  assert.equal(root.querySelector('[data-work-title]')?.textContent, '选择项目');
+  const workNav=root.querySelector('nav[aria-label="项目导航"]');
   assert.ok(workNav);
   assert.deepEqual([...workNav.querySelectorAll('button')].map(button=>[button.dataset.action,button.textContent]),[
-    ['work-chat','工作对话'],['work-read','阅读资料'],['work-tasks','工作区任务'],
+    ['work-chat','工作对话'],['work-read','阅读资料'],['work-tasks','项目任务'],
   ]);
   assert.deepEqual([...root.querySelectorAll('[data-dock-tab="chat"]')],[workNav.querySelector('[data-action="work-chat"]')]);
   assert.equal(root.querySelector('header [data-work-action="home"],header [data-work-action="manage"]'),null);
@@ -167,7 +167,7 @@ test('messages retain flexible independent scrolling and bottom composer when st
   const shell=d.querySelector<HTMLElement>('.hwb-chat')!,main=d.querySelector<HTMLElement>('[data-messages]')!,composer=d.querySelector<HTMLElement>('[data-composer]')!;
   const css=(e:Element)=>dom.window.getComputedStyle(e);
   assert.equal(css(shell).display,'flex');assert.equal(css(shell).flexDirection,'column');
-  assert.equal(css(d.querySelector('[aria-label="工作区导航"]')!).flexWrap,'wrap','short docks must keep each Work action reachable');
+  assert.equal(css(d.querySelector('[aria-label="项目导航"]')!).flexWrap,'wrap','short docks must keep each Work action reachable');
   assert.equal(css(d.querySelector('[data-dock-tools-menu]')!).position,'absolute','disclosing tools must not displace chat history');
   for(const hidden of [true,false]){d.querySelector<HTMLElement>('[data-status-alert]')!.hidden=hidden;assert.equal(css(main).overflow,'auto');assert.equal(css(main).flexGrow,'1');assert.equal(css(composer).flexShrink,'0');}
   assert.deepEqual([...d.querySelector('.sac-header')!.children].map(el=>el.className),['sac-header-primary','sac-dock-tabs','sac-header-secondary']);

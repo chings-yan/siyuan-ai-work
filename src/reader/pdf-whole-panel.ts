@@ -19,7 +19,7 @@ export class ReaderPdfWholePanel {
     options.element.className='reader-pdf-whole';
     options.element.innerHTML='<strong>整份 PDF</strong><p class="reader-source-caption">连续处理全部页面，自动识别扫描页，再合并全文脉络。问答、导图、导读题卡共用结果。分析开始后，切换页面仍会继续。</p>'+
       '<div class="reader-pdf-whole-actions"><button type="button" class="reader-button" data-whole-prepare>准备整份资料</button><button type="button" class="reader-button reader-button--primary" data-whole-analyze disabled>分析全文</button><button type="button" class="reader-button" data-whole-stop hidden>暂停</button></div>'+
-      '<p role="status" class="reader-source-caption" data-whole-status>识别在本机进行；分析使用当前工作区的阅读模型。</p>'+
+      '<p role="status" class="reader-source-caption" data-whole-status>识别在本机进行；分析使用当前项目的阅读模型。</p>'+
       '<div data-whole-ocr></div>'+
       '<p class="reader-source-caption" data-whole-budget></p><button type="button" class="reader-button" data-whole-model>选择阅读模型</button>'+
       '<details class="reader-pdf-ai-preview" data-whole-preview hidden><summary>查看识别文字与覆盖情况</summary><p data-whole-coverage></p><pre data-whole-text tabindex="0"></pre></details>';

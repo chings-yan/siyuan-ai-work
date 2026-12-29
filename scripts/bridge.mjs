@@ -33,7 +33,7 @@ export function allowedOrigin(origin, origins = DEFAULT_ORIGINS) {
 }
 export function corsHeaders(origin, origins = DEFAULT_ORIGINS) {
   const allowed = allowedOrigin(origin, origins);
-  return allowed ? { 'Access-Control-Allow-Origin': allowed, Vary: 'Origin', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type,X-Siyuan-Collab-Token,X-Siyuan-Document-Root,X-Ekko-Connection-Id,X-Ekko-Device-Id,X-Ekko-Account-User-Id' } : { Vary: 'Origin' };
+  return allowed ? { 'Access-Control-Allow-Origin': allowed, Vary: 'Origin', 'Access-Control-Allow-Methods': 'GET,POST,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type,X-Siyuan-Collab-Token,X-Siyuan-Document-Root' } : { Vary: 'Origin' };
 }
 export function authorize(req, capability, origins = DEFAULT_ORIGINS) {
   const origin = req.headers.origin;
@@ -180,9 +180,7 @@ function lazyRoute(load) {
   };
 }
 
-export function createBridgeServer({ localGateway, codexRuntime, fetchImpl = fetch, capability = loadCapability(), hermesBase = (process.env.HERMES_API_URL || 'http://127.0.0.1:8642').replace(/\/$/, ''), studioBase = (process.env.HERMES_STUDIO_URL || 'http://127.0.0.1:8748').replace(/\/$/, ''), studioToken, tokenProvider, probeTimeoutMs = 5_000, snapshotTimeoutMs = 10_000, modelSettingsTimeoutMs = 10_000, modelDiscoveryTimeoutMs = 10_000, modelChatTimeoutMs = 180_000, studioRun = runStudioSocket, bindingsFile = resolveBridgeConfig().bindingsFile, bindingsV2File = process.env.SIYUAN_BRIDGE_BINDINGS_V2_FILE || join(dirname(bindingsFile), 'siyuan-ai-collab-bindings-v2.json'), origins = DEFAULT_ORIGINS, ekko = {}, connections = connectionRegistry(), gatewayFactory = ({ connection, token }) => ({ ...createGatewayClient({ baseUrl: connection.baseUrl, token, profile: connection.profile, fetchImpl }), ping: ({ signal } = {}) => pingServe(connection, token, signal) }) } = {}) {
-  const ekkoOptions = { fetchImpl, ...ekko };
-  const ekkoRoutes = lazyRoute(async () => (await import('./ekko-routes.mjs')).createEkkoRouteHandler(ekkoOptions));
+export function createBridgeServer({ localGateway, codexRuntime, fetchImpl = fetch, capability = loadCapability(), hermesBase = (process.env.HERMES_API_URL || 'http://127.0.0.1:8642').replace(/\/$/, ''), studioBase = (process.env.HERMES_STUDIO_URL || 'http://127.0.0.1:8748').replace(/\/$/, ''), studioToken, tokenProvider, probeTimeoutMs = 5_000, snapshotTimeoutMs = 10_000, modelSettingsTimeoutMs = 10_000, modelDiscoveryTimeoutMs = 10_000, modelChatTimeoutMs = 180_000, studioRun = runStudioSocket, bindingsFile = resolveBridgeConfig().bindingsFile, bindingsV2File = process.env.SIYUAN_BRIDGE_BINDINGS_V2_FILE || join(dirname(bindingsFile), 'siyuan-ai-collab-bindings-v2.json'), origins = DEFAULT_ORIGINS, connections = connectionRegistry(), gatewayFactory = ({ connection, token }) => ({ ...createGatewayClient({ baseUrl: connection.baseUrl, token, profile: connection.profile, fetchImpl }), ping: ({ signal } = {}) => pingServe(connection, token, signal) }) } = {}) {
   const registry = () => localGateway ? [...connections.connections,localGateway.connection] : connections.connections;
   const isLocal = connection => Boolean(localGateway && connection?.id === localGateway.connection.id);
   const botRoomRoutes = lazyRoute(async () => (await import('./hermes-bot-rooms.mjs')).createHermesBotRoomRoutes({
@@ -201,7 +199,7 @@ export function createBridgeServer({ localGateway, codexRuntime, fetchImpl = fet
     return codexRuntime;
   };
   const modelChatRoutes = lazyRoute(async () => (await import('./chat-model-routes.mjs'))
-    .createModelChatRoutes({ apiSettings, capability, getCodexRuntime, fetchImpl, timeoutMs: modelChatTimeoutMs }));
+    .createModelChatRoutes({ apiSettings, capability, getCodexRuntime, fetchImpl, timeoutMs: modelChatTimeoutMs, modelDiscoveryTimeoutMs }));
   const { HERMES_READER_A2A_URL, HERMES_READER_A2A_AGENTS, HERMES_READER_A2A_TOKEN } = process.env;
   const readerRunRoutes = lazyRoute(async () => {
     const { createReaderRunRoutes, readerCatalogState } = await import('./reader-map-a2a.mjs');
@@ -383,10 +381,9 @@ export function createBridgeServer({ localGateway, codexRuntime, fetchImpl = fet
       if (req.method === 'OPTIONS') { const a = authorize(req, capability, origins); if (!a.ok && a.code === 'origin_denied') { json(res, 403, { error: { code: a.code, message: 'Origin is not allowed' } }, origin, origins); return; } res.writeHead(204, corsHeaders(origin, origins)); res.end(); return; }
       const a = authorize(req, capability, origins); if (!a.ok) { json(res, a.status, { error: { code: a.code, message: a.code === 'origin_denied' ? 'Origin is not allowed' : 'Bridge capability required' } }, origin, origins); return; }
       const u = new URL(req.url, 'http://bridge'); const p = u.pathname; const documentRootId = String(req.headers['x-siyuan-document-root'] || '');
-      if (p.startsWith('/ekko/') && await ekkoRoutes(req, res, { origin, origins, authorized: true })) return;
       if (await handleReaderApiSettings(req, u, apiSettings, (status, body) => json(res, status, body, origin, origins))) return;
       if (p.startsWith('/reader/api-') && await providerModelDiscovery(req, res, u, (status, body) => json(res, status, body, origin, origins))) return;
-      if (p === '/model-chat/catalog' || p === '/model-chat/subscription') { await modelChatRoutes(req, res, p, (status, body) => json(res, status, body, origin, origins)); return; }
+      if (p === '/model-chat/catalog' || p === '/model-chat/subscription' || p === '/model-chat/reasoning') { await modelChatRoutes(req, res, p, (status, body) => json(res, status, body, origin, origins)); return; }
       if (p.startsWith('/hermes-bots/') && await botRoomRoutes(req, res, u, (status, body) => json(res, status, body, origin, origins))) return;
       if (p === '/connections' && req.method === 'GET') {
         const data = await Promise.all(registry().map(connectionStatus));

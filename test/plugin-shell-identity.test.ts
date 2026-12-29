@@ -58,7 +58,7 @@ function host(t: import('node:test').TestContext) {
   try {delete req.cache[req.resolve('../dist/index.js')]; Plugin = loadDesktopModule(new URL('../dist/index.js', import.meta.url), () => req('../dist/index.js')).default;}
   finally {(Module as any)._load = original;}
   const instances: any[] = [];
-  t.after(async () => {try {await Promise.all(instances.map(instance=>instance.onunload()));}finally{dom.window.close();}});
+  t.after(async () => {try {await Promise.all(instances.filter(instance=>!instance.disposed).map(instance=>instance.onunload()));}finally{dom.window.close();}});
   function load(pluginName: string) {
     const instance = new Plugin(pluginName);
     instance.onload();
@@ -91,6 +91,37 @@ test('SiYuan can address each Workbench dock, toolbar, menu and icon alongside a
   first.showChatDock();
   assert.ok(first.dockButton.classList.contains('dock__item--active'));
   assert.equal(other.dockButton.classList.contains('dock__item--active'), false);
+});
+
+test('菜单按键仅留给本插件的单选项，保留浏览器默认操作，卸载后释放', async t => {
+  const {doc,dom,load}=host(t);
+  const plugin=load(name);
+  const root=doc.createElement('div');
+  root.dataset.hermesPlugin=name;
+  root.innerHTML='<select><option>进行中</option></select>';
+  doc.body.append(root);
+  const select=root.querySelector('select')!;
+  const option=select.options[0];
+  const reachesForm=(target:Element,key='Escape')=>{
+    let received=false;
+    const handler=()=>{received=true;};
+    root.addEventListener('keydown',handler);
+    const event=new dom.window.KeyboardEvent('keydown',{key,bubbles:true,cancelable:true});
+    target.dispatchEvent(event);
+    root.removeEventListener('keydown',handler);
+    assert.equal(event.defaultPrevented,false);
+    return received;
+  };
+  assert.equal(reachesForm(option),false);
+  assert.equal(reachesForm(option,'Enter'),false);
+  assert.equal(reachesForm(select),true,'收起后 Esc 交还给表单');
+  select.multiple=true;assert.equal(reachesForm(option),true);select.multiple=false;
+  select.size=4;assert.equal(reachesForm(option),true);select.removeAttribute('size');
+  root.className='protyle';assert.equal(reachesForm(option),true);root.className='';
+  root.dataset.hermesPlugin=localTest;assert.equal(reachesForm(option),true);
+  root.dataset.hermesPlugin=name;
+  await plugin.onunload();
+  assert.equal(reachesForm(option),true);
 });
 
 test('chat broadcasts, global selectors, styles and floating panels belong to the originating installation', t => {
@@ -235,7 +266,7 @@ test('the SiYuan plugin settings command opens the owning full settings dialog',
  const dialog=doc.querySelector<HTMLElement>('.sac-settings-overlay');
  assert.equal(dialog?.dataset.hermesPlugin,name);
  assert.ok(dialog?.querySelector('[data-settings-action="hermes"]'));
- assert.ok(dialog?.querySelector('[data-settings-action="ekko"]'));
+ assert.equal(dialog?.querySelector('[data-settings-action="ekko"]'),null);
 });
 
 test('returning from Reader reopens the original dock after SiYuan has moved and closed it',async t=>{
@@ -268,7 +299,7 @@ test('the original chat dock opens reading directly with its draft intact',async
 test('ordinary document chat can choose a destination Work for reading, without entering or linking the Work',async t=>{
   const {load}=host(t),p=load(name),root=p.dockElement as HTMLElement;
   await p.workController.renderAll();
-  assert.equal(root.querySelector('[data-work-title]')?.textContent,'选择工作区');
+  assert.equal(root.querySelector('[data-work-title]')?.textContent,'选择项目');
   assert.equal(root.querySelector('[data-action="work-picker"]')?.hasAttribute('data-has-work'),false);
   const reads:string[]=[],pages:unknown[]=[];
   p.workStore.listWorks=async()=>[workA,workB];
@@ -445,7 +476,7 @@ test('shipping Workbench opens documents and chat with the external task module 
   plugin.taskReader.getTask=async()=>{externalReads.push('external');return {kind:'missing'};};
   plugin.workService.readWork=async()=>({id:workA,title:'合成工作区',status:'active'});
   const updates:unknown[]=[];plugin.workService.setStatus=async(id:string,status:string)=>{updates.push([id,status]);};
-  dom.window.confirm=()=>assert.fail('工作区状态不弹出系统确认');
+  dom.window.confirm=()=>assert.fail('项目状态不弹出系统确认');
   assert.equal(await work.options.actions.setStatus(workA,'completed','active',()=>true),true);
   assert.deepEqual(updates,[[workA,'completed']]);assert.deepEqual(externalReads,[]);
 });
@@ -568,7 +599,7 @@ test('任务顶栏和侧栏直达内置任务，保留收集箱，会话与编�
   assert.equal(tasks.closest('[hidden]'),null);
   const opened:any[]=[];
   p.openTodos=(s:any={})=>opened.push(s);
-  p.openWorkPage=()=>assert.fail('打开任务不应切换工作区');
+  p.openWorkPage=()=>assert.fail('打开任务不应切换项目');
   toolbar[0].callback();tasks.click();
   assert.deepEqual(opened,[{view:'all'},{view:'all'}]);
   const input=useDraft(p,workA,'artist');

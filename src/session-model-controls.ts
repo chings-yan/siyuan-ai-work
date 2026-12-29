@@ -1,3 +1,5 @@
+import {modelRefreshIcon,modelRefreshState} from './model-chat/refresh.ts';
+import {effortLabel} from './model-chat/effort.ts';
 import {modelSettingsError,modelSettingsLabel,sameModelSource,settingsFailure,type SessionModelSettings,type SessionModelTarget,type SessionModelChange} from './session-model-settings.ts';
 export type ModelControlsContext={key:string;visible:boolean;target:SessionModelTarget|null;notice:string;current?:()=>boolean;unverified?:boolean};
 export type ModelReadGeneration=ReadonlyMap<string,number|null>;
@@ -7,8 +9,9 @@ export class SessionModelControls{
  private context?:ModelControlsContext;private settings?:SessionModelSettings;private controller?:AbortController;private version=0;private disposed=false;private reading=false;private saving=false;private needsRefresh=false;private status='';
  private readonly model:HTMLSelectElement;private readonly reasoning:HTMLSelectElement;private readonly refreshButton:HTMLButtonElement;private readonly statusElement:HTMLElement;
  constructor(private readonly host:HTMLElement,private readonly options:Options){
-  host.innerHTML='<label>模型 <select data-model-model aria-label="会话模型"></select></label><label>思考 <select data-model-reasoning aria-label="会话思考等级"></select></label><button type="button" data-model-refresh aria-label="只读刷新会话设置">刷新</button><small data-model-status role="status" aria-live="polite"></small>';
+  host.innerHTML='<label>模型 <select data-model-model aria-label="会话模型"></select></label><label>思考 <select data-model-reasoning aria-label="会话思考等级"></select></label><button type="button" data-model-refresh></button><small data-model-status role="status" aria-live="polite"></small>';
   this.model=host.querySelector('[data-model-model]')!;this.reasoning=host.querySelector('[data-model-reasoning]')!;this.refreshButton=host.querySelector('[data-model-refresh]')!;this.statusElement=host.querySelector('[data-model-status]')!;
+  modelRefreshIcon(this.refreshButton,'刷新会话模型和思考强度');
   this.model.onchange=()=>void this.change({kind:'model',value:this.model.value});this.reasoning.onchange=()=>void this.change({kind:'reasoning',value:this.reasoning.value});this.refreshButton.onclick=()=>void this.refresh();
  }
  get isSaving(){return this.saving;}
@@ -45,7 +48,7 @@ export class SessionModelControls{
   finally{this.options.onWriteSettled?.(target,generation,verified);if(this.live(version,context)){this.controller=undefined;this.setSaving(false);this.updateLocks();if(verified)this.options.onSaved(target);}}
  }
  private locked(){return this.disposed||!this.context?.target||!this.context.visible||!(this.context.current?.()??true)||!this.settings||this.reading||this.saving||this.needsRefresh||this.context.unverified===true||this.options.blocked();}
- updateLocks(){const locked=this.locked();this.model.disabled=locked||!this.settings?.canSetModel;this.reasoning.disabled=locked||!this.settings?.canSetReasoning;this.refreshButton.disabled=!this.context?.target||this.reading||this.saving||!(this.context.current?.()??true);}
+ updateLocks(){const locked=this.locked();this.model.disabled=locked||!this.settings?.canSetModel;this.reasoning.disabled=locked||!this.settings?.canSetReasoning;modelRefreshState(this.refreshButton,this.reading,!this.context?.target||this.saving||!(this.context.current?.()??true));}
  private option(select:HTMLSelectElement,value:string,label:string){const option=this.host.ownerDocument.createElement('option');option.value=value;option.textContent=modelSettingsLabel(label);select.append(option);}
  private draw(){
   this.model.replaceChildren();this.reasoning.replaceChildren();const settings=this.settings;
@@ -54,9 +57,15 @@ export class SessionModelControls{
    for(const model of settings.models)this.option(this.model,model.key,`${model.label} · ${model.provider}`);
    if(c.modelKey===null||!settings.models.some(m=>m.key===c.modelKey))this.option(this.model,'__current',c.modelDefault?'服务默认':c.model===null?'当前模型未知':c.model||'服务默认');
    this.model.value=c.modelKey!==null&&settings.models.some(m=>m.key===c.modelKey)?c.modelKey:'__current';
-   for(const effort of settings.reasoningOptions??[])this.option(this.reasoning,effort,effort===''?'服务默认':effort);
-   if(c.reasoningEffort===null||!settings.reasoningOptions?.includes(c.reasoningEffort))this.option(this.reasoning,'__current',c.reasoningDefault?'服务默认':c.reasoningEffort===null?'当前等级未知':c.reasoningEffort||'服务默认');
+   for(const effort of settings.reasoningOptions??[])this.option(this.reasoning,effort,effort===''?'服务默认':effortLabel(effort));
+   if(c.reasoningEffort===null||!settings.reasoningOptions?.includes(c.reasoningEffort))this.option(this.reasoning,'__current',c.reasoningDefault?'服务默认':c.reasoningEffort===null?'当前等级未知':c.reasoningEffort?effortLabel(c.reasoningEffort):'服务默认');
    this.reasoning.value=c.reasoningEffort!==null&&settings.reasoningOptions?.includes(c.reasoningEffort)?c.reasoningEffort:'__current';
+  }
+  for(const select of [this.model,this.reasoning]){
+   select.title=select.selectedOptions[0]?.textContent??'';
+   // A long base-select label otherwise pushes the native arrow out of view.
+   if('HTMLSelectedContentElement' in (select.ownerDocument.defaultView??{}))
+    select.insertAdjacentHTML('afterbegin','<button type="button"><selectedcontent></selectedcontent></button>');
   }
   this.showStatus();this.updateLocks();
  }

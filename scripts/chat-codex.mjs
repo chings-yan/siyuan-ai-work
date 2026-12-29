@@ -19,7 +19,8 @@ const errors = {
   chat_codex_unavailable: [503, '找不到可用的本机 Codex。请安装官方 Codex CLI，并让 Bridge 能从 PATH 找到它。'],
   chat_codex_unsupported: [409, '当前 Codex 版本或本机配置不支持独立文本采样。支持官方 Codex CLI ' + supportedCliVersions.join(' 和 ') + '。'],
   chat_codex_login: [409, '请在本机终端运行 codex login，使用 ChatGPT 登录，然后刷新模型列表。'],
-  chat_codex_target: [409, 'Codex 登录账号、工作区或模型已变化，请刷新并重新选择模型。'],
+  model_chat_effort: [409, '所选模型不再提供此思考强度，或未能确认设置。请重新读取模型。'],
+  chat_codex_target: [409, 'Codex 登录账号、ChatGPT 工作空间或模型已变化，请刷新并重新选择模型。'],
   chat_codex_input: [400, 'Codex 对话内容或模型选择无效，请检查消息长度和对话记录。'],
   chat_codex_interrupted: [409, '本次 Codex 对话已取消。'],
   chat_codex_timeout: [504, '本次 Codex 请求已超时，请缩短问题或稍后重试。'],
@@ -284,8 +285,18 @@ async function prepare(rpc, cwd, signal) {
   const config = (await rpc.call('config/read', { cwd, includeLayers: false }, signal, 'chat_codex_unsupported'))?.config;
   return { owner, epoch, servers: verifyConfig(config) };
 }
+function declaredReasoning(item) {
+  // Expose only short protocol values. Descriptions and unrelated profile
+  // metadata stay in this process. Malformed metadata cannot invent a choice.
+  const rows = item.supportedReasoningEfforts;
+  if (!Array.isArray(rows) || !rows.length || rows.length > 32) return;
+  const efforts = rows.map(row => row?.reasoningEffort);
+  if (!efforts.every(value => typeof value === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(value))) return;
+  const defaultEffort = item.defaultReasoningEffort;
+  return { efforts: [...new Set(efforts)], ...(efforts.includes(defaultEffort) ? { defaultEffort } : {}) };
+}
 async function directory(rpc, signal, key, { owner, epoch }) {
-  const choices = [], seen = new Set(), cursors = new Set();
+  const choices = [], reasoning = {}, seen = new Set(), cursors = new Set();
   let cursor = null;
   do {
     const page = await rpc.call('model/list', { modelProvider: 'openai', includeHidden: false, limit: 100, cursor }, signal);
@@ -298,6 +309,8 @@ async function directory(rpc, signal, key, { owner, epoch }) {
       if (choices.length >= 512) throw fault('chat_codex_incomplete');
       seen.add(id);
       const identity = createHmac('sha256', key).update(JSON.stringify(['workbench-codex-text/1', owner, 'openai', id, item.model])).digest('hex');
+      const levels = declaredReasoning(item);
+      if (levels) reasoning[identity] = levels;
       choices.push({ kind: 'codex', id, model: item.model, label: 'Codex · ' + item.model, identity });
     }
     cursor = page.nextCursor;
@@ -305,7 +318,7 @@ async function directory(rpc, signal, key, { owner, epoch }) {
     cursors.add(cursor);
   } while (cursor !== null);
   if (rpc.ownerEpoch !== epoch) throw fault('chat_codex_target');
-  return { choices, owner, epoch };
+  return { choices, reasoning, owner, epoch };
 }
 
 function promptOf(system, messages) {
@@ -325,13 +338,18 @@ async function sampleText(rpc, cwd, signal, info, target, prompt, maxBytes = 65_
   const chosen = info.choices.find(choice => target?.kind === 'codex' && choice.id === target.id &&
     choice.model === target.model && choice.identity === target.identity && choice.label === target.label);
   if (!chosen) throw fault('chat_codex_target');
+  const effort = target.reasoningEffort;
+  if (effort !== undefined && !info.reasoning[chosen.identity]?.efforts.includes(effort)) throw fault('model_chat_effort');
   const sameOwner = async () => {
     if (info.owner !== await account(rpc, signal) || rpc.ownerEpoch !== info.epoch) throw fault('chat_codex_target');
   };
   await sameOwner();
   // thread/sample needs a completed turn on a dedicated root. Token-budget compaction creates it locally,
   // without model inference, shell execution, or storing user text in the root. Only the sample gets the transcript.
+  // The sample override alone can be ignored on providers that cannot update
+  // a cached context. Pin it on this isolated thread and verify before sending text.
   const started = await rpc.call('thread/start', { cwd, model: chosen.model, modelProvider: 'openai', allowProviderModelFallback: false,
+    ...(effort !== undefined ? { config: { model_reasoning_effort: effort } } : {}),
     serviceTier: 'default', approvalPolicy: 'never', sandbox: 'read-only', environments: [], selectedCapabilityRoots: [],
     dynamicTools: [], ephemeral: false, historyMode: 'legacy', baseInstructions: fixedInstructions, developerInstructions: fixedInstructions }, signal);
   const thread = started?.thread;
@@ -340,6 +358,7 @@ async function sampleText(rpc, cwd, signal, info, target, prompt, maxBytes = 65_
   rpc.seedId = thread.id;
   try {
     if (started.model !== chosen.model || started.modelProvider !== 'openai') throw fault('chat_codex_target');
+    if (effort !== undefined && started.reasoningEffort !== effort) throw fault('model_chat_effort');
     if (thread.ephemeral !== false || !Array.isArray(thread.environments) || thread.environments.length ||
         started.cwd !== cwd || started.approvalPolicy !== 'never' || started.sandbox?.type !== 'readOnly' ||
         started.sandbox.networkAccess !== false || started.serviceTier !== 'default' ||
@@ -349,7 +368,7 @@ async function sampleText(rpc, cwd, signal, info, target, prompt, maxBytes = 65_
     if (!protocolId(seed?.id) || seed.status !== 'completed' || seed.error != null) throw fault('chat_codex_incomplete');
     await sameOwner();
     const reply = await rpc.call('thread/sample', { threadId: thread.id, expectedTurnId: seed.id, prompt,
-      model: chosen.model, disableMcp: true, interruptOnCancel: true }, signal);
+      model: chosen.model, ...(effort !== undefined ? { effort } : {}), disableMcp: true, interruptOnCancel: true }, signal);
     await sameOwner();
     if (reply?.sourceTurnId !== seed.id || !protocolId(reply.responseId) || !text(reply.text, maxBytes) ||
         !reply.text.trim() || Buffer.byteLength(reply.text) > maxBytes) throw fault('chat_codex_incomplete');
@@ -439,7 +458,7 @@ export function createCodexChatRuntime({ env = process.env, platform = process.p
     async catalog({ signal } = {}) {
       const linked=await managed?.linked().catch(()=>false) ? {managed:true} : {};
       try {
-        return await run(signal, 'catalog', (_rpc, _cwd, _guard, info) => info.choices.length ? { ...linked,choices: info.choices } :
+        return await run(signal, 'catalog', (_rpc, _cwd, _guard, info) => info.choices.length ? { ...linked,choices: info.choices, ...(Object.keys(info.reasoning).length ? {reasoning:info.reasoning} : {}) } :
           { ...linked,choices: [], notice: '当前 Codex 登录没有列出可用文本模型。' });
       } catch (error) {
         const issue = error instanceof CodexChatFault && Object.hasOwn(errors, error.code) ? error.code : 'chat_codex_unavailable';

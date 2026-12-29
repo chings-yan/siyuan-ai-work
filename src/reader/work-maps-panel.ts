@@ -52,7 +52,7 @@ const toolsMarkup = [
   '<div class="reader-work-map-actions"><button class="reader-button" data-reader-work-map-inspect hidden>核对生成结果</button>',
   '<button class="reader-button reader-primary" data-reader-work-map-regenerate hidden>重新生成</button>',
   '<button class="reader-button" data-reader-work-map-preview hidden>查看待保存预览</button>',
-  '<button class="reader-button reader-primary" data-reader-work-map-save hidden>保存到当前工作区</button>',
+  '<button class="reader-button reader-primary" data-reader-work-map-save hidden>保存到当前项目</button>',
   '<button class="reader-button" data-reader-work-map-discard hidden>放弃预览</button></div>',
   '<p data-reader-work-map-notice role="status" hidden></p>',
   '<p data-reader-work-map-list-status role="status" hidden></p>'
@@ -270,7 +270,7 @@ export class ReaderWorkMapsPanel {
       select.replaceChildren(this.option('正在读取…',''));
       select.disabled = true;
     }
-    this.say('agent-status','正在恢复此工作区已保存的阅读模型…');
+    this.say('agent-status','正在恢复此项目已保存的阅读模型…');
     this.buttons();
     const retry=(issue:string)=>{
       if(attempt>=2||!current()||revision!==this.modelRevision)return false;
@@ -319,14 +319,14 @@ export class ReaderWorkMapsPanel {
     try {
       const draft = await this.options.service.current(this.options.workId);
       if (!current()) return;
-      if (draft && draft.workId !== this.options.workId) throw Error('这份导图草稿不属于当前工作区');
+      if (draft && draft.workId !== this.options.workId) throw Error('这份导图草稿不属于当前项目');
       this.acceptDraft(draft);
       this.display();
     } catch (error) {
       if (!current()) return;
       this.draftReady = false;
       this.buttons();
-      this.say('draft-status', '无法读取当前工作区未保存的导图预览：' + reason(error) + '。请刷新后核对。');
+      this.say('draft-status', '无法读取当前项目未保存的导图预览：' + reason(error) + '。请刷新后核对。');
     }
   }
   private sameOrigin(draft:Pick<WorkMapDraft,'workspaceId'|'sourceDocumentId'>) {
@@ -356,7 +356,7 @@ export class ReaderWorkMapsPanel {
       this.display();
     } catch (error) {
       if (!current()) return;
-      this.say('list-status', '无法读取当前工作区已保存的导图：' + reason(error) + '。请点击“刷新”重试。');
+      this.say('list-status', '无法读取当前项目已保存的导图：' + reason(error) + '。请点击“刷新”重试。');
       if (!this.rowsReady && !this.draft?.preview) this.options.empty('已保存导图列表暂时无法读取。');
     }
   }
@@ -410,7 +410,7 @@ export class ReaderWorkMapsPanel {
     const preview = this.draft?.state === 'preview' ? this.draft.preview : undefined;
     const showPreview = !!preview && this.visiblePreview(row);
     this.savedSelect.value = showPreview ? '' : row?.mapDocumentId ?? '';
-    this.savedSelect.title = !showPreview&&row ? row.title+' · '+row.sourceTitle : '选择工作区已保存的 AI 导图';
+    this.savedSelect.title = !showPreview&&row ? row.title+' · '+row.sourceTitle : '选择项目已保存的 AI 导图';
     this.buttons(showPreview);
     const key = showPreview ? 'preview/' + preview.operationId : row ? 'saved/' + row.mapDocumentId : '';
     if (key && key === this.displayKey) return;
@@ -430,7 +430,7 @@ export class ReaderWorkMapsPanel {
       this.options.empty(this.draft?.previewUnavailable ? '原文范围暂时无法核验。可刷新重试或放弃此预览。' :
         this.draft?.state === 'pending' ? (usesBridgeReceipt(this.draft.agent) ? '等待核对本机 Bridge 的生成回执。' : '等待核对 Hermes 的生成结果。') :
         this.draft?.state === 'rejected' ? '此次生成未产生可保存的导图。' :
-        this.rowsReady ? (this.rows.length?'本篇暂无已保存的 AI 导图。可生成新图，或从上方选择其他资料的导图对照。':'当前工作区暂无已保存的 AI 导图。') : '正在读取当前工作区的导图…');
+        this.rowsReady ? (this.rows.length?'本篇暂无已保存的 AI 导图。可生成新图，或从上方选择其他资料的导图对照。':'当前项目暂无已保存的 AI 导图。') : '正在读取当前项目的导图…');
     }
   }
   private async openSaved(row: WorkMapSummary, current: () => boolean) {
@@ -492,7 +492,7 @@ export class ReaderWorkMapsPanel {
     const discard = this.field<HTMLButtonElement>('discard'), open = this.field<HTMLButtonElement>('preview');
     inspect.hidden = !pending; save.hidden = !showPreview && !(draft?.previewUnavailable && savePending); open.hidden = !preview || showPreview;
     discard.hidden = !rejected && !pending && !showPreview && !draft?.previewUnavailable;
-    save.textContent = savePending ? '继续保存 / 核对保存' : '保存到当前工作区';
+    save.textContent = savePending ? '继续保存 / 核对保存' : '保存到当前项目';
     discard.textContent = rejected ? '放弃此次结果' : pending ? '放弃本地请求' : savePending ? '核对并尝试放弃预览' : '放弃预览';
     for (const button of [inspect, save, discard]) button.disabled = !unlocked;
     if (this.draftReady) {
@@ -557,7 +557,7 @@ export class ReaderWorkMapsPanel {
         if (generating && !inputsCurrent()) {
           ++this.draftRevision;
           this.draftReady = false;
-          this.say('notice', '原文范围或阅读模型已变化。请刷新后查看当前工作区的生成结果。');
+          this.say('notice', '原文范围或阅读模型已变化。请刷新后查看当前项目的生成结果。');
           return;
         }
         if (result.workId !== workId || (kind === 'inspect' && (result.operationId !== draft!.operationId ||
@@ -586,7 +586,7 @@ export class ReaderWorkMapsPanel {
             this.options.remember(map.mapDocumentId);
           }
         }
-        this.say('notice', '已保存到当前工作区。');
+        this.say('notice', '已保存到当前项目。');
         this.display(map);
         const revision = ++this.readRevision;
         void this.readRows(() => active() && revision === this.readRevision, map);

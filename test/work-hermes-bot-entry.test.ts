@@ -6,17 +6,17 @@ import type {CatalogWork} from '../src/work/catalog.ts';
 const W='20261130120000-aaaaaaa';
 const row:CatalogWork={id:W,record:{value:{id:W,title:'合成项目',goal:'',status:'active'}},resume:{value:null},
   documents:{value:[]},tasks:{value:[]},chats:{value:[]},rooms:{value:[]}};
-test('Work conversations opens two separately owned group routes; navigation and tab disposal close the scoped panel',async()=>{
+test('Work conversations opens the Hermes group route; navigation and tab disposal close the scoped panel',async()=>{
   const dom=new JSDOM('<body><main></main></body>',{pretendToBeVisual:true});
   const root=dom.window.document.querySelector('main')!, loaded:string[]=[];
   const none=async()=>{};
   const page=new WorkPage(root,{context:null,catalog:{load:async()=>({works:[row],continueWorks:[],recentTasks:{kind:'found',value:[]}})},
-    actions:{enter:none,resume:none,openDocument:none,task:none,create:none,linkDocument:none,associateRoom:none},
+    actions:{enter:none,resume:none,openDocument:none,task:none,create:none,linkDocument:none},
     botRooms:(id)=>({listLinked:async()=>{loaded.push(id);return [];},discover:async()=>[],open:async()=>{throw Error('unexpected');},link:none,unlink:none,send:none})});
   try{
     page.show({kind:'detail',workId:W,section:'sessions'});await page.refresh();
     const click=(selector:string)=>{const control=root.querySelector<HTMLButtonElement>(selector);assert.ok(control,selector);control.click();};
-    assert.match(root.querySelector('[data-session-kind="ekko"]')?.textContent||'',/Ekko|EKKO/);
+    assert.equal(root.querySelector('[data-session-kind="ekko"],[data-page-action="associate-room"]'),null);
     const groups=root.querySelector('[data-session-kind="hermes-bots"]')!;
     assert.equal(groups.getAttribute('aria-label'),'Hermes 群聊');
     assert.equal(groups.querySelector('h3')?.textContent,'Hermes 群聊');

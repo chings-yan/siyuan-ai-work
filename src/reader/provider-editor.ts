@@ -378,7 +378,7 @@ export class ReaderProviderEditor {
   private confirmRemoval(provider:ReaderApiProvider){
     if(!this.visible()||this.writing||!this.snapshot?.providers.includes(provider))return;
     this.resetForm();this.removing=provider;this.field('list').hidden=true;this.field('removal').hidden=false;this.button('reload').hidden=true;
-    this.field('remove-question').textContent='移除「'+provider.name+'」？使用它的工作区需要重新选择模型。';
+    this.field('remove-question').textContent='移除「'+provider.name+'」？使用它的项目需要重新选择模型。';
     this.status('');this.button('cancel-remove').focus();
   }
   cancel(){

@@ -207,8 +207,17 @@ function serveChoices(directory) {
     for (const model of provider.models.slice(0, 10_000)) {
       if (!token(model) || provider.unavailable_models?.includes(model)) continue;
       const key = modelKey(provider.slug, model, '');
-      const entry = { choice: { key, model, provider: provider.slug, label: model, reasoningEfforts: null }, mode: '', reasoning: provider.capabilities?.[model]?.reasoning };
-      if (entries.has(key) && entries.get(key).reasoning !== entry.reasoning) ambiguous.add(key);
+      const meta = provider.capabilities?.[model];
+      // Serve may publish a strict per-model subset. Never widen it to the
+      // gateway's full request vocabulary, even if a refresh reports [].
+      const declared = meta?.reasoning_efforts;
+      const reasoningEfforts = declared === undefined || meta?.reasoning === false ? null :
+        Array.isArray(declared) && declared.length <= 32 ?
+          REQUESTED_EFFORTS.filter(v => v !== '' && declared.includes(v)) : [];
+      const entry = { choice: { key, model, provider: provider.slug, label: model, reasoningEfforts }, mode: '', reasoning: meta?.reasoning };
+      const prior = entries.get(key);
+      if (prior && (prior.reasoning !== entry.reasoning ||
+          JSON.stringify(prior.choice.reasoningEfforts) !== JSON.stringify(reasoningEfforts))) ambiguous.add(key);
       entries.set(key, entry);
     }
   }
@@ -261,9 +270,11 @@ async function readServe(source, transport, step) {
   const selected = entries.find(entry => entry.choice.key === current.modelKey);
   const fence = native && counter(native.generation);
   const canSetModel = Boolean(fence && entries.length && current.model !== null && current.provider !== null);
-  const canSetReasoning = Boolean(fence && selected && selected.reasoning !== false && current.reasoningEffort !== null && REQUESTED_EFFORTS.includes(current.reasoningEffort));
+  const declared = selected?.choice.reasoningEfforts;
+  const canSetReasoning = Boolean(fence && selected && selected.reasoning !== false && (declared == null || declared.length) &&
+    current.reasoningEffort !== null && REQUESTED_EFFORTS.includes(current.reasoningEffort));
   return snapshot(source, current, entries, { canSetModel, canSetReasoning,
-    reasoningMode: canSetReasoning ? 'requested' : 'unavailable', reasoningOptions: canSetReasoning ? [...REQUESTED_EFFORTS] : null,
+    reasoningMode: canSetReasoning ? 'requested' : 'unavailable', reasoningOptions: canSetReasoning ? (declared ? ['', ...declared] : [...REQUESTED_EFFORTS]) : null,
     ...(!canSetModel ? { reason: 'protocol_unsupported' } : !canSetReasoning ? { reason: 'reasoning_unavailable' } : {}) }, native);
 }
 async function writeServe(source, before, change, entry, transport, step) {

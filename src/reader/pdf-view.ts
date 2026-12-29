@@ -10,7 +10,7 @@ export const readerMaterialSwitch = `<div class="reader-resource-switch" data-re
 </div>`;
 export const readerPdfViewport = `<div class="reader-pdf-view" data-reader-pdf-view hidden>
   <div class="reader-pdf-actions" data-reader-pdf-actions hidden>
-    <form data-reader-pdf-jump title="记住手动指定的页码，供此工作区下次打开">
+    <form data-reader-pdf-jump title="记住手动指定的页码，供此项目下次打开">
       <label>打开页码 <input data-reader-pdf-page type="number" min="1" step="1" inputmode="numeric" placeholder="1" aria-label="手动指定打开页码" required></label>
       <button type="submit">跳转并记住</button>
     </form>
@@ -149,7 +149,7 @@ export class ReaderPdfView {
       // an existing book and its editors. A failed restore is not a match.
       if(shelfPdf)return restored.then(()=>{
         if(this.mode!=='pdf'||this.attachment?.attachmentDocumentId!==shelfPdf.attachmentDocumentId||
-           this.attachment.assetPath!==shelfPdf.assetPath)throw Error('上次阅读的 PDF 已变化，请在工作区重新打开这份资料。');
+           this.attachment.assetPath!==shelfPdf.assetPath)throw Error('上次阅读的 PDF 已变化，请在项目重新打开这份资料。');
       });
     }else if(initial==='pdf'||(initial!=='document'&&this.options.state().activeResource.kind==='pdf')){
       this.unavailable='当前环境无法读取已选择的 PDF。';this.setMode('unavailable');
@@ -206,7 +206,7 @@ export class ReaderPdfView {
     try {
       const attachment=await this.read();if(!this.current(intent)||!isCurrent())return;
       if(expected&&(attachment?.attachmentDocumentId!==expected.attachmentDocumentId||attachment.assetPath!==expected.assetPath))
-        throw Error('上次阅读的 PDF 已变化，请在工作区重新打开这份资料。');
+        throw Error('上次阅读的 PDF 已变化，请在项目重新打开这份资料。');
       if(!attachment){
         if(this.mode!=='document'){
           this.unavailable='未找到本篇的 PDF 附件。可以返回思源原文，或在资料栏核对附件。';
@@ -283,8 +283,8 @@ export class ReaderPdfView {
     }
     this.q('[data-reader-pdf-card-title]').textContent=this.attachment?.fileName??text;
     this.q('[data-reader-pdf-card-action]').textContent=this.primaryFailure==='unavailable'?this.readError:
-      this.primaryFailure==='pending'?'返回工作区的「资料」完成 PDF 导入。':
-      this.attachment?(pdf?'PDF 原页 · 正在阅读':'查看 PDF 原页'):'每篇可绑定一份 PDF，同篇工作区共享。';
+      this.primaryFailure==='pending'?'返回项目的「资料」完成 PDF 导入。':
+      this.attachment?(pdf?'PDF 原页 · 正在阅读':'查看 PDF 原页'):'每篇可绑定一份 PDF，同篇项目共享。';
     this.q('[data-reader-material-title]').textContent=workspace.sourceTitle;
     this.refreshCitation();
   }

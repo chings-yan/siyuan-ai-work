@@ -5,6 +5,7 @@ import {projectTodos,scopesOf,within} from '../todos/projection.ts';
 import type {TodoMeta,TodoService} from '../todos/service.ts';
 import type {NativeTodo, TodoSeed, VerifyGroupWork, WorkGroupScope} from '../todos/types.ts';
 import {taskFocusButton,updateTaskFocusButton,taskFocusError,type TaskFocusPort} from './task-focus-controls.ts';
+import {projectStyle} from './project-color.ts';
 import {pageIcon} from './page-icons.ts';
 
 const views = {all:'最近', today:taskLabels.today, inbox:taskLabels.inbox};
@@ -20,7 +21,7 @@ export interface HomeTodoPort {
 const limit=3;
 const allTasksLabel='查看全部';
 const escape=(s:string)=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]!);
-const empty={all:'暂时没有未完成的任务。',today:taskLabels.emptyToday+'。',inbox:'收集箱已清空。未分配工作区的任务会显示在这里。'};
+const empty={all:'暂时没有未完成的任务。',today:taskLabels.emptyToday+'。',inbox:'收集箱已清空。未分配项目的任务会显示在这里。'};
 
 // The Home preview is independent of the legacy task integration. It never
 // retains a copy of the journal, or starts a query for each workspace.
@@ -91,7 +92,7 @@ export class HomeTodos {
   }
   markup(compact=false):string {
     const tabs=Object.entries(views).filter(([key])=>!compact||key!=='inbox').map(([key,title])=>
-      `<button type="button" data-page-action="todo-filter" data-todo-view="${key}" aria-pressed="${key===this.view}" title="${key==='all'?'最近创建的未完成任务':key==='today'?taskLabels.todayHint:'未分配工作区'}">${title}</button>`).join('');
+      `<button type="button" data-page-action="todo-filter" data-todo-view="${key}" aria-pressed="${key===this.view}" title="${key==='all'?'最近创建的未完成任务':key==='today'?taskLabels.todayHint:'未分配项目'}">${title}</button>`).join('');
     return `<section data-home-todos aria-label="${taskLabels.tasks}">
       <div class="sac-todo-bar"><h2>${taskLabels.tasks}</h2>
         <div class="sac-todo-views" role="group" aria-label="筛选任务">${tabs}</div>
@@ -118,8 +119,8 @@ export class HomeTodos {
       const day=date===today?'今天':date?.startsWith(today.slice(0,4))?date.slice(5):date;
       const rules=escape(scheduleRules(meta));
       const when=due&&clock?`<time datetime="${escape(due)}" ${rules?'title="'+rules+'"':''} ${clock.late?'data-overdue':''}>${clock.prefix}${escape(day!)}${due.length>10?' '+escape(due.slice(11))+escape(clock.end):''}</time>`:'';
-      const owner=name?`<button type="button" data-page-action="work-todos" data-work-id="${escape(workId!)}" aria-haspopup="dialog" title="查看工作区任务 · ${escape(name)}">${pageIcon('layers')}<span>${escape(name)}</span></button>`
-        :workId?'<span>工作区暂不可用</span>':'<span>收集箱</span>';
+      const owner=name?`<button type="button" data-page-action="work-todos"${projectStyle(workId)} data-work-id="${escape(workId!)}" aria-haspopup="dialog" title="查看项目任务 · ${escape(name)}">${pageIcon('layers')}<span>${escape(name)}</span></button>`
+        :workId?'<span>项目暂不可用</span>':'<span>收集箱</span>';
       return `<div data-home-todo="${escape(task.id)}">
         <button type="button" data-page-action="todo-toggle" aria-label="${meta?.repeat?taskLabels.completeOnce:'完成任务'} ${title}" title="${meta?.repeat?taskLabels.completeOnce+' · '+rules:taskLabels.complete}" ${this.writing?'disabled':''}><span></span></button>
         <button type="button" data-page-action="todo-source" ${this.changed?'data-agenda-source="'+escape(task.id)+'"':''} title="在思源打开 · ${title}">${important?'<span aria-label="重要">★</span> ':''}${task.marker==='/'?'<span>进行中 · </span>':''}${title}${category?'<span class="sac-todo-category">'+escape(category)+'</span>':''}</button>
@@ -141,11 +142,11 @@ export class HomeTodos {
     const add=this.root.querySelector<HTMLButtonElement>('[data-home-todos] [data-page-action=todo-add]');
     if(add){
       add.disabled=this.group?.works.size===0;
-      add.title=add.disabled?'请先新建工作区或切换分组':taskLabels.create;
+      add.title=add.disabled?'请先新建项目或切换分组':taskLabels.create;
     }
     const inbox=this.root.querySelector<HTMLButtonElement>('[data-todo-view=inbox]');
     if(inbox){
-      inbox.title=this.group?'打开独立收集箱，查看未分配工作区的任务':'未分配工作区';
+      inbox.title=this.group?'打开独立收集箱，查看未分配项目的任务':'未分配项目';
       if(this.group)inbox.setAttribute('aria-haspopup','dialog');else inbox.removeAttribute('aria-haspopup');
     }
     const chip=this.root.querySelector<HTMLButtonElement>('[data-page-action=clear-todo-category]');
@@ -252,7 +253,7 @@ export class HomeTodos {
     try{
       const state=focus.getState(task.id);
       if(group&&(!meta?.workId||!await this.port.verifyGroupWork?.(meta.workId,group)))
-        throw Error('工作区已移组或暂不可用，请刷新。');
+        throw Error('项目已移组或暂不可用，请刷新。');
       if(!current())return;
       if(state!==focus.getState(task.id))throw Error('专注状态已变化，请重新操作。');
       const message=await focus.press(task,meta?.workId);
@@ -288,7 +289,7 @@ export class HomeTodos {
       this.rows=this.rows.filter(row=>row.task.id!==task.id);
     }catch{
       if(!current())return;
-      this.undo=undefined;this.status=group?'任务或工作区可能已变化，请刷新后重试。':'任务可能已变化，请核对原文。';
+      this.undo=undefined;this.status=group?'任务或项目可能已变化，请刷新后重试。':'任务可能已变化，请核对原文。';
     }finally{
       this.writing=false;
       if(!this.disposed){this.paint();this.refresh();this.changed?.();}

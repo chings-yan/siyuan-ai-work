@@ -33,7 +33,7 @@ export async function resolveReadingModel(service: ModelPort, workId: string, us
   const {agents,sources}=catalog.value,saved=selection.value;
   const result: ReadingModelResolution = {agents, agent:null, inherited:saved.inherited, issue:'', unconfigured:false};
   if (saved.conflict) {
-    result.issue = '原有导图和题卡选择不同，请选择此工作区的阅读模型。';
+    result.issue = '原有导图和题卡选择不同，请选择此项目的阅读模型。';
   } else if (saved.unavailable || saved.agent) {
     const previous = saved.unavailable ?? saved.agent!;
     result.agent = !saved.unavailable && agents.find(choice => sameReviewChoice(choice,previous)) || null;
@@ -51,7 +51,7 @@ export async function resolveReadingModel(service: ModelPort, workId: string, us
     if(result.agent)return result;
     result.unconfigured = true;
     const empty=sources?(readingConnectionIssue(catalog.value)?.message??sourceIssueMessage('hermes',sources.hermes,true))+sourceIssueMessage('api',sources.api,true):'尚无可用的阅读模型。';
-    result.issue=agents.length?'请选择此工作区的阅读模型。':empty+'请打开「阅读模型」检查接入方式。';
+    result.issue=agents.length?'请选择此项目的阅读模型。':empty+'请打开「阅读模型」检查接入方式。';
   }
   return result;
 }

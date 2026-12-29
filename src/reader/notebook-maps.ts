@@ -70,7 +70,7 @@ export async function notebookMaps(options:Origin&{
         saved(id,entry.title,()=>library.loadAiMap(workspace,id));
       }
     }catch{warning='已保存的 AI 导图暂时无法读取。';}
-  }else warning='当前阅读方式无法读取 AI 导图。请在工作区打开这份资料。';
+  }else warning='当前阅读方式无法读取 AI 导图。请在项目打开这份资料。';
   const index=items.findIndex(item=>item.id===selectedId);
   if(index>0)items.unshift(...items.splice(index,1));
   return {items,warning,pending};

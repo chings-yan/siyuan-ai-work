@@ -96,7 +96,10 @@ test('快速新增仅列组内工作区，需要明确选择，保留时间和�
   const f=await mount(t,{kind:'new',group:reading,category:'整理'});
   assert.equal(f.stats.reads,1);assert.equal(f.queries.length,0);
   assert.equal(f.get('img'),null);
-  assert.doesNotMatch(f.get('datalist').innerHTML,/外组专用/);
+  f.input('category').click();
+  assert.match(f.get('[role=listbox]').textContent!,/讨论/);
+  assert.doesNotMatch(f.get('[role=listbox]').textContent!,/外组专用/);
+  f.input('category').click();
   const work=f.doc.querySelector<HTMLSelectElement>('[name=work]')!;
   assert.deepEqual([...work.options].map(o=>o.value),['',a,b]);
   f.input('title').value='整理第二章';
@@ -124,7 +127,7 @@ test('唯一未分组工作区自动带入，保留新增项，空组不写入�
   assert.deepEqual(f.ids(),[key(1),key(9)]);
   assert.equal(f.stats.state.items[key(9)].workId,a);
   const empty=await mount(t,{kind:'new',group:{name:'空组',works:new Map()}});
-  assert.match(empty.get('.plan-editor').textContent!,/没有可用工作区/);
+  assert.match(empty.get('.plan-editor').textContent!,/没有可用项目/);
   assert.equal((empty.get('[data-plan=save]') as HTMLButtonElement).disabled,true);
   assert.equal(empty.stats.creates,0);assert.equal(empty.stats.reads,0);
 });
@@ -137,7 +140,7 @@ test('组外和已移组的工作区不写入，异步核对期间关闭页面�
   moved.input('title').value='保留输入';
   await moved.click('[data-plan=save]');
   assert.equal(moved.stats.creates,0);assert.equal(moved.input('title').value,'保留输入');
-  assert.match(moved.get('.plan-error').textContent!,/工作区/);
+  assert.match(moved.get('.plan-error').textContent!,/项目/);
   let release!:(value:boolean)=>void;
   const waiting=await mount(t,{kind:'new',group:solo},()=>new Promise(resolve=>{release=resolve;}));
   waiting.input('title').value='不应添加';
@@ -168,4 +171,29 @@ test('组内编辑、改期、撤销沿用当前归属，其他窗口已将待�
   await f.click('[data-plan=toggle]');
   assert.match(f.get('.plan-error').textContent!,/归属已变化/);
   assert.equal(f.stats.state.items[key(1)].workId,other);
+});
+
+test('项目色跨月周日、待安排和当日记录保持一致，全天项目任务不出现时间拖柄',async t=>{
+  const f=await mount(t,{kind:'browse',group:reading});
+  const event=(n:number)=>f.get('[data-event="'+key(n)+'"]');
+  const color=(n:number)=>event(n).style.getPropertyValue('--hwb-project');
+  const first=color(1),second=color(2);
+  assert.ok(first&&second&&first!==second);
+  assert.match(event(1).title,/项目「读 <img>」/);
+  assert.equal(f.get('img'),null);
+  assert.equal(event(1).querySelector('[data-resize]'),null);
+  await f.click('[data-plan=backlog]');
+  assert.equal(color(5),first);assert.equal(color(7),second);
+  f.stats.state.items[key(1)].due=date+'T11:00';
+  f.stats.state.items[key(1)].important=true;
+  for(const view of ['week','day']){
+    await f.click('[data-plan-view='+view+']');
+    assert.equal(color(1),first);assert.equal(color(2),second);
+    assert.ok(event(1).style.top);assert.ok(event(1).querySelector('[data-resize]'));
+    assert.equal(event(2).querySelector('[data-resize]'),null);
+    assert.match(event(1).getAttribute('aria-label')!,/重要/);
+  }
+  await f.filter('整理');assert.equal(color(1),first);
+  await f.click('[data-cal=activity]');
+  assert.equal(f.get('[data-items] [data-project-color]').style.getPropertyValue('--hwb-project'),first);
 });

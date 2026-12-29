@@ -2,11 +2,12 @@ import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import type {ShelfPort,ShelfEntry} from '../src/work/shelf.ts';
+import type {ProjectTaskService} from '../src/work/project-tasks.ts';
 import {WorkPage} from '../src/work/page.ts';
 import type {CatalogWork} from '../src/work/catalog.ts';
 import type {ScenePorts,WorkArea} from '../src/work/work-scenes.ts';
 import {homeTodoSource,dueDays} from '../src/work/calendar-due.ts';
-import type {TodoSeed,TodoKernel,WorkGroupScope} from '../src/todos/types.ts';
+import type {TodoSeed,TodoKernel,WorkGroupScope,NativeTodo} from '../src/todos/types.ts';
 import type {TodoState} from '../src/todos/service.ts';
 
 const tick=()=>new Promise<void>(resolve=>setImmediate(resolve));
@@ -17,7 +18,7 @@ function work(n:number):CatalogWork{
   return {id:key,record:{value:{id:key,title:'书目 '+n,goal:'',status:n===5?'completed':'active',group:n<3?'阅读':'项目'}},
     tasks:{value:[]},rooms:{value:[]},chats:{value:[]},documents:{value:[]},resume:{value:null}};
 }
-async function mount(t:TestContext,shelf?:ShelfPort,direct=false){
+async function mount(t:TestContext,shelf?:ShelfPort,direct=false,todayNote?:()=>void,projectService?:ProjectTaskService){
   const dom=new JSDOM('<main></main>',{pretendToBeVisual:true});
   const root=dom.window.document.querySelector('main')!;
   const works=[1,2,3,4,5].map(work);
@@ -26,6 +27,7 @@ async function mount(t:TestContext,shelf?:ShelfPort,direct=false){
   const service=homeTodoSource({kernel:{list:async()=>[]} as unknown as TodoKernel,read:async()=>state,toggle:async task=>task});
   const calendars:{state:Parameters<ScenePorts['calendar']>[1];group?:WorkGroupScope}[]=[];
   const tasks:TodoSeed[]=[];
+  const projectTasks:string[]=[],added:string[]=[];
   const callbacks:(()=>void)[]=[];
   function panel<T>(host:HTMLElement,read:()=>T,closed:()=>void){
     assert.equal(info.active++,0);
@@ -33,7 +35,7 @@ async function mount(t:TestContext,shelf?:ShelfPort,direct=false){
     const el=host.ownerDocument.createElement('section');host.append(el);
     return {canLeave:()=>!info.dirty,snapshot:read,dispose:()=>{info.active--;el.remove();closed();}};
   }
-  const page=new WorkPage(root,{shelf,context:null,taskIntegration:false,
+  const page=new WorkPage(root,{shelf,projectService,context:null,taskIntegration:false,
     scenes:{
       calendar(host,state,group,closed){
         calendars.push({state,group});
@@ -41,11 +43,12 @@ async function mount(t:TestContext,shelf?:ShelfPort,direct=false){
       },
       tasks(host,seed,section,closed){
         tasks.push(seed);callbacks.push(()=>{section('inbox');closed();});
-        return panel(host,()=>({view:seed.view!,category:seed.category,keyword:seed.keyword,filters:seed.filters}),closed);
+        return panel(host,()=>({layout:seed.layout,view:seed.view!,category:seed.category,keyword:seed.keyword,filters:seed.filters}),closed);
       }
     },
     catalog:{load:async()=>{info.reads++;return {works,continueWorks:[works[3]],recentTasks:{kind:'found',value:[]}};}},
-    actions:{enter:noop,create:noop,openDocument:noop,linkDocument:noop,resume:noop,setGroup:noop,
+    actions:{todayNote,enter:noop,create:noop,openDocument:noop,linkDocument:noop,resume:noop,setGroup:noop,
+      todos:key=>projectTasks.push(key!),addTodo:key=>added.push(key),
       openChat:async(_,link)=>{info.chats.push(link.connectionId);},calendar:()=>{info.external++;}},
     homeCalendar:{now:()=>new Date('2028-03-01T12:00'),agenda:{...service,reschedule:async()=>state},
       history:{month:async()=>{info.history++;return [];}},
@@ -60,11 +63,31 @@ async function mount(t:TestContext,shelf?:ShelfPort,direct=false){
   }
   const active=()=>find('.sac-nav-pages [aria-current=page]').dataset.area;
   const go=(area:WorkArea)=>click('.sac-nav-pages [data-area='+area+']');
-  const group=(name:string)=>change('[data-work-group-filter]',name);
+  const group=(name:string)=>click('[data-page-action=filter-group][value="'+name+'"]');
   if(direct)page.show({kind:'home',area:'shelf'});
   await page.refresh();await tick();
-  return {info,works,page,root,calendars,tasks,callbacks,go,group,active,click,find,change};
+  return {info,works,page,root,calendars,tasks,callbacks,go,group,active,click,find,change,added,projectTasks};
 }
+
+test('最近项目和项目列表可直接添加任务，查看和添加锁定所点项目，保留搜索和筛选',async t=>{
+  const f=await mount(t);
+  const add='[data-page-action=add-todo]',list='[data-page-action=work-todos]';
+  f.click('[data-work-card="'+id(4)+'"] '+add);
+  assert.deepEqual(f.added,[id(4)]);
+  assert.equal(f.active(),'home');
+  f.go('works');
+  f.change('[data-work-search]','书目 2','input');
+  f.click(list);f.click(add);
+  assert.deepEqual(f.projectTasks,[id(2)]);
+  assert.deepEqual(f.added,[id(4),id(2)]);
+  assert.equal(f.active(),'works');
+  assert.equal(f.find('[data-work-search]').value,'书目 2');
+  assert.equal(f.info.created,0);
+  assert.equal(f.info.reads,1);
+  f.find(add).dataset.workId=id(1);f.click(add);
+  f.works[1].record.value!.id=id(3);f.click(list);
+  assert.equal(f.added.length,2);assert.equal(f.projectTasks.length,1);
+});
 
 test('首页只预览三项，工作区列表保留搜索和状态，详情返回和直接点击导航都恢复上次位置',async t=>{
   const f=await mount(t);
@@ -90,11 +113,12 @@ test('日历任务联动分组和分类，收集箱保留独立筛选，跨页�
   const f=await mount(t);
   f.group('阅读');f.go('calendar');
   const cal=f.calendars[0];
+  assert.equal(cal.state.view,'month');
   assert.deepEqual([...cal.group!.works.keys()],[id(1),id(2)]);
-  Object.assign(cal.state,{view:'month',day:'2028-04-15',category:'书评'});
+  Object.assign(cal.state,{view:'week',day:'2028-04-15',category:'书评'});
   f.go('tasks');
   assert.equal(f.tasks[0].workNames?.get(id(4)),'书目 4');
-  assert.equal(f.tasks[0].category,'书评');assert.equal(f.tasks[0].group,cal.group);
+  assert.equal(f.tasks[0].layout,'board');assert.equal(f.tasks[0].category,'书评');assert.equal(f.tasks[0].group,cal.group);
   const filters={day:'2028-04-16',important:true,source:'one'};
   Object.assign(f.tasks[0],{keyword:'笔记',view:'later',filters});
   f.go('inbox');assert.equal(f.tasks[1].view,'inbox');
@@ -116,7 +140,7 @@ test('草稿阻止换组和跳页，隐藏时回收干净面板并且仅恢复�
   const f=await mount(t);
   f.go('tasks');f.info.dirty=true;
   f.go('calendar');f.group('项目');f.page.show({kind:'home'});f.page.refreshHomeTodos();
-  assert.equal(f.active(),'tasks');assert.equal(f.find('[data-work-group-filter]').value,'*');
+  assert.equal(f.active(),'tasks');assert.equal(f.find('[data-work-group-filter] [aria-pressed=true]').value,'*');
   f.root.hidden=true;f.page.releaseHiddenRows();assert.equal(f.info.active,1);
   f.root.hidden=false;f.page.refreshReadingProgress();
   assert.equal(f.info.created,1);
@@ -126,6 +150,17 @@ test('草稿阻止换组和跳页，隐藏时回收干净面板并且仅恢复�
   assert.equal(f.tasks[1].keyword,'恢复');assert.equal(f.info.created,2);
   assert.ok(f.page.focusScene('tasks'));assert.ok(!f.page.focusScene('calendar'));
   f.page.dispose();assert.equal(f.info.active,0);
+});
+
+test('日历保留单日选择，回到首页明确切周后从侧栏进入也跟随周视图',async t=>{
+  const f=await mount(t);
+  f.go('calendar');
+  Object.assign(f.calendars[0].state,{view:'day',day:'2028-03-12',category:'分享'});
+  f.go('tasks');f.go('calendar');
+  assert.deepEqual(f.calendars[1].state,f.calendars[0].state);
+  f.go('home');f.click('[data-agenda-view=week]');await tick();
+  f.go('calendar');
+  assert.deepEqual(f.calendars[2].state,{view:'week',day:'2028-03-12',category:'分享',planning:true});
 });
 
 test('从首页放大明确采用当前周月选择，刷新时保留组内最新成员',async t=>{
@@ -182,6 +217,26 @@ function shelfFixture(){
   return {opened,catalogs,port};
 }
 
+for(const shelf of [true,false])test('先项目再任务，收集箱可单独进入 · '+(shelf?'含书架':'无书架'),async t=>{
+  const f=await mount(t,shelf?shelfFixture().port:undefined);
+  const nav=()=>Array.from(f.root.querySelectorAll<HTMLButtonElement>('.sac-nav-pages button'),b=>[b.dataset.area,b.textContent]);
+  const expected=[['home','首页'],...(shelf?[['shelf','书架']]:[]),['calendar','日历'],['works','项目'],['tasks','任务'],['inbox','收集箱']];
+  assert.deepEqual(nav(),expected);
+  assert.deepEqual(Array.from(f.root.querySelectorAll('.sac-home-main h2'),h=>h.textContent),
+    [...(shelf?['继续阅读']:[]),'日历','最近项目','任务']);
+  assert.equal(f.find('.sac-page-header [data-page-action=create]').textContent,'新建项目');
+  assert.equal(f.find('.sac-page-header [data-area=works]').textContent,'项目列表');
+  f.works[0].record.value!.title='工作区设计研究';
+  f.go('works');
+  assert.equal(f.active(),'works');
+  assert.equal(f.find('.sac-page-header h2').textContent,'项目');
+  assert.equal(f.find('[data-work-card="'+id(1)+'"] [data-page-action=detail]').getAttribute('aria-label'),'进入项目 工作区设计研究');
+  f.go('tasks');assert.equal(f.active(),'tasks');
+  f.go('inbox');assert.equal(f.active(),'inbox');
+  assert.equal(f.tasks.at(-1)?.view,'inbox');
+  assert.deepEqual(nav(),expected);
+});
+
 test('书架常驻首页，筛选工作区不会丢书，切回读过的页面仍可搜索原文和返回工作区',async t=>{
   const s=shelfFixture(),f=await mount(t,s.port);
   assert.equal(f.root.querySelectorAll('.sac-nav-pages button').length,6);
@@ -207,7 +262,7 @@ test('书架常驻首页，筛选工作区不会丢书，切回读过的页面�
   assert.equal(f.active(),'shelf');
   assert.equal(f.find('[data-shelf-search]').value,'文章 4');
   f.go('works');await tick();
-  assert.equal(f.find('[data-work-group-filter]').value,'阅读');
+  assert.equal(f.find('[data-work-group-filter] [aria-pressed=true]').value,'阅读');
   assert.equal(f.root.querySelectorAll('[data-work-card]').length,2);
 });
 
@@ -267,4 +322,117 @@ test('首页和侧栏重新打开书架时显示自己选的书，阅读页暂�
   f.click('[data-shelf-all]');await tick();
   assert.equal(f.find('[data-shelf-mode=books]').getAttribute('aria-pressed'),'true');
   assert.equal(f.find('[data-shelf-search]').value,'');
+});
+
+test('主页与完整日历双向沿用所选日期和日视图，不额外挂载日历',async t=>{
+  const f=await mount(t);
+  f.click('[data-agenda-view=day]');await tick();
+  f.click('[data-trend-action=prev]');await tick();
+  f.click('[data-trend-action=expand]');
+  assert.deepEqual(f.calendars[0].state,{day:'2028-02-29',view:'day',category:undefined,planning:true});
+  assert.equal(f.info.active,1);assert.equal(f.info.external,0);
+  Object.assign(f.calendars[0].state,{day:'2029-01-01'});
+  f.go('home');await tick();
+  assert.ok(f.find('[data-agenda-view=day][aria-pressed=true]'));
+  assert.equal(f.find('[data-selected][data-month-day]').dataset.monthDay,'2029-01-01');
+  f.click('[data-trend-action=prev]');await tick();
+  assert.equal(f.find('[data-selected][data-month-day]').dataset.monthDay,'2028-12-31');
+  f.click('[data-agenda-view=week]');await tick();
+  assert.equal(f.find('[data-selected][data-month-day]').dataset.monthDay,'2028-12-31');
+  assert.equal(f.info.active,0);assert.equal(f.info.history,0);
+});
+
+test('今日笔记始终一键打开原生日记，分组常显并共享筛选，不重读项目',async t=>{
+  let opened=0;
+  const f=await mount(t,undefined,false,()=>{opened++;});
+  const today='.sac-nav-pages [data-page-action=today-note]';
+  assert.equal(f.find(today).textContent,'今日笔记');
+  assert.deepEqual(Array.from(f.root.querySelectorAll('.sac-nav-groups button'),b=>[b.getAttribute('value'),b.querySelector('small')?.textContent]),[['*','5'],['项目','3'],['阅读','2']]);
+  f.group('阅读');
+  f.go('tasks');f.click(today);
+  assert.equal(f.info.active,1);
+  assert.equal(f.tasks.at(-1)?.group?.name,'阅读');
+  f.group('*');f.go('calendar');f.click(today);
+  assert.equal(f.calendars.at(-1)?.group,undefined);
+  assert.equal(f.active(),'calendar');
+  assert.equal(opened,2);assert.equal(f.info.reads,1);
+});
+
+test('最近项目原地展开任务，按项目读取、添加和完成，项目名和文档分别进入详情和资料',async t=>{
+  const box=id(101),rootId=id(102),calls:string[][]=[];
+  const state:TodoState={schema:1,scopes:[],inbox:{id:rootId,box,title:'收集箱'},items:{}};
+  const rows=new Map<string,NativeTodo>();
+  function add(n:number,workId:string,title:string){
+    const task={id:id(n),box,rootId,title,done:false,updated:'1'};
+    rows.set(task.id,task);state.items[task.id]={manual:true,box,rootId,workId};
+    return task;
+  }
+  for(let i=10;i<14;i++)add(i,id(4),'阅读 '+i);
+  add(20,id(2),'交流');
+  const service:ProjectTaskService={
+    kernel:{list:async({ids})=>{calls.push([...ids!]);return ids!.map(i=>rows.get(i)!);}} as TodoKernel,
+    reorder:async()=>{throw Error('unexpected reorder');},reparent:async()=>{throw Error('unexpected reparent');},
+    read:async()=>state,
+    toggle:async task=>{const updated={...task,done:!task.done};rows.set(task.id,updated);return updated;},
+    add:async input=>({task:add(21,input.fields.workId!,input.title)})
+  };
+  const f=await mount(t,undefined,false,undefined,service);
+  const wait=()=>new Promise(r=>setTimeout(r,100));
+  const card=(n:number)=>'[data-work-card="'+id(n)+'"] ';
+  const arrow=(n:number)=>card(n)+'[data-page-action=toggle-project-todos]';
+  const summary=(n:number)=>card(n)+'[data-project-summary]';
+  const compose=card(4)+'[data-project-compose]';
+  const shown=(n:number)=>f.root.querySelectorAll(card(n)+'[data-project-task]').length;
+  await wait();
+  assert.deepEqual(calls,[]);
+  const docs=card(4)+'[data-page-action=project-docs]';
+  assert.equal(f.find(arrow(4)).textContent,'任务');
+  assert.equal(f.find(arrow(4)).title,'展开任务');
+  assert.equal(f.find(card(4)+'[data-page-action=add-todo]').textContent,'添加任务');
+  assert.equal(f.find(docs).textContent,'文档');
+  f.click(docs);await tick();
+  assert.equal(f.find('[data-section][aria-current]').dataset.section,'documents');
+  f.click('[data-page-action=back]');await wait();
+  assert.equal(f.active(),'home');
+  assert.deepEqual(calls,[]);
+  assert.equal(f.find(arrow(4)).getAttribute('aria-expanded'),'false');
+  assert.equal(f.find(summary(4)).hidden,true);
+  f.click(arrow(4));await wait();
+  assert.equal(f.active(),'home');
+  assert.equal(f.find(arrow(4)).getAttribute('aria-expanded'),'true');
+  assert.equal(f.find(arrow(4)).title,'收起任务');
+  assert.equal(shown(4),3);
+  assert.deepEqual(calls,[[10,11,12,13].map(id)]);
+  f.click(arrow(4));
+  assert.equal(f.find(summary(4)).childElementCount,0);
+  f.click(card(4)+'[data-page-action=add-todo]');await tick();
+  f.change(compose+' input','新任务','input');
+  f.click(arrow(4));f.click(arrow(4));await wait();
+  assert.equal(f.find(compose+' input').value,'新任务');
+  f.click(arrow(2));await wait();
+  assert.equal(shown(2),1);
+  assert.deepEqual(calls.at(-1),[id(20)]);
+  assert.equal(f.find(compose+' input').value,'新任务');
+  f.click(compose+' [type=submit]');await tick();
+  assert.equal(state.items[id(21)].workId,id(4));
+  assert.equal(f.added.length,0);
+  f.click('[data-project-task="'+id(21)+'"] [data-pt=toggle]');await tick();
+  assert.equal(rows.get(id(21))?.done,true);
+  f.click(arrow(2));f.click(card(4)+'[data-pt=undo]');await tick();
+  assert.equal(rows.get(id(21))?.done,false);
+  f.click(card(4)+'[data-page-action=detail]');await tick();
+  assert.equal(f.find('[data-section][aria-current]').dataset.section,'tasks');
+  f.click('[data-page-action=back]');await wait();
+  assert.equal(f.find(arrow(4)).getAttribute('aria-expanded'),'true');
+  f.go('works');await wait();
+  assert.equal(f.find(arrow(4)).textContent,'任务');
+  assert.equal(f.find(docs).textContent,'文档');
+  assert.equal(shown(4),3);
+  assert.equal(shown(2),1);
+  f.click(arrow(4));
+  assert.equal(shown(4),0);
+  assert.equal(shown(2),1);
+  f.go('home');await wait();
+  assert.equal(shown(4),3);
+  assert.equal(shown(2),0);
 });

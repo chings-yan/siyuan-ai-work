@@ -1,6 +1,6 @@
 // Desktop-only bootstrap. Secrets travel over the parent IPC channel, never argv,
 // environment, stdout, the DOM, or the package. The existing Bridge owns all data.
-import {readFile,open,lstat} from 'node:fs/promises';
+import {readFile,open,lstat,rename,unlink} from 'node:fs/promises';
 import {createHash,createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {Worker, parentPort, workerData, resourceLimits} from 'node:worker_threads';
@@ -10,7 +10,7 @@ import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {loadBridgeEnvironment,inlineBridgeCapability,resolveBridgeConfig,defaultProjectRoot} from './bridge-config.mjs';
 import {setupBridgeToken,preparePrivateParent} from './pair.mjs';
-import {verifyPrivatePath,restrictPrivatePath} from './ekko-private-file.mjs';
+import {verifyPrivatePath,restrictPrivatePath} from './bridge-private-file.mjs';
 import {runSupervisor,supervisorLaunch} from './bridge-supervisor.mjs';
 
 const fail=code=>Object.assign(new Error(code),{setupCode:code});
@@ -85,23 +85,37 @@ async function privatePort(marker,restore){
   await verifyPrivatePath(marker,false);
   const receipt=JSON.parse(await readFile(marker,'utf8'));
   const port=receipt.loopbackPort??18782;
-  if(!Number.isInteger(port)||port<1024||port>65535)throw fail('ownership_file');
-  return port;
+  const origin=receipt.originPort??port;
+  if(receipt.version!==1||![port,origin].every(p=>Number.isInteger(p)&&p>=1024&&p<=65535&&p!==8782))throw fail('ownership_file');
+  return {port,origin,receipt};
  }catch(error){
   if(error.code!=='ENOENT')throw fail('ownership_file');
-  if(restore)return 18782; // the ownership check will reject a missing receipt
+  if(restore)return {port:18782}; // the ownership check will reject a missing receipt
  }
  // Ask the OS for a free port if the preferred address is taken. Verify
  // proof of possession again after binding, before returning any token.
- try{return await reserve(18782);}
- catch(error){if(error.code!=='EADDRINUSE'&&error.code!=='EACCES')throw error;return reserve(0);}
+ try{return {port:await reserve(18782)};}
+ catch(error){if(error.code!=='EADDRINUSE'&&error.code!=='EACCES')throw error;return {port:await reserve(0)};}
 }
-async function rememberOwner(marker,token,loopbackPort){
+async function rememberOwner(marker,token,loopbackPort,originPort){
  let handle;
  try{handle=await open(marker,'wx',0o600);}
  catch(error){if(error?.code==='EEXIST'&&await owned(marker,token))return;throw fail('ownership_file');}
- try{await restrictPrivatePath(marker,false);await handle.writeFile(JSON.stringify({version:1,tokenSHA256:digest(token),...(loopbackPort?{loopbackPort}:{})})+'\n');await handle.sync();}
+ try{await restrictPrivatePath(marker,false);await handle.writeFile(JSON.stringify({version:1,tokenSHA256:digest(token),...(loopbackPort?{loopbackPort}:{}),...(originPort?{originPort}:{})})+'\n');await handle.sync();}
  finally{await handle.close();}
+}
+// Called only after the supervisor acquired this store's exclusive lock and
+// the newly bound service proved possession. Preserve the identity used by
+// existing Reader conversations and pending operations across port changes.
+async function moveReceipt(marker,token,previous,loopbackPort){
+ const tmp=marker+'.'+randomBytes(12).toString('hex')+'.tmp';
+ try{
+  await rememberOwner(tmp,token,loopbackPort,previous.origin);
+  const current=await privatePort(marker,true);
+  if(current.receipt?.tokenSHA256!==digest(token)||current.port!==previous.port||current.origin!==previous.origin)
+   throw fail('ownership_file');
+  await rename(tmp,marker);
+ }finally{await unlink(tmp).catch(()=>{});}
 }
 // Windows' process.env ignores case on the main thread, but a Worker
 // receives a case-sensitive copy. Resolve duplicates before applying the
@@ -153,18 +167,21 @@ async function start(input){
   }
  }
  const privateRoot=join(primary.dataRoot,'desktop-private-v1');
- const port=privateRoute?await privatePort(join(privateRoot,'desktop-owner-v1.json'),input.mode==='restore'):0;
+ const record=privateRoute?await privatePort(join(privateRoot,'desktop-owner-v1.json'),input.mode==='restore'):null;
+ let port=record?.port||0;
+ const movingAllowed=record?.receipt&&(input.mode==='recover'||initial||input.mode==='restore'&&input.allowRebind===true);
  // A foreign Bridge may still own all of its state and pending requests.
  // Keep every writable path (including lock, bindings and API settings) apart.
  const config=privateRoute?resolveBridgeConfig({
   SIYUAN_BRIDGE_PROJECT_ROOT:defaultProjectRoot,SIYUAN_BRIDGE_DATA_DIR:privateRoot,
   SIYUAN_BRIDGE_HOST:'127.0.0.1',SIYUAN_BRIDGE_PORT:String(port),HERMES_STUDIO_TOKEN_FILE:primary.studioTokenFile
  }):primary;
- const url=privateRoute?'http://127.0.0.1:'+port:originalUrl;
+ let url=privateRoute?'http://127.0.0.1:'+port:originalUrl;
  if(privateRoute&&(url===originalUrl||url===input.expectedUrl))throw fail('custom_address');
  if(input.mode==='recover'&&!await health(input.expectedUrl))throw fail('setup_failed');
  const marker=join(config.dataRoot,'desktop-owner-v1.json');
- const ready=(token,started)=>({type:'ready',url,token,started,...(privateRoute?{recoveryId:digest(token),...(port!==18782?{allocated:true}:{})}:{})});
+ const ready=(token,started)=>({type:'ready',url,token,started,...(privateRoute?{recoveryId:digest(token),...(port!==18782?{allocated:true}:{}),
+  ...(record?.origin&&record.origin!==port?{pairingOrigin:'http://127.0.0.1:'+record.origin}:{})}:{})});
  if(input.mode==='restore'){
   if(!/^[a-f0-9]{64}$/.test(input.token||''))return {type:'skipped'};
   try{
@@ -186,10 +203,23 @@ async function start(input){
   if(await readToken(config.tokenFile)!==input.token)return {type:'skipped'};
  }
  send({type:'progress',stage:'checking'});
- if(await health(url)){
-  const token=await readToken(config.tokenFile,privateRoute);
-  if(privateRoute&&!await owned(marker,token)||(privateRoute||initial)&&!await health(url,token,initial))throw fail('port_occupied');
-  return ready(token,false);
+ try{
+  if(await health(url)){
+   const token=await readToken(config.tokenFile,privateRoute);
+   if(privateRoute&&!await owned(marker,token)||(privateRoute||initial)&&!await health(url,token,initial))throw fail('port_occupied');
+   return ready(token,false);
+  }
+  if(movingAllowed)await reserve(port);
+ }catch(error){
+  if(!movingAllowed||error.setupCode!=='port_occupied'&&!['EADDRINUSE','EACCES'].includes(error.code))throw error;
+  // A stale address alone is not permission to migrate a pairing. Check
+  // both local files before asking the OS for a free, private loopback port.
+  const local=await readToken(config.tokenFile,true);
+  if(record.receipt.tokenSHA256!==digest(local)||!await owned(marker,local))throw fail('ownership_file');
+  port=await reserve(0);
+  url='http://127.0.0.1:'+port;
+  if(port===record.port||port===8782||url===originalUrl||url===input.expectedUrl)throw fail('port_occupied');
+  config.port=port;
  }
  send({type:'progress',stage:'pairing'});
  try{
@@ -274,7 +304,8 @@ async function start(input){
    await new Promise(resolve=>setTimeout(resolve,200));
   }
   if(started){
-   await rememberOwner(marker,token,privateRoute&&port!==18782?port:undefined);
+   if(record&&record.port!==port)await moveReceipt(marker,token,record,port);
+   else await rememberOwner(marker,token,privateRoute&&port!==18782?port:undefined);
    control?.postMessage('commit');
    const parentWatch=desktopPort?undefined:setInterval(()=>{
     try{process.kill(input.parentPid,0);}catch(error){if(error?.code==='ESRCH')stop();}

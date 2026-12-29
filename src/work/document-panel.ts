@@ -15,7 +15,7 @@ type Options={
 } & (TaskActions & {taskIntegration?:boolean} | Partial<TaskActions> & {taskIntegration:false});
 const esc=(v:string)=>v.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 const errorText=(e:unknown)=>e instanceof Error?e.message:String(e);
-const relationLabel={root:'工作区主文档',child:'工作区子文档',reference:'已关联资料',none:'未关联'};
+const relationLabel={root:'项目主文档',child:'项目子文档',reference:'已关联资料',none:'未关联'};
 const progress=(t:TaskView)=>`${t.completed?'已完成':'未完成'}${typeof t.customProgress==='number'?` · ${t.customProgress}%`:''}${t.kanbanStatus?` · ${t.kanbanStatus}`:''}`;
 
 /** Chat and room nodes stay mounted; only the visible dock page changes. */
@@ -33,12 +33,12 @@ export class DocumentAssociationPanel {
  constructor(private readonly root:HTMLElement,private readonly options:Options){
   this.panel=root.querySelector<HTMLElement>('[data-document-associations]')!;this.win=root.ownerDocument.defaultView!;
   this.taskActions=options.taskIntegration===false?undefined:options;
-  const sections=this.taskActions?'<nav class="sac-doc-sections" aria-label="关联类型"><button type="button" data-doc-section="work" aria-current="page">工作区</button><button type="button" data-doc-section="tasks">任务</button></nav>':'';
+  const sections=this.taskActions?'<nav class="sac-doc-sections" aria-label="关联类型"><button type="button" data-doc-section="work" aria-current="page">项目</button><button type="button" data-doc-section="tasks">任务</button></nav>':'';
   this.panel.innerHTML=`<div class="sac-doc-heading"><div><small>当前文档</small><strong data-doc-current></strong></div><button type="button" data-doc-action="refresh" aria-label="刷新文档关联">刷新</button></div>
    ${sections}
    <p data-doc-help></p><label class="sac-doc-search"><span data-doc-search-label></span><input data-doc-search maxlength="100" autocomplete="off"></label>
-   <p data-doc-notice role="status" aria-live="polite" hidden></p><div data-doc-linked></div><div data-doc-results tabindex="-1" role="region" aria-label="${this.taskActions?'可关联的工作区 或任务':'可关联的工作区'}"></div>
-   <div class="sac-doc-footer"><button type="button" data-doc-action="create-work">＋ 新建工作区</button></div>`;
+   <p data-doc-notice role="status" aria-live="polite" hidden></p><div data-doc-linked></div><div data-doc-results tabindex="-1" role="region" aria-label="${this.taskActions?'可关联的项目或任务':'可关联的项目'}"></div>
+   <div class="sac-doc-footer"><button type="button" data-doc-action="create-work">＋ 新建项目</button></div>`;
   this.input=this.panel.querySelector<HTMLInputElement>('[data-doc-search]')!;
   root.addEventListener('click',this.click);this.input.addEventListener('input',this.search);
   this.input.addEventListener('compositionstart',this.compositionStart);this.input.addEventListener('compositionend',this.compositionEnd);
@@ -72,9 +72,9 @@ export class DocumentAssociationPanel {
  private current(scene:number,documentId:string):boolean{return !this.disposed&&this.root.isConnected&&this.visible&&scene===this.scene&&this.doc?.id===documentId&&this.options.currentDocument()?.id===documentId;}
  private updateHeading():void{
   this.panel.querySelector('[data-doc-current]')!.textContent=this.doc?.title|| (this.doc?'当前打开的文档':'请先打开一篇思源文档');
-  this.panel.querySelector('[data-doc-help]')!.textContent=this.section==='work'?'将当前文档关联到工作区。文档位置和当前对话保持不变。':'将当前文档作为补充资料，保留任务主文档。工作台保存关联，任务进度由原插件提供。';
-  this.panel.querySelector('[data-doc-search-label]')!.textContent=this.section==='work'?'查找工作区':'查找未完成任务';
-  this.input.placeholder=this.section==='work'?'搜索名称、分组或目标':'搜索任务名称';this.input.setAttribute('aria-label',this.section==='work'?'查找工作区':'查找未完成任务');this.input.disabled=!this.doc;
+  this.panel.querySelector('[data-doc-help]')!.textContent=this.section==='work'?'将当前文档关联到项目。文档位置和当前对话保持不变。':'将当前文档作为补充资料，保留任务主文档。工作台保存关联，任务进度由原插件提供。';
+  this.panel.querySelector('[data-doc-search-label]')!.textContent=this.section==='work'?'查找项目':'查找未完成任务';
+  this.input.placeholder=this.section==='work'?'搜索名称、分组或目标':'搜索任务名称';this.input.setAttribute('aria-label',this.section==='work'?'查找项目':'查找未完成任务');this.input.disabled=!this.doc;
   this.panel.querySelectorAll<HTMLElement>('[data-doc-section]').forEach(b=>{if(b.dataset.docSection===this.section)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
   (this.panel.querySelector('[data-doc-action="create-work"]') as HTMLElement).hidden=this.section!=='work';
  }
@@ -115,7 +115,7 @@ export class DocumentAssociationPanel {
   this.clearRows();this.panel.querySelector('[data-doc-results]')!.textContent='正在读取…';
   if(section==='work'){
    try{const rows=await this.options.loadWorks(doc.id);if(!current())return;this.works=rows;this.renderWorks();}
-   catch(e){if(current())this.panel.querySelector('[data-doc-results]')!.textContent=`无法读取工作区：${errorText(e)}`;}
+   catch(e){if(current())this.panel.querySelector('[data-doc-results]')!.textContent=`无法读取项目：${errorText(e)}`;}
   }else if(this.taskActions){
    const actions=this.taskActions;
    const [links,tasks]=await Promise.allSettled([actions.listTaskLinks(doc.id),actions.searchTasks(this.queries.tasks)]);if(!current())return;
@@ -130,10 +130,10 @@ export class DocumentAssociationPanel {
  private renderWorks():void{
   const query=this.queries.work.trim().toLocaleLowerCase();
   this.panel.querySelector('[data-doc-linked]')!.replaceChildren();
-  this.panel.querySelector('[data-doc-results]')!.innerHTML=this.works.map((w,i)=>({w,i})).filter(({w})=>`${w.title} ${w.goal} ${w.group??''}`.toLocaleLowerCase().includes(query)).map(({w,i})=>`<article class="sac-doc-row"><strong>${esc(w.title)}</strong><small>${esc([w.group,w.goal].filter(Boolean).join(' · ')||'未设置目标')}</small><small>${esc(w.error||relationLabel[w.relation])}</small>${w.error?'':`<div class="sac-doc-actions"><button type="button" data-doc-action="open-work" data-row="${i}">打开工作区</button>${w.relation==='none'?`<button type="button" data-doc-action="link-work" data-row="${i}">关联当前文档</button>`:''}</div>`}</article>`).join('')||'<p>没有匹配的工作区。换个关键词，或新建工作区。</p>';
+  this.panel.querySelector('[data-doc-results]')!.innerHTML=this.works.map((w,i)=>({w,i})).filter(({w})=>`${w.title} ${w.goal} ${w.group??''}`.toLocaleLowerCase().includes(query)).map(({w,i})=>`<article class="sac-doc-row"><strong>${esc(w.title)}</strong><small>${esc([w.group,w.goal].filter(Boolean).join(' · ')||'未设置目标')}</small><small>${esc(w.error||relationLabel[w.relation])}</small>${w.error?'':`<div class="sac-doc-actions"><button type="button" data-doc-action="open-work" data-row="${i}">打开项目</button>${w.relation==='none'?`<button type="button" data-doc-action="link-work" data-row="${i}">关联当前文档</button>`:''}</div>`}</article>`).join('')||'<p>没有匹配的项目。换个关键词，或新建项目。</p>';
   this.setButtons();
  }
- private origin(task:TaskView):string{return `主文档：${task.documentId?(this.titles.get(task.documentId)||'名称暂不可读'):'无主文档'} · ${task.projectId?`项目 ID：${task.projectId}`:'无项目'}`;}
+ private origin(task:TaskView):string{return `主文档：${task.documentId?(this.titles.get(task.documentId)||'名称暂不可读'):'无主文档'} · ${task.projectId?`任务插件中的项目 ID：${task.projectId}`:'任务插件中未分配项目'}`;}
  private identity(taskId:string,documentId?:string|null):string{return `<details class="sac-doc-identity"><summary>查看任务标识</summary><small>任务：${esc(taskId)}${documentId?`<br>原文档：${esc(documentId)}`:''}</small></details>`;}
  private renderLinked():void{
   this.panel.querySelector('[data-doc-linked]')!.innerHTML=`<h3>已关联任务 · ${this.linked.length}</h3>${this.linked.map((row,i)=>`<article class="sac-doc-row"><strong>${esc(row.task.kind==='found'?row.task.value.title:'待核对的任务')}</strong><small>${esc(row.task.kind==='found'?progress(row.task.value):row.task.kind==='missing'?'原任务已不存在；补充资料关联保留。':'原任务暂不可读；补充资料关联保留。')}</small>${row.task.kind==='found'?`<small>${esc(this.origin(row.task.value))}</small>`:''}${this.identity(row.taskId,row.task.kind==='found'?row.task.value.documentId:null)}<div class="sac-doc-actions">${row.task.kind==='found'?`<button type="button" data-doc-action="edit-task" data-row="${i}">编辑任务</button>`:''}<button type="button" data-doc-action="unlink-task" data-row="${i}">移除关联</button></div></article>`).join('')||'<p>尚未关联任务。选择下方任务添加补充资料。</p>'}`;
@@ -164,10 +164,10 @@ export class DocumentAssociationPanel {
   }
   let run:(()=>Promise<void|string>)|undefined,success='';
   if(action==='link-work'&&work&&!work.error&&work.relation==='none'){
-   if(!await this.options.confirm(`将“${doc.title||'当前文档'}”关联到工作区“${work.title}”？文档位置和当前对话保持不变。`))return;
-   run=()=>this.options.linkWork(doc.id,{...work},current);success='文档已关联到工作区，当前对话保持不变。';
+   if(!await this.options.confirm(`将“${doc.title||'当前文档'}”关联到项目“${work.title}”？文档位置和当前对话保持不变。`))return;
+   run=()=>this.options.linkWork(doc.id,{...work},current);success='文档已关联到项目，当前对话保持不变。';
   }else if(taskActions&&action==='link-task'&&task){
-   if(!await this.options.confirm(`将“${doc.title||'当前文档'}”关联为任务“${task.title}”的补充资料？\n${this.origin(task)}\n任务 ID：${task.id}\n原主文档、项目和进度保留。`))return;
+   if(!await this.options.confirm(`将“${doc.title||'当前文档'}”关联为任务“${task.title}”的补充资料？\n${this.origin(task)}\n任务 ID：${task.id}\n原任务的主文档、所属项目和进度都会保留。`))return;
    run=()=>taskActions.linkTask(doc.id,{...task},current);success='已关联为任务补充资料，原主文档保留。';
   }else if(taskActions&&action==='unlink-task'&&linked){
    if(!await this.options.confirm(`仅移除当前文档与这条任务的补充资料关联？\n${linked.task.kind==='found'?`${linked.task.value.title}\n${this.origin(linked.task.value)}\n`:''}任务 ID：${linked.taskId}\n任务与文档均保留。`,true))return;

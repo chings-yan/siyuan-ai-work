@@ -230,7 +230,7 @@ for (const invalid of ['unlinked', 'different work', 'foreign connection', 'dupl
         case 'deleted document': f.host.getDocumentPath = async () => null; break;
         case 'missing Work': f.service.readWork = async () => null; break;
       }
-      await assert.rejects(f.enter(), /任务|文档|Work|工作区/);
+      await assert.rejects(f.enter(), /任务|文档|Work|项目/);
       assert.deepEqual(f.opened, []); assert.deepEqual(f.changed, []); assert.equal(f.controller.currentWorkId, B);
       assert.equal(f.controller.currentTask, null); assert.equal(await f.store.getResume(A), null);
     } finally { f.controller.detach(); }
@@ -316,7 +316,7 @@ test('an unreadable target Work session leaves the original conversation in its 
 test('a target Work restore that leaves the source Work’s chat selected cannot anchor or save that chat', async () => {
   const f = await fixture(); try {
     f.options.onWorkChanged = async () => {};
-    await assert.rejects(f.enter(), /对话|工作区/);
+    await assert.rejects(f.enter(), /对话|项目/);
     assert.equal(f.controller.currentWorkId, B); assert.equal(f.state.chat, 'chat-B'); assert.equal(f.controller.currentTask, null);
     await f.controller.flushResume(); assert.equal(await f.store.getResume(A), null);
   } finally { f.controller.detach(); }

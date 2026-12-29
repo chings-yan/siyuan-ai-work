@@ -51,7 +51,7 @@ function normalizedFocus(value:unknown):string|null {
 }
 async function decode(v:unknown,workId:string):Promise<Entry|null>{
   if(v===undefined||v==='')return null;
-  const invalid=()=>Error('此 Work 的导图草稿损坏，已停止写入');
+  const invalid=()=>Error('此项目的导图草稿损坏，已停止写入');
   if(!record(v)||v.schemaVersion!==1||v.workId!==workId||!Object.hasOwn(v,'draft'))throw invalid();
   if(v.draft===null)return null;
   const d=v.draft;
@@ -114,11 +114,11 @@ export class WorkMapService implements WorkMapPort {
       if(this.watchers.get(e.workId)===watcher)schedule();
     };schedule();
   }
-  private async work(id:string){if(this.lifetime.signal.aborted)throw Error('Reader 导图已关闭');if(!isValidDocumentRootId(id))throw Error('Work 标识无效');await this.options.checkWork(id);}
+  private async work(id:string){if(this.lifetime.signal.aborted)throw Error('Reader 导图已关闭');if(!isValidDocumentRootId(id))throw Error('项目标识无效');await this.options.checkWork(id);}
   private async session():Promise<Session>{
     const config=catalogConfig(this.options.config());
     if(!config.capabilityToken)throw new BridgeError('请先在「全局设置 → Hermes 连接」中配对 Bridge',401,'reader_bridge_unpaired');
-    return {config,pairing:await pairedBridgeNamespace(config.bridgeUrl,config.capabilityToken)};
+    return {config,pairing:await pairedBridgeNamespace(config.pairingOrigin??config.bridgeUrl,config.capabilityToken)};
   }
   private assertSession(s:Session){
     if(this.lifetime.signal.aborted)throw Error('Reader 导图已关闭');
@@ -175,7 +175,7 @@ export class WorkMapService implements WorkMapPort {
     await this.options.storage.saveData(key(workId),value);
     if(!hasVerifiedReadback(this.options.storage)){
       const readback=await this.options.storage.loadData(key(workId));
-      if(!record(readback)||JSON.stringify(await decode(readback,workId))!==JSON.stringify(entry))throw Error('导图草稿写后核验失败，请重新打开并检查此 Work');
+      if(!record(readback)||JSON.stringify(await decode(readback,workId))!==JSON.stringify(entry))throw Error('导图草稿写后核验失败，请重新打开并检查此项目');
     }
     for(const fn of this.observers.get(workId)??[]){try{fn();}catch{/* A view does not own the request. */}}
   }
@@ -183,7 +183,7 @@ export class WorkMapService implements WorkMapPort {
     if(this.options.withWriter)return this.options.withWriter(workId,run);
     if(!globalThis.navigator?.locks)throw Error('当前环境缺少导图草稿写入锁');
     return navigator.locks.request('hermes-reader-map-draft:'+workId,{ifAvailable:true},async l=>{
-      if(!l)throw Error('另一个窗口正在更改此 Work 的导图草稿');return run();
+      if(!l)throw Error('另一个窗口正在更改此项目的导图草稿');return run();
     });
   }
   private change<T>(workId:string,run:()=>Promise<T>):Promise<T>{
@@ -231,7 +231,7 @@ export class WorkMapService implements WorkMapPort {
   }
   private async boundSource(e:Entry){
     const workspace=await this.options.workspace(e.workId,e.sourceDocumentId,e.workspaceId);
-    if(workspace.workspaceId!==e.workspaceId||workspace.sourceDocumentId!==e.sourceDocumentId)throw Error('导图与此 Work 的原文阅读记录不符。');
+    if(workspace.workspaceId!==e.workspaceId||workspace.sourceDocumentId!==e.sourceDocumentId)throw Error('导图与此项目的原文阅读记录不符。');
     await this.options.context.revalidate(e.workId,e.sourceDocumentId);
     const source=await this.snapshot(e.workId,e.sourceDocumentId,e.scope??fullMapScope,true);
     if(source.digest!==e.sourceDigest||source.title!==e.sourceTitle||
@@ -251,9 +251,9 @@ export class WorkMapService implements WorkMapPort {
     const replaceId=options.replaceRejectedOperationId;
     const assertCanStart=(current:Entry|null)=>{
       if(replaceId===undefined){
-        if(current)throw Error('此 Work 已有导图生成记录，请先核对、保存、放弃或重做');
+        if(current)throw Error('此项目已有导图生成记录，请先核对、保存、放弃或重做');
       }else if(!owns(current,replaceId)||current.state!=='rejected'||current.sourceDocumentId!==sourceId||current.workspaceId!==workspaceId){
-        throw Error('待重做的生成记录与当前 Work、原文或阅读工作区不符，请刷新');
+        throw Error('待重做的生成记录与当前项目、原文或阅读记录不符，请刷新');
       }
     };
     const isCurrent=()=>{if(options.isCurrent&&!options.isCurrent())throw Error('阅读资料已切换，请在当前原文重新生成');};
@@ -297,7 +297,7 @@ export class WorkMapService implements WorkMapPort {
   }
   async inspect(workId:string){
     await this.work(workId);const e=await this.entry(workId);
-    if(!e)throw Error('当前 Work 没有待核对的生成任务');if(e.state!=='pending')return this.visibleDraft(e);
+    if(!e)throw Error('当前项目没有待核对的生成任务');if(e.state!=='pending')return this.visibleDraft(e);
     const s=await this.session();if(s.pairing!==e.pairing)throw Error('请恢复发起生成时的 Bridge 配对');
     return this.receive(e,s,this.request(workId,s,30000,b=>b.inspectMapRun(this.runKey(e))));
   }
@@ -314,7 +314,7 @@ export class WorkMapService implements WorkMapPort {
   }
   private async publish(e:Entry,s:Session,r:Record<string,unknown>){
     if(r.operationId!==e.operationId||r.workId!==e.workId||r.sourceId!==e.sourceDocumentId||r.sourceDigest!==e.sourceDigest||r.agentIdentity!==e.agent.identity||
-      !generationAgentMatches(r.agent,e.agent)||Object.hasOwn(r,'connectionId')&&r.connectionId!==e.agent.connectionId)throw Error('返回的任务与发起生成的 Work、原文或 Agent 不符');
+      !generationAgentMatches(r.agent,e.agent)||Object.hasOwn(r,'connectionId')&&r.connectionId!==e.agent.connectionId)throw Error('返回的任务与发起生成的项目、原文或 Agent 不符');
     if(r.qualityVersion!==e.qualityVersion||r.focusDigest!==e.focusDigest)throw Error('返回的导图版本或阅读重点与原请求不符，请核对原任务');
     const key=this.runKey(e);
     if(r.sourceKind!==key.sourceKind||r.scopeDigest!==key.scopeDigest||r.pdfPagesDigest!==key.pdfPagesDigest)throw Error('返回的导图原文范围与本次请求不符，请核对原任务。');
@@ -373,7 +373,7 @@ export class WorkMapService implements WorkMapPort {
   }
   async save(workId:string,id:string){
     await this.work(workId);return this.change(workId,async()=>{
-      const e=await this.entry(workId);if(!owns(e,id)||!e.preview||e.state!=='preview')throw Error('此 Work 没有该任务的有效预览');
+      const e=await this.entry(workId);if(!owns(e,id)||!e.preview||e.state!=='preview')throw Error('此项目没有该任务的有效预览');
       const workspace=await this.options.workspace(workId,e.sourceDocumentId,e.workspaceId);
       // Only an existing native reservation may finish after a material leaves the Work.
       const reserved=e.savePending&&await this.options.archive.workMapSaveStarted?.(workId,id)===true;

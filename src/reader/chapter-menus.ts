@@ -54,7 +54,11 @@ export class ReaderChapterMenus {
     this.progress.setAttribute('role','status');nav.append(this.progress);
     const expand=()=>{if(this.compact)this.options(false);};
     select.onpointerdown=select.onfocus=select.onkeydown=expand;
-    select.onblur=()=>this.options(true);
+    // The native picker can move focus between the select and its options.
+    // Compact on departure from the whole control, including a direct option exit.
+    select.addEventListener('focusout',event=>{
+      if(!select.contains(event.relatedTarget as Node|null))this.options(true);
+    });
     select.onchange=()=>{if(select.value)choose('source',select.value);};
     this.list.onclick=e=>{
       const button=(e.target as HTMLElement).closest<HTMLButtonElement>('button[data-reader-notes-heading]');
@@ -100,7 +104,7 @@ export class ReaderChapterMenus {
     this.progress.title='原文目录位置 · '+(item?.text??'');
     this.select.title=item?.text??'选择原文章节';
     this.select.disabled=status!=='ready';
-    this.options(this.select.ownerDocument.activeElement!==this.select);
+    this.options(!this.select.contains(this.select.ownerDocument.activeElement));
   }
   notesMenu(headings:readonly ReaderNotesHeading[],status:Status,id:string|null,collapsed:boolean){
     const list=this.list;

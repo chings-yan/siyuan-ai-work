@@ -1,6 +1,6 @@
 import {interruptedRead} from './transport.ts';
 import type {PdfMapScope,PdfPageSpan} from '../scripts/reader-map-passages.mjs';
-import {isModelChatTarget,type ModelChatTarget} from './model-chat/contracts.ts';
+import {isModelChatTarget,isModelChatReasoning,type ModelChatTarget,type ModelChatReasoning,type ModelChatCatalog} from './model-chat/contracts.ts';
 import { isValidDocumentRootId } from './core.ts';
 import type { ChatThread } from './chat.ts';
 import {boundedModelSettings,MODEL_SETTINGS_MESSAGES,type SessionModelChange,type ModelSettingsTimers} from './session-model-settings.ts';
@@ -12,9 +12,12 @@ export { isValidDocumentRootId } from './core.ts';
 export type HermesSession = { id:string; title?:string; source?:string; message_count?:number; last_active?:number|string; preview?:string; [key:string]:unknown };
 export type HermesMessage = { id?:string|number; session_id?:string; role:string; content?:string; timestamp?:number|string; [key:string]:unknown };
 export type BridgeConfig = { bridgeUrl:string; capabilityToken?:string; documentRootId?:string; signal?:AbortSignal; modelSettingsTimers?:ModelSettingsTimers; resumeCatalog?:()=>Promise<boolean> };
-export type CatalogConfig = Pick<BridgeConfig,'bridgeUrl'|'capabilityToken'|'resumeCatalog'>;
+// Only the desktop bootstrap can supply the original identity of a verified
+// private store after a port move. Requests always use the current bridgeUrl.
+export type CatalogConfig = Pick<BridgeConfig,'bridgeUrl'|'capabilityToken'|'resumeCatalog'> & {pairingOrigin?:string};
 export function catalogConfig(raw:CatalogConfig):CatalogConfig{
   return {bridgeUrl:checkedBridgeUrl(raw.bridgeUrl),capabilityToken:raw.capabilityToken,
+    ...(raw.pairingOrigin?{pairingOrigin:checkedBridgeUrl(raw.pairingOrigin)}:{}),
     ...(raw.resumeCatalog?{resumeCatalog:raw.resumeCatalog}:{})};
 }
 export interface ReaderApiSettings {revision:number;baseUrl:string;model:string;keyPresent:boolean;configured:boolean}
@@ -127,6 +130,8 @@ export async function readThreadMessages(thread:ChatRouteTarget&Pick<ChatThread,
 const newRoute = (path:string) => /^\/(connections|chats|legacy-bindings|reader|hermes-bots|model-chat)([/?]|$)/.test(path);
 const safeNewError:Record<string,string> = {
   ...MODEL_SETTINGS_MESSAGES,
+  model_chat_effort:'所选模型不再提供此思考强度。请刷新模型后重新选择。',
+  model_chat_effort_unavailable:'暂时读不到模型的思考强度，请检查服务后刷新。',
   model_chat_invalid:'对话参数无法核验，请核对模型与消息。',
   model_chat_local:'模型服务仅接受已配对的本机请求。',model_chat_settings:'模型连接记录暂时无法核验。',
   model_chat_target:'这段对话绑定的服务商、账号或模型已变更。请按新连接新建对话。',
@@ -192,14 +197,14 @@ const safeNewError:Record<string,string> = {
   reader_map_config_invalid:'Hermes A2A 地址或 Agent 配置无效', reader_map_agent_denied:'此 Agent 未在专用阅读 Agent 列表中启用',
   reader_map_agent_changed:'Agent 身份已变化，请刷新目录', reader_map_upstream_auth:'Hermes A2A 认证失败，请核对配套服务凭证',
   reader_map_unavailable:'Hermes A2A 暂时不可访问，请确认服务后核对原任务', reader_map_protocol:'Hermes A2A 响应不符合阅读生成接口要求',
-  reader_map_scope:'任务的工作区、资料或 Agent 归属不符', reader_map_not_found:'配套 Bridge 找不到原请求，请核对原连接与数据目录',
+  reader_map_scope:'任务的项目、资料或 Agent 归属不符', reader_map_not_found:'配套 Bridge 找不到原请求，请核对原连接与数据目录',
   reader_map_unverified:'Hermes 未能核验同一 Agent 的生成结果，请核对原任务', reader_map_task_failed:'Hermes 任务未完成生成，请查看该任务状态',
   reader_map_storage:'配套 Bridge 的生成记录未能核验，请检查原数据目录',
   install_mismatch:'Hermes 安装身份已变化，请核对连接后再继续', install_changed:'Hermes 安装身份已变化，请核对连接后再继续',
   session_busy:'这段对话正在处理；草稿已保留，请等待原轮次结束',
   session_result_unknown:'这段对话上次运行结果待核对；草稿已保留，请核对原会话',
   session_identity_unknown:'会话运行身份待核对；草稿已保留，请核对原连接',
-  session_claimed:'该会话已有其他关联，请核对原文档或 Work 中的已有对话',
+  session_claimed:'该会话已有其他关联，请核对原文档或项目中的已有对话',
   chat_conflict:'本次 Chat 标识已有不一致绑定，请核对已有对话与原关联',
   connection_changed:'Hermes 连接配置已变化，请核对原连接后再继续',
   auth_failed:'Hermes 认证失败，请核对连接凭证', source_unknown:'Chat 来源待确认，请先核对并关联',
@@ -217,6 +222,8 @@ export function bridgeErrorDiagnostic(error:unknown):{status?:number;code?:strin
 }
 function bridgeHttpError(response:Response, data:any, path:string):BridgeError {
   const code=typeof data?.error?.code==='string'?data.error.code:undefined;
+  if(path==='/connections'&&response.status===401)
+    return new BridgeError('本机连接的配对已失效，请点「重连」重新核对。',401,'bridge_pairing_rejected');
   const message=(newRoute(path)||/^\/sessions\/[^/]+\/model-settings$/.test(path)) ? (code && Object.hasOwn(safeNewError,code) && safeNewError[code]) || `Bridge 请求失败（HTTP ${response.status}）` : data?.error?.message||data?.error||`Bridge HTTP ${response.status}`;
   return new BridgeError(message,response.status,code);
 }
@@ -392,7 +399,7 @@ export class HermesBridgeClient {
     const headers:Record<string,string>={'Content-Type':'application/json',...headerRecord(initial)};
     if(path==='/health') return checkedHeaders(headers);
     if(newRoute(path) && !this.config.capabilityToken) throw new BridgeError('缺少 Bridge 能力凭证',401,'auth_failed');
-    const documentScoped=path!=='/model-chat/subscription'&&!path.startsWith('/model-chat/catalog')&&path!=='/connections'&&path!=='/reader/api-settings'&&
+    const documentScoped=path!=='/model-chat/reasoning'&&path!=='/model-chat/subscription'&&!path.startsWith('/model-chat/catalog')&&path!=='/connections'&&path!=='/reader/api-settings'&&
       path!=='/reader/api-providers'&&path!==readerModelsRoute&&!path.startsWith('/hermes-bots/');
     if(documentScoped && !isValidDocumentRootId(this.config.documentRootId)) throw new BridgeError('请先打开一个思源文档',400,'invalid_document_root');
     if(this.config.capabilityToken) headers['X-Siyuan-Collab-Token']=this.config.capabilityToken;
@@ -472,10 +479,10 @@ export class HermesBridgeClient {
     if(!result||result.state!==expected||Object.keys(result).length!==1)
       throw new BridgeError('无法核对登录状态，请更新本机 Bridge 后重试。',502,'model_chat_incomplete');
   }
-  async modelChatCatalog(kind:'api'|'codex',signal?:AbortSignal):Promise<{choices:ModelChatTarget[];notice?:string;issue?:string;managed?:boolean}>{
+  async modelChatCatalog(kind:'api'|'codex',signal?:AbortSignal):Promise<ModelChatCatalog>{
     const response=await this.modelChatRequest('/model-chat/catalog'+(kind==='codex'?'?kind=codex':''),signal);
     const choices:unknown=response?.data?.choices,notice:unknown=response?.data?.notice;
-    if(!Array.isArray(choices)||choices.length>512||!choices.every(t=>isModelChatTarget(t)&&(kind==='codex'?t.kind==='codex':t.kind!=='codex'))||
+    if(!Array.isArray(choices)||choices.length>512||!choices.every(t=>isModelChatTarget(t)&&t.reasoningEffort===undefined&&(kind==='codex'?t.kind==='codex':t.kind!=='codex'))||
       new Set(choices.map(t=>t.identity)).size!==choices.length||notice!==undefined&&(typeof notice!=='string'||notice.length>512))
       throw new BridgeError('模型目录无法核验，请重新读取。',502,'model_chat_incomplete');
     let issue:unknown=response?.data?.issue;
@@ -489,7 +496,27 @@ export class HermesBridgeClient {
       }
     }
     const known=kind==='codex'&&!choices.length&&typeof issue==='string'&&issue.startsWith('chat_codex_')&&Object.hasOwn(safeNewError,issue)?issue:undefined;
-    return {choices,...(kind==='codex'&&response?.data?.managed===true?{managed:true}:{}),...(known?{issue:known,notice:safeNewError[known]}:typeof notice==='string'?{notice}:{})};
+    const reasoning=response?.data?.reasoning;
+    if(reasoning!==undefined){
+      const identities=new Set(choices.map(t=>t.identity));
+      if(kind!=='codex'||!reasoning||typeof reasoning!=='object'||Array.isArray(reasoning)||
+          Object.entries(reasoning).some(([id,metadata])=>!identities.has(id)||!isModelChatReasoning(metadata)))
+        throw new BridgeError('模型的思考强度无法核验，请重新读取。',502,'model_chat_incomplete');
+    }
+    return {choices,...(reasoning?{reasoning}:{}),...(kind==='codex'&&response?.data?.managed===true?{managed:true}:{}),...(known?{issue:known,notice:safeNewError[known]}:typeof notice==='string'?{notice}:{})};
+  }
+  async modelChatReasoning(target:ModelChatTarget,signal?:AbortSignal):Promise<ModelChatReasoning|undefined>{
+    if(target.kind!=='api'||!isModelChatTarget(target))return;
+    let data;
+    try{
+      data=(await this.modelChatRequest('/model-chat/reasoning',signal,{identity:target.identity}))?.data;
+    }catch(error){
+      if(error instanceof BridgeError&&error.code==='model_chat_unsupported')return;
+      throw error;
+    }
+    if(data?.identity!==target.identity||data.reasoning!==null&&!isModelChatReasoning(data.reasoning))
+      throw new BridgeError('模型的思考强度无法核验，请刷新后重试。',502,'model_chat_incomplete');
+    return data.reasoning??undefined;
   }
   async modelChatTurn(input:{target:ModelChatTarget;system:string;messages:{role:'user'|'assistant';content:string}[]},signal?:AbortSignal):Promise<string>{
     const data=(await this.modelChatRequest('/model-chat/turn',signal,input))?.data;

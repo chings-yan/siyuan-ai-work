@@ -202,6 +202,117 @@ test('追加单行纯文本，按返回的列表核对其唯一子项，拒绝�
   assert.equal(requests.filter(path=>path.endsWith('appendBlock')).length,2);
 });
 
+test('逐层追加四层原生任务后，单条读取和列表查询都返回直接父任务',async t=>{
+  const {kernel,handlers,add}=fixture(t);
+  let next=100;
+  handlers['/api/block/appendBlock']=body=>{
+    const listId=uid(++next),itemId=uid(++next);
+    add(listId,body.parentID,'l');
+    add(itemId,listId,'i',body.data.slice('- [ ] '.length),body.data);
+    return [{doOperations:[{action:'insert',id:listId,parentID:body.parentID}]}];
+  };
+  const ids=[task];
+  for(const title of ['子任务甲','孙任务乙','曾孙任务丙']){
+    const parent=ids.at(-1)!;
+    const child=await kernel.create(parent,title,box,doc);
+    assert.equal(child.parentId,parent);
+    assert.equal((await kernel.get(child.id))?.parentId,parent);
+    ids.push(child.id);
+  }
+  const rows=await kernel.list({ids,limit:ids.length});
+  const parents=new Map(rows.map(row=>[row.id,row.parentId]));
+  assert.equal(parents.size,ids.length);
+  assert.deepEqual(ids.map(id=>parents.get(id)),[undefined,...ids.slice(0,-1)]);
+});
+
+test('移动层级只移动原任务，复用目标列表或在同一事务中创建列表，保留子树',async t=>{
+  const {kernel,add,db,handlers,requests}=fixture(t);
+  const first=(await kernel.get(task))!,otherTask=(await kernel.get(uid(10)))!;
+  requests.length=0;
+  const subtree=()=>db.prepare('select * from blocks where id in (?,?,?,?) order by id').all(para,uid(7),uid(8),uid(9));
+  const original=subtree();
+  const move=(item:string,listId:string)=>{
+    db.prepare('update blocks set parent_id=?,updated=? where id=?').run(listId,'20261219130000',item);
+    return null;
+  };
+  let destination=otherTask.id,pending:(()=>void)|undefined;
+  handlers['/api/sqlite/flushTransaction']=()=>{
+    pending?.();pending=undefined;
+    return null;
+  };
+  handlers['/api/transactions']=body=>{
+    assert.equal(requests[0],'/api/sqlite/flushTransaction');
+    assert.ok(Number.isSafeInteger(body.reqId));
+    assert.ok(!('app' in body)&&!('session' in body));
+    const [{doOperations}]=body.transactions as unknown as {doOperations:Record<string,string>[]}[];
+    const [insert,transfer]=doOperations;
+    assert.equal(doOperations.length,2);
+    assert.equal(insert.action,'appendInsert');
+    assert.equal(insert.parentID,destination);
+    assert.match(insert.data,/data-type="NodeList"/);
+    assert.doesNotMatch(insert.data,/NodeListItem|原任务|子任务/);
+    assert.ok(insert.data.includes('data-node-id="'+insert.id+'"'));
+    assert.deepEqual(transfer,{action:'move',id:task,parentID:insert.id});
+    pending=()=>{
+      add(insert.id,destination,'l');
+      move(task,insert.id);
+    };
+    return null;
+  };
+  const checked:string[]=[];
+  const nested=await kernel.reparent(first,otherTask,id=>checked.push(id));
+  assert.deepEqual(checked,[uid(8)]);
+  assert.equal(nested.parentId,otherTask.id);
+  assert.equal(nested.id,first.id);
+  destination=doc;
+  const promoted=await kernel.reparent(nested,null);
+  assert.equal(promoted.parentId,undefined);
+  assert.deepEqual(subtree(),original);
+  handlers['/api/block/moveBlock']=body=>{
+    assert.deepEqual(body,{id:otherTask.id,parentID:uid(7)});
+    return move(body.id,body.parentID);
+  };
+  const moved=await kernel.reparent(otherTask,promoted);
+  assert.equal(moved.parentId,task);
+  assert.equal(moved.marker,'/');
+  assert.deepEqual(requests.filter(p=>/^\/api\/(block|transactions)/.test(p)),
+    ['/api/transactions','/api/transactions','/api/block/moveBlock']);
+});
+
+test('已变化的任务、跨文档、循环以及无法完整检查的子树都不会发出移动请求',async t=>{
+  const {kernel,add,requests}=fixture(t);
+  const source=(await kernel.get(task))!,target=(await kernel.get(uid(10)))!;
+  add(uid(31),uid(8),'l');
+  add(uid(32),uid(31),'i','孙任务','- [ ] 孙任务');
+  const grandchild=(await kernel.get(uid(32)))!;
+  await assert.rejects(kernel.reparent(source,source),/自己/);
+  await assert.rejects(kernel.reparent(source,grandchild),/子任务/);
+  await assert.rejects(kernel.reparent(source,{...target,rootId:other}),/同一文档/);
+  await assert.rejects(kernel.reparent(source,{...target,updated:'过期'}),/任务已变化/);
+  await assert.rejects(kernel.reparent({...source,done:true},target),/任务已变化/);
+  await assert.rejects(kernel.reparent(source,target,()=>{throw Error('子任务属于其他项目');}),/其他项目/);
+  for(let n=100;n<360;n++)add(uid(n),task,'p','内容');
+  await assert.rejects(kernel.reparent(source,target),/内容较多/);
+  assert.equal(requests.some(p=>/^\/api\/(block|transactions)/.test(p)),false);
+});
+
+test('移动被跳过、写后子树变化或响应丢失只提示核对，不重试',async t=>{
+  for(const scenario of ['skipped','changed','lost']){
+    const {kernel,add,db,handlers,requests}=fixture(t);
+    const source=(await kernel.get(task))!,target=(await kernel.get(uid(10)))!;
+    add(uid(41),target.id,'l');
+    handlers['/api/block/moveBlock']=()=>{
+      if(scenario==='skipped')return null;
+      db.prepare('update blocks set parent_id=? where id=?').run(uid(41),task);
+      if(scenario==='lost')throw Error('连接中断');
+      db.prepare('update blocks set parent_id=? where id=?').run(list,uid(8));
+      return null;
+    };
+    await assert.rejects(kernel.reparent(source,target),/核对.*勿重复/);
+    assert.equal(requests.filter(p=>p.endsWith('moveBlock')).length,1);
+  }
+});
+
 test('内核拒绝、截断和异常数据不会被当成空任务列表', async () => {
   for (const payload of [{code:-1,msg:'失败',data:[]},{code:0,truncated:true,data:[]},
     {code:0,truncated:false,data:null},{code:0,truncated:false,data:[{}]}]) {
@@ -243,4 +354,20 @@ test('原生进行中勾选后撤销精确恢复斜杠标记',async t=>{
   assert.equal(saved.marker,'X');
   const restored=await kernel.toggle(saved,false,true,'/');
   assert.deepEqual(restored,before);
+});
+
+test('大项目层级查询仅取明确指定的 ID 和关系，不加载标题或原文',async t=>{
+  const {kernel,handlers}=fixture(t);
+  const select=handlers['/api/query/sql'];
+  handlers['/api/query/sql']=body=>{
+    assert.doesNotMatch(body.stmt,/fcontent|updated|b\.content/);
+    assert.match(body.stmt,/substr\(b\.markdown,1,5\)/);
+    return select(body);
+  };
+  const rows=await kernel.links([uid(8),task]);
+  assert.equal(rows.length,2);
+  assert.equal(rows.find(r=>r.done)?.parentId,task);
+  assert.ok(rows.every(r=>!('title' in r)));
+  await assert.rejects(kernel.links(['invalid']));
+  await assert.rejects(kernel.links(Array(257).fill(task)));
 });

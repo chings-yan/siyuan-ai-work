@@ -74,6 +74,45 @@ test('尚未选择来源时，所有列表均为空，不访问内核或写入�
   assert.equal(disk.saves, 0);
 });
 
+test('调整任务层级复核项目、文档与收集范围，不重建任务或重写备注、时间和提醒',async()=>{
+  const source=task(1),target=task(2),child=task(3,{parentId:source.id});
+  const meta={rootId,box,workId};
+  const state:TodoState={schema:1,scopes:[scope],items:{
+    [source.id]:{...meta,note:'保留备注',due:'2027-02-01T12:00',repeat:'daily',reminder:'plan'},
+    [target.id]:{...meta},[child.id]:{...meta}
+  }};
+  const {service,disk,calls}=fixture([source,target,child],state);
+  await assert.rejects(service.reparent(source,target,workId),/无法调整层级/);
+  let writes=0;
+  service.kernel.reparent=async (row,parent,checkChild)=>{
+    checkChild!(child.id);
+    writes++;
+    return {...row,updated:'20261219130000',parentId:parent?.id};
+  };
+  await assert.rejects(service.reparent(source,target,id(800)),/同一项目/);
+  await assert.rejects(service.reparent(source,child,workId),/自己的子任务/);
+  await assert.rejects(service.reparent(source,{...target,box:id(701)},workId),/同一文档/);
+  state.items[target.id].workId=id(700);
+  await assert.rejects(service.reparent(source,target,workId),/同一项目/);
+  state.items[target.id].workId=workId;
+  state.items[child.id].workId=id(700);
+  await assert.rejects(service.reparent(source,target,workId),/同一项目/);
+  state.items[child.id].workId=workId;
+  state.scopes=[];
+  await assert.rejects(service.reparent(source,target,workId),/收集范围/);
+  assert.equal(writes,0);
+  state.scopes=[scope];
+  const nested=await service.reparent(source,target,workId);
+  assert.equal(nested.parentId,target.id);
+  assert.equal((await service.reparent(nested,null,workId)).parentId,undefined);
+  assert.equal(writes,2);
+  assert.equal(disk.saves,0);
+  assert.deepEqual(calls,[]);
+  assert.deepEqual(await service.read(),state);
+  service.kernel.reparent=async row=>row;
+  await assert.rejects(service.reparent(source,target,workId),/确认移动结果/);
+});
+
 test('首次添加创建收集箱，来源块不会自动关联 Work，附加信息不缓存任务正文或状态', async () => {
   const { service, calls, queries } = fixture();
   const a = await service.add({ notebook:box, title:'私密原文', source:workId, fields:{} });

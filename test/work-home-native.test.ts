@@ -99,9 +99,9 @@ test('plugin registers native Home during onload; topbar and Work picker share t
     const shortcuts=dom.window.document.querySelector('dialog[aria-label="快捷操作与 AI 任务"]')!;
     const input=shortcuts.querySelector('input')!;
     assert.equal(shortcuts.querySelector('[data-prefix="+"]')?.textContent,'+任务');
-    for(const [legacy,label] of [['今日待办','今天的任务'],['待办收集箱','收集箱'],['管理工作区','工作区列表'],['连接设置','Hermes 连接'],
-      ['阅读首页','选择阅读工作区'],['选择阅读资料','选择阅读工作区'],['Hermes 连接设置','Hermes 连接'],['AI任务','AI 任务'],
-      ['工作列表','工作区列表'],['专注计时','番茄钟'],['Hermes 房间','管理 Hermes 群聊'],['打开群聊','管理 Hermes 群聊'],
+    for(const [legacy,label] of [['今日待办','今天的任务'],['待办收集箱','收集箱'],['管理工作区','项目列表'],['工作区','项目列表'],['管理项目','项目列表'],['切换工作区','切换项目'],['连接设置','Hermes 连接'],
+      ['阅读首页','选择阅读项目'],['选择阅读资料','选择阅读项目'],['Hermes 连接设置','Hermes 连接'],['AI任务','AI 任务'],
+      ['工作列表','项目列表'],['专注计时','番茄钟'],['Hermes 房间','管理 Hermes 群聊'],['打开群聊','管理 Hermes 群聊'],
       ['关联已有会话','关联 Hermes 对话或群聊']]){
       input.value=legacy;input.dispatchEvent(new dom.window.Event('input'));
       const current=shortcuts.querySelector('[data-current]')?.textContent;
@@ -136,19 +136,19 @@ test('plugin registers native Home during onload; topbar and Work picker share t
     dom.window.document.querySelector<HTMLButtonElement>('[data-page-action="create"]')!.click();await new Promise(resolve=>setTimeout(resolve,10));
     const mode=dom.window.document.querySelector<HTMLSelectElement>('[name="mode"]')!;
     assert.equal(mode.value,'blank');mode.value='current';mode.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
-    assert.match(dom.window.document.querySelector('[aria-label="新建工作区"]')!.textContent||'',/冻结的原生文档/);
-    assert.match(dom.window.document.querySelector('[aria-label="新建工作区"]')!.textContent||'',/20260929120000-aaaaaaa/);
+    assert.match(dom.window.document.querySelector('[aria-label="新建项目"]')!.textContent||'',/冻结的原生文档/);
+    assert.match(dom.window.document.querySelector('[aria-label="新建项目"]')!.textContent||'',/20260929120000-aaaaaaa/);
     await plugin.workController.beginCreate('20260929120002-aaaaaaa');
-    assert.equal(dom.window.document.querySelectorAll('[aria-label="新建工作区"]').length,1);
-    assert.match(dom.window.document.querySelector('[aria-label="新建工作区"]')!.textContent||'',/20260929120000-aaaaaaa/,'an open form must not silently retarget from another entry');
+    assert.equal(dom.window.document.querySelectorAll('[aria-label="新建项目"]').length,1);
+    assert.match(dom.window.document.querySelector('[aria-label="新建项目"]')!.textContent||'',/20260929120000-aaaaaaa/,'an open form must not silently retarget from another entry');
     dom.window.document.querySelector<HTMLButtonElement>('[data-create-action="close"]')!.click();
     await plugin.workController.beginCreate('20260929120002-aaaaaaa');
-    assert.match(dom.window.document.querySelector('[aria-label="新建工作区"]')!.textContent||'',/20260929120002-aaaaaaa/);
+    assert.match(dom.window.document.querySelector('[aria-label="新建项目"]')!.textContent||'',/20260929120002-aaaaaaa/);
     dom.window.document.querySelector<HTMLButtonElement>('[data-create-action="close"]')!.click();
     await plugin.openWorkPage({kind:'list'});
     assert.equal(opened[1].custom.id,opened[0].custom.id);assert.equal(mounts,2);
     assert.equal(dom.window.document.querySelector<HTMLTextAreaElement>('#draft')!.value,'保留草稿');
-    assert.deepEqual([...dom.window.document.querySelectorAll('#page [data-work-page=home] h2')].map(el=>el.textContent),['继续阅读','日历','任务','继续工作']);
+    assert.deepEqual([...dom.window.document.querySelectorAll('#page [data-work-page=home] h2')].map(el=>el.textContent),['继续阅读','日历','最近项目','任务']);
     assert.equal(dom.window.document.querySelector('#page [data-page-action=list],#page [data-page-action=filtered-list]'),null);
     assert.equal(plugin.currentDocumentId(),'20260929120000-aaaaaaa');
     const realController=plugin.workController;
@@ -185,10 +185,11 @@ test('旧的任务名称只用于快捷搜索和旧数据兼容，不出现在�
     const path=file.replaceAll('\\','/');
     let source=readFileSync(new URL(path,root),'utf8');
     // Only the search-keyword argument, never the command label or hint.
-    if(path==='index.ts')source=source.replace(/,'(?:收集箱 选中文字添加待办|全部待办 任务管理|待办收集箱|今日待办 今日任务|未来待办 待办计划|管理工作区 我的工作区 全部工作区 工作列表)'\);/g,');');
+    if(path==='index.ts')source=source.replace(/,'(?:收集箱 选中文字添加待办|全部待办 任务管理|待办收集箱|今日待办 今日任务|未来待办 待办计划|管理项目 我的项目 全部项目 工作列表)'\);/g,');');
     if(path==='todos/types.ts')source=source.replace("title==='待办收集箱'",'');
     if(path==='todos/daily.ts')source=source.replace(/status===prefix\+'(?:没有到期或逾期的待办。|待办已变化，未转发。)'/g,'');
-    const found=source.match(/待办|任务任务|新增日程|新建日程|编辑日程|工作区设置|我的工作区|管理工作区(?!任务)|原助手的 Bridge/g);
+    if(path==='work/action-center.ts')source=source.replace("term.replaceAll('工作区',projectLabel)",'');
+    const found=source.match(/待办|任务任务|新增日程|新建日程|编辑日程|工作区|项目设置|我的项目|管理项目(?!任务)|原助手的 Bridge/g);
     if(found)unexpected.push(path+' '+found.join('、'));
   }
   assert.deepEqual(unexpected,[]);

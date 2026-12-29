@@ -58,7 +58,7 @@ function decode(value: unknown, workId: string, source: string, unified = false)
 function effective(state: SavedState, pairing: string): GenerationAgentPreference {
   const {selected,map,review} = state;
   if ([selected,map,review].some(entry => entry && entry.pairing !== pairing)) {
-    throw Error('工作区阅读模型来自其他 Bridge 配对，请恢复原连接后核对。');
+    throw Error('项目阅读模型来自其他 Bridge 配对，请恢复原连接后核对。');
   }
   if (state.previousConnection && !selected) throw new ReadingPairingChanged();
   if (selected) return {agent:selected.agent,inherited:false};
@@ -69,7 +69,7 @@ function effective(state: SavedState, pairing: string): GenerationAgentPreferenc
   return {agent:legacy?.agent ?? null,inherited:!!legacy};
 }
 
-const conflictError = () => Error('旧导图与题卡使用不同的模型，请在阅读模型设置中为此工作区明确选择一次。');
+const conflictError = () => Error('旧导图与题卡使用不同的模型，请在阅读模型设置中为此项目明确选择一次。');
 const staleCatalog = () => Error('请刷新并从已核验的当前阅读模型目录重新选择。');
 const unavailableError = (target: WorkMapChoice) => Error('已选阅读模型“' + target.name + ' · ' + target.profile + '”当前不可用，请在设置中重新选择。');
 
@@ -84,11 +84,11 @@ export class ReaderGenerationModelService<S extends {pairing: string}> {
   constructor(private readonly options: Options<S>) {}
 
   private async read(workId: string): Promise<SavedState> {
-    if (!isValidDocumentRootId(workId)) throw Error('Work 标识无效');
+    if (!isValidDocumentRootId(workId)) throw Error('项目标识无效');
     const storage = this.options.storage;
     const current = await storage.loadData(selectionKey(workId));
     if (current !== undefined) {
-      const {choice,revision} = decode(current,workId,'工作区阅读模型',true);
+      const {choice,revision} = decode(current,workId,'项目阅读模型',true);
       return {revision,selected:choice};
     }
     const [map,review] = await Promise.all([
@@ -183,7 +183,7 @@ export class ReaderGenerationModelService<S extends {pairing: string}> {
     catch {
       this.check(session);
       const catalog=await this.catalog(workId,session,'settings',codex,signal);
-      return {catalog,preferenceIssue:'已读取可用模型，但未能核实工作区的选择记录。原记录已保留，请刷新后重试。'};
+      return {catalog,preferenceIssue:'已读取可用模型，但未能核实项目的选择记录。原记录已保留，请刷新后重试。'};
     }
     this.check(session);
     const useCodex=codex??(state.selected?.agent.connectionId==='reader-codex');
@@ -250,7 +250,7 @@ export class ReaderGenerationModelService<S extends {pairing: string}> {
   private async locked<T>(workId: string, mode: LockMode, run: () => Promise<T>): Promise<T> {
     const key = selectionKey(workId);
     if (this.options.withWriter) return this.options.withWriter(key,run);
-    if (!globalThis.navigator?.locks) throw Error('当前环境缺少阅读模型写入锁，请重新打开工作区。');
+    if (!globalThis.navigator?.locks) throw Error('当前环境缺少阅读模型写入锁，请重新打开项目。');
     return navigator.locks.request('hermes-' + key,{mode},run);
   }
 
@@ -268,7 +268,7 @@ export class ReaderGenerationModelService<S extends {pairing: string}> {
       if (!previous.previousConnection || previous.selected) effective(previous,session.pairing);
       this.check(session,isCurrent);
       if (previous.selected && sameGenerationChoice(previous.selected.agent,live)) return;
-      if (JSON.stringify(previous) !== offer.baseline) throw Error('工作区阅读模型已变化，请刷新后重新选择。');
+      if (JSON.stringify(previous) !== offer.baseline) throw Error('项目阅读模型已变化，请刷新后重新选择。');
       const revision = previous.revision + 1;
       if (!Number.isSafeInteger(revision)) throw Error('阅读模型记录版本超出支持范围。');
       const value = {schemaVersion:1,workId,revision,pairing:session.pairing,agent:live};
@@ -279,7 +279,7 @@ export class ReaderGenerationModelService<S extends {pairing: string}> {
       const saved = await this.stateFor(workId,session);
       this.check(session);
       if (saved.revision !== revision || saved.selected?.pairing !== session.pairing || !sameGenerationChoice(saved.selected.agent,live)) {
-        throw writeError ?? Error('工作区阅读模型写后核验失败，请重新打开设置核对。');
+        throw writeError ?? Error('项目阅读模型写后核验失败，请重新打开设置核对。');
       }
     });
   }
@@ -290,7 +290,7 @@ export class ReaderGenerationModelService<S extends {pairing: string}> {
     this.check(session);
     if (preference.conflict) throw conflictError();
     if (preference.agent && !sameGenerationChoice(preference.agent,agent)) {
-      throw Error('工作区的阅读模型已变化，请重新核对当前选择后生成。');
+      throw Error('项目的阅读模型已变化，请重新核对当前选择后生成。');
     }
   }
 

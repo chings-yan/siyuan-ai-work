@@ -2,7 +2,7 @@ import { constants } from 'node:fs';
 import { link, lstat, mkdir, open, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { restrictPrivatePath, verifyPrivatePath } from './ekko-private-file.mjs';
+import { restrictPrivatePath, verifyPrivatePath } from './bridge-private-file.mjs';
 import { digest, isObject, MapFault } from './reader-map-a2a-protocol.mjs';
 
 async function syncDirectory(path) {

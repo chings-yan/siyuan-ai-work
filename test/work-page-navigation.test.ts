@@ -54,7 +54,7 @@ for (const route of [{kind:'home'}, {kind:'list'}, {kind:'list',mode:'enter'}] a
   try {
     await f.page.refresh();
     f.page.show(route);
-    assert.equal(f.root.querySelector('[data-work-page="home"] h2')?.textContent, '工作区');
+    assert.equal(f.root.querySelector('[data-work-page="home"] h2')?.textContent, '项目');
     const brand = f.root.querySelector('.sac-home-rail [aria-current="page"] .sac-home-brand');
     assert.equal(brand?.firstChild?.textContent?.trim(), '读 · 行');
     assert.equal(brand?.querySelector('small')?.textContent, '阅读与任务');
@@ -69,8 +69,8 @@ for (const route of [{kind:'home'}, {kind:'list'}, {kind:'list',mode:'enter'}] a
       assert.deepEqual([...cards[index].querySelectorAll<HTMLButtonElement>('button')].map(b => b.dataset.pageAction), ['detail']);
       const entry = cards[index].querySelector('button')!;
       assert.ok(entry.textContent?.includes(title));
-      assert.equal(entry.getAttribute('aria-label'),'进入工作区 '+title);
-      assert.doesNotMatch(entry.textContent!,/进入工作区/);
+      assert.equal(entry.getAttribute('aria-label'),'进入项目 '+title);
+      assert.doesNotMatch(entry.textContent!,/进入项目/);
       assert.equal(entry.querySelector('.sac-card-enter')?.getAttribute('aria-hidden'),'true');
     }
     cards[1].querySelector('button')!.click();
@@ -119,7 +119,7 @@ test('returning from workspace settings keeps the previous section, card focus a
     const entry = f.enter(B); entry.focus(); entry.click();
     f.button('[data-section="sessions"]').click();
     const settings = f.button('[data-page-action="work-settings"]'); settings.focus(); settings.click();
-    assert.doesNotMatch(f.root.textContent!,/返回工作区|工作区设置/);
+    assert.doesNotMatch(f.root.textContent!,/返回工作区|工作区设置|返回项目|项目设置/);
     f.button('[data-page-action="back"]').click();
     assert.equal(f.root.querySelector('[data-section="sessions"]')?.getAttribute('aria-current'), 'page');
     assert.equal(f.dom.window.document.activeElement, f.root.querySelector('[data-page-action="work-settings"]'));
@@ -219,7 +219,7 @@ test('从统一工作区进入资料后，可选读或续读各自的资料，�
     assert.match(f.reader().textContent!, /继续上次阅读/);
     f.reader().click(); await tick();
     f.button('[data-page-action="home"]').click();
-    assert.equal(f.root.querySelector('h2')?.textContent, '工作区');
+    assert.equal(f.root.querySelector('h2')?.textContent, '项目');
     f.openMaterials(A); await tick();
     assert.match(f.reader().textContent!, /选择一篇资料/);
     f.reader().click(); await tick();
@@ -300,7 +300,7 @@ test('当前工作区设置集中承载所选工作区的目标与状态，文�
     f.button('[data-page-action="back"]').click();
     assert.equal(f.dom.window.document.activeElement, f.root.querySelector('[data-page-action="work-settings"]'));
     f.button('[data-section="sessions"]').click();
-    assert.ok(f.root.querySelector('[data-session-kind="hermes"]')); assert.ok(f.root.querySelector('[data-session-kind="ekko"]'));
+    assert.ok(f.root.querySelector('[data-session-kind="hermes"]')); assert.equal(f.root.querySelector('[data-session-kind="ekko"]'),null);
   } finally { f.close(); }
 });
 
@@ -376,7 +376,7 @@ test('单独打开工作区待办只请求该工作区，列表总览重新载�
     assert.deepEqual(reads, [B, A, undefined]);
     pending.splice(0).forEach(resolve => resolve()); await tick();
     assert.equal(root.querySelectorAll('[data-work-card]').length, 2);
-    assert.equal(root.querySelector('[data-work-page=home] h2')?.textContent, '工作区');
+    assert.equal(root.querySelector('[data-work-page=home] h2')?.textContent, '项目');
   } finally { pending.splice(0).forEach(resolve => resolve()); page.dispose(); dom.window.close(); }
 });
 
@@ -393,8 +393,8 @@ test('从全部工作区进入某个待办列表后，任务更新只读回该�
     enter: async () => {}, resume: async () => {}, openDocument: async () => {}, task: async () => {}, create: async () => {}, linkDocument: async () => {},
   }, catalog: { load: async () => ({ works, continueWorks: [], recentTasks: { kind: 'found', value: [] } }) }, taskReader: {
     getTask: async id => { reads.push(id); return { kind: 'found', value: task(id, '保存后的标题') }; },
-    search: async () => { assert.fail('工作区列表不能触发全局搜索'); },
-    listRecent: async () => { assert.fail('工作区列表不能触发全局最近任务查询'); },
+    search: async () => { assert.fail('项目列表不能触发全局搜索'); },
+    listRecent: async () => { assert.fail('项目列表不能触发全局最近任务查询'); },
   } });
   try {
     await page.refresh(); page.show({ kind: 'detail', workId: B, section: 'tasks' }); await page.refreshTasks();
@@ -465,7 +465,7 @@ test('正式关联待办可在主页和工作区选择同一原文的文档协�
     f.snapshot.recentTasks = { kind: 'found', value: [link.lookup.value, { ...task('独立', '独立任务'), documentId: DOC }] };
     await f.page.refresh();
     const home = f.root.querySelector('[data-page-task-results]')!;
-    assert.match(home.querySelector('article')!.textContent!, /工作区 · 乙/);
+    assert.match(home.querySelector('article')!.textContent!, /项目 · 乙/);
     assert.match(home.textContent!, /关联文档.*访谈手册/s);
     const collab = f.button('[data-page-task-results] [data-page-action="task-collab"]');
     assert.equal(collab.querySelector('strong')?.textContent,'文档协作');
@@ -511,7 +511,7 @@ test('任务文档、归属或 Reader 范围无法核对时不推断来源，范
     assert.equal(rows.querySelector('[data-page-action="task-read"],[data-page-action="task"]'), null);
     const external = rows.querySelector('[data-linked-task-id="outside"]')!;
     assert.match(external.textContent!, /独立原文/);
-    assert.match(external.textContent!, /Reader.*本工作区.*资料/);
+    assert.match(external.textContent!, /Reader.*本项目.*资料/);
     assert.equal(external.querySelector<HTMLElement>('[data-page-action="task-collab"]')?.dataset.documentId, outside);
     const missing = rows.querySelector('[data-linked-task-id="missing-doc"]')!;
     assert.match(missing.textContent!, /没有关联文档/);
@@ -542,7 +542,7 @@ test('工作区资料先列本地原文再列引用，指定资料只传所点�
     await f.page.refresh(); f.page.show({ kind: 'detail', workId: A, section: 'documents' });
     const controls = [...f.root.querySelectorAll<HTMLButtonElement>('[data-page-action="read-material"]')];
     assert.deepEqual(controls.map(button => button.dataset.documentId), [A, DOC, reference]);
-    assert.deepEqual([...f.root.querySelectorAll('section[aria-label]')].map(s => s.getAttribute('aria-label')), ['本工作区的资料', '已引用的资料']);
+    assert.deepEqual([...f.root.querySelectorAll('section[aria-label]')].map(s => s.getAttribute('aria-label')), ['本项目的资料', '已引用的资料']);
     controls[2].click(); await tick(); assert.deepEqual(calls, [[A, reference]]);
     assert.equal(live(), true);
     f.page.show({ kind: 'detail', workId: A, section: 'sessions' }); assert.equal(live(), false);
@@ -564,7 +564,7 @@ test('返回工作区任务时定位原任务，可从其他分类恢复，另�
     row.tasks.value!.pop(); await f.page.refresh();
     f.page.show({ kind: 'detail', workId: B, section: 'tasks', taskId: 'other' });
     assert.equal(f.dom.window.document.activeElement, f.root.querySelector('[data-linked-tasks]'));
-    assert.match(f.root.querySelector('[data-linked-tasks]')!.textContent!, /这项任务已与当前工作区解除关联。/);
+    assert.match(f.root.querySelector('[data-linked-tasks]')!.textContent!, /这项任务已与当前项目解除关联。/);
   } finally { f.close(); }
 });
 

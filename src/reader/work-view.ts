@@ -28,12 +28,12 @@ export class ReaderWorkView {
  private reportingPause?:object;
  private selection?:Selection;private started=false;private entry?:object;private restoration?:object;
  private returnAction?:ReaderReturnAction;
- private chatMode:ReaderChatMode='hermes';
+ private chatMode?:ReaderChatMode;
  private staged?:ReaderWorkspaceView;private materials?:ReaderWorkMaterials;private switcher?:HTMLElement;
  private readonly sidebar;
  constructor(private readonly options:Options){
   this.sidebar=options.sidebars?.register(options.custom.element,options.workId);
-  options.custom.element.dataset.readerWorkId=options.workId;options.custom.element.style.position='relative';options.custom.element.textContent='正在读取工作区及其资料…';}
+  options.custom.element.dataset.readerWorkId=options.workId;options.custom.element.style.position='relative';options.custom.element.textContent='正在读取项目及其资料…';}
  get workId():string|null{return !this.disposed&&this.scope?.work.id===this.options.workId?this.options.workId:null;}
  generationPreferenceChanged(kind:'map'|'review'){this.view?.generationPreferenceChanged(kind);this.staged?.generationPreferenceChanged(kind);}
  private workActions():ReaderWorkActions {
@@ -50,7 +50,7 @@ export class ReaderWorkView {
    if(!this.view){
     const root=this.options.custom.element;
     root.querySelector(':scope > .reader-picker [data-reader-return]')?.remove();
-    if(!this.selection&&!this.materials){this.started=false;root.textContent='正在读取工作区及其资料…';}
+    if(!this.selection&&!this.materials){this.started=false;root.textContent='正在读取项目及其资料…';}
    }
   }
   if(this.started){this.reopenFirstChooser();return;}
@@ -92,7 +92,7 @@ export class ReaderWorkView {
     await this.view?.revealAiTask(request.task);
    return;
   }
-  if(!this.disposed&&this.entry===entry&&request.isRequested())this.view?.status('已打开指定的工作区资料。',false,true);
+  if(!this.disposed&&this.entry===entry&&request.isRequested())this.view?.status('已打开指定的项目资料。',false,true);
  }
  private async mount(current:()=>boolean){
   const state=await this.options.reading.read(this.options.workId);if(!current())return;
@@ -107,24 +107,24 @@ export class ReaderWorkView {
    this.chooseMaterials(scope);
    return;
   }
-  if(!scope.materials.some(m=>m.documentId===source))throw Error('上次资料已移动或解除引用，请在本工作区重新选择；笔记和旧记录保留');
+  if(!scope.materials.some(m=>m.documentId===source))throw Error('上次资料已移动或解除引用，请在本项目重新选择；笔记和旧记录保留');
   await this.select(source);
  }
- private failure(e:unknown){this.showContext('工作区暂不能打开：'+reason(e));}
+ private failure(e:unknown){this.showContext('项目暂不能打开：'+reason(e));}
  private showContext(error?:string){
   if(this.disposed)return;
   const root=this.options.custom.element,doc=root.ownerDocument;
   const section=doc.createElement('section');section.className='reader-picker';
-  const heading=doc.createElement('h2');heading.textContent=this.scope?.work.title??'工作区阅读';
+  const heading=doc.createElement('h2');heading.textContent=this.scope?.work.title??'项目阅读';
   if(this.scope)this.options.onTitle?.(this.scope.work.title+' · 阅读');
-  const status=doc.createElement('p');status.textContent=error??'选择一份工作区资料，开始阅读和记笔记。';
+  const status=doc.createElement('p');status.textContent=error??'选择一份项目资料，开始阅读和记笔记。';
   if(error){status.className='reader-error';status.setAttribute('role','alert');}
   const actions=doc.createElement('div');actions.className='reader-dialog-actions';
   const select=doc.createElement('button');select.type='button';select.className='reader-button reader-primary';
   select.textContent='选择阅读资料';select.dataset.readerSelectSource='';select.setAttribute('aria-haspopup','dialog');
   select.onclick=()=>this.chooseMaterials();
   const back=doc.createElement('button');back.type='button';back.className='reader-button';back.dataset.readerPicker='';
-  back.textContent=this.options.openShelf?'返回书架':'选择阅读工作区';back.onclick=this.options.openShelf??this.options.openPicker;
+  back.textContent=this.options.openShelf?'返回书架':'选择阅读项目';back.onclick=this.options.openShelf??this.options.openPicker;
   actions.append(select,...readerWorkActionButtons(root,{workId:this.options.workId,...this.workActions()},{
    returnAction:this.returnAction,isCurrent:()=>!this.disposed&&!this.busy&&!this.materials&&!this.switcher,
    onError:e=>{status.textContent=reason(e);status.setAttribute('role','alert');},
@@ -176,7 +176,7 @@ export class ReaderWorkView {
     requested()?.prefetch?.scope??context.loadSelection?.(workId,sourceId)??context.load(workId)
    ]);
    if(!current())return;
-   if(scope.work.id!==this.options.workId||!scope.materials.some(m=>m.documentId===sourceId))throw Error('当前资料与工作区的正式关联已变化，请重新选择。');
+   if(scope.work.id!==this.options.workId||!scope.materials.some(m=>m.documentId===sourceId))throw Error('当前资料与项目的正式关联已变化，请重新选择。');
    stage.style.cssText='position:absolute;inset:0;visibility:hidden;pointer-events:none;width:100%;height:100%';root.append(stage);
    candidate=new ReaderWorkspaceView({...this.options,opening,custom:editorOwner,workspaceId:workspace.workspaceId,initialMaterial:requested()?.material,
     shelfPdf:history?.fromShelf?history.pdf:undefined,
@@ -189,7 +189,7 @@ export class ReaderWorkView {
       const {context,reading,workId}=this.options;
       const source=await (context.assertReviewSource??context.assertSource).call(context,workId,sourceId);
       const binding=(await reading.read(workId)).bindings[sourceId];
-      if(this.disposed||this.view!==candidate||source.documentId!==sourceId||binding?.workspaceId!==workspace.workspaceId)throw Error('资料与当前工作区的关系已变化，请返回工作区核对后重试。');
+      if(this.disposed||this.view!==candidate||source.documentId!==sourceId||binding?.workspaceId!==workspace.workspaceId)throw Error('资料与当前项目的关系已变化，请返回项目核对后重试。');
      },
      ...this.workActions(),
      ...(this.options.context.taskIntegration!==false?{taskTitle:this.taskTitle(scope,this.state??state),chooseTask:()=>this.chooseMaterials()}:{}),
@@ -251,7 +251,7 @@ export class ReaderWorkView {
  }
  private async chooseWork(){
   if(this.disposed||this.busy||this.switcher||this.materials)return;const doc=this.options.custom.element.ownerDocument,focus=doc.activeElement as HTMLElement,overlay=doc.createElement('div');overlay.className='reader-overlay';overlay.dataset.readerWorkSwitcher='';
-  overlay.innerHTML='<section class="reader-dialog reader-workspace-dialog" role="dialog" aria-modal="true" aria-label="切换阅读工作区"><h2>切换阅读工作区</h2><label>查找工作区<input type="search" placeholder="搜索工作区名称或目标"></label><div class="reader-picker-list" data-reader-work-switch-list>正在读取工作区…</div><p data-reader-work-switch-status role="status"></p><div class="reader-dialog-actions"><button class="reader-button" data-reader-work-switch-close>取消</button></div></section>';
+  overlay.innerHTML='<section class="reader-dialog reader-workspace-dialog" role="dialog" aria-modal="true" aria-label="切换阅读项目"><h2>切换阅读项目</h2><label>查找项目<input type="search" placeholder="搜索项目名称或目标"></label><div class="reader-picker-list" data-reader-work-switch-list>正在读取项目…</div><p data-reader-work-switch-status role="status"></p><div class="reader-dialog-actions"><button class="reader-button" data-reader-work-switch-close>取消</button></div></section>';
   this.options.custom.element.append(overlay);this.switcher=overlay;
   let intent=0;
   const close=(restoreFocus=true)=>{
@@ -289,7 +289,7 @@ export class ReaderWorkView {
     ++intent;
     const query=search.value.trim().toLocaleLowerCase();
     list.replaceChildren(...cards.filter((_,i)=>(rows[i].title+' '+rows[i].goal).toLocaleLowerCase().includes(query)));
-    if(!list.childElementCount)list.textContent=query?'未找到匹配的工作区。':'还没有工作区。';
+    if(!list.childElementCount)list.textContent=query?'未找到匹配的项目。':'还没有项目。';
    };
    search.oninput=filter;filter();
   }catch(e){error(e);}

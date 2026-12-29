@@ -381,7 +381,7 @@ export class WorkFocusTimer implements FocusPort {
       const verify = control && 'verify' in control ? control.verify : undefined;
       if (this.disposed || ((!verify || expectedRevision !== undefined) && current.revision !== expectedRevision)) throw changed();
       if (control && 'id' in control && current[stateKey].works.get(workId)?.task?.id !== control.id) throw changed();
-      if (workId !== UNASSIGNED_CLOCK && (!isValidDocumentRootId(workId) || !await this.options.hasWork(workId))) throw new Error('此工作区已不存在');
+      if (workId !== UNASSIGNED_CLOCK && (!isValidDocumentRootId(workId) || !await this.options.hasWork(workId))) throw new Error('此项目已不存在');
       const task = await verify?.();
       if (this.disposed) throw changed();
       const now = (this.options.now ?? Date.now)();

@@ -74,7 +74,7 @@ test('取消一个 Work 的关联不影响另一个，断线状态不会自动�
 
 test('未登记 Work 禁止关联', async () => {
   const f = fixture();
-  await assert.rejects(f.rooms.linkRoom(link), /Work 不存在/);
+  await assert.rejects(f.rooms.linkRoom(link), /项目不存在/);
   assert.equal(f.values.has('work-rooms-v1'), false);
 });
 

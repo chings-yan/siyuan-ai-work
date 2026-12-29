@@ -87,14 +87,14 @@ test('从主页进入未关联任务只打开任务文档，不弹窗或建立�
   assert.deepEqual(await f.store.listTasks(documentId), []);
   assert.equal((await f.store.getResume(documentId))?.taskId ?? null, null);
   assert.match(f.root.querySelector('[data-task-current]')?.textContent || '', /未关联任务/);
-  assert.ok(f.statuses.some(message => /未关联工作区/.test(message)));
+  assert.ok(f.statuses.some(message => /未关联项目/.test(message)));
   f.dom.window.close();
 });
 
 test('任务接口失联时仍可明确选择不关联任务并建立 Work', async () => {
   const f = fixture({ kind: 'unavailable', reason: 'offline' });
   await waitFor(() => Boolean(f.root.querySelector('[data-work-action="create"]')));
-  assert.match(f.root.querySelector('[data-work-current]')?.textContent || '', /工作区.*未选择/);
+  assert.match(f.root.querySelector('[data-work-current]')?.textContent || '', /项目.*未选择/);
   assert.match(f.root.querySelector('[data-task-current]')?.textContent || '', /任务.*可选.*未关联/);
   assert.match(f.root.querySelector('[data-chat-current]')?.textContent || '', /对话.*未选择/);
   f.root.querySelector<HTMLButtonElement>('[data-work-action="create"]')!.click();
@@ -108,7 +108,7 @@ test('任务接口失联时仍可明确选择不关联任务并建立 Work', asy
   await waitFor(() => f.controller.currentWorkId === documentId);
   assert.deepEqual(await f.store.listTasks(documentId), []);
   assert.equal((await f.store.getResume(documentId))?.taskId ?? null, null);
-  assert.match(f.root.querySelector('[data-work-current]')?.textContent || '', /工作区.*测试文档/);
+  assert.match(f.root.querySelector('[data-work-current]')?.textContent || '', /项目.*测试文档/);
   assert.match(f.root.querySelector('[data-task-current]')?.textContent || '', /未关联任务/);
   f.dom.window.close();
 });
@@ -162,7 +162,7 @@ test('任务已有其他主 Work 时，拒绝把它关联到新文档', async ()
   const task = f.root.querySelector<HTMLSelectElement>('[data-work-task]')!;
   task.value = openTask.id; task.dispatchEvent(new f.dom.window.Event('change', { bubbles: true }));
   f.root.querySelector<HTMLButtonElement>('[data-work-action="confirm-create"]')!.click();
-  await waitFor(() => f.statuses.some(message => /已关联其他工作区/.test(message)));
+  await waitFor(() => f.statuses.some(message => /已关联其他项目/.test(message)));
   assert.equal(f.attrs.has(documentId), false);
   assert.deepEqual(await f.store.listWorks(), [otherWorkId]);
   f.dom.window.close();
@@ -250,7 +250,7 @@ for (const change of ['title', 'documentId', 'projectId', 'completed', 'wrong-id
     if (change === 'owner') { await f.store.registerWork(otherWorkId); await f.store.linkTask({ taskId: selected.id, workId: otherWorkId, connectionId: 'siyuan-native-local' }); }
     const controller = f.controller as any;
     assert.equal(typeof controller.linkSelectedTask, 'function', 'manual task association must have a guarded entry');
-    await assert.rejects(controller.linkSelectedTask(documentId, selected, () => current), /任务|工作区|页面|变化|核对/);
+    await assert.rejects(controller.linkSelectedTask(documentId, selected, () => current), /任务|项目|页面|变化|核对/);
     assert.deepEqual(await f.store.listTasks(documentId), []);
     assert.deepEqual(f.opened, []);
   } finally { f.controller.detach(); f.dom.window.close(); }
@@ -287,7 +287,7 @@ for (const change of ['page', 'navigation', 'work']) test(`queued manual associa
     let current=true;const navigation=f.controller.navigationVersion;
     const pending=f.controller.linkSelectedTask(documentId,selected,()=>current&&navigation===f.controller.navigationVersion);
     await reachedQueue;
-    const rejected=assert.rejects(pending,/页面|工作区|变化|核对|标记/);
+    const rejected=assert.rejects(pending,/页面|项目|变化|核对|标记/);
     if(change==='page')current=false;
     else if(change==='navigation')(f.controller as any).navigationSequence++;
     else f.attrs.delete(documentId);

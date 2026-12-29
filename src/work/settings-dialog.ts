@@ -1,15 +1,13 @@
 import {hermesConnectionLabel} from './destinations.ts';
-import {askDecision} from '../decision.ts';
 import {pluginIdentity,markPluginRoot} from '../plugin-identity.ts';
 import {DesktopBridgeError,PRIVATE_DESKTOP_URL} from './desktop-bridge.ts';
 import {renderConnectionChoices} from '../ui.ts';
 import {DEFAULT_BRIDGE_URL,type ConnectionView} from '../bridge.ts';
 import {trapDialogKey} from './dialog-focus.ts';
 import {automaticHermes,localHermes,localHelp,oldBridgeGuidance,olderComponent,outdatedLocalBridge,unconfiguredDefaultServe,BridgeInspectionError,connectionAdvice,connectionLabel,STUDIO_PARTIAL_READ_NOTICE,validatedConnections,type BridgeInspection,type BridgeSettingsInput} from './connection-settings.ts';
-import {buildConnectionDiagnostic,authorizationRecordState,parseAuthorizationRecord,type ConnectionKind,type ReportContext,type SaveOutcome} from './connection-report.ts';
-import type { EkkoConnection } from '../ekko/bridge.ts';
+import {buildConnectionDiagnostic,type ConnectionKind,type ReportContext,type SaveOutcome} from './connection-report.ts';
 const esc=(value:string)=>value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
-type Pane='work'|'hermes'|'ekko';
+type Pane='agents'|'work'|'hermes';
 function bridgeCommand(doc:Document,step:'prepare'|'start'):string {
   const windows=/Windows|Win32|Win64/i.test(doc.defaultView?.navigator.userAgent||'');
   if(step==='prepare')return windows?'双击 prepare-bridge.cmd':'运行 node scripts/pair.mjs';
@@ -44,6 +42,7 @@ function authorizationStep(service:ConnectionView):string {
 }
 type SettingsActions={
   pluginName?:string;
+  mountAgents?(host:HTMLElement):()=>void;
   openReadingAI?(source:HTMLElement):void;
   openModelProviders?(source:HTMLElement):void;
   onClose?():void;
@@ -58,20 +57,21 @@ type SettingsActions={
   connectBridge?(input:BridgeSettingsInput,isCurrent:()=>boolean):Promise<BridgeInspection>;
   autoConnectBridge?(input:BridgeSettingsInput,isCurrent:()=>boolean,progress:(message:string)=>void):Promise<BridgeInspection>;
   checkBridge?(url:string):Promise<string>;detectBridge?():Promise<{url:string;message:string}>;
-  checkEkko?():Promise<EkkoConnection|null>;pairEkko?(input:{baseUrl:string;username:string;password:string}):Promise<EkkoConnection>;
-  pairingUnknown?():boolean;clearPairingUnknown?():void;
+  dailyNotebookId?():Promise<string>;saveDailyNotebook?(id:string,expected:string):Promise<void>;
+  inboxNotebook?():Promise<{book?:string;created:boolean}>;createInbox?(id:string):Promise<string|undefined>;
   defaultNotebookId?():string;listNotebooks?():Promise<{id:string;name:string}[]>;saveDefaultNotebook?(id:string):Promise<void>;
 };
 
 export class SettingsDialog {
   private overlay?:HTMLElement;
+  private unmountAgents?:()=>void;
   private busy=false;
   private busyOwner?:symbol;
   private notebooksReady=false;
+  private locations?:{id:string;name:string}[];
   private returnFocus?:HTMLElement;
   private pane:Pane='work';
   private requestVersion=0;
-  private pairingUnknown=false;
   private inspection:BridgeInspection|null=null;
   private readFailed=false;
   private freshness:ReportContext['freshness']='unconfirmed';
@@ -90,14 +90,22 @@ export class SettingsDialog {
   open(_source:HTMLElement,pane:Pane='work'):void {
     if(this.overlay){this.overlay.querySelector<HTMLElement>('[data-settings-action="close"]')?.focus();return;}
     this.returnFocus=_source.ownerDocument.activeElement instanceof (_source.ownerDocument.defaultView as any).HTMLElement?_source.ownerDocument.activeElement as HTMLElement:_source;
-    this.notebooksReady=false;this.changingConnection=false;this.pane='work';this.pairingUnknown=this.actions.pairingUnknown?.()||false;
+    this.notebooksReady=false;this.changingConnection=false;this.pane='work';
     this.readFailed=false;this.inspection=this.actions.lastInspection?.()||null;this.freshness=this.inspection?'previous':'unconfirmed';this.saveOutcome=this.actions.lastSaveOutcome?.()||this.inspection?.saveOutcome||'unknown';this.saveUncertain=this.actions.lastSaveOutcome?.()==='unknown';
     this.inspectionMatchesSaved=!this.inspection||(this.actions.inspectionMatchesSaved?.(this.inspection)??this.inspection.url===this.actions.bridgeUrl());
     const connections=this.inspection?.connections||(this.saveUncertain?[]:this.actions.connections?.());
     const title=esc(pluginIdentity(this.actions.pluginName).displayName+' 设置');
     const overlay=this.doc.createElement('div');markPluginRoot(overlay,this.actions.pluginName);overlay.className='sac-settings-overlay';overlay.tabIndex=-1;
-    overlay.innerHTML=`<section class="sac-settings-dialog" role="dialog" aria-modal="true" aria-label="${title}"><header><h2>${title}</h2><button type="button" data-settings-action="close" aria-label="关闭设置">×</button></header><div class="sac-settings-layout"><nav aria-label="设置分类"><button type="button" data-settings-action="work" aria-current="page">默认保存位置</button><button type="button" data-settings-action="hermes">${hermesConnectionLabel}</button>${this.actions.openModelProviders?'<button type="button" data-settings-action="model-providers" aria-haspopup="dialog">模型服务商</button>':''}${this.actions.openReadingAI?'<button type="button" data-settings-action="reading-ai" aria-haspopup="dialog" title="为导读、导图和题卡选择阅读模型">阅读模型</button>':''}<button type="button" data-settings-action="ekko">EKKO 连接</button></nav><main><p role="alert" data-settings-error hidden></p>
-      <section data-settings-pane="work"><h3>新建工作区时保存到哪里</h3><label>默认笔记本<select data-setting="defaultNotebook" disabled><option value="">跟随打开首页前的文档</option></select></label><p>新建的主文档会放在这个笔记本的根目录。每次创建时都可以另选笔记本。已有文档不会移动。</p><button type="button" data-settings-action="save-location" disabled>保存默认位置</button><p data-location-info>正在读取笔记本…</p></section>
+    overlay.innerHTML=`<section class="sac-settings-dialog" role="dialog" aria-modal="true" aria-label="${title}"><header><h2>${title}</h2><button type="button" data-settings-action="close" aria-label="关闭设置">×</button></header><div class="sac-settings-layout"><nav aria-label="设置分类"><button type="button" data-settings-action="work" aria-current="page">默认保存位置</button>${this.actions.mountAgents?'<button type="button" data-settings-action="agents">Agent 连接</button>':''}<button type="button" data-settings-action="hermes">${hermesConnectionLabel}</button>${this.actions.openModelProviders?'<button type="button" data-settings-action="model-providers" aria-haspopup="dialog">模型服务商</button>':''}${this.actions.openReadingAI?'<button type="button" data-settings-action="reading-ai" aria-haspopup="dialog" title="为导读、导图和题卡选择阅读模型">阅读模型</button>':''}</nav><main><p role="alert" data-settings-error hidden></p>
+      <section data-settings-pane="work"><h3>新建项目时保存到哪里</h3><label>默认笔记本<select data-setting="defaultNotebook" disabled><option value="">跟随打开首页前的文档</option></select></label><p>新建的主文档会放在这个笔记本的根目录。每次创建时都可以另选笔记本。已有文档不会移动。</p><button type="button" data-settings-action="save-location" disabled>保存默认位置</button><p data-location-info>正在读取笔记本…</p>
+        ${this.actions.dailyNotebookId?`<div class="sac-save-location"><label>今日笔记<select data-setting="dailyNotebook" disabled></select></label>
+          <p>按该笔记本的日记路径和模板创建。切换后，日历显示新笔记本中的日记，原笔记保留。</p>
+          <button type="button" data-settings-action="save-daily" disabled>保存笔记位置</button><span data-daily-info role="status"></span></div>`:''}
+        ${this.actions.inboxNotebook?`<div class="sac-save-location"><label>任务收集箱<select data-setting="taskNotebook" disabled></select></label>
+          <p>新任务单独保存在「收集箱」文档中。修改日记不会改变任务。</p>
+          <button type="button" data-settings-action="create-inbox" disabled hidden>创建任务收集箱</button><span data-inbox-info role="status"></span></div>`:''}
+      </section>
+      <section data-settings-pane="agents" hidden></section>
       <section data-settings-pane="hermes" hidden><h3>${hermesConnectionLabel}</h3>
         <div class="sac-connection-card" data-connection-card aria-label="当前 Hermes 连接">
           <p class="sac-settings-status" data-bridge-status role="status"></p><p data-current-service></p><p data-connection-next hidden></p><p class="sac-settings-secondary" data-session-notice hidden></p>
@@ -120,9 +128,8 @@ export class SettingsDialog {
         </details>
         <details class="sac-settings-help" data-settings-help="diagnostics"><summary>诊断详情</summary><p class="sac-settings-secondary" data-last-check data-hermes-results-label></p><ul data-hermes-results hidden aria-label="Hermes 检测结果"></ul><p data-companion-info></p><button type="button" data-settings-action="view-diagnostic">查看诊断摘要</button><div data-diagnostic-panel hidden><pre data-diagnostic-preview tabindex="0" aria-label="诊断摘要白名单预览"></pre><button type="button" data-settings-action="copy-diagnostic">复制诊断摘要</button><p data-diagnostic-status role="status"></p></div></details>
       </section>
-      <section data-settings-pane="ekko" hidden><h3>连接 EKKO 账号</h3><p data-ekko-status role="status">尚未核对账号连接</p><p class="sac-settings-secondary" data-ekko-authorization hidden></p><form data-settings-ekko-form hidden><label>EKKO Studio 本机服务地址<input data-ekko-setting="baseUrl" type="url" value="http://127.0.0.1:8748" required maxlength="128"></label><label>EKKO 账号<input data-ekko-setting="username" type="text" autocomplete="off" required maxlength="256"></label><label>本次密码<input data-ekko-setting="password" type="password" autocomplete="off" required maxlength="4096"></label><button type="submit" class="sac-settings-primary" data-settings-action="pair-ekko" ${this.pairingUnknown?'disabled':''}>连接 EKKO</button></form><button type="button" data-settings-action="change-ekko" hidden>更换账号</button><button type="button" data-settings-action="check-ekko">核对当前连接</button><button type="button" data-settings-action="ack-pairing" ${this.pairingUnknown?'':'hidden'}>我已在 EKKO 核对，允许重新配对</button></section>
       </main></div><footer><button type="button" data-settings-action="later">返回</button></footer></section>`;
-    overlay.addEventListener('input',this.candidateChanged);overlay.addEventListener('change',this.candidateChanged);overlay.addEventListener('click',this.click);overlay.addEventListener('keydown',this.keydown);overlay.addEventListener('submit',this.submit);
+    overlay.addEventListener('input',this.candidateChanged);overlay.addEventListener('change',this.candidateChanged);overlay.addEventListener('click',this.click);overlay.addEventListener('keydown',this.keydown);
     this.doc.body.appendChild(overlay);this.overlay=overlay;overlay.querySelector<HTMLElement>('[data-settings-action="work"]')?.focus();
     this.showInspection(overlay,true);
     if(pane!=='work')overlay.querySelector<HTMLButtonElement>(`[data-settings-action="${pane}"]`)?.click();
@@ -136,20 +143,62 @@ export class SettingsDialog {
       const selected=this.actions.defaultNotebookId?.()||'',select=overlay.querySelector<HTMLSelectElement>('[data-setting="defaultNotebook"]')!;
       select.innerHTML=`<option value="">跟随打开首页前的文档；无文档时手动选择</option>${notebooks.map(n=>`<option value="${esc(n.id)}">${esc(n.name)} · 根目录</option>`).join('')}${selected&&!notebooks.some(n=>n.id===selected)?`<option value="${esc(selected)}">原默认笔记本暂不可用 · ${esc(selected)}</option>`:''}`;
       select.value=selected;this.notebooksReady=true;this.syncControls(overlay);
+      this.locations=notebooks;
+      if(this.pane==='work')this.loadPersonalLocations(overlay);
       info.textContent=selected&&!notebooks.some(n=>n.id===selected)?'请重新选择一个已打开的笔记本。':'';
     }catch(error){if(this.overlay===overlay){info.textContent=`笔记本读取失败：${error instanceof Error?error.message:String(error)}`;info.setAttribute('role','alert');}}
   }
+  private loadPersonalLocations(overlay:HTMLElement){
+    const options=this.locations;
+    if(!options)return;
+    this.locations=undefined;
+    const set=(field:HTMLSelectElement,label:string,id='')=>{
+      const missing=id&&!options.some(n=>n.id===id);
+      field.innerHTML=`<option value="">${label}</option>${options.map(n=>`<option value="${esc(n.id)}">${esc(n.name)}</option>`).join('')}${missing?`<option value="${esc(id)}">原笔记本暂不可用</option>`:''}`;
+      field.value=id;
+      field.dataset.original=id;
+    };
+    void this.actions.dailyNotebookId?.().then(id=>{
+      if(this.overlay!==overlay)return;
+      const field=overlay.querySelector<HTMLSelectElement>('[data-setting="dailyNotebook"]')!;
+      set(field,'跟随思源日记，未指定时首次打开再选',id);
+      this.syncControls(overlay);
+    },()=>{if(this.overlay===overlay)overlay.querySelector('[data-daily-info]')!.textContent='笔记位置暂时不可用。';});
+    void this.actions.inboxNotebook?.().then(({book,created})=>{
+      if(this.overlay!==overlay)return;
+      const field=overlay.querySelector<HTMLSelectElement>('[data-setting="taskNotebook"]')!;
+      set(field,created?'收集箱已创建':'选择存放任务的笔记本',book);
+      const create=overlay.querySelector<HTMLButtonElement>('[data-settings-action=create-inbox]')!;
+      create.hidden=created;
+      if(created)overlay.querySelector('[data-inbox-info]')!.textContent='已使用现有收集箱。';
+      else if(book)create.textContent='继续创建任务收集箱';
+      this.syncControls(overlay);
+    },()=>{if(this.overlay===overlay)overlay.querySelector('[data-inbox-info]')!.textContent='收集箱位置暂时不可用。';});
+  }
   close():void {
     if(this.busy||!this.overlay)return;
-    this.requestVersion++;this.overlay?.removeEventListener('input',this.candidateChanged);this.overlay?.removeEventListener('change',this.candidateChanged);this.overlay?.removeEventListener('click',this.click);this.overlay?.removeEventListener('keydown',this.keydown);this.overlay?.removeEventListener('submit',this.submit);this.overlay?.remove();this.overlay=undefined;this.returnFocus?.isConnected&&this.returnFocus.focus();this.returnFocus=undefined;
+    this.unmountAgents?.();this.unmountAgents=undefined;
+    this.locations=undefined;
+    this.requestVersion++;this.overlay?.removeEventListener('input',this.candidateChanged);this.overlay?.removeEventListener('change',this.candidateChanged);this.overlay?.removeEventListener('click',this.click);this.overlay?.removeEventListener('keydown',this.keydown);this.overlay?.remove();this.overlay=undefined;this.returnFocus?.isConnected&&this.returnFocus.focus();this.returnFocus=undefined;
     this.actions.onClose?.();
   }
   dispose():void{this.busyOwner=undefined;this.busy=false;this.close();}
-  private candidateChanged=(event:Event)=>{if((event.target as Element).matches('[data-setting="baseUrl"],[data-setting="bridgeToken"],[data-setting="hermesConnection"]')){this.requestVersion++;if(this.overlay){this.freshness=this.inspection?'previous':'unconfirmed';this.showInspection(this.overlay);}}};
+  private candidateChanged=(event:Event)=>{
+    if((event.target as Element).matches('[data-setting="dailyNotebook"],[data-setting="taskNotebook"]')&&this.overlay){
+      this.syncControls(this.overlay);
+      this.overlay.querySelector('[data-'+((event.target as HTMLSelectElement).dataset.setting==='dailyNotebook'?'daily':'inbox')+'-info]')!.textContent='';
+      return;
+    }
+    if((event.target as Element).matches('[data-setting="baseUrl"],[data-setting="bridgeToken"],[data-setting="hermesConnection"]')){this.requestVersion++;if(this.overlay){this.freshness=this.inspection?'previous':'unconfirmed';this.showInspection(this.overlay);}}};
   private candidate(overlay:HTMLElement,detect:boolean):BridgeSettingsInput{return {url:overlay.querySelector<HTMLInputElement>('[data-setting="baseUrl"]')!.value,token:overlay.querySelector<HTMLInputElement>('[data-setting="bridgeToken"]')!.value,detect,connectionId:overlay.querySelector<HTMLSelectElement>('[data-setting="hermesConnection"]')?.value||undefined,...(this.bridgeOnlyCandidate?{bridgeOnly:true}:{})};}
   private keydown=(event:KeyboardEvent)=>{if(this.overlay)trapDialogKey(event,this.overlay,this.busy,()=>this.close());};
-  private submit=(event:Event)=>{if((event.target as Element).matches('[data-settings-ekko-form]')){event.preventDefault();const button=this.overlay?.querySelector<HTMLButtonElement>('[data-settings-action="pair-ekko"]');if(button&&!button.disabled)void this.perform(button);}};
   private switchPane(pane:Pane):void {
+    if(pane==='work')this.loadPersonalLocations(this.overlay!);
+    if(this.pane!==pane){
+      this.unmountAgents?.();this.unmountAgents=undefined;
+      this.overlay!.querySelector('main')!.scrollTop=0;
+      if(pane==='agents')this.unmountAgents=this.actions.mountAgents?.(this.overlay!.querySelector('[data-settings-pane="agents"]')!);
+    }
     this.pane=pane;this.requestVersion++;this.freshness=this.inspection?'previous':'unconfirmed';this.showInspection(this.overlay!);
     for(const section of this.overlay!.querySelectorAll<HTMLElement>('[data-settings-pane]'))section.hidden=section.dataset.settingsPane!==pane;
     for(const button of this.overlay!.querySelectorAll<HTMLElement>('nav button'))if(button.dataset.settingsAction===pane)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');
@@ -179,9 +228,8 @@ export class SettingsDialog {
     if(action==='view-diagnostic'){this.previewDiagnostic(this.overlay!);return;}
     if(action==='copy-diagnostic'){void this.copyDiagnostic(this.overlay!);return;}
     if(action==='close'){this.close();return;}
-    if(action==='work'||action==='hermes'||action==='ekko'){
+    if(action==='agents'||action==='work'||action==='hermes'){
       this.switchPane(action);
-      if(action==='ekko'){const check=this.overlay!.querySelector<HTMLButtonElement>('[data-settings-action="check-ekko"]')!;if(!check.disabled)void this.perform(check);}
       return;
     }
     if(action==='prepare-bridge'||action==='change-bridge'){
@@ -207,19 +255,23 @@ export class SettingsDialog {
       return;
     }
     if(action==='edit-pairing'){const pairing=this.overlay!.querySelector<HTMLDetailsElement>('[data-connection-step="pairing"]')!;pairing.hidden=false;pairing.open=true;pairing.querySelector<HTMLInputElement>('input')?.focus();return;}
-    if(action==='change-ekko'){this.overlay!.querySelector<HTMLFormElement>('[data-settings-ekko-form]')!.hidden=false;this.overlay!.querySelector<HTMLInputElement>('[data-ekko-setting="username"]')?.focus();button.hidden=true;return;}
-    if(action==='pair-ekko'){event.preventDefault();}
     void this.perform(button);
   };
   private syncControls(overlay:HTMLElement):void{
-    for(const control of overlay.querySelectorAll<HTMLInputElement|HTMLButtonElement|HTMLSelectElement>('input,button,select'))control.disabled=this.busy;
+    for(const control of overlay.querySelectorAll<HTMLInputElement|HTMLButtonElement|HTMLSelectElement>('input,button,select'))if(!control.closest('[data-settings-pane="agents"]'))control.disabled=this.busy;
     overlay.querySelector<HTMLSelectElement>('[data-setting="defaultNotebook"]')!.disabled=this.busy||!this.notebooksReady;
     overlay.querySelector<HTMLButtonElement>('[data-settings-action="save-location"]')!.disabled=this.busy||!this.notebooksReady;
-    this.showPairingState(overlay);
-  }
-  private showPairingState(overlay:HTMLElement):void{
-    overlay.querySelector<HTMLButtonElement>('[data-settings-action="pair-ekko"]')!.disabled=this.busy||this.pairingUnknown;
-    overlay.querySelector<HTMLElement>('[data-settings-action="ack-pairing"]')!.hidden=!this.pairingUnknown;
+    const daily=overlay.querySelector<HTMLSelectElement>('[data-setting=dailyNotebook]');
+    if(daily){
+      daily.disabled=this.busy||daily.dataset.original===undefined;
+      overlay.querySelector<HTMLButtonElement>('[data-settings-action=save-daily]')!.disabled=daily.disabled||daily.value===daily.dataset.original;
+    }
+    const inbox=overlay.querySelector<HTMLSelectElement>('[data-setting=taskNotebook]');
+    if(inbox){
+      const create=overlay.querySelector<HTMLButtonElement>('[data-settings-action=create-inbox]')!;
+      inbox.disabled=this.busy||create.hidden||inbox.dataset.original!=='';
+      create.disabled=this.busy||create.hidden||!inbox.value;
+    }
   }
   private diagnostic(){
     const selected=this.overlay?.querySelector<HTMLSelectElement>('[data-setting="hermesConnection"]')?.value;
@@ -289,7 +341,7 @@ export class SettingsDialog {
     overlay.querySelector<HTMLElement>('[data-diagnostic-panel]')!.hidden=true;
     const companion=report.companion;
     overlay.querySelector<HTMLElement>('[data-companion-info]')!.textContent=companion?`插件 ${report.pluginVersion||'版本未知'} · Bridge ${companion.bridgeVersion||'版本未知'}（组件自报）`:'配套未提供可识别的能力信息；原有认证与读取核验独立判断。';
-    if(!companion?.capabilities.includes('hermes-shared-session-v1'))overlay.querySelector<HTMLElement>('[data-companion-info]')!.textContent+=' 多文档共享需要更新本机配套；现有单入口按原能力使用。';
+    if(report.bridgeAuthenticated&&!companion?.capabilities.includes('hermes-shared-session-v1'))overlay.querySelector<HTMLElement>('[data-companion-info]')!.textContent+=' 多文档共享需要更新本机配套；现有单入口按原能力使用。';
     const messages:Record<string,string>={
       invalid_address:'Bridge 地址无效。请在「地址与配对」中填写本机 Bridge 地址。',
       health_unreachable:this.actions.autoConnectBridge?'本机连接组件尚未启动。点击「自动连接」，将为你准备并启动。':`本机连接组件未响应。请启动原有 Bridge。使用配套包时，在配套目录${bridgeCommand(this.doc,'start')}并保持窗口打开。`,
@@ -398,10 +450,13 @@ export class SettingsDialog {
           next.textContent='原服务暂不可用。切换后，新对话使用本机 Hermes，原对话仍保留在原服务。';
         }else if(report.code==='recovery_offline'){
           [status,next.textContent]=oldBridge?oldBridgeGuidance:localHelp(report.localIssue);
-        }else next.textContent='原连接和会话已保留。请退出并重新打开思源，再试一次。';
+        }else{
+          const issue=this.inspection?.desktopIssue;
+          next.textContent=issue?new DesktopBridgeError(issue).message:'原连接和会话已保留。点「重新连接」核对这台电脑上的配对。';
+        }
       }else if(blocked){
         status=messages.origin_denied;
-        next.textContent='请从思源桌面端打开工作区。若单独运行了 Bridge，请先结束它，再从当前窗口重新连接。';
+        next.textContent='请从思源桌面端打开项目。若单独运行了 Bridge，请先结束它，再从当前窗口重新连接。';
       }else{
         status=report.code==='pairing_required'?'已找到 Bridge，尚未取得它的配对文件。':
           report.code==='pairing_conflict'?messages.pairing_conflict:'所选配对未通过验证。原连接已保留。';
@@ -501,14 +556,6 @@ export class SettingsDialog {
     else if(collapse||needsPairing&&!pairing.open){pairing.open=needsPairing&&!this.actions.autoConnectBridge;pairing.hidden=!needsPairing||Boolean(this.actions.autoConnectBridge);}
   }
 
-  private showEkko(overlay:HTMLElement,connection:EkkoConnection|null):void{
-    const now=Date.now(),record=parseAuthorizationRecord(connection?.authorization),expiry=authorizationRecordState(record,now);
-    const status=expiry==='expired'?'签发记录已过期，本次未验证服务认证。请在 EKKO 的「应用连接」核对原账号后再连接':connection?.state==='connected'?'已核对连接':'连接暂不可用，请在 EKKO 的「应用连接」核对思源助手的权限';
-    overlay.querySelector<HTMLElement>('[data-ekko-status]')!.textContent=(connection?`账号：${connection.accountName} · ${status}`:'尚未配对 EKKO，请输入自己的账号连接')+(this.pairingUnknown?'；上次配对结果仍未确认，请在 EKKO 核对应用连接':'');
-    const authorization=overlay.querySelector<HTMLElement>('[data-ekko-authorization]')!;
-    authorization.hidden=!record;
-    authorization.textContent=record&&expiry==='valid'?`应用授权记录有效至 ${new Date(record.expiresAt*1000).toLocaleDateString()}。`:record?`签发记录有效至 ${new Date(record.expiresAt*1000).toLocaleDateString()}。${expiry==='expiring'?'七天内到期。':''}签发记录不代表实时认证。核对时间：${new Date(now).toLocaleString()}`:'未提供有效期。';
-  }
   private async perform(button:HTMLButtonElement,pairingFile?:File):Promise<void>{
     if(this.busy||!this.overlay)return;
     const switching=button.dataset.settingsAction==='switch-component';
@@ -559,6 +606,18 @@ export class SettingsDialog {
         }
       }else if(action==='confirm-bridge'){
         throw Error('连接确认暂不可用，请先完成只读检测');
+      }else if(action==='save-daily'){
+        const field=overlay.querySelector<HTMLSelectElement>('[data-setting=dailyNotebook]')!;
+        const chosen=field.value;
+        await this.actions.saveDailyNotebook!(chosen,field.dataset.original!);
+        if(current()){field.dataset.original=chosen;overlay.querySelector('[data-daily-info]')!.textContent='已保存';}
+      }else if(action==='create-inbox'){
+        const field=overlay.querySelector<HTMLSelectElement>('[data-setting=taskNotebook]')!;
+        const book=await this.actions.createInbox!(field.value);
+        if(current()){
+          field.value=book??'';button.hidden=true;
+          overlay.querySelector('[data-inbox-info]')!.textContent='已使用现有收集箱。';
+        }
       }else if(action==='save-location'){
         if(!this.actions.saveDefaultNotebook)throw Error('默认保存位置暂不可配置');
         await this.actions.saveDefaultNotebook(overlay.querySelector<HTMLSelectElement>('[data-setting="defaultNotebook"]')!.value);
@@ -569,24 +628,6 @@ export class SettingsDialog {
       }else if(action==='check-bridge'){
         if(!this.actions.checkBridge)throw Error('连接检测暂不可用');const message=await this.actions.checkBridge(overlay.querySelector<HTMLInputElement>('[data-setting="baseUrl"]')!.value);
         if(current())overlay.querySelector<HTMLElement>('[data-bridge-status]')!.textContent=message;
-      }else if(action==='check-ekko'){
-        if(!this.actions.checkEkko)throw Error('EKKO 连接核对暂不可用');const connection=await this.actions.checkEkko();
-        if(current()){this.pairingUnknown=this.actions.pairingUnknown?.()??this.pairingUnknown;this.showEkko(overlay,connection);this.showPairingState(overlay);overlay.querySelector<HTMLFormElement>('[data-settings-ekko-form]')!.hidden=Boolean(connection&&connection.state==='connected');overlay.querySelector<HTMLElement>('[data-settings-action="change-ekko"]')!.hidden=!connection;}
-      }else if(action==='pair-ekko'){
-        if(this.pairingUnknown)throw Error('请先在 EKKO 核对应用连接');
-        if(!this.actions.pairEkko)throw Object.assign(Error('EKKO 配对暂不可用'),{pairingUnknown:false});
-        const field=(name:string)=>overlay.querySelector<HTMLInputElement>(`[data-ekko-setting="${name}"]`)!;
-        const input={baseUrl:field('baseUrl').value.trim(),username:field('username').value.trim(),password:field('password').value};field('password').value='';
-        if(!input.baseUrl||!input.username||!input.password)throw Object.assign(Error('请填写 EKKO 地址、账号和本次密码'),{pairingUnknown:false});
-        let connection:EkkoConnection;
-        try{connection=await this.actions.pairEkko(input);}catch(error){if((error as {pairingUnknown?:boolean})?.pairingUnknown!==false)this.pairingUnknown=true;throw error;}
-        if(current()){this.pairingUnknown=false;this.showEkko(overlay,connection);this.showPairingState(overlay);overlay.querySelector<HTMLFormElement>('[data-settings-ekko-form]')!.hidden=true;overlay.querySelector<HTMLElement>('[data-settings-action="change-ekko"]')!.hidden=false;}
-      }else if(action==='ack-pairing'){
-        if(!this.pairingUnknown||this.pane!=='ekko')return;
-        const accepted=await askDecision(overlay,{title:'重新配对 EKKO',accept:'已核对，允许重新配对',
-          message:'请先在 EKKO 的「应用连接」中核对上次配对结果。继续后可重新输入账号和密码进行配对。'});
-        if(!accepted||!current()||!overlay.isConnected||!this.pairingUnknown)return;
-        this.actions.clearPairingUnknown?.();this.pairingUnknown=false;this.showPairingState(overlay);
       }
     }catch(error){if(current()){
       if(['auto-connect','confirm-bridge','detect-bridge','check-bridge'].includes(action||'')){
@@ -597,11 +638,9 @@ export class SettingsDialog {
         this.freshness=error instanceof BridgeInspectionError?'current':'unconfirmed';this.inspectionMatchesSaved=!snapshot.token&&snapshot.url===this.actions.bridgeUrl();
         overlay.querySelector('[data-hermes-results]')!.replaceChildren();this.showInspection(overlay);
       }
-      if(action==='check-ekko'){
-        overlay.querySelector<HTMLElement>('[data-ekko-status]')!.textContent='尚未核对账号连接';
-        overlay.querySelector<HTMLElement>('[data-ekko-authorization]')!.hidden=true;
-      }
-      errorLine.textContent=this.saveOutcome==='unknown'&&(action==='confirm-bridge')?'设置保存结果未确认；请先核对已保存设置，不要重复提交。':action==='check-ekko'?'EKKO 暂不可用，请核对原应用连接后重试。':action==='pair-ekko'?'EKKO 配对未完成，请核对账号、应用连接与上次配对结果后继续。':action==='save-location'?'默认位置未能保存，请核对后重试。':'连接操作未完成，请核对连接或已保存设置后重试。';errorLine.hidden=false;
+      errorLine.textContent=this.saveOutcome==='unknown'&&(action==='confirm-bridge')?'设置保存结果未确认；请先核对已保存设置，不要重复提交。':action==='save-location'?'默认位置未能保存，请核对后重试。':'连接操作未完成，请核对连接或已保存设置后重试。';errorLine.hidden=false;
+      if(action==='save-daily')errorLine.textContent='未确认保存结果，请重新打开设置核对笔记位置。';
+      if(action==='create-inbox')errorLine.textContent='请重新打开设置核对收集箱位置，确认笔记本可用后再试。';
       if(action==='auto-connect')errorLine.textContent=error instanceof DesktopBridgeError?error.message:this.saveUncertain?'连接设置保存结果未确认，请先检查已保存设置。':'本机组件准备后未能完成服务连接，请检查下方状态后重试。';
     }}
     finally{if(this.overlay===overlay&&this.busyOwner===owner){
@@ -610,10 +649,6 @@ export class SettingsDialog {
       if(pendingLabel&&button.textContent===pendingLabel)button.textContent=idleLabel;
       this.busyOwner=undefined;this.busy=false;overlay.removeAttribute('aria-busy');this.syncControls(overlay);
       if(restoreCheckFocus)overlay.querySelector<HTMLElement>('[data-connection-card] button.sac-settings-primary:not([hidden])')?.focus();
-      if(action==='ack-pairing'&&current()&&overlay.isConnected){
-        const focus=button.hidden?overlay.querySelector<HTMLElement>('[data-settings-ekko-form]:not([hidden]) [data-ekko-setting="username"],[data-settings-action="change-ekko"]:not([hidden])'):button;
-        focus?.focus({preventScroll:true});
-      }
     }}
   }
 }

@@ -96,8 +96,8 @@ export class WorkFocusShortcut {
     popup.setAttribute('aria-label','番茄钟');
     markPluginRoot(popup,this.options.pluginName);
     popup.innerHTML='<header><strong>番茄钟</strong><button type="button" data-focus-close aria-label="关闭番茄钟">关闭</button></header>'+
-      '<label class="sac-focus-choose"><span>计入工作区</span><select data-focus-choose-work disabled></select></label>'+
-      '<p data-focus-picker-status role="status">正在读取工作区…</p><button type="button" data-focus-picker-retry hidden>重新读取</button><div data-focus-shortcut-body></div>';
+      '<label class="sac-focus-choose"><span>计入项目</span><select data-focus-choose-work disabled></select></label>'+
+      '<p data-focus-picker-status role="status">正在读取项目…</p><button type="button" data-focus-picker-retry hidden>重新读取</button><div data-focus-shortcut-body></div>';
     this.doc.body.append(popup);
     // Use the native non-modal top layer where available. The timer still
     // dismisses on outside interaction, without locking the editor.
@@ -123,7 +123,7 @@ export class WorkFocusShortcut {
     const select=popup.querySelector<HTMLSelectElement>('[data-focus-choose-work]')!;
     const status=popup.querySelector<HTMLElement>('[data-focus-picker-status]')!;
     const retry=popup.querySelector<HTMLButtonElement>('[data-focus-picker-retry]')!;
-    select.disabled=true;retry.hidden=true;status.hidden=false;status.textContent='正在读取工作区…';
+    select.disabled=true;retry.hidden=true;status.hidden=false;status.textContent='正在读取项目…';
     try{
       const [rows,snapshot]=await Promise.all([this.options.listWorks(),this.timer.read()]);
       if(this.popup!==popup||this.loadVersion!==version)return;
@@ -138,7 +138,7 @@ export class WorkFocusShortcut {
       const option=(id:string,title:string,disabled=false)=>{
         const row=this.doc.createElement('option');row.value=id;row.textContent=title;row.disabled=disabled;return row;
       };
-      select.replaceChildren(option('','选择工作区'),...[...works.values()].map(row=>option(row.id,row.title,row.unavailable)));
+      select.replaceChildren(option('','选择项目'),...[...works.values()].map(row=>option(row.id,row.title,row.unavailable)));
       select.disabled=![...works.values()].some(row=>!row.unavailable);
       select.value=candidate??'';
       const render=()=>{
@@ -148,9 +148,9 @@ export class WorkFocusShortcut {
         this.selected=work&&!work.unavailable?id:'';
         body.replaceChildren();
         status.hidden=!!this.selected;
-        if(!works.size)status.textContent='暂无工作区。可以先在工作台创建一个工作区。';
-        else if(select.disabled)status.textContent='暂时无法读取已登记的工作区。';
-        else status.textContent='选择要计入专注时长的工作区。';
+        if(!works.size)status.textContent='暂无项目。可以先在工作台创建一个项目。';
+        else if(select.disabled)status.textContent='暂时无法读取已登记的项目。';
+        else status.textContent='选择要计入专注时长的项目。';
         retry.hidden=!(select.disabled&&works.size);
         if(!this.selected)return;
         body.innerHTML=focusDetail(id,{compact:true});
@@ -165,7 +165,7 @@ export class WorkFocusShortcut {
       this.position();
     }catch{
       if(this.popup!==popup||this.loadVersion!==version)return;
-      status.hidden=false;status.textContent='暂时无法读取工作区或计时记录。';retry.hidden=false;
+      status.hidden=false;status.textContent='暂时无法读取项目或计时记录。';retry.hidden=false;
     }
   }
   private readonly position=():void=>{

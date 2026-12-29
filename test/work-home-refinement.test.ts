@@ -36,10 +36,10 @@ test('Bridge authentication is independent of selected Hermes authentication',as
 test('malformed authenticated response cannot become Bridge authentication success',async()=>{
  for(const payload of [{},{connection:[]},{connection:{}}]){const result=await inspectLocalBridge({bridgeUrl:'http://127.0.0.1:8782',capabilityToken:'fictional-token'},async(u)=>Response.json(String(u).endsWith('/health')?{ok:true,service:'siyuan-ai-collab-bridge'}:payload));assert.equal((result as any).bridgeAuthenticated,false);}
 });
-test('Settings keeps paired EKKO credentials collapsed until explicit change and returns keyboard focus',async()=>{
+test('Settings returns keyboard focus after the retired account pane is removed',async()=>{
  const dom=new JSDOM('<body><button id="source">设置</button></body>'),doc=dom.window.document,source=doc.querySelector<HTMLButtonElement>('#source')!;source.focus();
- const dialog=new SettingsDialog(doc,{bridgeUrl:()=>'',bridgeStatus:()=>'',save:async()=>{},checkEkko:async()=>({id:'fake',deviceId:'fake-device',accountUserId:1,accountName:'测试账号',state:'connected'})});dialog.open(source,'ekko');await tick();
- const form=doc.querySelector<HTMLFormElement>('[data-settings-ekko-form]')!;assert.equal(form.hidden,true);doc.querySelector<HTMLButtonElement>('[data-settings-action="change-ekko"]')!.click();assert.equal(form.hidden,false);
+ const dialog=new SettingsDialog(doc,{bridgeUrl:()=>'',bridgeStatus:()=>'',save:async()=>{}});dialog.open(source,'hermes');
+ assert.equal(doc.querySelector('[data-settings-ekko-form]'),null);
  const overlay=doc.querySelector<HTMLElement>('.sac-settings-overlay')!;overlay.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));assert.equal(doc.activeElement,source);dom.window.close();
 });
 test('Settings empty password candidate passes only explicit input and busy check cannot close',async()=>{
@@ -78,11 +78,6 @@ test('late notebook readiness stays locked during a Bridge check and becomes usa
  check('核对完成');await tick();assert.equal(dialog.isBusy,false);assert.equal(select.disabled,false);assert.equal(save.disabled,false);assert.match(select.textContent||'',/工作笔记/);dialog.close();dom.window.close();
 });
 
-test('read-only EKKO check recomputes pairing availability after resolving an unknown result',async()=>{
- const dom=new JSDOM('<body><button>设置</button></body>'),doc=dom.window.document;let unknown=true;
- const dialog=new SettingsDialog(doc,{bridgeUrl:()=>'',bridgeStatus:()=>'',save:async()=>{},pairingUnknown:()=>unknown,checkEkko:async()=>{unknown=false;return {id:'fake',deviceId:'fake-device',accountUserId:1,accountName:'测试账号',state:'connected'};}});
- dialog.open(doc.querySelector('button')!,'ekko');await tick();doc.querySelector<HTMLButtonElement>('[data-settings-action="change-ekko"]')!.click();assert.equal(doc.querySelector<HTMLButtonElement>('[data-settings-action="pair-ekko"]')!.disabled,false);assert.equal(doc.querySelector<HTMLElement>('[data-settings-action="ack-pairing"]')!.hidden,true);dialog.close();dom.window.close();
-});
 
 test('workspace tasks omit document actions when unlinked and open the verified native document when available',async()=>{
  const dom=new JSDOM('<body><main></main></body>'),root=dom.window.document.querySelector('main')!;const W='20261002120000-aaaaaaa',D='20261002120001-bbbbbbb';let opened:string[]=[];

@@ -17,7 +17,7 @@ const runtimeSources = [
   'chat-codex.mjs', 'codex-subscription.mjs', 'chat-model-routes.mjs', 'model-api-wire.mjs', 'provider-model-discovery.mjs',
   'reader-map-a2a.mjs', 'reader-map-a2a-protocol.mjs', 'reader-map-a2a-store.mjs', 'reader-map-passages.mjs', 'reader-document-analysis.mjs', 'reader-learning-contract.mjs',
   'reader-hermes-studio.mjs', 'reader-hermes-serve.mjs', 'reader-api-identity.mjs', 'reader-api-settings.mjs', 'reader-codex.mjs', 'reader-model-completions.mjs', 'reader-reasoning.mjs',
-  'ekko-routes.mjs', 'ekko-auth.mjs', 'ekko-private-file.mjs', 'ekko-room-client.mjs', 'ekko-room-roster.mjs',
+  'bridge-private-file.mjs',
   'hermes-bot-rooms.mjs', 'hermes-bot-rooms-pending.mjs',
   'hermes-session-runs.mjs', 'hermes-session-run-record.mjs', 'hermes-history-snapshot.mjs', 'hermes-model-settings.mjs',
 ];
@@ -54,7 +54,7 @@ test('marketplace manifests identify the complete Windows desktop upgrade', asyn
   const [plugin, pkg, lock] = await Promise.all(['plugin.json', 'package.json', 'package-lock.json'].map(load));
   for (const item of [plugin, pkg, lock, lock.packages['']]) {
     assert.equal(item.name, 'siyuan-ai-collab');
-    assert.equal(item.version, '0.4.61');
+    assert.equal(item.version, '0.4.71');
   }
   assert.equal(plugin.author, 'chings-yan');
   assert.deepEqual(plugin.displayName, {default: '读 · 行', 'zh-CN': '读 · 行 阅读与任务'});
@@ -66,7 +66,9 @@ test('marketplace manifests identify the complete Windows desktop upgrade', asyn
   const opening = "# 读 · 行\n\n**让阅读有下文，让想法有着落。**\n\n从阅读一篇文章、读懂一本书，到推进一个项目，在思源里完成从思考到行动的全过程。\n\n- **阅读**　原文与笔记并排，支持思源文档、PDF、EPUB，随时继续上次的阅读。\n- **思考**　AI 导读、多视角讨论、思维导图、抽卡复习，把读过的内容变成自己的知识。\n- **行动**　收集灵感、提取待办、日历排期、番茄专注，让每一个想法都有下一步。\n\n**阅读、笔记、任务与日程，一个工作台就够了。**";
   assert.equal(plugin.description['zh-CN'], card);
   assert.ok(readme.startsWith('# ' + plugin.displayName.default + '\n\n'));
-  assert.ok(readme.startsWith(opening + '\n\n## 版本更新\n'));
+  assert.ok(readme.startsWith(opening + '\n\n## 试着安排一次阅读\n'));
+  assert.ok(readme.indexOf('\n## 版本更新\n\n### 0.4.71 ') > readme.indexOf('## 试着安排一次阅读'));
+  assert.ok(readme.endsWith("[完整使用指南](https://github.com/chings-yan/siyuan-ai-work/blob/v0.4.71/docs/WORKBENCH-GUIDE.md) · [链滴反馈帖](https://ld246.com/article/1794189009556)\n"));
   assert.ok(!readme.includes(card));
   assert.equal(plugin.url, 'https://github.com/chings-yan/siyuan-ai-work');
   assert.doesNotMatch(Object.values(plugin.displayName).join(' '), /local test|本地测试/i);
@@ -97,10 +99,10 @@ async function assertCompanionIdentity(root: string, plugin: JSZip, companion: J
   assert.ok(publicFile, 'Companion must identify its plugin version and release track inside the ZIP');
   const identity = JSON.parse(await publicFile.async('string'));
   assert.deepEqual(identity, { schemaVersion: 1, pluginName: pluginInfo.name, pluginVersion: pluginInfo.version, track });
-  const guideName = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61'].includes(pluginInfo.version) ? 'BRIDGE-SETUP.md' : 'README.md';
+  const guideName = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71'].includes(pluginInfo.version) ? 'BRIDGE-SETUP.md' : 'README.md';
   const guideFile = companion.file(guideName);
   assert.ok(guideFile, 'Companion must preserve its complete setup guide');
-  if (['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61'].includes(pluginInfo.version)) {
+  if (['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71'].includes(pluginInfo.version)) {
     const readme = await readFile(join(root, 'README.md'));
     assert.deepEqual(await companion.file('README.md')!.async('nodebuffer'), readme);
     assert.deepEqual(await plugin.file('README.md')!.async('nodebuffer'), readme);
@@ -413,7 +415,6 @@ const { server } = bridge.createBridgeServer({
   studioToken: '', hermesBase: 'http://127.0.0.1:1', studioBase: 'http://127.0.0.1:1',
   bindingsFile: join(state, 'bindings.json'), bindingsV2File: join(state, 'bindings-v2.json'),
   connections: { defaultConnectionId: 'none', connections: [] }, gatewayFactory: blocked,
-  ekko: { authStore: { read: async () => null }, pendingDirectory: join(state, 'pending'), socketFactory: blocked },
 });
 
 await new Promise((resolve, reject) => { server.once('error', reject); server.listen({ host: '127.0.0.1', port: 0 }, resolve); });
@@ -440,9 +441,9 @@ try {
     assert.equal(rejectedOrigin.body.meta, undefined);
   }
   assert.deepEqual(await request('/connections', { 'X-Siyuan-Collab-Token': 'f'.repeat(64) }), {status:200,body:{data:[],meta:{
-    schemaVersion:1,bridgeVersion:process.env.TEST_BUILD_VERSION,capabilities:['hermes-connection-inspection-v1','ekko-authorization-record-v1','hermes-shared-session-v1','hermes-history-snapshot-v1','hermes-session-model-settings-v1','hermes-bot-rooms-v1'],
+    schemaVersion:1,bridgeVersion:process.env.TEST_BUILD_VERSION,capabilities:['hermes-connection-inspection-v1','hermes-shared-session-v1','hermes-history-snapshot-v1','hermes-session-model-settings-v1','hermes-bot-rooms-v1'],
   }}});
-  assert.deepEqual(await request('/ekko/connection', { 'X-Siyuan-Collab-Token': 'f'.repeat(64) }), { status: 200, body: { connection: null } });
+  assert.equal((await request('/ekko/connection', { 'X-Siyuan-Collab-Token': 'f'.repeat(64),'X-Siyuan-Document-Root':'20261120083000-abcdefg' })).status,404);
   assert.equal(await fsp.readFile(join(state, 'settings-sentinel'), 'utf8'), 'unchanged isolated settings');
   assert.deepEqual(await fsp.readdir(state), ['settings-sentinel']);
   console.log('companion runtime: safe imports, health, authorization and isolated state verified');
@@ -490,7 +491,7 @@ for(const api of [fs,fsp])for(const name of ['readFile','readFileSync','writeFil
 net.Server.prototype.listen=blocked;net.Socket.prototype.connect=blocked;globalThis.fetch=blocked;
 syncBuiltinESMExports();
 const {bridgeMetadata}=await import(source);
-const expected={schemaVersion:1,bridgeVersion:null,capabilities:['hermes-connection-inspection-v1','ekko-authorization-record-v1','hermes-shared-session-v1','hermes-history-snapshot-v1','hermes-session-model-settings-v1','hermes-bot-rooms-v1']};
+const expected={schemaVersion:1,bridgeVersion:null,capabilities:['hermes-connection-inspection-v1','hermes-shared-session-v1','hermes-history-snapshot-v1','hermes-session-model-settings-v1','hermes-bot-rooms-v1']};
 assert.deepEqual(bridgeMetadata(),expected);
 const changed=bridgeMetadata();changed.capabilities.push('untrusted');changed.bridgeVersion='77.66.55';
 assert.deepEqual(bridgeMetadata(),expected);

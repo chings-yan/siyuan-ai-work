@@ -3,6 +3,9 @@ import { WORK_ATTR_BATCH_SIZE, type WorkHost } from './service.ts';
 import type { ExistingDocument, Notebook } from './create.ts';
 import { assertWorkTemplateSnapshot, type WorkTemplateSnapshot } from './templates.ts';
 
+const creationMarker = '项目创建记录';
+const legacyCreationMarker = 'Work 创建记录';
+
 export type SiYuanApi = (path: string, body: Record<string, unknown>) => Promise<unknown>;
 function row(value: unknown): Record<string, unknown> | null { return Array.isArray(value) && value[0] && typeof value[0] === 'object' ? value[0] as Record<string, unknown> : null; }
 function requireId(id: string): void { if (!isValidDocumentRootId(id)) throw new Error('无效的思源文档 ID'); }
@@ -76,7 +79,7 @@ export class SiYuanWorkHost implements WorkHost {
   async selectableWorks(ids:readonly string[], signal?:AbortSignal) {
     type Choice={id:string;title:string;unavailable?:boolean};
     const choices:Choice[]=[];
-    const unavailable=(id:string):Choice=>({id,title:'暂不可读取的工作区 · '+id,unavailable:true});
+    const unavailable=(id:string):Choice=>({id,title:'暂不可读取的项目 · '+id,unavailable:true});
     const single=async(id:string):Promise<Choice>=>{
       try{
         requireId(id);
@@ -99,10 +102,10 @@ export class SiYuanWorkHost implements WorkHost {
           const titles=new Map<string,string>();
           if(active.length){
             const rows=await this.api('/api/query/sql',{stmt:`select id, content from blocks where id in (${active.map(id=>"'"+id+"'").join(',')}) and type = 'd' limit ${active.length+1}`});
-            if(!Array.isArray(rows)||rows.length>active.length)throw Error('工作区标题读取失败');
+            if(!Array.isArray(rows)||rows.length>active.length)throw Error('项目标题读取失败');
             const requested=new Set(active);
             for(const row of rows){
-              if(!row||!requested.delete(row.id)||typeof row.content!=='string')throw Error('工作区标题与请求不符');
+              if(!row||!requested.delete(row.id)||typeof row.content!=='string')throw Error('项目标题与请求不符');
               if(row.content)titles.set(row.id,row.content);
             }
           }
@@ -149,7 +152,7 @@ export class SiYuanWorkHost implements WorkHost {
   async listDescendantDocuments(workId: string): Promise<string[]> {
     requireId(workId);
     const path = await this.getDocumentPath(workId);
-    if (!path || !path.endsWith('.sy')) throw new Error('Work 路径暂不可读取');
+    if (!path || !path.endsWith('.sy')) throw new Error('项目路径暂不可读取');
     const prefix = path.slice(0, -3).replace(/'/g, "''") + '/';
     const value = await this.api('/api/query/sql', { stmt: `select id from blocks where type = 'd' and path like '${prefix}%' order by path limit 201` });
     if (!Array.isArray(value) || value.some(item => !isValidDocumentRootId(item?.id))) throw new Error('文档目录读取格式错误');
@@ -177,7 +180,7 @@ export class SiYuanWorkHost implements WorkHost {
     requireId(notebook);
     if (!/^work-create:[a-f0-9-]+$/u.test(operation)) throw new Error('无效的创建操作标记');
     if (template !== undefined) assertWorkTemplateSnapshot(template);
-    const markdown = `Work 创建记录\n{: custom-ai-work-create-op="${operation}"}` + (template ? `\n\n${template.markdown}` : '');
+    const markdown = `${creationMarker}\n{: custom-ai-work-create-op="${operation}"}` + (template ? `\n\n${template.markdown}` : '');
     const value = await this.creationRead(this.api('/api/filetree/createDocWithMd', {notebook,path:`/${title}`,markdown}));
     if (!isValidDocumentRootId(value)) throw new Error('原生创建未返回有效文档 ID，结果未知');
     return value;
@@ -185,7 +188,7 @@ export class SiYuanWorkHost implements WorkHost {
   async verifyCreatedTemplate(documentId: string, notebook: string, operation: string, template: WorkTemplateSnapshot): Promise<void> {
     requireId(documentId); requireId(notebook); assertWorkTemplateSnapshot(template);
     if (!/^work-create:[a-f0-9-]+$/u.test(operation)) throw new Error('无效的创建操作标记');
-    const expected = ['Work 创建记录', ...template.markdown.split('\n\n')];
+    const expected = [creationMarker, ...template.markdown.split('\n\n')];
     const readIdentity = async (id: string) => {
       const value = await this.creationRead(this.api('/api/block/getBlockInfo', { id }));
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('模板文档身份读取不完整');
@@ -214,7 +217,10 @@ export class SiYuanWorkHost implements WorkHost {
       const value = await this.creationRead(this.api('/api/block/getBlockKramdown', { id }));
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('模板正文读取格式错误');
       const block = value as Record<string, unknown>;
-      if (block.id !== id || typeof block.kramdown !== 'string' || normalizeForReadback(block.kramdown) !== expected[index])
+      // An in-flight creation from an older version still has the original first block.
+      // Its document, block identity and operation attribute must match just as for a new project.
+      const text = typeof block.kramdown === 'string' ? normalizeForReadback(block.kramdown) : undefined;
+      if (block.id !== id || (text !== expected[index] && !(index === 0 && text === legacyCreationMarker)))
         throw new Error('模板正文或块身份尚未完整核验');
     }
     // A changed tree during the bounded read stays pending, never triggers repair.

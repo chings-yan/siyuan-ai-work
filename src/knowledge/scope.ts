@@ -9,7 +9,7 @@ export function validKnowledgeSource(rootId:unknown,box:unknown,path:unknown):bo
 export function freezeKnowledgeScope(scope: KnowledgeScope): KnowledgeScope {
  if(!scope || typeof scope!=='object')throw Error('检索范围无效');
  if(scope.kind==='all')return Object.freeze({kind:'all'});
- if(scope.kind!=='documents'||!Array.isArray(scope.documents)||!scope.documents.length||scope.documents.length>200)throw Error('请先选择有效的文档或 Work 资料范围');
+ if(scope.kind!=='documents'||!Array.isArray(scope.documents)||!scope.documents.length||scope.documents.length>200)throw Error('请先选择有效的文档或项目资料范围');
  const docs=new Map<string,KnowledgeDocument>();
  for(const doc of scope.documents){
   if(!doc || !validKnowledgeSource(doc.rootId,doc.box,doc.path)||typeof doc.title!=='string')throw Error('文档检索范围的来源未核实');

@@ -1,3 +1,4 @@
+import {setChoices} from '../select-options.ts';
 import {hermesConnectionLabel} from '../work/destinations.ts';
 import {recallScope} from './chapter-recall.ts';
 import {ReadingThread,lensLabel,THREAD_CSS} from './guide-thread.ts';
@@ -401,9 +402,9 @@ export class ReaderNotesGuide {
     }
     if(this.choices===this.snapshot&&select.options.length){select.value=this.selected;return;}
     this.choices=this.snapshot;
-    const empty=this.el('option','选择带读章节…') as HTMLOptionElement;empty.value='';select.replaceChildren(empty);
-    for(const chapter of this.snapshot?.chapters??[]){const option=this.el('option',chapter.title+(chapter.ready?(chapter.questions.length?' · '+chapter.questions.length+' 题':' · 无题卡'):' · 待准备')) as HTMLOptionElement;option.value=chapter.id;select.append(option);}
-    select.value=this.selected;select.disabled=!this.snapshot?.chapters.length;
+    const choices=rows.map(c=>({value:c.id,label:c.title+(c.ready?(c.questions.length?' · '+c.questions.length+' 题':' · 无题卡'):' · 待准备')}));
+    choices.unshift({value:'',label:'选择带读章节…'});
+    setChoices(select,choices,this.selected);select.disabled=!rows.length;
   }
   private canReview=false;
   readonly recall={

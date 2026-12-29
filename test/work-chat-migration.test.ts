@@ -113,6 +113,6 @@ test('two connections may point to the same stored ID under distinct local Chat 
   await store.linkChat({ ...base, chatId: 'local-a', connectionId: 'serve-a' });
   await store.linkChat({ ...base, chatId: 'local-b', connectionId: 'serve-b' });
   assert.deepEqual((await store.listChats('work-1')).map(link => link.chatId), ['local-a', 'local-b']);
-  await assert.rejects(store.linkChat({ ...base, chatId: 'local-a', connectionId: 'serve-b' }), /已有主 Work|绑定根|不能覆盖/);
-  await assert.rejects(store.linkChat({ ...base, chatId: 'local-a', connectionId: 'serve-a', storedSessionId: 'other-external' }), /已有主 Work|绑定根|不能覆盖/);
+  await assert.rejects(store.linkChat({ ...base, chatId: 'local-a', connectionId: 'serve-b' }), /已有主项目|绑定根|不能覆盖/);
+  await assert.rejects(store.linkChat({ ...base, chatId: 'local-a', connectionId: 'serve-a', storedSessionId: 'other-external' }), /已有主项目|绑定根|不能覆盖/);
 });

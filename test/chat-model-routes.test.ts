@@ -381,3 +381,45 @@ test('closing a document request cancels its in-flight upstream response body', 
   await ended.promise;
   assert.equal(f.calls.length, 1);
 });
+
+test('模型 API 按需读取服务声明的思考强度，保存选择并验证消息发往当前模型', async t => {
+  const f = await fixture(t, 4_000, true);
+  await f.save('已配置模型', f.remote + '/v1', ['model-a', 'model-b', 'openclaw/default'], token);
+  const values = new Map<string, unknown>();
+  const store = new ModelChatStore({loadData:async key=>values.get(key),saveData:async(key,v)=>{values.set(key,structuredClone(v));}},'test-chat');
+  const service = new ModelChatService({ store, config: () => ({ bridgeUrl: f.request.base, capabilityToken: CAP }) });
+  t.after(()=>service.dispose());
+  const {choices}=await service.catalog('api');
+  const [first,second,openclaw]=choices;
+  assert.equal(await service.reasoning(openclaw),undefined);
+  assert.equal(f.calls.length,0);
+  let levels=['low','high'];
+  f.peer.respond=(res,call)=>send(res,call.path.endsWith('/models')?{data:[
+    {id:first.model,capabilities:{reasoning_efforts:levels,default_reasoning_effort:'low'}},
+    {id:second.model,reasoning:false,reasoning_efforts:['low','medium']},
+  ]}:completion(call.body.model));
+  assert.deepEqual(await service.reasoning(first),{efforts:levels,defaultEffort:'low'});
+  assert.equal(await service.reasoning(second),undefined);
+  assert.equal(f.calls[0].headers.authorization,'Bearer '+token);
+  assert.equal(f.calls[0].body,undefined);
+  const scope={kind:'work' as const,id:WORK};
+  const chat=await store.create(scope,{...first,reasoningEffort:'high'});
+  await store.setDraft(scope,chat.id,'测试');
+  await service.send(scope,chat.id,'测试',undefined,()=>true);
+  assert.equal((await store.read(scope)).chats[0].target.reasoningEffort,'high');
+  assert.equal(f.calls.at(-1)?.body.reasoning_effort,'high');
+  assert.equal(f.calls.at(-1)?.body.model,first.model);
+  levels=['low'];
+  assert.equal((await f.post(chat.target)).status,409);
+  assert.equal(f.calls.filter(row=>row.path.endsWith('/completions')).length,1);
+  const readCount=f.calls.length;
+  assert.equal((await f.request('/model-chat/reasoning',{identity:'0'.repeat(64)})).status,409);
+  assert.equal((await f.request('/model-chat/reasoning',{identity:first.identity,baseUrl:'https://example.invalid/'})).status,400);
+  assert.equal((await f.request('/model-chat/reasoning',{identity:first.identity},{'X-Siyuan-Collab-Token':''})).status,401);
+  const hidden={...openclaw,reasoningEffort:'high'};
+  assert.equal((await f.post(hidden)).status,400);
+  assert.equal(f.calls.length,readCount);
+  assert.equal((await f.post(first)).status,200);
+  assert.equal(f.calls.length,readCount+1);
+  assert.equal(f.calls.at(-1)?.body.reasoning_effort,undefined);
+});

@@ -51,7 +51,7 @@ test('creation form labels the Goal optional and submits a blank Goal',async()=>
   const dom=new JSDOM('<body></body>');Object.assign(globalThis,{document:dom.window.document,window:dom.window});
   const submitted:any[]=[];const creator={prepare:async()=>({context:null,notebooks:[{id:box,name:'工作本'}],notebookId:box,locationError:''}),recentTasks:async()=>({kind:'found',value:[]}),pending:async()=>[],submit:async(input:any)=>{submitted.push(input);return {kind:'complete',operationId:'new',message:'Work 已建立',work:{id:doc}};}} as unknown as WorkCreator;
   const view=new form.WorkCreateForm(creator,async()=>{});await view.open(null);await tick();
-  assert.match(dom.window.document.body.textContent||'',/工作目标（可选）/);
+  assert.match(dom.window.document.body.textContent||'',/项目目标（可选）/);
   const name=dom.window.document.querySelector<HTMLInputElement>('[name="title"]')!;name.value='无目标工作';name.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
   const notebook=dom.window.document.querySelector<HTMLSelectElement>('[name="notebook"]')!;notebook.value=box;notebook.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
   dom.window.document.querySelector<HTMLButtonElement>('[data-create-action="submit"]')!.click();await tick();
@@ -76,7 +76,7 @@ test('a repaired Work awaiting its optional task does not look like an unresolve
   const recovery={id:'work-create:repair-task-pending',workId:doc,details:JSON.stringify({version:1,input:{mode:'current',documentId:doc,title:'旧文档',goal:'恢复目标',taskId:'task-1'},documentId:doc,workReady:true,repairAttempted:true})};
   const creator={prepare:async()=>({context:null,notebooks:[{id:box,name:'工作本'}],notebookId:box,locationError:''}),recentTasks:async()=>({kind:'found',value:[]}),pending:async()=>[recovery]} as unknown as WorkCreator;
   const view=new form.WorkCreateForm(creator,async()=>{});await view.open(null);await tick();
-  assert.match(dom.window.document.body.textContent||'',/工作区已创建.*剩余关联/);
+  assert.match(dom.window.document.body.textContent||'',/项目已创建.*剩余关联/);
   assert.equal(dom.window.document.querySelector('[data-create-action="repair"]'),null);
   assert.match(dom.window.document.querySelector('[data-create-action="resume"]')?.textContent||'',/继续.*关联/);
   assert.ok(dom.window.document.querySelector('[data-create-action="skip"]'));
@@ -273,8 +273,8 @@ test('new Work preview follows the draft without replacing the typing field or w
   assert.equal(submissions[0].title,name);assert.equal(submissions[0].notebookId,second);
   assert.equal(submissions[0].template?.markdown,body);assert.equal(submissions[0].documentId,null);
   assert.deepEqual(created,[doc]);assert.deepEqual(entered,[]);
-  assert.match(page.body.textContent!,/打开「工作区任务」即可添加任务/);
-  assert.equal(page.querySelector('[data-create-action="enter"]')?.textContent,'进入工作区');
+  assert.match(page.body.textContent!,/打开「项目任务」即可添加任务/);
+  assert.equal(page.querySelector('[data-create-action="enter"]')?.textContent,'进入项目');
   assert.equal(page.querySelectorAll('[data-create-action="submit"]').length,0);
   assert.equal(page.querySelector('img'),null);
 });

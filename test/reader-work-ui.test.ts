@@ -28,7 +28,7 @@ function fixture(ai?:ReaderFeatureOptions['ai'],workActions:ReaderWorkActions & 
  };
  const scopes=new Map<string,ReaderWorkScope>([W,V].map((id,i)=>[id,{work:{id,title:i?'合成工作乙':'合成工作甲',goal:'完成研究',status:'active'},materials:[{documentId:id,title:'主文档',kind:'root',taskIds:[]},{documentId:A,title:'内部 A',kind:'child',taskIds:['task-1']},{documentId:B,title:'内部 B',kind:'child',taskIds:[]}],tasks:[{id:'task-1',title:'任务一',available:true,completed:false}],issues:[]} ]));
  let globalSearches=0,referenceWrites=0,legacyAiReads=0,manage=0;
- const context:ReaderWorkContextPort={taskIntegration,list:async()=>[...scopes.values()].map(s=>({id:s.work.id,title:s.work.title,goal:s.work.goal,internalCount:3,referenceCount:s.materials.filter(m=>m.kind==='reference').length,taskCount:1})),load:async id=>structuredClone(scopes.get(id)!),assertSource:async(w,id)=>{const row=scopes.get(w)?.materials.find(m=>m.documentId===id);if(!row)throw Error('资料不属于当前工作区');return structuredClone(row);},reference:async(w,id,current)=>{assert.ok(current());referenceWrites++;scopes.get(w)!.materials.push({documentId:id,title:'明确引用的外部文档',kind:'reference',taskIds:[]});}};
+ const context:ReaderWorkContextPort={taskIntegration,list:async()=>[...scopes.values()].map(s=>({id:s.work.id,title:s.work.title,goal:s.work.goal,internalCount:3,referenceCount:s.materials.filter(m=>m.kind==='reference').length,taskCount:1})),load:async id=>structuredClone(scopes.get(id)!),assertSource:async(w,id)=>{const row=scopes.get(w)?.materials.find(m=>m.documentId===id);if(!row)throw Error('资料不属于当前项目');return structuredClone(row);},reference:async(w,id,current)=>{assert.ok(current());referenceWrites++;scopes.get(w)!.materials.push({documentId:id,title:'明确引用的外部文档',kind:'reference',taskIds:[]});}};
  const library:ReaderLibraryPort={inspectOutlineMap:async()=>{throw Error('outline inspection not provided by this fixture');},refreshOutlineMap:async()=>{throw Error('outline update not provided by this fixture');},version:async()=> '3.8.10',searchSources:async()=>{globalSearches++;return {items:[{documentId:X,title:'外部候选',path:'/合成/外部候选'}],hasMore:false};},source:async id=>({sourceDocumentId:id,title:'资料 '+id,workspaces:[...native.values()].filter(w=>w.sourceDocumentId===id)}),recent:async()=>[...native.values()],createWorkspace:async(id,title,op)=>{let w=operations.get(op);if(w)return structuredClone(w);w={schemaVersion:1,workspaceId:'20261119000000-read'+String(native.size+1).padStart(3,'0'),sourceDocumentId:id,sourceTitle:id===A?'内部 A':id===B?'内部 B':id===X?'引用资料':'主文档',notesDocumentId:'20261119000000-note'+(id===A?'001':id===B?'002':id===X?'003':id===W?'004':'005'),containerId:'20261119000000-fold001',outlineMapDocumentId:'20261119000000-map0001',title,defaultAgent:null,state:'ready'};native.set(w.workspaceId,w);operations.set(op,w);return structuredClone(w);},loadWorkspace:async id=>structuredClone(native.get(id)!),sourceOutline:async()=>[],notesOutline:async()=>[{id:'20261119000000-head001',text:'全文',sourceHeadingId:null}],insertTemplate:async()=>{},loadOutlineMap:async w=>({schemaVersion:1,mapDocumentId:w.outlineMapDocumentId,kind:'outline',sourceDocumentId:w.sourceDocumentId,workspaceId:null,title:'原文大纲',scope:{kind:'full-document'},sourceSnapshotDigest:'digest',tree:{id:w.sourceDocumentId,text:'全文',sourceRefs:[],children:[]},generatedBy:null}),listAiMaps:async()=>{legacyAiReads++;return [];},loadAiMap:async()=>{throw Error('legacy AI must not be adopted');},verifySourceBlock:async()=>{},verifySaved:async()=>({source:'合成原文',notes:'合成笔记'})};
  const storage={loadData:async(k:string)=>structuredClone(data.get(k)),saveData:async(k:string,v:unknown)=>{data.set(k,structuredClone(v));}};
  const previousLocks=Object.getOwnPropertyDescriptor(globalThis.navigator,'locks');Object.defineProperty(globalThis.navigator,'locks',{configurable:true,value:{request:async(_name:unknown,opts:unknown,run?:(lock:object)=>unknown)=>typeof opts==='function'?opts({}):run!({})}});
@@ -648,11 +648,11 @@ test('Reader home offers first reading and resuming for the appropriate Works wi
  const h=fixture();try{
   await h.openReading(V,A);await h.feature.open();await tick();
   const root=h.customs.find(c=>!c.data.workId)!.element;
-  assert.equal(root.querySelector('h1')?.textContent,'选择阅读工作区');
-  assert.equal(root.querySelector('[data-reader-manage-works]')?.textContent,'工作区列表');
-  assert.doesNotMatch(root.querySelector('.reader-home-hero')!.textContent!,/我的工作区|全部工作区/);
+  assert.equal(root.querySelector('h1')?.textContent,'选择阅读项目');
+  assert.equal(root.querySelector('[data-reader-manage-works]')?.textContent,'项目列表');
+  assert.doesNotMatch(root.querySelector('.reader-home-hero')!.textContent!,/我的项目|全部项目/);
   assert.equal(root.querySelector('.reader-home-resume h2'),null);
-  assert.match(h.opens.at(-1).custom.title,/选择阅读工作区/);
+  assert.match(h.opens.at(-1).custom.title,/选择阅读项目/);
   assert.match(root.querySelector(`[data-reader-open-work="${W}"]`)!.textContent!,/合成工作甲.*阅读资料/);
   assert.match(root.querySelector(`[data-reader-open-work="${V}"]`)!.textContent!,/合成工作乙.*继续阅读/);
   assert.match(root.textContent!,/任务/);assert.equal(h.searches,0);
@@ -668,8 +668,8 @@ test('没有工作区时，阅读入口指向同一个管理操作，创建后�
  const saved=h.scopes.get(W)!;h.scopes.clear();
  await h.feature.open();await tick();
  const root=h.customs.find(c=>!c.data.workId)!.element;
- assert.match(root.querySelector('[data-reader-work-list]')!.textContent!,/工作区列表.*新建/);
- assert.doesNotMatch(root.textContent!,/我的工作区|全部工作区/);
+ assert.match(root.querySelector('[data-reader-work-list]')!.textContent!,/项目列表.*新建/);
+ assert.doesNotMatch(root.textContent!,/我的项目|全部项目/);
  h.click(root,'[data-reader-manage-works]');await tick();assert.equal(h.manage,1);
  h.scopes.set(W,saved);h.click(root,'[data-reader-refresh-works]');await tick();
  assert.equal(root.querySelectorAll('[data-reader-open-work]').length,1);
@@ -801,7 +801,7 @@ test('the Reader Work switcher offers to read a new Work and continue one with s
  const h=fixture();
  try{
   const first=await h.openReading(W,A);
-  assert.equal(first.element.querySelector('[data-reader-picker]')?.textContent,'选择阅读工作区');
+  assert.equal(first.element.querySelector('[data-reader-picker]')?.textContent,'选择阅读项目');
   h.click(first.element,'[data-reader-switch-workspace]');await tick();
   const switcher=first.element.querySelector('[data-reader-work-switcher]')!;
   assert.match(switcher.querySelector(`[data-reader-open-work="${W}"]`)!.textContent!,/继续阅读/);
@@ -968,10 +968,10 @@ test('the Reader opens scoped conversation, detail and tasks separately from its
   editors[1].flushPendingTransactions=async()=>{saves++;};
   h.click(reader.element,'[data-reader-open-work-chat]');await tick();
   assert.deepEqual(opened,['chat '+V]);assert.equal(saves,1);
-  assert.equal(reader.element.querySelector('[data-reader-open-work-detail]')?.textContent,'返回工作区');
+  assert.equal(reader.element.querySelector('[data-reader-open-work-detail]')?.textContent,'返回项目');
   h.click(reader.element,'[data-reader-open-work-detail]');await tick();
   assert.deepEqual(opened,['chat '+V,'detail '+V]);assert.equal(saves,2);
-  assert.equal(reader.element.querySelector('[data-reader-open-work-tasks]')?.textContent,'工作区任务');
+  assert.equal(reader.element.querySelector('[data-reader-open-work-tasks]')?.textContent,'项目任务');
   h.click(reader.element,'[data-reader-open-work-tasks]');await tick();
   assert.deepEqual(opened,['chat '+V,'detail '+V,'tasks '+V]);assert.equal(saves,3);
   assert.match(reader.element.querySelector('[data-reader-work-task-button]')!.textContent!,/筛选资料/);
@@ -2526,7 +2526,7 @@ test('Reader toolbar and command open the shelf under their existing IDs, preser
 test('Reader toolbar and command retain the Work chooser when a shelf is not connected',async t=>{
  const h=fixture();t.after(h.dispose);h.feature.onLayoutReady();
  const [button]=h.buttons,[command]=h.commands;
- assert.match(button.title,/选择阅读工作区/);assert.equal(command.langText,button.title);
+ assert.match(button.title,/选择阅读项目/);assert.equal(command.langText,button.title);
  button.callback();await tick();command.callback();await tick();
  assert.deepEqual(h.opens.map(o=>o.custom.data),[{workspaceId:null},{workspaceId:null}]);
 });

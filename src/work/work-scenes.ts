@@ -1,13 +1,14 @@
+import {projectLabel} from './destinations.ts';
 import {taskLabels} from '../todos/labels.ts';
 import type {TodoFilters,TodoSeed,WorkGroupScope} from '../todos/types.ts';
 import type {TodoView} from '../todos/projection.ts';
-import type {PlanView} from './calendar-schedule.ts';
+import {defaultCalendarView,type PlanView} from './calendar-schedule.ts';
 import {pageIcon,type PageIcon} from './page-icons.ts';
 
-export type WorkArea='home'|'shelf'|'calendar'|'tasks'|'inbox'|'works';
+export type WorkArea='home'|'shelf'|'calendar'|'works'|'tasks'|'inbox';
 type TaskArea='tasks'|'inbox';
 type DateState={day:string;view?:PlanView;category?:string;planning:boolean};
-type TaskState={view:TodoView;category?:string;keyword?:string;filters?:TodoFilters};
+type TaskState={layout?:TodoSeed['layout'];view:TodoView;category?:string;keyword?:string;filters?:TodoFilters};
 interface Mounted<T> {
   canLeave(silent?:boolean):boolean;
   snapshot():T;
@@ -18,15 +19,16 @@ export interface ScenePorts {
   tasks(host:HTMLElement,seed:TodoSeed,section:(area:TaskArea)=>void,closed:()=>void):Mounted<TaskState>;
 }
 const links:[WorkArea,PageIcon,string][]=[
-  ['home','home','首页'],['shelf','book','书架'],['calendar','planned','日历'],['tasks','checklist',taskLabels.tasks],
-  ['inbox','todos',taskLabels.inbox],['works','layers','工作区']
+  ['home','home','首页'],['shelf','book','书架'],['calendar','planned','日历'],
+  ['works','layers',projectLabel],['tasks','checklist',taskLabels.tasks],['inbox','todos',taskLabels.inbox]
 ];
-export function navigation(area:WorkArea,tools:string,filter:boolean,shelf=false){
-  const entries=links.filter(([id])=>shelf||id!=='shelf').map(([id,icon,name])=>
-    `<button type="button" data-page-action="navigate" data-area="${id}" ${area===id?'aria-current="page"':''}>${pageIcon(icon)}<span>${name}</span></button>`).join('');
+export function navigation(area:WorkArea,tools:string,filter:boolean,shelf=false,todayNote=false,writing=false){
+  const today=todayNote?`<button type="button" data-page-action="today-note" title="在工作台写今天的日记" ${writing?'aria-current="page"':''}>${pageIcon('document')}<span>今日笔记</span></button>`:'';
+  const entries=links.filter(([id])=>shelf||id!=='shelf').map(([id,icon,name])=>(id==='calendar'?today:'')+
+    `<button type="button" data-page-action="navigate" data-area="${id}" ${!writing&&area===id?'aria-current="page"':''}>${pageIcon(icon)}<span>${name}</span></button>`).join('');
   return `<nav class="sac-work-nav" aria-label="工作台主导航">
     <div class="sac-nav-pages">${entries}</div>
-    ${filter?'<select data-work-group-filter aria-label="选择分组，筛选工作区、日历和任务" hidden></select>':''}
+    ${filter?'<div class="sac-nav-groups" data-work-group-filter role="group" aria-label="按分组筛选项目、日历和任务" hidden></div>':''}
     <div class="sac-nav-actions">${tools}</div>
   </nav>`;
 }
@@ -58,14 +60,14 @@ export class WorkScenes {
     if(area==='calendar'){
       const previous=this.lastCalendar;
       const state={day:scope.day,category:scope.category,planning:previous?.planning??true,
-        view:previous?.view==='day'&&previous.day===scope.day?'day' as const:scope.view??'week' as const};
+        view:previous?.view==='day'&&previous.day===scope.day?'day' as const:scope.view??defaultCalendarView};
       this.live={panel:this.ports.calendar(host,state,scope.group,close),token};
     }else{
       const saved=area==='inbox'?this.inbox:this.tasks;
       const seed:TodoSeed={
         keyword:saved?.keyword,filters:saved?.filters,workNames:scope.workNames,
         ...(area==='inbox'?{view:'inbox',category:saved?.category}
-          :{view:this.tasks?.view??'all',category:scope.category,group:scope.group})
+          :{layout:this.tasks?.layout??(this.tasks?'list':'board'),view:this.tasks?.view??'all',category:scope.category,group:scope.group})
       };
       this.live={panel:this.ports.tasks(host,seed,next=>{if(current())section(next);},close),token};
     }

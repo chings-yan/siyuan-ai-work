@@ -24,7 +24,7 @@ export class DockModelChat {
   if(this.view&&same(this.view.scope,scope))return;
   if(this.view){this.view.panel.dispose();this.view=undefined;this.area.replaceChildren();}
   if(!scope){
-   const hint=visible?'打开一篇思源文档或进入一个工作区，即可开始模型对话。':'';
+   const hint=visible?'打开一篇思源文档或进入一个项目，即可开始模型对话。':'';
    if(this.area.textContent!==hint)this.area.textContent=hint;
    return;
   }

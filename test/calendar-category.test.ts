@@ -92,7 +92,11 @@ test('快速新增带入当前分类，复用收集箱读取提供建议，保�
   assert.equal(f.stats.reads,1);
   assert.equal(f.queries.length,0);
   assert.equal(f.input('category').value,'采购');
-  assert.ok(Array.from(f.input('category').list!.options).some(o=>o.value===category));
+  f.input('category').click();
+  const list=f.get('[role=listbox]');
+  assert.ok(Array.from(list.querySelectorAll('[role=option]')).some(o=>o.textContent===category));
+  f.input('category').click();
+  assert.equal(list.isConnected,false);
   assert.equal(f.get('img'),null);
   f.input('title').value='查看展览';
   f.input('category').value='*';

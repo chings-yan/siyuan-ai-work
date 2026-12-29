@@ -84,7 +84,7 @@ export class WorkDockNavigation {
     if (shortcut) {
       const editor = this.taskEditor?.();
       shortcut.hidden = !editor?.isConnected || !!editor.closest('.fn__none,[hidden],[aria-hidden="true"]')
-        || !!(panel && !panel.contains(editor)) || this.shell.dataset.surface === 'ekko' || (this.shell.dataset.dockView ?? 'chat') !== 'chat';
+        || !!(panel && !panel.contains(editor)) || !!this.shell.dataset.surface && this.shell.dataset.surface !== 'chat' || (this.shell.dataset.dockView ?? 'chat') !== 'chat';
     }
     if (this.dockFocus && panel && this.dockFocus.panel !== panel) {
       this.dockFocus = undefined;
@@ -93,7 +93,7 @@ export class WorkDockNavigation {
     let action: string | null = null;
     if (this.dockFocus || (!this.nativeFocus && dock?.contains(this.shell))) {
       const view = this.dockFocus ? this.dockFocus.view : this.shell.dataset.dockView ?? 'chat';
-      if ((view === 'chat' || view === 'model-chat') && this.shell.dataset.surface !== 'ekko') action = 'work-chat';
+      if ((view === 'chat' || view === 'model-chat') && (!this.shell.dataset.surface || this.shell.dataset.surface === 'chat')) action = 'work-chat';
     } else if ((!dock || this.nativeFocus) && panel && this.key && panel.dataset.hermesPlugin === this.key) {
       const id = this.currentWork();
       if (id && panel.dataset.readerWorkId === id) action = 'work-read';
@@ -111,7 +111,7 @@ export class WorkDockNavigation {
     if (this.shell.contains(element)) {
       if (element.closest('[data-dock-model-chat],[data-action="model-chat"]')) this.showDock('model-chat');
       else if (element.closest('[data-chat-only],[data-thread-selector]')) this.showDock('chat');
-      else if (element.closest('[data-dock-tools-menu],[data-document-associations],[data-knowledge-panel],[data-ekko-panel]')) {
+      else if (element.closest('[data-dock-tools-menu],[data-document-associations],[data-knowledge-panel]')) {
         this.nativeFocus = false; this.dockFocus = { view: null, panel: this.foregroundPanel() }; this.sync();
       }
     } else if (element.closest('.dockPanel,.hwb-chat')) {

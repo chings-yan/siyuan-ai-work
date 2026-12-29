@@ -1,4 +1,5 @@
 import {shelfActionLabel,shelfResultLabel} from '../work/destinations.ts';
+import {aiTasksLabel} from './ai-task-labels.ts';
 import {taskLabels} from '../todos/labels.ts';
 import type {ReaderTaskTarget} from './ai-tasks.ts';
 import type {ReaderOpening} from './contracts.ts';
@@ -28,7 +29,8 @@ import {guideNote} from './guide-note.ts';
 import {ReaderArticleAnalysisPanel} from './article-analysis-panel.ts';
 import type {ReaderArticleWhole} from './article-whole.ts';
 import type {ReaderPdfWhole} from './pdf-whole.ts';
-import {finishEmbeddedBody,releaseEmbeddedBody} from './protyle-focus.ts';
+import {retireClosedEditor} from './protyle-retire.ts';
+import {finishEmbeddedBody} from './protyle-focus.ts';
 import {createEmbeddedEditor,releaseEmbeddedDrag} from './protyle-drag.ts';
 import type { Protyle } from 'siyuan';
 import { pluginIdentity } from '../plugin-identity.ts';
@@ -148,7 +150,7 @@ export function readerWorkActionButtons(root:HTMLElement,work:ReaderWorkActions&
   const actions: Array<[string,string,ReaderWorkActions['openWorkTasks']]> = [
     ['readerOpenWorkChat','工作对话',work.openWorkChat],
     ['readerOpenWorkTasks',taskLabels.work,work.openWorkTodos??work.openWorkTasks],
-    ['readerOpenWorkDetail','返回工作区',work.openWorkDetail],
+    ['readerOpenWorkDetail','返回项目',work.openWorkDetail],
   ];
   const origin=options.returnAction;
   if(origin)actions.unshift(['readerReturn',origin.label,(_workId,current)=>origin.open(current)]);
@@ -157,7 +159,7 @@ export function readerWorkActionButtons(root:HTMLElement,work:ReaderWorkActions&
     const button=root.ownerDocument.createElement('button');
     button.type='button';button.className='reader-button';button.dataset[attribute]='';button.textContent=label;
     if(attribute==='readerReturn')button.title=label;
-    if(attribute==='readerOpenWorkChat')button.title='打开工作区对话。要提问当前资料，请用「阅读问答」。';
+    if(attribute==='readerOpenWorkChat')button.title='打开项目对话。要提问当前资料，请用「阅读问答」。';
     button.onclick=async event=>{
       // The toolbar and its detached counterpart share this action. A dock
       // may switch to a different book while the original notes are saving.
@@ -183,47 +185,6 @@ function editorReadyHandler(callback: ReaderProtyleOptions['after']) {
     after: (editor: Protyle) => callback?.(editor),
     detach: () => {callback = undefined;},
   };
-}
-// SiYuan 3.8 can hold an embedded Protyle until the next dragend. Its
-// native destroy() aborts observers and records the *calling stack* on the
-// abort reason, keeping the complete Reader tab alive. A top-level function
-// on a fresh stack prevents that edge without touching host listeners.
-async function retireClosedEditor(editor:ReaderEditor,host:HTMLElement,content:HTMLElement,onError:(error:unknown)=>void,flushed:boolean){
-  // Ctrl+W may arrive during composition or while the last keystroke is still
-  // debounced. Keep the editor intact until SiYuan settles its transactions.
-  if(!flushed&&editor.flushPendingTransactions){
-    try{await editor.flushPendingTransactions();}
-    catch(error){
-      // Let the SDK finish its own teardown, but don't erase a failed input.
-      try{editor.destroy();}catch(destroyError){onError(destroyError);}
-      onError(error);
-      return;
-    }
-  }
-  const body=content.querySelector(':scope > .protyle-wysiwyg');
-  // Some controls are detached by destroy(), but retained by the SDK.
-  // Capture only this editor's own chrome, never a nested editable block.
-  // Leave the scrollbar in its detached parent. SiYuan schedules a final
-  // resize that reads scroll.element.parentElement after destroy().
-  const chrome=Array.from(host.children).filter(node=>node.matches(
-    '.protyle-toolbar,.protyle-preview,.protyle-gutters,.protyle-table-control,.protyle-util,.protyle-hint'
-  ));
-  try{
-    editor.destroy();
-    if(host.parentNode||content.parentElement!==host)return;
-    if(body?.parentElement===content){releaseEmbeddedBody(editor,body);body.replaceChildren();}
-    content.replaceChildren();
-    content.remove();
-    for(const node of chrome){
-      if(node.parentNode&&node.parentNode!==host)continue;
-      // Table tools also retain individual buttons and their SVG subtrees.
-      if(node.classList.contains('protyle-table-control')){
-        for(const button of node.querySelectorAll('button'))button.replaceChildren();
-      }
-      node.replaceChildren();
-      node.remove();
-    }
-  }catch(error){onError(error);}
 }
 export class ReaderWorkspaceView {
   private readonly detachEditor=new WeakMap<ReaderEditor,()=>void>();
@@ -287,7 +248,7 @@ export class ReaderWorkspaceView {
     const prefix=pluginIdentity(options.pluginName).key+'-reader';
     this.tabIdPrefix=prefix+'-'+crypto.randomUUID();
     this.noteChangedEvent=prefix+'-note-change';
-    this.element=options.custom.element;this.element.classList.add('hermes-reader');this.element.style.position='relative';this.element.textContent='正在读取 Reader Workspace…';void this.editorsReady.catch(()=>{});this.ready=this.mount();void this.ready.catch(error=>{if(!this.disposed){this.dispose();this.element.replaceChildren();const message=this.element.ownerDocument.createElement('div');message.className='reader-error';message.setAttribute('role','alert');message.textContent='Reader 无法打开：'+reason(error);this.element.append(message);const back=this.element.ownerDocument.createElement('button');back.className='reader-button';back.dataset.readerPicker='';back.textContent=this.options.openShelf?'返回书架':'返回工作区列表';back.onclick=this.options.openShelf??this.options.openPicker;this.element.append(back);}});}
+    this.element=options.custom.element;this.element.classList.add('hermes-reader');this.element.style.position='relative';this.element.textContent='正在打开阅读页…';void this.editorsReady.catch(()=>{});this.ready=this.mount();void this.ready.catch(error=>{if(!this.disposed){this.dispose();this.element.replaceChildren();const message=this.element.ownerDocument.createElement('div');message.className='reader-error';message.setAttribute('role','alert');message.textContent='Reader 无法打开：'+reason(error);this.element.append(message);const back=this.element.ownerDocument.createElement('button');back.className='reader-button';back.dataset.readerPicker='';back.textContent=this.options.openShelf?'返回书架':'返回项目列表';back.onclick=this.options.openShelf??this.options.openPicker;this.element.append(back);}});}
   private placement?:ReaderToolsPlacement;
   private query<T extends HTMLElement=HTMLElement>(selector:string):T{
     return (this.placement?this.placement.query<T>(selector):this.element.querySelector<T>(selector))!;
@@ -312,7 +273,7 @@ export class ReaderWorkspaceView {
     this.options.opening=undefined;
     const workspace=opening?.workspace??await library.loadWorkspace(workspaceId);if(this.disposed)return;
     const selectedSource=this.options.workContext?.sourceId;
-    if(selectedSource&&(workspace.workspaceId!==workspaceId||workspace.sourceDocumentId!==selectedSource))throw Error('原生阅读记录与工作区选择的资料不符，请重新打开。');
+    if(selectedSource&&(workspace.workspaceId!==workspaceId||workspace.sourceDocumentId!==selectedSource))throw Error('原生阅读记录与项目选择的资料不符，请重新打开。');
     const [ui,note,guideView]=await Promise.all([
       store.loadWorkspace(workspaceId),opening?.note??this.readNoteSelection(workspace),
       store.loadGuideView(this.guideScope).catch(error=>{this.guidePreferenceError=error;return undefined;}),
@@ -334,7 +295,7 @@ export class ReaderWorkspaceView {
     this.guideView=guideView??(hasGuide&&ui.rightTab==='ai'?'guide':'tools');
     this.workspace=workspace;this.note=note;this.ui=ui;this.options.onTitle?.(workspace.title);
     this.element.dataset.readerWorkspace=workspace.workspaceId;
-    this.element.innerHTML=`<header class="reader-toolbar"><button class="reader-home-link" data-reader-picker title="返回首页：选择资料或继续阅读">Reader <span>阅读首页</span></button><span class="reader-spacer"></span><button class="reader-workspace-switch" data-reader-switch-workspace aria-haspopup="dialog"><span class="reader-eyebrow">工作区</span><strong class="reader-workspace-title" data-reader-title></strong><span aria-hidden="true">⌄</span></button>${readerViewMarkup}<details class="reader-toolbar-more">${moreSummary}<div class="reader-toolbar-menu"><button data-reader-verify>检查保存状态</button></div></details></header><div class="reader-status" data-reader-status data-quiet="true" role="status">更改由思源自动保存 · 原文与笔记独立滚动</div><div class="reader-status" data-reader-storage-status role="alert" hidden></div><div class="reader-body-scroll"><main class="reader-columns" data-reader-columns><section class="reader-column reader-source" aria-label="当前阅读资料"><header class="reader-column-header"><div class="reader-heading-group"><span class="reader-eyebrow" data-reader-source-kind>思源文档</span><strong class="reader-source-title" data-reader-source-title></strong></div><span class="reader-spacer"></span>${readerMaterialSwitch}<button class="reader-button reader-source-select" data-reader-select-source aria-haspopup="dialog">选择资料 <span aria-hidden="true">⌄</span></button></header><div class="reader-source-tools"><div data-reader-document-navigation><div class="reader-chapter-field"><span>本篇章节</span><select class="reader-source-outline" data-reader-source-outline aria-label="原文章节"></select><button data-reader-source-navigation-refresh aria-label="刷新原文章节目录" title="刷新原文章节目录">↻</button></div><p class="reader-navigation-status" data-reader-source-navigation-status role="status" hidden></p></div></div><div class="reader-editor" data-reader-source-editor></div>${readerPdfViewport}</section><div class="reader-divider" data-reader-divider="reading" role="separator" aria-label="调整原文与笔记比例" aria-orientation="vertical" tabindex="0"></div><section class="reader-column reader-notes" aria-label="共享阅读笔记"><header class="reader-column-header reader-note-header"><div class="reader-heading-group"><span class="reader-eyebrow" data-reader-note-kind></span><strong class="reader-section-title reader-note-title" data-reader-note-title></strong></div><button type="button" data-reader-note-compact aria-expanded="false" title="精简目录，收起空标题，不改动正文">精简</button><button type="button" data-reader-notebook-new aria-haspopup="dialog" title="从目录、空白、导图或模板创建笔记">＋ 新笔记</button><button type="button" data-reader-note-picker aria-haspopup="dialog">选择笔记 <span aria-hidden="true">⌄</span></button></header><div class="reader-notes-toc"><div class="reader-notes-tools"><button data-reader-notes-outline-toggle aria-haspopup="true" aria-expanded="false"></button><button type="button" data-reader-structure hidden title="预览分部、章节与编号的调整">整理标题</button><button type="button" data-reader-section-note hidden>记本节</button><button type="button" data-reader-template aria-haspopup="dialog" title="预览并插入笔记模板">写作提示</button></div><p class="reader-navigation-status" data-reader-notes-navigation-status role="status" hidden></p><div class="reader-toc-list" data-reader-notes-outline-list hidden><button data-reader-notes-navigation-refresh>刷新目录</button><div data-reader-notes-heading-list></div></div></div><div class="reader-editor" data-reader-notes-editor></div></section><div class="reader-divider" data-reader-divider="right" role="separator" aria-label="调整工具栏宽度" aria-orientation="vertical" tabindex="0"></div><aside class="reader-column reader-right" data-reader-right><div class="reader-tabs" role="tablist" aria-label="Reader 工具"><button role="tab" data-reader-tab="guide">导读</button><button role="tab" data-reader-tab="ai">AI</button><button role="tab" data-reader-tab="maps">导图</button><button role="tab" data-reader-tab="materials">资料</button><button data-reader-collapse title="收起工具栏" aria-label="收起工具栏">›</button></div><section class="reader-right-panel" data-reader-panel="guide" role="tabpanel" hidden></section><section class="reader-right-panel" data-reader-panel="ai" role="tabpanel"><div class="reader-unavailable"><h3>AI 尚未接通</h3><p>本轮可使用原文、共享笔记及目录图。真实 Agent、聊天、范围选择和结果采纳暂不可用。</p><p>默认 Agent：未配置。本工作区不会发送笔记或资料到 AI。</p></div></section><section class="reader-right-panel reader-map-panel" data-reader-panel="maps" role="tabpanel" hidden>${readerMapsMarkup()}</section><section class="reader-right-panel" data-reader-panel="materials" role="tabpanel" hidden><h3 class="reader-section-title">本篇资料</h3><p class="reader-unavailable">本篇原文与附件由同篇原文的工作区共享。</p><button class="reader-material-card" data-reader-material-current aria-pressed="true"><strong data-reader-material-title></strong><span data-reader-document-card-state>思源原文 · 正在阅读</span></button>${readerPdfCard}</section>${readerPdfTools}</aside></main></div>`;
+    this.element.innerHTML=`<header class="reader-toolbar"><button class="reader-home-link" data-reader-picker title="返回首页：选择资料或继续阅读">Reader <span>阅读首页</span></button><span class="reader-spacer"></span><button class="reader-workspace-switch" data-reader-switch-workspace aria-haspopup="dialog"><span class="reader-eyebrow">项目</span><strong class="reader-workspace-title" data-reader-title></strong><span aria-hidden="true">⌄</span></button>${readerViewMarkup}<details class="reader-toolbar-more">${moreSummary}<div class="reader-toolbar-menu"><button data-reader-verify>检查保存状态</button></div></details></header><div class="reader-status" data-reader-status data-quiet="true" role="status">更改由思源自动保存 · 原文与笔记独立滚动</div><div class="reader-status" data-reader-storage-status role="alert" hidden></div><div class="reader-body-scroll"><main class="reader-columns" data-reader-columns><section class="reader-column reader-source" aria-label="当前阅读资料"><header class="reader-column-header"><div class="reader-heading-group"><span class="reader-eyebrow" data-reader-source-kind>思源文档</span><strong class="reader-source-title" data-reader-source-title></strong></div><span class="reader-spacer"></span>${readerMaterialSwitch}<button class="reader-button reader-source-select" data-reader-select-source aria-haspopup="dialog">选择资料 <span aria-hidden="true">⌄</span></button></header><div class="reader-source-tools"><div data-reader-document-navigation><div class="reader-chapter-field"><span>本篇章节</span><select class="reader-source-outline" data-reader-source-outline aria-label="原文章节"></select><button data-reader-source-navigation-refresh aria-label="刷新原文章节目录" title="刷新原文章节目录">↻</button></div><p class="reader-navigation-status" data-reader-source-navigation-status role="status" hidden></p></div></div><div class="reader-editor" data-reader-source-editor></div>${readerPdfViewport}</section><div class="reader-divider" data-reader-divider="reading" role="separator" aria-label="调整原文与笔记比例" aria-orientation="vertical" tabindex="0"></div><section class="reader-column reader-notes" aria-label="共享阅读笔记"><header class="reader-column-header reader-note-header"><div class="reader-heading-group"><span class="reader-eyebrow" data-reader-note-kind></span><strong class="reader-section-title reader-note-title" data-reader-note-title></strong></div><button type="button" data-reader-note-compact aria-expanded="false" title="精简目录，收起空标题，不改动正文">精简</button><button type="button" data-reader-notebook-new aria-haspopup="dialog" title="从目录、空白、导图或模板创建笔记">＋ 新笔记</button><button type="button" data-reader-note-picker aria-haspopup="dialog">选择笔记 <span aria-hidden="true">⌄</span></button></header><div class="reader-notes-toc"><div class="reader-notes-tools"><button data-reader-notes-outline-toggle aria-haspopup="true" aria-expanded="false"></button><button type="button" data-reader-structure hidden title="预览分部、章节与编号的调整">整理标题</button><button type="button" data-reader-section-note hidden>记本节</button><button type="button" data-reader-template aria-haspopup="dialog" title="预览并插入笔记模板">写作提示</button></div><p class="reader-navigation-status" data-reader-notes-navigation-status role="status" hidden></p><div class="reader-toc-list" data-reader-notes-outline-list hidden><button data-reader-notes-navigation-refresh>刷新目录</button><div data-reader-notes-heading-list></div></div></div><div class="reader-editor" data-reader-notes-editor></div></section><div class="reader-divider" data-reader-divider="right" role="separator" aria-label="调整工具栏宽度" aria-orientation="vertical" tabindex="0"></div><aside class="reader-column reader-right" data-reader-right><div class="reader-tabs" role="tablist" aria-label="Reader 工具"><button role="tab" data-reader-tab="guide">导读</button><button role="tab" data-reader-tab="ai">AI</button><button role="tab" data-reader-tab="maps">导图</button><button role="tab" data-reader-tab="materials">资料</button><button data-reader-collapse title="收起工具栏" aria-label="收起工具栏">›</button></div><section class="reader-right-panel" data-reader-panel="guide" role="tabpanel" hidden></section><section class="reader-right-panel" data-reader-panel="ai" role="tabpanel"><div class="reader-unavailable"><h3>AI 尚未接通</h3><p>本轮可使用原文、共享笔记及目录图。真实 Agent、聊天、范围选择和结果采纳暂不可用。</p><p>默认 Agent：未配置。本项目不会发送笔记或资料到 AI。</p></div></section><section class="reader-right-panel reader-map-panel" data-reader-panel="maps" role="tabpanel" hidden>${readerMapsMarkup()}</section><section class="reader-right-panel" data-reader-panel="materials" role="tabpanel" hidden><h3 class="reader-section-title">本篇资料</h3><p class="reader-unavailable">打开同一篇资料的项目共享原文和附件。</p><button class="reader-material-card" data-reader-material-current aria-pressed="true"><strong data-reader-material-title></strong><span data-reader-document-card-state>思源原文 · 正在阅读</span></button>${readerPdfCard}</section>${readerPdfTools}</aside></main></div>`;
     this.placement=new ReaderToolsPlacement(this.element);
     this.query('.reader-tabs').insertAdjacentHTML('afterbegin',
       '<div data-reader-sides hidden role="group" aria-label="选择阅读内容"><button type="button" data-reader-side="source">原文</button><button type="button" data-reader-side="notes">笔记</button></div>');
@@ -751,12 +712,12 @@ export class ReaderWorkspaceView {
     ask.innerHTML='<span>阅读</span>问答';
     ask.title='围绕当前资料提问。发送前可查看本轮资料范围。';
     ask.setAttribute('aria-label','阅读问答');
-    this.query('[data-reader-switch-workspace]').title='切换阅读工作区';
+    this.query('[data-reader-switch-workspace]').title='切换阅读项目';
     const settings=this.options.openGenerationSettings;
     if(settings){
       const model=this.element.ownerDocument.createElement('button');
       model.type='button';model.className='reader-button';model.dataset.readerToolbarModel='';
-      model.textContent='阅读模型';model.title='设置本工作区的模型、思考力度与连接';
+      model.textContent='阅读模型';model.title='设置本项目的模型、思考力度与连接';
       model.setAttribute('aria-haspopup','dialog');
       model.onclick=()=>settings('map',model);
       this.query('.reader-view-modes').after(model);
@@ -771,21 +732,21 @@ export class ReaderWorkspaceView {
     this.addAnalysisEntry();
     if(this.options.reviews && this.workspace)this.addReviewEntry(context,this.options.reviews);
     this.setReturnAction();
-    const panel=this.query('[data-reader-panel="materials"]');panel.querySelector('h3')!.textContent='当前工作区资料';
-    const help=panel.querySelector<HTMLElement>('p')!;help.textContent='先读本工作区内容，再按需引用其他资料。阅读笔记按每篇资料共享。';
+    const panel=this.query('[data-reader-panel="materials"]');panel.querySelector('h3')!.textContent='当前项目资料';
+    const help=panel.querySelector<HTMLElement>('p')!;help.textContent='先读本项目内容，再按需引用其他资料。阅读笔记按每篇资料共享。';
     const list=this.element.ownerDocument.createElement('div');list.className='reader-work-material-overview';
     this.query('[data-reader-pdf-card]').after(list);
     const show=(materials:ReaderWorkMaterial[])=>{
       if(this.disposed)return;
       list.replaceChildren();
       for(const kind of ['internal','reference']){
-      const heading=this.element.ownerDocument.createElement('h4');heading.textContent=kind==='internal'?'本工作区资料':'已引用资料';list.append(heading);
+      const heading=this.element.ownerDocument.createElement('h4');heading.textContent=kind==='internal'?'本项目资料':'已引用资料';list.append(heading);
       for(const material of materials.filter(m=>kind==='internal'?m.kind!=='reference':m.kind==='reference')){const b=this.element.ownerDocument.createElement('button');b.className='reader-button reader-source-result';b.textContent=material.title;if(material.documentId===this.workspace!.sourceDocumentId)b.dataset.readerCurrentWorkSource='';b.setAttribute('aria-pressed',String(material.documentId===this.workspace!.sourceDocumentId));b.onclick=()=>{void context.selectSource(material.documentId).catch(e=>this.status(reason(e),true));};list.append(b);}
       }
     };
     if(!context.loadMaterials)show(context.materials);
     else this.loadCatalog=()=>{
-      this.loadCatalog=undefined;list.textContent='正在读取工作区资料…';
+      this.loadCatalog=undefined;list.textContent='正在读取项目资料…';
       void context.loadMaterials!().then(show).catch(error=>{
         if(this.disposed)return;
         const retry=list.ownerDocument.createElement('button');
@@ -853,7 +814,7 @@ export class ReaderWorkspaceView {
           shownModel=agent; model.textContent=agent?generationTarget(agent):issue??'尚未选择阅读模型';
         };
         void Promise.resolve().then(()=>service.agentPreference
-          ?service.agentPreference(work.workId).then(preference=>update(preference.agent,preference.conflict?'旧设置有两个模型，请选择本工作区的阅读模型。':preference.unavailable?'阅读模型当前不可用':undefined))
+          ?service.agentPreference(work.workId).then(preference=>update(preference.agent,preference.conflict?'旧设置有两个模型，请选择本项目的阅读模型。':preference.unavailable?'阅读模型当前不可用':undefined))
           :service.preferredAgent?.(work.workId).then(choice=>update(choice))??update(null)
         ).catch(()=>update(null,'阅读模型暂时无法核对'));
       };
@@ -1053,7 +1014,7 @@ export class ReaderWorkspaceView {
     if(this.disposed||!workspace||!this.ui||options.workContext?.workId!==task.workId||
       workspace.sourceDocumentId!==task.sourceId||task.workspaceId&&task.workspaceId!==workspace.workspaceId||
       (task.material==='pdf'?!this.pdfAiActive:!this.documentActive)||options.workContext.isCurrentSource?.()===false)
-      throw Error('原任务的资料已变化，请在工作区重新选择。');
+      throw Error('原任务的资料已变化，请在项目重新选择。');
     if(task.kind==='question'){
       await this.showQuestionPanel();
       this.ensureAi();
@@ -1662,7 +1623,7 @@ export class ReaderWorkspaceView {
     this.query('.reader-toolbar').prepend(back);
     const todos=context.openWorkTodos&&this.workButtons.find(button=>button.hasAttribute('data-reader-open-work-tasks'));
     if(todos){
-      todos.textContent=taskLabels.tasks;todos.title='查看当前工作区的任务';todos.setAttribute('aria-haspopup','dialog');
+      todos.textContent=taskLabels.tasks;todos.title='查看当前项目的任务';todos.setAttribute('aria-haspopup','dialog');
       this.query('[data-reader-switch-workspace]').after(todos);
       this.bindSidebarTodos();
     }
@@ -1697,7 +1658,7 @@ export class ReaderWorkspaceView {
     const picker=this.query<HTMLButtonElement>('[data-reader-picker]');
     const {openShelf,workContext}=this.options;
     if(openShelf||workContext){
-      picker.title=picker.textContent=openShelf?'返回书架':'选择阅读工作区';
+      picker.title=picker.textContent=openShelf?'返回书架':'选择阅读项目';
       picker.classList.remove('reader-home-link');
     }
     picker.onclick=openShelf?async()=>{
@@ -1716,7 +1677,7 @@ export class ReaderWorkspaceView {
     const openActions=this.options.openActions;
     if(openActions){
       const menu=this.query('.reader-toolbar-menu');
-      for(const [view,title] of [['tasks','AI 任务'],['actions','快捷操作']] as const){
+      for(const [view,title] of [['tasks',aiTasksLabel],['actions','快捷操作']] as const){
         const button=menu.ownerDocument.createElement('button');
         button.type='button';button.className='reader-button';button.textContent=title;
         button.dataset.readerCenter=view;button.setAttribute('aria-haspopup','dialog');
@@ -2706,7 +2667,8 @@ export class ReaderWorkspaceView {
     const visible=()=>!this.query('[data-reader-panel="ai"]').hidden &&
       !this.disposed && this.visible() && this.element.style.visibility!=='hidden';
     this.aiPanel=new ReaderQuestionPanel({
-      element:this.query('[data-reader-panel="ai"]'),mode:work.chatMode??'hermes',current,visible,
+      element:this.query('[data-reader-panel="ai"]'),mode:work.chatMode??this.options.defaultChatMode?.(work.workId)??'hermes',current,visible,
+      settings:this.options.openAgentSettings?source=>this.options.openAgentSettings!(source,work.workId):undefined,
       onMode:mode=>{work.chatMode=mode;work.onChatMode?.(mode);},onError:error=>this.status(reason(error),true),
       hermes:ai?(element,active)=>new ReaderAiPanel({
         memory:this.desk?{storage:this.options.studyStorage!,...bookRoomScope(work.workId,workspace.sourceDocumentId)}:undefined,

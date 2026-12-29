@@ -54,7 +54,7 @@ function fixture() {
 test('首页分别列出工作区与全局任务，工作区卡片保留单一的具名入口',async()=>{
   const f=fixture();try{
     await f.page.refresh();
-    const works=f.root.querySelector('[aria-label="工作区列表"]');
+    const works=f.root.querySelector('[aria-label="项目列表"]');
     const tasks=f.root.querySelector('[aria-label="任务"]');
     assert.ok(works);assert.ok(tasks);assert.notEqual(works,tasks);
     assert.match(works.textContent||'',/季度复盘/);assert.doesNotMatch(tasks.textContent||'',/季度复盘/);
@@ -62,7 +62,7 @@ test('首页分别列出工作区与全局任务，工作区卡片保留单一�
     assert.equal(tasks.querySelector('h3')?.textContent,'全部未完成任务');
     const card=works.querySelector('[data-work-card]');assert.ok(card);
     const entries=card.querySelectorAll('button');assert.equal(entries.length,1);
-    assert.match(entries[0].textContent||'',/季度复盘/);assert.equal(entries[0].getAttribute('aria-label'),'进入工作区 季度复盘');
+    assert.match(entries[0].textContent||'',/季度复盘/);assert.equal(entries[0].getAttribute('aria-label'),'进入项目 季度复盘');
     entries[0].click();
     assert.ok(f.root.querySelector('[data-linked-tasks]'));
     assert.doesNotMatch(f.root.querySelector('[data-linked-tasks]')!.textContent||'',/整理访谈/);
@@ -73,7 +73,6 @@ for(const [section,content] of [
   ['documents','[data-page-action="document"]'],
   ['tasks','[data-linked-tasks]'],
   ['sessions','[data-session-kind="hermes"]'],
-  ['sessions','[data-session-kind="ekko"]'],
 ] as const)test(`工作区中的 ${section} 分类显示 ${content} 并保留键盘焦点`,async()=>{
   const f=fixture();try{
     await f.page.refresh();f.page.show({kind:'list'});
@@ -171,15 +170,15 @@ test('工作区直接变更状态，可撤销；任务完成不自动结束工�
   }finally{f.close();}
 });
 
-test('会话管理分组显示 AI 对话与 Ekko 房间，默认收起身份明细并保留正确的打开目标',async()=>{
+test('会话管理分组只显示当前会话，忽略历史房间数据，默认收起身份明细并保留正确的打开目标',async()=>{
   const f=fixture();try{
-    let opened:any;f.actions.openRoom=async(id:string,link:any)=>{opened={id,link};};
+    let opened:any;f.actions.openChat=async(id:string,link:any)=>{opened={id,link};};
     await f.page.refresh();f.page.show({kind:'detail',workId:W,section:'sessions'});
     const chats=f.root.querySelector('[aria-label="AI 对话"]');const rooms=f.root.querySelector('[aria-label="Ekko 房间"]');
-    assert.ok(chats);assert.ok(rooms);assert.match(chats.textContent||'',/复盘对话/);assert.match(rooms.textContent||'',/复盘讨论室/);
+    assert.ok(chats);assert.equal(rooms,null);assert.match(chats.textContent||'',/复盘对话/);assert.doesNotMatch(f.root.textContent||'',/复盘讨论室/);
     assert.doesNotMatch(chats.textContent||'',/复盘讨论室/);
-    const metadata=rooms.querySelector('details');assert.ok(metadata);assert.equal(metadata.open,false);
-    rooms.querySelector<HTMLButtonElement>('[data-page-action="session"]')!.click();await tick();
-    assert.equal(opened.id,W);assert.equal(opened.link.roomId,'test-room');assert.equal(opened.link.deviceId,'test-device');
+    const metadata=chats.querySelector('details');assert.ok(metadata);assert.equal(metadata.open,false);
+    chats.querySelector<HTMLButtonElement>('[data-page-action="session"]')!.click();await tick();
+    assert.equal(opened.id,W);assert.equal(opened.link.chatId,'test-chat');
   }finally{f.close();}
 });

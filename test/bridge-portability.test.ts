@@ -8,7 +8,7 @@ const scripts = resolve('scripts');
 async function runtime(name: string) { return import(pathToFileURL(join(scripts, name)).href); }
 
 test('public companion scripts do not contain personal machine defaults or SiYuan data writes', async () => {
-  for (const name of ['bridge.mjs', 'bridge-supervisor.mjs', 'pair.mjs', 'ekko-private-file.mjs']) {
+  for (const name of ['bridge.mjs', 'bridge-supervisor.mjs', 'pair.mjs', 'bridge-private-file.mjs']) {
     const text = await readFile(join(scripts, name), 'utf8');
     assert.doesNotMatch(text, /\b[A-Za-z]:[\\/][A-Za-z]|SIYUAN_PLUGIN_DATA_FILE|data[\\/]storage[\\/]petal/);
   }
@@ -71,7 +71,7 @@ test('explicit environment file wins over private local paths and missing explic
 });
 test('real platform permissions secure a new token and reject an insecure existing token', async () => {
   const { setupBridgeToken } = await runtime('pair.mjs');
-  const { verifyPrivatePath } = await runtime('ekko-private-file.mjs');
+  const { verifyPrivatePath } = await runtime('bridge-private-file.mjs');
   const dir=await mkdtemp(join(tmpdir(),'bridge-portability-'));
   try {
     const tokenFile=join(dir,'private','token');
@@ -145,10 +145,13 @@ test('review I2 higher main-state overrides keep their derived paths together ac
     for(const env of [explicit,{SIYUAN_BRIDGE_ENV_FILE:envFile}]) {
       const config=loadBridgeEnvironment({...env},{projectRoot:dir});
       assert.equal(config.bindingsV2File,join(dir,'chosen','siyuan-ai-collab-bindings-v2.json'));
-      assert.equal(config.pendingDirectory,join(dir,'chosen','ekko-pending-sends'));
+      assert.equal('ekkoFile' in config,false);
+      const child=(await runtime('bridge-config.mjs')).bridgeChildEnvironment(config,env);
+      assert.equal('SIYUAN_EKKO_CONNECTION_FILE' in child,false);
+      assert.equal('SIYUAN_EKKO_PENDING_DIR' in child,false);
     }
     const configured=loadBridgeEnvironment({...explicit,SIYUAN_BRIDGE_BINDINGS_V2_FILE:join(dir,'custom-v2'),SIYUAN_EKKO_PENDING_DIR:join(dir,'custom-pending')},{projectRoot:dir});
-    assert.equal(configured.bindingsV2File,join(dir,'custom-v2'));assert.equal(configured.pendingDirectory,join(dir,'custom-pending'));
+    assert.equal(configured.bindingsV2File,join(dir,'custom-v2'));assert.equal('pendingDirectory' in configured,false);
   }finally{await rm(dir,{recursive:true,force:true});}
 });
 test('review I3 higher inline capability outranks lower file and same-layer file retains priority', async () => {
@@ -179,7 +182,7 @@ test('review I4 relative paths remain absolute and identical before child cwd ch
     assert.equal(config.projectRoot,source);assert.equal(config.envFile,join(caller,'selected.env'));
     assert.equal(config.tokenFile,join(caller,'private','token'));assert.equal(config.logPath,join(caller,'logs','run.log'));assert.equal(config.lockPath,join(caller,'locks','run.lock'));
     const child=bridgeChildEnvironment(config,env);const reloaded=loadBridgeEnvironment(child,{projectRoot:source,cwd:source});
-    assert.equal(reloaded.envFile,config.envFile);assert.equal(reloaded.tokenFile,config.tokenFile);assert.equal(reloaded.bindingsFile,config.bindingsFile);assert.equal(reloaded.pendingDirectory,config.pendingDirectory);
+    assert.equal(reloaded.envFile,config.envFile);assert.equal(reloaded.tokenFile,config.tokenFile);assert.equal(reloaded.bindingsFile,config.bindingsFile);assert.equal('ekkoFile' in reloaded,false);
   }finally{await rm(dir,{recursive:true,force:true});}
 });
 
@@ -189,6 +192,6 @@ test('review explicit derived paths in an environment file survive a process pri
     await writeFile(join(dir,'bridge.local.json'),JSON.stringify({SIYUAN_BRIDGE_BINDINGS_V2_FILE:join(dir,'local-v2'),SIYUAN_EKKO_PENDING_DIR:join(dir,'local-pending')}));
     const file=join(dir,'chosen.env');await writeFile(file,'SIYUAN_BRIDGE_BINDINGS_V2_FILE='+join(dir,'file-v2')+'\nSIYUAN_EKKO_PENDING_DIR='+join(dir,'file-pending')+'\n');
     const config=loadBridgeEnvironment({SIYUAN_BRIDGE_ENV_FILE:file,SIYUAN_BRIDGE_BINDINGS_FILE:join(dir,'process','bindings'),SIYUAN_EKKO_CONNECTION_FILE:join(dir,'process','ekko')},{projectRoot:dir});
-    assert.equal(config.bindingsV2File,join(dir,'file-v2'));assert.equal(config.pendingDirectory,join(dir,'file-pending'));
+    assert.equal(config.bindingsV2File,join(dir,'file-v2'));assert.equal('pendingDirectory' in config,false);
   }finally{await rm(dir,{recursive:true,force:true});}
 });

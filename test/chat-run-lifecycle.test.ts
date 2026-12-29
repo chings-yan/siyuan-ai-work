@@ -24,7 +24,7 @@ function pluginHarness(){
   plugin.threads=[{id:'local-1',adapter:'serve',state:'pending',connectionId:'serve-local',profile:'default',installId:'install-1',storedSessionId:undefined,documentRootId:ROOT,title:'新对话',messages:[]}];plugin.activeThreadId='local-1';
   plugin.workStore={chatLink:async()=>link,listPending:async()=>[],confirmChatSession:async()=>({...link,state:'ready',storedSessionId:'stored-1'}),setPending:async()=>undefined,clearPending:async()=>undefined};
   plugin.prepareRequestSnapshot=async()=>({documentId:ROOT,contextText:'冻结资料',nearby:[]});
-  plugin.roomViews.set(root,{leave:()=>{},dispose:()=>{}});return {plugin,root,link};
+  plugin.chatViews.set(root,root.querySelector('.hwb-chat')||root);return {plugin,root,link};
 }
 
 for(const route of ['legacy','v2'])test(`Studio ${route} completion-only output reaches the actual plugin reply and clipboard`,async()=>{

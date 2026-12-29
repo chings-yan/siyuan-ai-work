@@ -344,6 +344,7 @@ test('task overview pauses a real worker, checks the same receipt on resume and 
     const target=tasks.target(id,'resume');
     assert.equal(target.material,'pdf');assert.ok(target.jobId);
     assert.throws(()=>tasks.target(id,'pause'));
+    assert.throws(()=>h.service.pauseTracked(workId,sourceId,target.attempt!),/分析任务已变化.*「AI 任务」/);
     await assert.rejects(h.service.resumeTracked(workId,sourceId,'1'.repeat(64),false,()=>true));assert.equal(h.calls.length,1);
     h.state.allowed=false;
     await assert.rejects(h.service.resumeTracked(workId,sourceId,target.jobId,false,()=>true));

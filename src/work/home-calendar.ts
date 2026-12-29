@@ -2,7 +2,7 @@ import {taskLabels} from '../todos/labels.ts';
 import type {WorkGroupScope} from '../todos/types.ts';
 import {categoryOptions,categoryFilter} from '../category.ts';
 import {HomeAgenda,type AgendaService,type AgendaHost} from './home-agenda.ts';
-import {checkDay,type PlanIntent} from './calendar-schedule.ts';
+import {calendarViewNames,checkDay,defaultCalendarView,type PlanIntent,type PlanView} from './calendar-schedule.ts';
 import {dayOffset,todayKey} from '../todos/date.ts';
 import {refreshDue,loadTrend,periodBounds,shiftPeriod,type DayTotals,type Metric,type Period,type Trend,type TrendPort} from './calendar-trends.ts';
 import {pageIcon} from './page-icons.ts';
@@ -33,9 +33,10 @@ export function heatLevel(metric:Metric,value:number){
   return unit<15?1:unit<30?2:unit<60?3:unit<120?4:5;
 }
 const monthDay=(day:string)=>Number(day.slice(5,7))+'月'+Number(day.slice(8))+'日';
-function periodTitle(period:Period,start:string,end:string,today:string){
+function periodTitle(period:Period|'day',start:string,end:string,today:string){
   const year=start.slice(0,4)+'年';
   if(period==='year')return year;
+  if(period==='day')return (start.slice(0,4)===today.slice(0,4)?'':year)+monthDay(start)+' 周'+weekdays[weekday(start)];
   if(period==='month')return year+Number(start.slice(5,7))+'月';
   const suffix=start.slice(0,7)===end.slice(0,7)?Number(end.slice(8))+'日':monthDay(end);
   const cross=start.slice(0,4)!==end.slice(0,4);
@@ -50,8 +51,8 @@ const control=(command:string,label:string,content:string)=>
 // One visible interval, never a collection of document objects. The calendar
 // node survives catalog repaints. Hidden pages drop both cells and summaries.
 export class HomeCalendar {
-  private period:Period='week';
-  private agendaView:'week'|'month'='week';
+  private period:Period=defaultCalendarView;
+  private agendaView:PlanView=defaultCalendarView;
   private metric:Metric='readingMs';
   private anchor?:string;
   private shown?:Trend;
@@ -116,12 +117,11 @@ export class HomeCalendar {
   // Read the selection even while the overview is unmounted.
   cursor(){
     return {day:this.anchor??this.today,category:this.category,planning:this.planning||this.collapsed,
-      ...this.group&&{group:this.group},
-      ...this.agendaView==='month'&&{view:'month' as const}};
+      view:this.agendaView,...this.group&&{group:this.group}};
   }
   adopt(state:{day?:string;category?:string;view?:'day'|'week'|'month'}){
     if(state.day&&checkDay(state.day))this.anchor=state.day===this.today?undefined:state.day;
-    if(state.view==='month'||state.view==='week')this.agendaView=state.view;
+    if(state.view)this.agendaView=state.view;
     this.applyCategory(state.category,true);
   }
   // Workspace membership and task categories are separate. The owner changes
@@ -153,13 +153,12 @@ export class HomeCalendar {
     if(moved)this.focusedDay=day;
     if(!writing&&(moved||(this.planning?filtered:historyChanged||!!this.group&&filtered)))this.refresh(!historyChanged);
   }
-  private openPlan:OpenCalendar=(day,plan,intent)=>{
-    if(this.group){
-      this.open(day,plan,{...(intent??{kind:'browse'}),group:this.group,
-        ...this.category!==undefined&&{category:this.category}});
-    }else if(this.category===undefined){
-      if(intent)this.open(day,plan,intent);else this.open(day,plan);
-    }else this.open(day,plan,{...(intent??{kind:'browse'}),category:this.category});
+  private openPlan:OpenCalendar=(day,plan,intent={kind:'browse'})=>{
+    // Activity and single-day drill-downs return to the chosen schedule view.
+    this.open(day,plan,{
+      ...(intent.kind==='browse'||intent.kind==='day')&&{view:this.agendaView},...intent,
+      ...this.group&&{group:this.group},...this.category!==undefined&&{category:this.category}
+    });
   };
   private categories=(names:string[])=>{
     const field=this.element?.querySelector<HTMLSelectElement>('[data-agenda-category]');
@@ -191,7 +190,7 @@ export class HomeCalendar {
       const add=el.querySelector<HTMLButtonElement>('[data-agenda-action=new]');
       if(add){
         add.disabled=this.group?.works.size===0;
-        add.title=add.disabled?'请先新建工作区或切换分组':'为选中日期'+taskLabels.create;
+        add.title=add.disabled?'请先新建项目或切换分组':'为选中日期'+taskLabels.create;
       }
       this.agenda??=new HomeAgenda(el,this.port.agenda,{...this.host,open:this.openPlan,visible:this.visible,
         select:selected=>{this.anchor=selected===this.today?undefined:selected;}});
@@ -238,7 +237,7 @@ export class HomeCalendar {
     const planning=this.planning;
     const today=this.today,period=planning?this.agendaView:this.period;
     const {start,end}=periodBounds(period,this.anchor??today);
-    const tabs=Object.entries(periods).filter(([key])=>!planning||key!=='year').map(([key,name])=>
+    const tabs=Object.entries(planning?calendarViewNames:periods).map(([key,name])=>
       `<button type="button" ${planning?'data-agenda-view':'data-period'}="${key}" aria-pressed="${key===period}"${planning?' title="切换到'+name+'视图"':''}>${name}</button>`).join('');
     const reset=planning||today<start||today>end?control('today','回到今天','今天'):'';
     const pause=planning?'':'<span class="hc-paused"'+(this.port.enabled?.()===false?'':' hidden')+'>记录已暂停</span>';
@@ -246,7 +245,7 @@ export class HomeCalendar {
     const heat=this.port.agenda&&!this.collapsed?`<button type="button" data-calendar-mode="heat" aria-pressed="${!planning}"
       title="${planning?'查看阅读、文档与输入统计':'返回日程'}">${pageIcon(planning?'chart':'back')}${planning?'热力图':'返回日程'}</button>`:'';
     const expand=control('expand',planning||this.collapsed||!this.port.agenda?'放大日历，查看日、周或月':'查看当日使用记录',pageIcon('expand'));
-    const unit=period==='month'?'个月':periods[period];
+    const unit=period==='month'?'个月':period==='day'?'天':periods[period];
     const date=`<div class="hc-date">${control('prev','上一'+unit,pageIcon('back'))}<b>${periodTitle(period,start,end,today)}</b>${control('next','下一'+unit,pageIcon('next'))}${reset}</div>`;
     const periodTabs=`<div class="hc-tabs ${planning?'hc-views':'hc-periods'}" role="group" aria-label="${planning?'日历视图':'统计周期'}">${tabs}</div>`;
     const create=planning&&!this.collapsed?`<button type="button" data-agenda-action="new" aria-label="${taskLabels.create}" aria-haspopup="dialog" title="为选中日期${taskLabels.create}">${pageIcon('create')}${taskLabels.create}</button>`:'';
@@ -378,7 +377,8 @@ export class HomeCalendar {
       return;
     }
     const view=button?.dataset.agendaView;
-    if(this.planning&&(view==='week'||view==='month')){
+    if(this.planning&&(view==='week'||view==='month'||view==='day')){
+      this.host.selectAgendaView?.();
       if(this.agendaView===view)return;
       this.agendaView=view;
       this.refresh();
@@ -397,7 +397,7 @@ export class HomeCalendar {
     if(metric&&Object.hasOwn(metrics,metric)){this.choose(metric as Metric);return;}
     if(cmd==='expand'){
       const plan=this.planning||this.collapsed||!this.port.agenda;
-      this.openPlan(this.anchor??this.today,plan,plan&&this.agendaView==='month'?{kind:'browse',view:'month'}:undefined);
+      this.openPlan(this.anchor??this.today,plan);
       return;
     }
     if(cmd==='fold'){

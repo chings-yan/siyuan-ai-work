@@ -62,7 +62,7 @@ const messageKinds = new Set(['message', 'message.user', 'message.member']);
 /** The host owns the Work/Bridge scope. Each navigation also invalidates the previous room's operations. */
 export function mountHermesBotRooms(host: HTMLElement, options: Options): () => void {
   const doc = host.ownerDocument, { port, dock } = options;
-  const owner = dock?.document ? '本文档' : '本工作区';
+  const owner = dock?.document ? '本文档' : '本项目';
   const invoker = options.invoker ?? doc.activeElement as HTMLElement | null;
   const drafts = dock?.drafts ?? new Map<string, string>();
   const attempts = new Map<string, BotRoomMessage & { fromDraft: boolean }>(), sending = new Set<string>();
@@ -103,7 +103,7 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
   const close = el('button', dock?.returnLabel ?? (dock?.reader ? '返回问答' : dock ? '返回对话' : '关闭')); close.type = 'button'; close.dataset.botRoomAction = 'close';
   const heading = el('div'); heading.append(title);
   if (dock) {
-    const label = el('small', (dock.document ? '文档' : '工作区') + ' · ' + dock.title);
+    const label = el('small', (dock.document ? '文档' : '项目') + ' · ' + dock.title);
     label.title = label.textContent!; heading.append(label);
   }
   header.append(heading, close);
@@ -160,7 +160,7 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
     if (live(ticket)) return true;
     if (!disposed && !expired && revision === ticket) {
       expired = true; revision++; release();
-      page('群聊已关闭'); notice({ text: '文档、工作区或连接已切换，请重新打开群聊。', error: true }); close.focus();
+      page('群聊已关闭'); notice({ text: '文档、项目或连接已切换，请重新打开群聊。', error: true }); close.focus();
     }
     return false;
   }
@@ -225,7 +225,7 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
     draw(30);
   }
   const back = () => button('back', '群聊列表', () => { void directory(); });
-  const directoryTitle = dock ? '已关联的群聊' : '本工作区已关联的群聊';
+  const directoryTitle = dock ? '已关联的群聊' : '本项目已关联的群聊';
   const discoverTitle = '关联群聊';
   function connectionHelp() {
     if (dock) body.append(button('settings', hermesConnectionLabel, () => { finish(false); dock.settings(); }));
@@ -269,7 +269,7 @@ export function mountHermesBotRooms(host: HTMLElement, options: Options): () => 
         body.append(el('p', rooms.length ? '可访问的群聊均已关联到' + owner + '。' : '当前连接没有可关联的群聊。请在 Hermes 的同一档案中检查群聊。仅保存在旧版桌面端的群聊无法关联。'));
         if (!rooms.length) connectionHelp();
       } else {
-        if (dock?.reader) body.append(el('p', '将群聊关联到本工作区。打开时不会发送原文或笔记。', 'sac-bot-hint'));
+        if (dock?.reader) body.append(el('p', '将群聊关联到本项目。打开时不会发送原文或笔记。', 'sac-bot-hint'));
         else if (dock) body.append(el('p', '将群聊关联到' + owner + '，之后可从会话列表直接打开。关联时不会发送文档内容。', 'sac-bot-hint'));
         roomList(candidates, room => [button('link', dock?.reader ? '关联并打开' : discoverTitle, () => { void changeLink(room, true); })]);
       }

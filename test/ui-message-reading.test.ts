@@ -17,13 +17,13 @@ async function fixture(){
  p.workHost.getDocumentTitle=async(id:string)=>id===W?'当前工作':'其他工作';p.workHost.listDescendantDocuments=async()=>[];p.workService.listExternalDocuments=async()=>[];p.workService.readWork=async(id:string)=>({id,title:'工作',goal:'目标',status:'active'});
  p.workController.workId=W;p.workController.documentId=W;await p.workStore.registerWork(W);await p.workStore.registerWork(OTHER);
  const root=dom.window.document.querySelector<HTMLElement>('#dock')!;p.render(root);await p.onWorkChanged(W);
- return {p,dom,root,data,close(){for(const r of [...p.roomViews.keys()])p.disposeRoomView(r);p.workController.detach();dom.window.close();}};
+ return {p,dom,root,data,close(){for(const r of [...p.chatViews.keys()])p.disposeChatView(r);p.workController.detach();dom.window.close();}};
 }
 const tick=()=>new Promise(r=>setTimeout(r,15));
 
 
 test('Task2 streaming keeps completed message DOM selection and selector stable without room reads',async()=>{
- const f=await fixture();try{const {p,root,dom}=f;const t=p.ensureThread();t.messages=[{id:'old',role:'assistant',content:'可选择的旧回复',references:[],status:'complete'},{id:'live',role:'assistant',content:'第一段',references:[]}];p.renderChatViews(root);await tick();const old=root.querySelector('.sac-message')!;const text=old.querySelector('.sac-message-body')!.firstChild!;const range=dom.window.document.createRange();range.selectNodeContents(text);dom.window.getSelection()!.addRange(range);const option=root.querySelector('option');let reads=0;p.roomStore.listForWork=async()=>{reads++;return [];};t.messages[1].content+='第二段';p.renderChatViews(root);await tick();assert.equal(root.querySelector('.sac-message'),old);assert.equal(dom.window.getSelection()!.toString(),'可选择的旧回复');assert.equal(root.querySelector('option'),option);assert.equal(reads,0);
+ const f=await fixture();try{const {p,root,dom}=f;const t=p.ensureThread();t.messages=[{id:'old',role:'assistant',content:'可选择的旧回复',references:[],status:'complete'},{id:'live',role:'assistant',content:'第一段',references:[]}];p.renderChatViews(root);await tick();const old=root.querySelector('.sac-message')!;const text=old.querySelector('.sac-message-body')!.firstChild!;const range=dom.window.document.createRange();range.selectNodeContents(text);dom.window.getSelection()!.addRange(range);const option=root.querySelector('option');let reads=0;const read=p.loadData;p.loadData=(key:string)=>{if(key==='work-rooms-v1')reads++;return read(key);};t.messages[1].content+='第二段';p.renderChatViews(root);await tick();assert.equal(root.querySelector('.sac-message'),old);assert.equal(dom.window.getSelection()!.toString(),'可选择的旧回复');assert.equal(root.querySelector('option'),option);assert.equal(reads,0);
  }finally{f.close();}
 });
 test('Task2 background reply respects scroll position and exposes return to newest',async()=>{

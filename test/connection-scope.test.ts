@@ -8,7 +8,7 @@ const sourcePath = new URL('../src/index.ts', import.meta.url);
   const source = await readFile(sourcePath, 'utf8');
   const updateConnectionUI = source.match(/private updateConnectionUI[\s\S]*?private refreshConnection/)?.[0] || '';
 
-  assert.match(updateConnectionUI, /this\.roomViews\.forEach/);
+  assert.match(updateConnectionUI, /this\.chatViews\.forEach/);
   assert.match(updateConnectionUI, /this\.renderStatus\(root\)/);
   assert.doesNotMatch(updateConnectionUI, /document\.querySelectorAll\s*<HTMLElement>\('\[data-status\]'\)/);
   assert.doesNotMatch(source, /document\.querySelectorAll\s*<HTMLElement>\('\[data-status\]'\)/);

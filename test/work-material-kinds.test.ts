@@ -42,7 +42,7 @@ function fixture() {
       host:{getDocumentPath:async id=>'/'+id+'.sy',getDocumentTitle:async id=>names.get(id)!,
         listDescendantDocuments:async work=>articles.get(work)==='child'?[DOC,managed]:[managed]},
       service:{readWork:async id=>({id,title:names.get(id)!,status:'active',goal:''}),listExternalDocuments:async work=>articles.get(work)==='external'?[DOC]:[]},
-      rooms:{listForWork:async()=>[]},taskReader:{listRecent:async()=>({kind:'found',value:[]}),getTask:async()=>({kind:'missing'})},
+      taskReader:{listRecent:async()=>({kind:'found',value:[]}),getTask:async()=>({kind:'missing'})},
       readableDocuments,materials
     });
     const load = async (work:string) => (await catalog.load(work,true)).works[0].materials!.value!;

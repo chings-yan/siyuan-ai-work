@@ -187,8 +187,8 @@ test('overview follows existing PDF progress and cannot pause or restart a repla
   assert.equal(tasks.target(row.id,'resume').operationId,run);
   await jobs.enqueue(WORK,SOURCE,run);await until(()=>f.calls===2);
   assert.throws(()=>tasks.target(row.id));
-  await assert.rejects(jobs.pause(WORK,SOURCE,run),/任务已变化/);
-  await assert.rejects(jobs.enqueue(WORK,SOURCE,run),/任务已变化/);
+  await assert.rejects(jobs.pause(WORK,SOURCE,run),/任务已变化.*「AI 任务」/);
+  await assert.rejects(jobs.enqueue(WORK,SOURCE,run),/任务已变化.*「AI 任务」/);
   assert.equal(f.runs[1].signal.aborted,false);assert.equal(f.calls,2);
   assert.ok(states.includes('paused'));off();const count=states.length;
   f.runs[1].finish();await until(()=>jobs.get(WORK,SOURCE)?.state==='completed');

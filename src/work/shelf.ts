@@ -164,14 +164,14 @@ class ShelfSession {
     const doc=documents?documents.get(sourceId):row?.documents.value?.find(d=>d.id===sourceId);
     const title=label(item.material==='pdf'?item.title:doc?.title.value||item.title);
     const entry:ShelfEntry={sourceId,workspaceId,workId,operationId,at,title,
-      workTitle:workId?row?.record.value?.title||'原工作区':'独立阅读',
+      workTitle:workId?row?.record.value?.title||'原项目':'独立阅读',
       kind:item.material==='pdf'?'pdf':kindOf(title)};
     if(workId){
       this.bound.add(workspaceId);
       if(this.directory&&this.registered?.has(workId))this.pendingTitles.set(entry,item.material==='pdf');
-      else if(!row?.record.value||row.record.value.id!==workId){entry.unavailable='找不到原工作区';entry.workMissing=true;}
+      else if(!row?.record.value||row.record.value.id!==workId){entry.unavailable='找不到原项目';entry.workMissing=true;}
     }
-    if(workId&&!entry.workMissing&&row?.documents.value&&(!doc||doc.sourceState==='excluded'))entry.unavailable='原文已移出工作区或暂时无法打开';
+    if(workId&&!entry.workMissing&&row?.documents.value&&(!doc||doc.sourceState==='excluded'))entry.unavailable='原文已移出项目或暂时无法打开';
     this.entries.set(identity(item),entry);
   }
   // A direct book-toolbar launch has no catalog. Fetch only titles of the
@@ -184,7 +184,7 @@ class ShelfSession {
       const names=await this.directory.names([...ids]);
       for(const [entry,keepTitle] of this.pendingTitles){
         const work=names.get(entry.workId!),source=names.get(entry.sourceId);
-        if(!work?.title){entry.unavailable='找不到原工作区';entry.workMissing=true;continue;}
+        if(!work?.title){entry.unavailable='找不到原项目';entry.workMissing=true;continue;}
         entry.workTitle=work.title;
         if(!source?.title)entry.unavailable='暂时找不到原文';
         else if(!keepTitle){
@@ -273,7 +273,7 @@ class ShelfSession {
       }else{
         const work=workId?this.works.get(workId)?.record.value:undefined;
         entry={sourceId,workspaceId,workId,operationId,title,at:0,kind:material==='pdf'?'pdf':kindOf(title),
-          workTitle:workId?work?.title||'原工作区':'独立阅读',unavailable:'暂时找不到原来的阅读记录'};
+          workTitle:workId?work?.title||'原项目':'独立阅读',unavailable:'暂时找不到原来的阅读记录'};
         if(workId&&!work&&!this.registered?.has(workId))entry.workMissing=true;
       }
       books.push({sourceId,entries:[entry],ambiguous:false,onShelf:true,shelfOnly:true});

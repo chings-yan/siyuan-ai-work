@@ -48,7 +48,7 @@ class SidebarDock {
     host.dataset.readerView = 'three-column';
     host.setAttribute('aria-label', '阅读工具');
     host.innerHTML = `<header class="reader-dock-header">
-      <button type="button" data-sidebar-work title="切换阅读工作区"></button>
+      <button type="button" data-sidebar-work title="切换阅读项目"></button>
       <button type="button" data-sidebar-document title="打开原有工作对话与文档工具">文档协作</button>
       <button type="button" data-sidebar-return aria-label="收起独立侧栏" title="收起独立侧栏">›</button>
     </header><p role="status">请在阅读页选择资料，打开后将在这里继续。</p>`;
@@ -89,7 +89,7 @@ class SidebarDock {
       const host = this.host = this.createHost();
       const work = host.querySelector<HTMLButtonElement>('[data-sidebar-work]')!;
       const surface = this.surface = reader.surface;
-      work.textContent = surface?.title || '阅读工作区';
+      work.textContent = surface?.title || '阅读项目';
       work.disabled = !surface;
       host.dataset.work = reader.workId;
       shell.hidden = true;
