@@ -124,7 +124,7 @@ test('异常分组属性不会被自动修复，原有工作区仍可读取和�
 test('无效 UTF-16 在创建文档及写入恢复记录前拒绝，保留完整的增补平面字符',async()=>{
   const f=fixture();
   for(const name of ['\ud800','私\udc01人','\ud800\ud800']){
-    assert.throws(()=>categoryName(name),/分类/);
+    assert.throws(()=>categoryName(name),/标签/);
     assert.throws(()=>groupName(name),/分组/);
     await assert.rejects(f.creator().submit({...blank,group:name}),/分组/);
   }

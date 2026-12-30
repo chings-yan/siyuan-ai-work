@@ -202,7 +202,7 @@ export class ExtractPanel {
       }
       const category=this.get('[data-batch-category]');
       if(!category.childElementCount){
-        category.innerHTML='所选分类 '+categoryInput('category',this.opts.category);
+        category.innerHTML='所选标签 '+categoryInput('category',this.opts.category);
         bindCategory(category.querySelector('input')!,categoryNames(state.items,group),this.opts.taskColors);
       }
       if(!state.inbox){

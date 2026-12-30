@@ -1,3 +1,4 @@
+import {quickChild} from '../todos/quick-child.ts';
 import type {ScheduleReview} from '../todos/schedule-review.ts';
 import {confirmProjectMove} from '../todos/project-move-warning.ts';
 import type {TaskColors} from './task-color.ts';
@@ -38,6 +39,7 @@ export class PlanEditor {
   get reassigned(){return !!this.row&&this.workId!==this.row.meta?.workId;}
   get edited(){return this.reassigned||this.renamed||this.form.hasAttribute('data-edited')||!!this.documents?.dirty;}
   readonly form:HTMLFormElement;
+  private releaseChild?:()=>void;
   private movePrompt?:AbortController;
   private ready:boolean;
   private loadingWorks=false;
@@ -45,7 +47,7 @@ export class PlanEditor {
   private previousStart?:number;
   constructor(host:HTMLElement,api:ScheduleService,slot:Slot,readonly row?:ScheduleRow,
       category?:string,names:readonly string[]=[],private readonly group?:WorkGroupScope,private readonly works?:PlanWorks,canOpenSource=false,
-      focus?:TaskFocusPort,canOpenTimeline=false,private readonly optionalPlan=false,colors?:TaskColors){
+      focus?:TaskFocusPort,canOpenTimeline=false,private readonly optionalPlan=false,colors?:TaskColors,changed?:(removed?:string)=>void,verifyParent?:()=>Promise<void>){
     const editing=!!row;
     this.ready=editing;
     this.previousStart=slot.start??540;
@@ -57,7 +59,7 @@ export class PlanEditor {
     const end=slot.start===undefined?'10:00':slot.end!==undefined&&slot.end<1440?timeString(slot.end):'';
     const owner=row?.meta?.workId;
     const current=owner?group?.works.get(owner)||row?.projectName||'项目':taskLabels.unassigned;
-    const assign='<label data-plan-owner>归属'+action('assign','<span>'+safe(current)+'</span>',editing?'更改项目':'选择项目')+'</label>';
+    const assign='<label data-plan-owner>所属项目'+action('assign','<span>'+safe(current)+'</span>',editing?'更改项目':'选择项目')+'</label>';
     const title='<strong>'+(editing?taskLabels.edit:taskLabels.create)+'</strong>';
     form.innerHTML='<div class="plan-heading">'+title+
       (focus&&row&&!row.task.done?taskFocusButton(focus.getState(row.task.id),false)+
@@ -74,12 +76,12 @@ export class PlanEditor {
       '<label class="plan-check"><input name="midnight" type="checkbox" '+(slot.end===1440?'checked':'')+'>至结束日 24:00</label></div>'+
       timeFields(row?.meta)+
       '<div class="plan-pair">'+(group&&(!row||!works)?workspace(group,row):works?assign:row?
-        '<small class="plan-owner">归属 · '+safe(current)+'</small>':'')+
-      '<label>分类'+categoryInput('category',row?row.meta?.category:category)+'</label></div>'+
+        '<small class="plan-owner">所属项目 · '+safe(current)+'</small>':'')+
+      '<label>任务标签'+categoryInput('category',row?row.meta?.category:category)+'</label></div>'+
       (row&&api.documents?documentField:'')+
       '<label>备注<textarea name="note" maxlength="500" rows="2" placeholder="选填，仅显示在工作台">'+safe(row?.meta?.note||'')+'</textarea></label>'+
       (editing?'':'<div class="plan-book">正在读取收集箱…</div>')+
-      (row?'<div class="plan-extras">'+(canOpenTimeline?action('timeline','查看项目时间线'):'')+
+      (row?'<div class="plan-extras">'+(!row.task.done?action('quick-child','＋ 子任务'):'')+(canOpenTimeline?action('timeline','查看项目时间线'):'')+
         action('original','查看任务原文')+
         (row.meta?.source&&canOpenSource?action('source','查看来源'):'')+
         action('toggle',row.task.done?taskLabels.reopen:row.meta?.repeat?taskLabels.completeOnce:taskLabels.complete)+
@@ -89,7 +91,24 @@ export class PlanEditor {
       action('cancel','取消')+'<button type="submit" data-plan="save">'+(editing?'保存':'添加')+'</button></div>';
     host.append(form);
     if(row&&api.documents)this.documents=new DocumentPicker(form,api.documents,row.task);
-    const updateSuggestions=bindCategory(this.field('category'),names,colors);
+    const tag=this.field('category');
+    const removed=(name:string)=>{
+      if(tag.value===name)tag.value='';
+      if(row?.meta?.category===name)row.meta={...row.meta,category:undefined};
+      names=names.filter(n=>n!==name);
+      updateSuggestions(names);
+      changed?.(name);
+    };
+    const updateSuggestions=bindCategory(tag,names,colors,removed);
+    const child=form.querySelector<HTMLButtonElement>('[data-plan=quick-child]');
+    if(row&&child)child.onclick=e=>{
+      e.preventDefault();e.stopPropagation();
+      if(this.reassigned){this.error('请先保存项目归属，再添加子任务。');return;}
+      this.releaseChild=quickChild(child,api,row.task,row.meta,{
+        host,colors,group:this.group,project:form.querySelector('[data-plan=assign] span')?.textContent||current,filter:category,current:()=>form.isConnected,
+        removed,verify:verifyParent,changed:(_,dirty)=>{this.releaseChild=undefined;if(dirty)changed?.();}
+      });
+    };
     bindTimeFields(form);
     if(row)bindDependencies(form,api,row.task,row.meta);
     // Watch only the open editor, never each event on the board. Keep the
@@ -137,7 +156,7 @@ export class PlanEditor {
   focusResult(message:string){
     this.form.querySelector<HTMLElement>('[data-plan-focus-status]')!.textContent=message;
   }
-  dispose(){this.movePrompt?.abort();this.documents?.dispose();this.unwatchFocus?.();this.unwatchFocus=undefined;}
+  dispose(){this.releaseChild?.();this.movePrompt?.abort();this.documents?.dispose();this.unwatchFocus?.();this.unwatchFocus=undefined;}
   private async showOwner(id:string,works:PlanWorks){
     const label=this.form.querySelector<HTMLElement>('[data-plan=assign] span')!;
     // Only resolve the selected task's owner. Keep editing available if it is offline.
@@ -298,7 +317,7 @@ export class PlanEditor {
       const note=this.field('note').value.trim()||undefined;
       return {title,notebook,slot,unscheduled,category,important,note,workId,...timing,...dependencyChanges(this.form,this.row?.meta)};
     }catch(err){
-      this.error(err instanceof Error?err.message:'请检查分类。');
+      this.error(err instanceof Error?err.message:'请检查标签。');
       this.field('category').focus();
     }
   }

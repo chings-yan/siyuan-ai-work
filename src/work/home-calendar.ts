@@ -1,4 +1,4 @@
-import {bindColorButton,colorButton,manageFilter} from './task-color-dialog.ts';
+import {bindColorButton,colorButton} from './task-color-dialog.ts';
 import type {TaskColors} from './task-color.ts';
 import {taskLabels} from '../todos/labels.ts';
 import type {WorkGroupScope} from '../todos/types.ts';
@@ -93,7 +93,7 @@ export class HomeCalendar {
     slot.onclick=e=>this.click(e);
     slot.onchange=e=>{
       const select=e.target as HTMLSelectElement;
-      if(select.matches('[data-agenda-category]')&&this.visible()&&!manageFilter(slot,select.value,this.category))this.setCategory(categoryFilter(select.value));
+      if(select.matches('[data-agenda-category]')&&this.visible())this.setCategory(categoryFilter(select.value));
     };
     slot.onkeydown=e=>this.key(e);
     slot.onpointerover=e=>this.preview(e.target);
@@ -137,9 +137,7 @@ export class HomeCalendar {
   // both previews in one turn so they share the same journal read.
   setGroup(group?:WorkGroupScope){
     if(this.group===group)return;
-    const reset=this.group?.name!==group?.name;
     this.group=group;
-    if(reset)this.applyCategory(undefined,true);
     this.categories([]);
   }
   private applyCategory(category?:string,defer=false){
@@ -169,16 +167,14 @@ export class HomeCalendar {
       ...this.group&&{group:this.group},...this.category!==undefined&&{category:this.category}
     });
   };
-  private categories=(names:string[])=>{
+  private categories=(names:string[],counts?:ReadonlyMap<string,number>)=>{
     const field=this.element?.querySelector<HTMLSelectElement>('[data-agenda-category]');
     if(!field)return;
     field.hidden=!names.length&&this.category===undefined;
     field.toggleAttribute('data-filtered',this.category!==undefined);
-    field.title=this.category===undefined?'筛选日历和任务':'日历和任务 · '+(this.category||'未分类');
+    field.title=this.category===undefined?'筛选日历和任务':'日历和任务 · '+(this.category||'无标签');
     if(field.hidden){field.replaceChildren();return;}
-    if(field.options.length!==names.length+2+Number(!!this.port.taskColors?.canManage)||names.some((name,i)=>field.options[i+2].value!==name)){
-      field.innerHTML=categoryOptions(names,this.category,this.port.taskColors?.canManage);
-    }
+    field.innerHTML=categoryOptions(names,this.category,counts);
     field.value=this.category??'*';
   };
   refresh(tasksOnly=false,scheduledDay?:string){
@@ -265,7 +261,7 @@ export class HomeCalendar {
     el.innerHTML=`<div class="hc-head">
       <h2>${!planning&&!this.collapsed&&this.port.agenda?'热力图':'日历'}</h2>
       ${this.collapsed?'':`<div class="hc-switcher">${periodTabs}${heat}</div>`}${pause}
-      ${planning&&!this.collapsed?'<select data-agenda-category aria-label="筛选日历和任务分类" hidden></select>'+(this.port.taskColors?colorButton:''):''}
+      ${planning&&!this.collapsed?'<select data-agenda-category aria-label="筛选日历和任务标签" hidden></select>'+(this.port.taskColors?colorButton:''):''}
       ${this.collapsed?'':date}
       <div class="hc-actions">${create}${expand}${fold}</div></div>
       ${planning&&!this.collapsed?'<div data-agenda-body></div>':''}

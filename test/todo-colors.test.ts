@@ -172,3 +172,28 @@ test('分类改名与删除覆盖全部归属，核对变更、防止误删、�
   assert.equal((await todos.read()).items[key(1)].category,'办公');
   assert.equal((await store.read()).colors.get('办公'),'#123456');again.dispose();
 });
+
+test('从标签输入处仅清空本项或核对后删除全局标签，取消和持续输入不会误改任务',async t=>{
+  const f=fixture(t);
+  const items={one:{category:'工作'},two:{category:'工作'}};
+  const changes:string[]=[];
+  const api={read:async()=>({items}),replaceCategory:async(from:string)=>{changes.push(from);}};
+  const store=new TaskColors(f.db,'test',()=>api as unknown as import('../src/todos/service.ts').TodoService);
+  t.after(()=>store.dispose());
+  f.root.innerHTML=categoryInput('category','工作');
+  const input=f.get('input') as HTMLInputElement;
+  bindCategory(input,['工作'],store);
+  input.click();f.click('[data-value=""]');
+  assert.equal(input.value,'');assert.deepEqual(changes,[]);
+  const remove='[data-value="工作"] [data-delete-tag]';
+  input.click();f.click(remove);await tick();
+  assert.match(f.get('[data-tag-review]').textContent!,/2 项任务/);
+  f.click('[data-back]');assert.equal(f.get('dialog'),null);
+  assert.deepEqual(changes,[]);
+  f.fill('input','新标签');
+  assert.equal(f.get('[data-value="新标签"] [data-delete-tag]'),null);
+  input.click();input.click();f.click(remove);await tick();
+  f.click('[data-confirm]');await tick();
+  assert.equal(input.value,'新标签');assert.deepEqual(changes,['工作']);
+  input.click();assert.equal(f.get(remove),null);
+});

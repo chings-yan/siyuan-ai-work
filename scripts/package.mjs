@@ -169,8 +169,8 @@ export async function prepareDistribution(root, tracked) {
   const policy = privateTree ? JSON.parse(await regularFile(join(root, 'internal/release-policy.json'))) : null;
   if (policy && (policy.id !== pkg.name || policy.version !== pkg.version || pkg.license !== policy.active ||
       policy.active !== 'AGPL-3.0-only')) throw new Error('Private package policy differs from project metadata');
-  const official = Boolean(policy) || ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84', '0.4.86'].includes(manifest.version);
-  if ((policy || ['0.4.80', '0.4.84', '0.4.86'].includes(manifest.version)) && manifest.preview !== 'preview.png') throw new Error('The release preview is required');
+  const official = Boolean(policy) || ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84', '0.4.86', '0.4.87'].includes(manifest.version);
+  if ((policy || ['0.4.80', '0.4.84', '0.4.86', '0.4.87'].includes(manifest.version)) && manifest.preview !== 'preview.png') throw new Error('The release preview is required');
   const license = await readProjectLicense(root, pkg);
   const lock = official ? JSON.parse(await regularFile(join(root, 'package-lock.json'))) : null;
   if (official && (!license || manifest.icon !== 'icon.png' || manifest.author !== 'chings-yan' ||
@@ -200,7 +200,7 @@ export async function prepareDistribution(root, tracked) {
     companion.set(name, await readFile(join(root, 'scripts', name)));
   }
 
-  const desktopRuntime = Boolean(policy) || ['0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84', '0.4.86'].includes(manifest.version);
+  const desktopRuntime = Boolean(policy) || ['0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84', '0.4.86', '0.4.87'].includes(manifest.version);
   let frontendProof;
   if (pkg.dependencies?.['simple-mind-map'] || tracked) {
     const desktop = desktopRuntime ? await import(pathToFileURL(join(root, 'scripts/desktop-runtime.mjs')).href) : null;
@@ -253,7 +253,7 @@ export async function prepareDistribution(root, tracked) {
     const bundled = await build({
       absWorkingDir: root, entryPoints: group.map(file => 'scripts/' + file), outdir: 'dist/bridge-companion/scripts',
       outExtension: {'.js': '.mjs'}, write: false, bundle: true, preserveSymlinks: true, platform: 'node', format: 'esm', target: 'node24',
-      ...(policy || manifest.version === '0.4.86' || (group.length === 1 && group[0] === 'bridge.mjs') ? {minify: true, keepNames: true} : {}),
+      ...(policy || ['0.4.86', '0.4.87'].includes(manifest.version) || (group.length === 1 && group[0] === 'bridge.mjs') ? {minify: true, keepNames: true} : {}),
       legalComments: 'eof', metafile: true, logLevel: 'silent', define: {__SAC_BRIDGE_VERSION__: JSON.stringify(pkg.version)},
       banner: {js: "import { createRequire as __packageCreateRequire } from 'node:module'; const require = __packageCreateRequire(import.meta.url);"},
     });
@@ -277,7 +277,7 @@ export async function prepareDistribution(root, tracked) {
     companion.set('README.md', plugin.get('README.md'));
     companion.set('BRIDGE-SETUP.md', guide);
   } else companion.set('README.md', guide);
-  if (policy || manifest.version === '0.4.86') {
+  if (policy || ['0.4.86', '0.4.87'].includes(manifest.version)) {
     const reviewedPins = policy?.pins ?? {
       "THIRD-PARTY-NOTICES.md": "f4cc999e889e8d55b853d4290c52ebda3edb450f6c34ab72816e16fca99ec50d",
       "LICENSE-LEGACY.md": "9d9c4f25a308f6d0c99decf41b3ee2fc662493df22ea8ef9e3425970ca543f21",

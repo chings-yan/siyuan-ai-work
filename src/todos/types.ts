@@ -9,6 +9,7 @@ export const isInboxReservationTitle=(title:string)=>title===inboxDocumentTitle 
 export interface TodoRef { id:string; title:string; box?:string }
 export interface NativeTodo extends TodoRef { rootId:string; box:string; done:boolean; marker?:string; updated:string; parentId?:string;
   // Receipts only live in the active view. Never write them to native blocks.
+  undoChildren?:{items:NativeTodo[];workId?:string};
   undoReopen?:true; restoreMarker?:'/'; advancedTo?:string;
   undoRepeat?:{before:import('./service.ts').TodoMeta;after:import('./service.ts').TodoMeta};
 }
@@ -26,6 +27,7 @@ export interface TodoKernel {
   list(query:TodoQuery):Promise<NativeTodo[]>;
   links?(ids:readonly string[]):Promise<TodoLink[]>;
   openChildren?(task:NativeTodo):Promise<string[]>;
+  openBranches?(task:NativeTodo,parents:string[]):Promise<{id:string;parentId:string}[]>;
   get(id:string):Promise<NativeTodo|null>;
   create(parentId:string,title:string,box?:string,expectedRoot?:string):Promise<NativeTodo>;
   prepareRename?(task:NativeTodo,title:string,doc:Document):Promise<()=>Promise<void>>;
@@ -35,6 +37,7 @@ export interface TodoKernel {
 // A snapshot of verified members of one selected workspace group. An empty
 // map means no matches, never "all". No metadata is copied into task records.
 export interface WorkGroupScope {
+  readonly workId?:string;
   readonly name:string;
   readonly works:ReadonlyMap<string,string>;
   readonly choices?:ReadonlyMap<string,string>;

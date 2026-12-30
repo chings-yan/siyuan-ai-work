@@ -96,3 +96,17 @@ test('周预览保留两组的入口，全天任务再多也能看到第一场�
   assert.equal(day.rows.length,3);
   assert.equal(day.rows.at(-1)!.task.id,'早');
 });
+
+test('日程标签在项目和日期交集内计数，跨周区间只计一次，筛选前计数不增加正文查询',async()=>{
+  const f=fixture();
+  f.add('跨周','2028-02-27');f.add('另一标签',end);f.add('外组',start);f.add('下周','2028-03-06');
+  for(const [id,m] of Object.entries(f.state.items)){
+    m.workId=id==='外组'?'b':'a';m.category=id==='另一标签'?'学习':'工作';
+  }
+  f.state.items['跨周'].endDay='2028-03-06';
+  let counts:ReadonlyMap<string,number>|undefined;
+  const days=await readAgenda(f.service,start,end,current,'工作',(_,n)=>counts=n,{name:'项目',workId:'a',works:new Map([['a','甲']])});
+  assert.equal(days.size,7);assert.equal(counts?.get('工作'),1);assert.equal(counts?.get('学习'),1);
+  assert.deepEqual(f.queries.map(q=>q.ids),[['跨周']]);
+  assert.equal(days.get(start)?.rows[0].implicitProject,true);
+});

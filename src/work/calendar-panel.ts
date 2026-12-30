@@ -123,8 +123,8 @@ export class CalendarPanel {
       </div><footer><span role="status"></span>${button('retry','重试','重新读取日历')}</footer>`;
     if(group){
       const label=this.get('[data-cal-group]');
-      label.textContent=group.name||'未分组';
-      label.title='项目分组 · '+label.textContent;
+      label.textContent=group.works.get(group.workId??'')||group.name||'未分组';
+      label.title='项目范围 · '+label.textContent;
     }
     this.get('[data-cal=settings]').setAttribute('aria-expanded','false');
     this.get<HTMLInputElement>('[data-record]').checked=port.usage.enabled;
@@ -295,7 +295,7 @@ export class CalendarPanel {
     if(scope){
       const label=this.get('[data-task-group]');
       label.hidden=!this.enabled.has('task');
-      label.textContent='任务 · '+(scope.name||'未分组')+(this.category===undefined?'':' / '+(this.category||'未分类'));
+      label.textContent='任务 · '+(scope.works.get(scope.workId??'')||scope.name||'未分组')+(this.category===undefined?'':' / '+(this.category||'无标签'));
       label.title=label.textContent;
     }
     const list=this.get('[data-items]');

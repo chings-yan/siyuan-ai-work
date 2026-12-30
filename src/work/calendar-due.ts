@@ -1,4 +1,4 @@
-import {categoryNames} from '../category.ts';
+import {sortedTags,type CategoryChoices} from '../category.ts';
 import {scopesOf,within} from '../todos/projection.ts';
 import {dayOffset} from '../todos/date.ts';
 import {deadlineOf,planEndDay} from '../todos/timing.ts';
@@ -30,7 +30,7 @@ export function homeTodoSource(service:Source & Pick<TodoService,'toggle'>):type
 // Always confirm the block still belongs to the collected document. Restrict
 // each kernel request to explicit, dated IDs and discard each batch in turn.
 export async function visitDue(service:Source,start:string,end:string,current:()=>boolean,visit:(task:NativeTodo,meta:TodoMeta)=>void,
-    onlyId?:string,category?:string,onCategories?:(names:string[])=>void,group?:WorkGroupScope){
+    onlyId?:string,category?:string,onCategories?:CategoryChoices,group?:WorkGroupScope){
   if(!current())return;
   const state=await service.read(),scopes=scopesOf(state);
   const ids:string[]=[];
@@ -45,11 +45,15 @@ export async function visitDue(service:Source,start:string,end:string,current:()
     }
   };
   if(!current())return;
-  onCategories?.(categoryNames(state.items,group));
+  const counts=onCategories?new Map<string,number>():undefined;
   function include(id:string){
     const item=state.items[id],day=item.due?.slice(0,10);
-    if(day&&day<=end&&planEndDay(item)!>=start&&inWorkGroup(group,item.workId)&&(category===undefined||(item.category??'')===category)&&
-       (item.manual||within(scopes,item)))ids.push(id);
+    if(day&&day<=end&&planEndDay(item)!>=start&&inWorkGroup(group,item.workId)&&
+       (item.manual||within(scopes,item))){
+      const tag=item.category??'';
+      if(counts)counts.set(tag,(counts.get(tag)??0)+1);
+      if(category===undefined||tag===category)ids.push(id);
+    }
   }
   if(onlyId!==undefined){
     if(Object.hasOwn(state.items,onlyId))include(onlyId);
@@ -58,6 +62,8 @@ export async function visitDue(service:Source,start:string,end:string,current:()
     if(ids.length===128){await load();if(!current())return;}
   }
   if(ids.length&&current())await load();
+  // Count journal IDs before expanding spans or applying the selected tag.
+  if(counts&&current())onCategories?.(sortedTags(counts.keys()).filter(Boolean),counts);
 }
 
 // Clip before iterating, including tasks that started before this page.

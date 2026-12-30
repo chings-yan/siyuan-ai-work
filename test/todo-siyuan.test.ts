@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { SiyuanTodoKernel } from '../src/todos/siyuan.ts';
+import { plan, completeSelection, type Source } from '../src/todos/completion-plan.ts';
 import type { TodoScope } from '../src/todos/types.ts';
 
 const uid = (n:number) => '20261219120000-' + String(n).padStart(7, '0');
@@ -433,4 +434,30 @@ test('完成前按原生层级分页核对未完成的直属子任务，排除�
   const count=requests.length;
   assert.deepEqual(await kernel.openChildren(parent),ids);
   assert.equal(requests.length-count,2);
+  assert.deepEqual(await kernel.openBranches(parent,[ids[0],ids[1]]),[{id:uid(61),parentId:ids[0]}]);
+  assert.deepEqual((await kernel.openBranches(parent,[task])).map(r=>r.id),ids);
+  await assert.rejects(kernel.openBranches(parent,ids),/范围/);
+});
+
+test('无项目的原生任务按层级核对，略过其他项目分支，子任务转出后拒绝提交',async t=>{
+  const {add,kernel}=fixture(t);
+  const parent=(await kernel.get(task))!;
+  add(uid(30),uid(7),'i','分支','- [ ] 分支');
+  add(uid(31),uid(7),'i','并列','- [/] 并列');
+  add(uid(32),uid(7),'i','已分配','- [ ] 已分配');
+  add(uid(33),uid(30),'l');
+  add(uid(34),uid(33),'i','孙任务','- [ ] 孙任务');
+  add(uid(35),uid(32),'l');
+  add(uid(36),uid(35),'i','跨项目分支','- [ ] 跨项目分支');
+  const items:Record<string,{workId:string;rootId:string;box:string}>={[uid(32)]:{workId:uid(99),rootId:doc,box}};
+  const source:Source={kernel,read:async()=>({schema:1,scopes:[scope],items}),toggle:async()=>assert.fail('不应写入')};
+  const subject={task:parent,title:parent.title},live=()=>true;
+  const snapshot=await plan(source,subject,live);
+  assert.deepEqual(snapshot.entries.map(e=>[e.id,e.depth]),[[uid(30),0],[uid(34),1],[uid(31),0]]);
+  const ids=snapshot.entries.map(e=>e.id);
+  const rows=await snapshot.rows(ids);
+  assert.deepEqual(rows.map(r=>r.title),['分支','孙任务','并列']);
+  items[uid(34)]=items[uid(32)];
+  await assert.rejects(completeSelection(source,subject,snapshot,new Set(ids),
+    new Map(rows.map(t=>[t.id,t])),live,()=>{}),/已变化/);
 });

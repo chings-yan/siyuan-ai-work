@@ -7,13 +7,13 @@ export interface AgendaDay {rows:Scheduled[];total:number;done:number;continued?
 
 // Count every verified item, but keep only the visible rows per day across batches.
 export async function readAgenda(service:Pick<TodoService,'read'|'kernel'>,start:string,end:string,current:()=>boolean,
-    category?:string,onCategories?:(names:string[])=>void,group?:WorkGroupScope,limit:2|3|8=3,view:PlanView='month'){
+    category?:string,onCategories?:import('../category.ts').CategoryChoices,group?:WorkGroupScope,limit:2|3|8=3,view:PlanView='month'){
   // A full row of floating tasks must not hide the next appointment. Keep
   // only a bounded preview of each type until we know the available room.
   const timed=new Map<string,Scheduled[]>();
   const days=new Map<string,AgendaDay>(),each=visibleDays(start,end);
   await visitDue(service,start,end,current,(task,meta)=>{
-    const slot=fromMeta(meta),row={task,meta,slot};
+    const slot=fromMeta(meta),row={task,meta,slot,...group?.workId&&{implicitProject:true}};
     each(slot.day,slot.endDay,date=>{
       let day=days.get(date);
       if(!day){

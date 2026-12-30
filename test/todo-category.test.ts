@@ -40,7 +40,7 @@ function fixture(){
 test('分类独立存入附加信息，未分类兼容旧待办，非法输入不会写入原文',async()=>{
   const {api,rows}=fixture();
   for(const category of ['*','未分类','全部分类','\n','字'.repeat(25),null as unknown as string])
-    await assert.rejects(api.add({title:'准备归档',fields:{category}}),/分类/);
+    await assert.rejects(api.add({title:'准备归档',fields:{category}}),/标签/);
   assert.equal(rows.length,0);
   const {task}=await api.add({title:'准备归档',fields:{category:'  学习  笔记  '}});
   const read=async()=>(await api.read()).items[task.id];
@@ -142,7 +142,7 @@ test('筛选预填分类，编辑可清除，切换筛选保留手填草稿，�
   const custom='"><script>私密';
   f.enter('[data-title]','资料归档');f.enter(addCategory,custom);await f.click('.to-submit');
   assert.ok(!f.get(picker).hidden);
-  assert.equal(f.get('[data-item-category]').textContent,custom);
+  assert.equal(f.get('[data-item-category]').textContent,'#'+custom);
   f.get(addCategory).click();
   assert.equal(f.get('[data-add-category] [role=option]').textContent,custom);
   f.get(addCategory).click();

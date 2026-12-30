@@ -1,3 +1,4 @@
+import {openTaskProjectFilter} from '../src/work/task-project-filter.ts';
 import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
@@ -67,7 +68,8 @@ async function mount(t:TestContext,shelf?:ShelfPort,direct=false,todayNote?:()=>
   }
   const active=()=>find('.sac-nav-pages [aria-current=page]').dataset.area;
   const go=(area:WorkArea)=>click('.sac-nav-pages [data-area='+area+']');
-  const group=(name:string)=>click('[data-page-action=filter-group][value="'+name+'"]');
+  const group=(name:string)=>active()==='inbox'?change('[data-inbox-group]',name):
+    click('[data-page-action=filter-group][value="'+name+'"]');
   if(direct)page.show({kind:'home',area:'shelf'});
   await page.refresh();await tick();
   return {info,works,page,root,calendars,tasks,callbacks,go,group,active,click,find,change,added,projectTasks};
@@ -100,7 +102,8 @@ test('首页只预览三项，工作区列表保留搜索和状态，详情返�
   assert.equal(f.find('[data-work-card]').dataset.workCard,id(4));
   assert.equal(f.root.querySelector('[data-work-search]'),null);
   f.go('works');
-  assert.equal(f.root.querySelectorAll('[data-work-card]').length,5);
+  assert.equal(f.find('[data-home-status=active]').getAttribute('aria-pressed'),'true');
+  assert.equal(f.root.querySelectorAll('[data-work-card]').length,4);
   f.change('[data-work-search]','书目 2','input');f.click('[data-home-status=active]');
   for(const action of ['[data-page-action=back]','.sac-nav-pages [data-area=works]']){
     f.click('[data-page-action=detail]');await tick();
@@ -158,7 +161,7 @@ test('日历任务联动分组和分类，收集箱保留独立筛选，跨页�
   f.go('inbox');assert.deepEqual(f.tasks[3],f.tasks[1]);
   f.go('tasks');f.group('项目');
   assert.equal(f.tasks.at(-1)?.group?.name,'项目');
-  assert.equal(f.tasks.at(-1)?.category,undefined);
+  assert.equal(f.tasks.at(-1)?.category,'书评');
   assert.equal(f.tasks.at(-1)?.filters,undefined);
   assert.equal(f.info.reads,1);assert.equal(f.info.history,0);assert.equal(f.info.active,1);
 });
@@ -220,7 +223,7 @@ test('管理工作区直达完整列表，旧首页入口仍只显示最近三�
   const f=await mount(t);
   f.page.show(workListRoute);
   assert.equal(f.active(),'works');
-  assert.equal(f.root.querySelectorAll('[data-work-card]').length,5);
+  assert.equal(f.root.querySelectorAll('[data-work-card]').length,4);
   f.change('[data-work-search]','书目 2','input');
   f.page.show({kind:'home'});
   assert.equal(f.active(),'home');
@@ -374,7 +377,7 @@ test('今日笔记始终一键打开原生日记，分组常显并共享筛选�
   const f=await mount(t,undefined,false,()=>{opened++;});
   const today='.sac-nav-pages [data-page-action=today-note]';
   assert.equal(f.find(today).textContent,'今日笔记');
-  assert.deepEqual(Array.from(f.root.querySelectorAll('.sac-nav-groups button'),b=>[b.getAttribute('value'),b.querySelector('small')?.textContent]),[['*','5'],['项目','3'],['阅读','2']]);
+  assert.deepEqual(Array.from(f.root.querySelectorAll('.sac-nav-groups [data-page-action=filter-group]'),b=>[b.getAttribute('value'),b.querySelector('small')?.textContent]),[['*','5 个项目'],['项目','3 个项目'],['阅读','2 个项目']]);
   f.group('阅读');
   f.go('tasks');f.click(today);
   assert.equal(f.info.active,1);
@@ -475,6 +478,22 @@ test('最近项目原地展开任务，按项目读取、添加和完成，项�
   f.click(arrow(4));
   assert.equal(shown(4),0);
   assert.equal(shown(2),1);
+  const all='[data-page-action=toggle-summaries]',reads=calls.length;
+  assert.equal(f.find(all).textContent,'收起全部');
+  f.click(all);
+  assert.equal(f.find(all).textContent,'展开全部');
+  assert.equal(shown(2),0);
+  assert.equal(shown(4),0);
+  assert.equal(percent(),'0%');
+  assert.equal(calls.length,reads);
+  f.click(arrow(2));await wait();
+  assert.equal(shown(2),1);
+  assert.equal(shown(4),0);
+  assert.equal(f.find(all).textContent,'收起全部');
+  f.click(all);f.click(all);await wait();
+  assert.equal(shown(4),3);
+  assert.equal(shown(2),1);
+  assert.equal(f.find(arrow(4)).getAttribute('aria-expanded'),'true');
   f.go('home');await wait();
   assert.equal(shown(4),5);
   assert.equal(shown(2),0);
@@ -586,7 +605,7 @@ test('项目较多时收集箱分批呈现目标，切换分组重置数量且�
 test('隐藏已完成项目后仍可回查，归属选项排除已完成但保留原名称',async t=>{
   const f=await mount(t);f.go('works');
   const check='[data-page-action=hide-completed]',last='[data-work-card="'+id(5)+'"]';
-  f.find(last);f.click(check);
+  f.click('[data-home-status=all]');f.find(last);f.click(check);
   assert.equal(f.root.querySelector(last),null);
   assert.equal(f.find('[data-home-status=all] span').textContent,'4');
   f.click('[data-home-status=completed]');f.find(last);
@@ -598,6 +617,7 @@ test('隐藏已完成项目后仍可回查，归属选项排除已完成但保�
 
 test('更改项目状态与撤销保留视口和相邻项目，隐藏完成项仅移出目标行',async t=>{
   const f=await mount(t);f.go('works');
+  f.click('[data-home-status=all]');
   const key=id(2),field='[data-quick-work-status][data-work-id="'+key+'"]';
   const neighbor='[data-work-card="'+id(1)+'"]',scroll=f.find('.sac-work-page');
   const first=f.find(field),other=f.find(neighbor);
@@ -629,4 +649,171 @@ test('收集箱重新唤出修复丢失的项目栏，不替换当前面板或�
   f.find('[data-inbox-projects]').replaceChildren();
   assert.ok(f.page.focusScene('inbox'));
   assert.equal(f.root.querySelectorAll('[data-inbox-project]').length,5);
+});
+
+test('收集箱的分组只过滤分配目标，项目计数带单位，其他页面保留原分组',async t=>{
+  const f=await mount(t);
+  f.go('works');f.group('阅读');f.go('inbox');
+  const picker='select[data-inbox-group]';
+  assert.equal(f.root.querySelector('.sac-nav-groups'),null);
+  assert.match(f.find('[data-inbox-heading]').textContent!,/分配到项目/);
+  assert.equal(f.find(picker).selectedOptions[0].textContent,'阅读（2 个项目）');
+  f.group('项目');
+  assert.equal(f.find(picker).selectedOptions[0].textContent,'项目（3 个项目）');
+  assert.equal(f.root.querySelectorAll('[data-inbox-project]').length,3);
+  assert.equal(f.tasks.length,1);
+  f.go('works');assert.equal(f.find('[data-work-group-filter] [aria-pressed=true]').value,'阅读');
+});
+
+function projectFixture(){
+  const box=id(1000),rootId=id(1001),project=id(1);
+  const rows=new Map<string,NativeTodo>();
+  const calls:string[]=[];
+  const state:TodoState={schema:1,items:{},scopes:[],inbox:{id:rootId,box,title:'收集箱'}};
+  const add=(n:number,workId=project,parentId?:string,done=false)=>{
+    const key=id(n);
+    rows.set(key,{id:key,title:'事项 '+n,box,rootId,updated:'a',done,parentId});
+    state.items[key]={box,rootId,workId};
+  };
+  const unexpected=async()=>{throw Error('unexpected call');};
+  const service:ProjectTaskService={
+    read:async()=>structuredClone(state),
+    kernel:{notebooks:unexpected,document:unexpected,createInbox:unexpected,create:unexpected,toggle:unexpected,
+      get:async key=>rows.get(key)??null,
+      list:async({ids})=>structuredClone(ids!.map(i=>rows.get(i)!))},
+    toggle:async(task,scope)=>{
+      assert.equal(scope?.works.has(state.items[task.id].workId!),true);
+      const saved={...task,done:!task.done,updated:task.updated+'1'};
+      calls.push(saved.id);rows.set(saved.id,saved);return saved;
+    },
+    add:unexpected,reparent:unexpected,reorder:unexpected
+  };
+  return {rows,state,service,calls,add};
+}
+
+test('完成项目覆盖收起和分页的任务，部分勾选保留进行中，整批撤销不改变此前完成项',async t=>{
+  const p=projectFixture();
+  for(let i=20;i<46;i++)p.add(i);
+  p.add(60,id(1),id(20));p.add(61,id(2),id(20));p.add(62,id(1),undefined,true);
+  const f=await mount(t,undefined,false,undefined,p.service);
+  f.go('works');await new Promise(r=>setTimeout(r,90));
+  const first='[data-work-card="'+id(1)+'"] ',field=first+'[data-quick-work-status]';
+  const neighbor=f.find('[data-work-card="'+id(2)+'"]'),confirm='dialog [data-pt=confirm]';
+  f.click(first+'[data-page-action=toggle-project-todos]');
+  f.change(field,'completed');await tick();
+  assert.match(f.find('dialog [data-summary]').textContent!,/27 项/);
+  assert.equal(f.root.querySelectorAll('dialog li').length,10);
+  assert.equal(f.find(field).value,'active');assert.equal(f.find(confirm).disabled,true);
+  f.click('dialog [data-pt=dismiss]');await tick();
+  assert.equal(p.calls.length,0);
+  f.change(field,'completed');await tick();
+  f.click('dialog [data-next]');await tick();
+  const picked=f.find('dialog li input').value;
+  f.click('dialog li input');f.click(confirm);await tick();
+  assert.equal(f.find(field).value,'active');assert.deepEqual(p.calls,[picked]);
+  f.change(field,'completed');await tick();
+  f.click('dialog [data-all]');f.click(confirm);await tick();
+  assert.equal(p.calls.length,27);
+  assert.equal(p.rows.get(id(61))!.done,false);
+  assert.ok(p.calls.indexOf(id(60))<p.calls.indexOf(id(20)));
+  assert.equal(f.root.querySelector(field),null);
+  assert.equal(f.find('[data-work-card="'+id(2)+'"]'),neighbor);
+  f.click('[data-page-action=undo-status]');await tick();
+  assert.equal(f.find(field).value,'active');
+  assert.deepEqual([...p.rows.values()].filter(r=>r.done).map(r=>r.id),[picked,id(62)]);
+});
+
+test('详情完成与列表共用核对，提交前新添任务不写入，中途失败不关闭项目',async t=>{
+  const p=projectFixture();p.add(20);p.add(21);
+  const f=await mount(t,undefined,false,undefined,p.service);
+  f.go('works');f.click('[data-work-card="'+id(1)+'"] [data-page-action=detail]');await tick();
+  const field='[data-quick-work-status]';
+  f.change(field,'completed');await tick();
+  f.click('dialog [data-all]');p.add(22);
+  f.click('dialog [data-pt=confirm]');await tick();
+  assert.match(f.find('dialog [role=status]').textContent!,/已变化/);
+  assert.equal(p.calls.length,0);f.click('dialog [data-pt=dismiss]');await tick();
+  const toggle=p.service.toggle;
+  p.service.toggle=async(...args)=>{
+    if(p.calls.length===1)throw Error('写入失败');
+    return toggle(...args);
+  };
+  f.change(field,'completed');await tick();f.click('dialog [data-all]');f.click('dialog [data-pt=confirm]');await tick();
+  assert.equal(f.find(field).value,'active');
+  assert.equal(p.calls.length,1);
+  assert.match(f.find('[data-page-notice]').textContent!,/已确认完成 1 项.*项目未完成/);
+  assert.equal(f.find('[data-project-progress]').textContent,'33%');
+});
+
+test('历史已完成项目只提示未完成任务，手动复核后不重写项目状态',async t=>{
+  const p=projectFixture();p.add(20,id(5));
+  const f=await mount(t,undefined,false,undefined,p.service);
+  f.go('works');f.click('[data-home-status=completed]');await new Promise(r=>setTimeout(r,95));
+  const review='[data-page-action=review-open]';
+  assert.match(f.find(review).textContent!,/剩余 1 项/);
+  assert.equal(p.calls.length,0);
+  const reads=f.info.reads;
+  f.click(review);await tick();f.click('dialog [data-all]');f.click('dialog [data-pt=confirm]');await tick();
+  assert.equal(f.find('[data-quick-work-status]').value,'completed');
+  assert.equal(f.info.reads,reads);
+  assert.equal(f.root.querySelector(review),null);
+  assert.equal(f.find('[data-project-progress]').textContent,'100%');
+});
+
+test('项目范围可进入单个项目，切组延续标签和布局，收集箱分配目标保持独立',async t=>{
+  const f=await mount(t);
+  f.go('tasks');
+  Object.assign(f.tasks.at(-1)!,{category:'摘录',layout:'list'});
+  f.group('阅读');
+  f.click('[data-scope-work="'+id(2)+'"]');
+  const single=f.tasks.at(-1)!;
+  assert.equal(single.group!.workId,id(2));
+  assert.equal(single.group!.name,'阅读');
+  assert.deepEqual([...single.group!.works.keys()],[id(2)]);
+  assert.equal(single.layout,'list');assert.equal(single.category,'摘录');
+  f.go('calendar');
+  assert.equal(f.calendars.at(-1)!.group,single.group);
+  assert.equal(f.calendars.at(-1)!.state.category,'摘录');
+  f.go('inbox');
+  assert.equal(f.tasks.at(-1)!.group,undefined);
+  f.go('tasks');f.group('阅读');
+  assert.deepEqual([...f.tasks.at(-1)!.group!.works.keys()],[id(1),id(2)]);
+  assert.equal(f.info.reads,1);
+});
+
+test('项目快捷筛选可按分组搜索、区分同名项目、隐藏完成项，关闭后移除菜单',t=>{
+  const dom=new JSDOM('<main class="sac-work-page"><button></button></main>',{pretendToBeVisual:true});
+  t.after(()=>dom.window.close());
+  const doc=dom.window.document,trigger=doc.querySelector('button')!;
+  const rows=Array.from({length:50},(_,i)=>work(i+1));
+  rows[2].record.value!.title=rows[0].record.value!.title;
+  rows[3].record={error:'不可读'};
+  const selected:unknown[]=[];
+  let closed=0;
+  const open=()=>openTaskProjectFilter(trigger,rows,{name:'阅读',works:new Map()},true,
+    (...args)=>selected.push(args),()=>closed++);
+  open();
+  const menu=doc.querySelector('[data-task-project-menu]')!;
+  assert.ok(menu.querySelector('[data-project-choice=more]'));
+  assert.equal(menu.querySelector('[data-project-choice="'+id(5)+'"]'),null);
+  assert.equal(menu.querySelector('[data-project-choice="'+id(4)+'"]'),null);
+  menu.querySelector<HTMLButtonElement>('[data-project-choice=more]')!.click();
+  assert.ok(menu.querySelector('[data-project-choice="'+id(50)+'"]'));
+  const input=menu.querySelector('input')!;
+  input.value='阅读';
+  input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+  assert.equal(menu.querySelectorAll('button').length,2);
+  input.value='书目 1';
+  input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+  const option=menu.querySelector<HTMLButtonElement>('[data-project-choice="'+id(3)+'"]')!;
+  assert.match(option.textContent!,/项目/);
+  option.click();
+  assert.deepEqual(selected,[['项目',id(3)]]);
+  assert.equal(menu.isConnected,false);
+  assert.equal(doc.activeElement,trigger);
+  open();
+  doc.querySelector('input')!.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  assert.equal(trigger.getAttribute('aria-expanded'),'false');
+  assert.equal(closed,2);
+  assert.equal(selected.length,1);
 });

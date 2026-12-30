@@ -130,3 +130,12 @@ test('只有明确关联的外部文档进入 Work 资料，重复点击不重�
   assert.equal(f.children.get(root)?.length, 2);
   assert.match([...f.markdown.values()].at(-1) ?? '', /\(\(20260923140001-abcdef0/);
 });
+
+test('设置完成前再次检查任务，阻止新加入任务或页面失效后的状态写入',async()=>{
+  const f=fixture();
+  f.attrs.set(root,{'custom-ai-work-v0':'1','custom-ai-work-status':'active'});
+  let current=true;
+  await assert.rejects(f.service.setStatus(root,'completed',true,{beforeComplete:async()=>{throw Error('新增任务');}}),/新增/);
+  await assert.rejects(f.service.setStatus(root,'completed',true,{isCurrent:()=>current,beforeComplete:async()=>{current=false;}}),/变化/);
+  assert.equal((await f.service.readWork(root))?.status,'active');
+});

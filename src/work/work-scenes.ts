@@ -11,6 +11,7 @@ type DateState={day:string;view?:PlanView;category?:string;planning:boolean};
 type TaskState={layout?:TodoSeed['layout'];view:TodoView;category?:string;keyword?:string;filters?:TodoFilters};
 interface Mounted<T> {
   canLeave(silent?:boolean):boolean;
+  applyProjectScope?(select:()=>WorkGroupScope|undefined):boolean|undefined;
   snapshot():T;
   dispose():void|Promise<void>;
 }
@@ -33,8 +34,8 @@ export function navigation(area:WorkArea,tools:string,filter:boolean,shelf=false
     `<button type="button" data-page-action="navigate" data-area="${id}" ${hint(id==='tasks'?'todos':id)} ${!writing&&area===id?'aria-current="page"':''}>${pageIcon(icon)}<span>${name}</span></button>`).join('');
   return `<nav class="sac-work-nav" aria-label="工作台主导航">
     <div class="sac-nav-pages">${entries}</div>
-    ${filter?'<div class="sac-nav-groups" data-work-group-filter role="group" aria-label="按分组筛选项目、日历和任务" hidden></div>':''}
-    ${!writing&&area==='inbox'?'<div data-inbox-projects role="group" aria-label="分配到项目"></div>':''}
+    ${!writing&&area==='inbox'?'<div data-inbox-projects data-work-group-filter role="group" aria-label="分配到项目"></div>':
+      filter?'<div class="sac-nav-groups" data-work-group-filter role="group" aria-label="项目范围" hidden></div>':''}
     <div class="sac-nav-actions">${tools}</div>
   </nav>`;
 }
@@ -54,7 +55,10 @@ export class WorkScenes {
   get mounted(){return !!this.live;}
   get state(){return this.live?.panel.snapshot();}
   canLeave(silent=false){return this.live?.panel.canLeave(silent)??true;}
-  forgetFilter(){this.tasks=undefined;}
+  applyProjectScope(select:()=>WorkGroupScope|undefined){
+    return this.live?.panel.applyProjectScope?.(select);
+  }
+  forgetFilter(){if(this.tasks)this.tasks={layout:this.tasks.layout,view:'all',category:this.tasks.category};}
   // Opening a specific preview must not inherit an unrelated search or completed filter.
   showTaskList(view:'today'|'all'){this.tasks={view};}
   expandAgenda(){this.lastCalendar=undefined;}

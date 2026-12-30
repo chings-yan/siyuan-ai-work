@@ -1,6 +1,7 @@
 import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
+import {eventCaption,eventDetails} from '../src/work/calendar-plan-view.ts';
 import {CalendarPanel} from '../src/work/calendar-panel.ts';
 import type {PlanIntent} from '../src/work/calendar-schedule.ts';
 import {TodoService,type TodoState} from '../src/todos/service.ts';
@@ -101,7 +102,7 @@ test('快速新增带入当前分类，复用收集箱读取提供建议，保�
   f.input('title').value='查看展览';
   f.input('category').value='*';
   await f.click('[data-plan=save]');
-  assert.match(f.get('.plan-error').textContent!,/分类/);
+  assert.match(f.get('.plan-error').textContent!,/标签/);
   assert.equal(f.tasks.length,6);
   f.input('category').value='  工作   交流  ';
   await f.click('[data-plan=save]');
@@ -178,4 +179,28 @@ test('从使用记录进入日历带入分类，离开日历时回传最后选�
     assert.equal(f.stats.closedCategory,last);
     assert.equal(f.stats.tasksDirty,false);
   }
+});
+
+test('日历摘要先项目后标签，项目内省略归属，同名去重且完整提示保留两种含义',()=>{
+  const task={...origin,id,title:'确认面试',updated:'1',done:false};
+  const row={task,meta:{...origin,workId,category:'工作'},projectName:'招聘'};
+  const labels=(projectName?:string,implicit=false)=>{
+    const html=eventCaption({...row,projectName},'','',implicit);
+    return Array.from(JSDOM.fragment(html).querySelectorAll('span'),s=>s.textContent);
+  };
+  assert.deepEqual(labels('招聘'),['确认面试','招聘','#工作']);
+  assert.deepEqual(labels('招聘',true),['确认面试','#工作']);
+  assert.deepEqual(labels(),['确认面试','#工作']);
+  assert.deepEqual(labels('工作'),['确认面试','工作']);
+  assert.match(eventDetails({...row,projectName:'工作'}).label,/项目「工作」.*标签「工作」/);
+  assert.doesNotMatch(eventCaption({task},'',''),/data-event-(tag|project)/);
+});
+
+test('日历无匹配可原地清除任务标签，不写入任务或更改日历视图',async t=>{
+  const f=await create(t,{kind:'browse',category:'学习'});
+  assert.deepEqual(f.ids(),[]);
+  await f.click('[data-plan=clear-tag]');
+  assert.equal(f.select().value,'*');
+  assert.ok(f.ids().includes(id));
+  assert.equal(f.stats.writes,0);
 });

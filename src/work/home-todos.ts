@@ -1,4 +1,4 @@
-import {reviewCompletion} from '../todos/completion-review.ts';
+import {toggleReviewed} from '../todos/completion-review.ts';
 import {taskStyle} from './task-tint.ts';
 import {rowTime,rowTimeText,sameOccurrence} from '../todos/timing.ts';
 import {repeatReceipt,scheduleRules,taskLabels} from '../todos/labels.ts';
@@ -52,7 +52,6 @@ export class HomeTodos {
 
   setGroup(group?:WorkGroupScope){
     if(this.group===group)return;
-    if(this.group?.name!==group?.name)this.category=undefined;
     this.group=group;
     if(group&&this.view==='inbox')this.view='all';
     this.invalidateFilter();
@@ -101,7 +100,7 @@ export class HomeTodos {
     return `<section data-home-todos aria-label="${taskLabels.tasks}">
       <div class="sac-todo-bar"><h2>${taskLabels.tasks}</h2>
         <div class="sac-todo-views" role="group" aria-label="筛选任务">${tabs}</div>
-        <button data-page-action="clear-todo-category" type="button" title="清除日程与任务的分类筛选" ${this.category===undefined?'hidden':''}>${escape(this.category||'未分类')} ×</button>
+        <button data-page-action="clear-todo-category" type="button" title="清除日程与任务的标签筛选" ${this.category===undefined?'hidden':''}>${escape(this.category||'无标签')} ×</button>
         <div class="sac-page-actions">
           <button type="button" data-page-action="todos" ${compact?'':'aria-haspopup="dialog"'}>${allTasksLabel}</button>
           <button type="button" class="sac-tool-action" data-page-action="todo-add" aria-haspopup="dialog">${pageIcon('create')}${taskLabels.create}</button>
@@ -115,7 +114,7 @@ export class HomeTodos {
     if(this.failure)return '<div role="status">任务暂时无法读取。<button type="button" data-page-action="todo-retry">重试</button></div>';
     if(this.loading && !this.rows.length)return '<div role="status">正在读取任务…</div>';
     const status=this.status?`<div role="status" class="sac-todo-status">${escape(this.status)}${this.undo?'<button type="button" data-page-action="todo-undo" '+(this.writing?'disabled':'')+'>撤销</button>':''}</div>`:'';
-    const message=this.more?`点「${allTasksLabel}」查找更早的任务。`:this.category!==undefined?'没有符合分类的任务。':this.group&&this.view==='all'?'本组没有未完成的任务。':empty[this.view];
+    const message=this.more?`点「${allTasksLabel}」查找更早的任务。`:this.category!==undefined?'没有符合标签的任务。':this.group&&this.view==='all'?'本组没有未完成的任务。':empty[this.view];
     const today=todayKey();
     const rows=this.rows.map(({task,meta})=>{
       const {workId,important,category}=meta??{};
@@ -124,13 +123,13 @@ export class HomeTodos {
       const day=date===today?'今天':date?.startsWith(today.slice(0,4))?date.slice(5):date;
       const rules=escape(scheduleRules(meta));
       const when=due&&clock?`<time datetime="${escape(due)}" ${rules?'title="'+rules+'"':''} ${clock.late?'data-overdue':''}>${escape(rowTimeText(clock,today,day!))}</time>`:'';
-      const owner=name?`<button type="button" data-page-action="work-todos"${projectStyle(workId)} data-work-id="${escape(workId!)}" aria-haspopup="dialog" title="查看项目任务 · ${escape(name)}">${pageIcon('layers')}<span>${escape(name)}</span></button>`
-        :workId?'<span>项目暂不可用</span>':'<span>收集箱</span>';
+      const owner=this.group?.workId?'':name?`<button type="button" data-page-action="work-todos"${projectStyle(workId)} data-work-id="${escape(workId!)}" aria-haspopup="dialog" title="查看项目任务 · ${escape(name)}">${pageIcon('layers')}<span>${escape(name)}</span></button>`
+        :workId?'<span>项目暂不可用</span>':'';
       return `<div data-home-todo="${escape(task.id)}"${taskStyle(meta)}>
         <button type="button" data-page-action="todo-toggle" aria-label="${meta?.repeat?taskLabels.completeOnce:'完成任务'} ${title}" title="${meta?.repeat?taskLabels.completeOnce+' · '+rules:taskLabels.complete}" ${this.writing?'disabled':''}><span></span></button>
-        <button type="button" data-page-action="todo-source" ${this.changed?'data-agenda-source="'+escape(task.id)+'"':''} aria-haspopup="dialog" title="编辑任务 · ${title}">${important?'<span aria-label="重要">★</span> ':''}${task.marker==='/'?'<span>进行中 · </span>':''}${title}${category?'<span class="sac-todo-category">'+escape(category)+'</span>':''}</button>
+        <button type="button" data-page-action="todo-source" ${this.changed?'data-agenda-source="'+escape(task.id)+'"':''} aria-haspopup="dialog" title="编辑任务 · ${title}">${important?'<span aria-label="重要">★</span> ':''}${task.marker==='/'?'<span>进行中 · </span>':''}${title}</button>
         ${this.port.taskFocus?taskFocusButton(this.port.taskFocus.getState(task.id),true,'home'):''}
-        ${when}<div class="sac-todo-owner">${meta?.source?'<button type="button" data-page-action="todo-origin" aria-label="查看来源" title="查看来源">来源</button>':''}${owner}</div>
+        ${when}<div class="sac-todo-owner">${meta?.source?'<button type="button" data-page-action="todo-origin" aria-label="查看来源" title="查看来源">来源</button>':''}${owner}${category&&category!==name&&category!==task.title?'<span class="sac-todo-category">#'+escape(category)+'</span>':''}</div>
       </div>`;
     }).join('');
     const expand=rows&&(this.more||this.expanded&&this.rows.length>limit)?
@@ -159,7 +158,7 @@ export class HomeTodos {
     const chip=this.root.querySelector<HTMLButtonElement>('[data-page-action=clear-todo-category]');
     if(chip){
       chip.hidden=this.category===undefined;
-      chip.textContent=(this.category||'未分类')+' ×';
+      chip.textContent=(this.category||'无标签')+' ×';
     }
     this.watchFocus(this.rows.length>0&&this.visible());
     area.innerHTML=this.results();
@@ -298,9 +297,13 @@ export class HomeTodos {
         if(!workId||!await this.port.verifyGroupWork(workId,group))throw Error();
         if(!current())return;
       }
-      if(expected!==undefined&&!await reviewCompletion(this.root,this.port.service,task,expected,current))return;
-      const updated=await this.port.service.toggle(task,group,expected);
-      if(!current())return;
+      const result=expected===undefined?{saved:await this.port.service.toggle(task,group,expected)}:
+        await toggleReviewed(this.root,this.port.service,task,expected,current,group,async()=>{
+          if(group && this.port.verifyGroupWork&&(!workId||!await this.port.verifyGroupWork(workId,group)))throw Error();
+        });
+      if(!result||!current())return;
+      const updated=result.saved;
+      if(!updated){this.undo=undefined;this.status=result.message;return;}
       this.undo=updated.done||updated.advancedTo?{task:updated,workId}:undefined;
       this.status=task.undoRepeat?'已撤销本次完成':updated.advancedTo?repeatReceipt(updated.advancedTo,false):updated.done?'已完成「'+updated.title+'」':'已标记为未完成';
       this.rows=this.rows.filter(row=>row.task.id!==task.id);

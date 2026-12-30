@@ -82,4 +82,16 @@ ${root} [data-event] button[data-event-check][aria-checked=true]::before{content
 ${root} [data-event] button[data-event-check]:hover::before{outline:2px solid var(--hwb-link);outline-offset:1px}
 ${root} [data-event] button:focus-visible{outline:2px solid var(--hwb-link);outline-offset:-2px}
 ${root} [data-event] i{z-index:1}
+${root} [data-event] b[data-caption]{
+  display:flex;flex-wrap:wrap;align-items:center;align-content:start;column-gap:8px;
+  min-width:0;max-width:100%;height:1.4em;overflow:hidden;line-height:1.4;text-decoration:none}
+${root} [data-event] b[data-caption]>span{
+  min-width:0;max-width:100%;flex:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+${root} [data-event] b[data-caption]>span:not(:first-child){font-size:11px;font-weight:400}
+${root} [data-event] [data-event-project]::before{content:'';display:inline-block;width:.94em;height:.72em;
+  vertical-align:-.02em;background:currentColor;opacity:.8;margin-inline-end:4px;
+  clip-path:polygon(0 0,38% 0,52% 19%,100% 19%,100% 100%,0 100%)}
+${root} [data-event][data-finished] b[data-caption]>span:first-child{text-decoration:line-through}
+${root} [data-event][data-important] b[data-caption]::before{content:none}
+${root} [data-event][data-important] b[data-caption]>span:first-child::before{content:'★ ';font-size:.85em}
 `;

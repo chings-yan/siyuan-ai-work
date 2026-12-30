@@ -4,13 +4,13 @@ import {watchToolbar} from './viewport.ts';
 
 // Editable categories and project groups use the same field. Keep the text
 // input as the only form control. Native datalists cannot inherit the theme.
-type Kind='分类'|'分组';
+type Kind='任务标签'|'分组';
 let serial=0;
 const escape=(s:string)=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]!);
 export function choiceInput(kind:Kind,name:string,value?:string){
   return '<span class="sac-choice"><input type="text" autocomplete="off" name="'+escape(name)+
     '" role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded="false" aria-label="'+kind+
-    '" placeholder="选择或输入'+kind+'" maxlength="24" value="'+escape(value??'')+'"></span>';
+    '" placeholder="选择或输入'+(kind==='任务标签'?'标签':kind)+'" maxlength="24" value="'+escape(value??'')+'"></span>';
 }
 
 // Native popovers stay in the owning dialog. CSS anchor flipping alone
@@ -57,7 +57,7 @@ export function positionMenu(field:HTMLElement,list:HTMLElement,close:()=>void,m
   return ()=>{removed.disconnect();unguard();release();doc.removeEventListener('scroll',scroll,true);};
 }
 
-export function bindChoices(field:HTMLInputElement,names:readonly string[],defaults:readonly string[],extra?:()=>Iterable<string>){
+export function bindChoices(field:HTMLInputElement,names:readonly string[],defaults:readonly string[],extra?:()=>Iterable<string>,remove?:(name:string,choose:(value:string)=>void)=>void){
   const doc=field.ownerDocument,kind=field.getAttribute('aria-label')!;
   let list:HTMLElement|undefined,active=-1,filtering=false,selecting=false;
   let release:(()=>void)|undefined;
@@ -105,7 +105,9 @@ export function bindChoices(field:HTMLInputElement,names:readonly string[],defau
       list.onclick=e=>{
         e.preventDefault();e.stopPropagation();
         const option=(e.target as Element).closest<HTMLElement>('[role=option]');
-        if(option&&!field.readOnly&&!field.matches(':disabled')&&!field.closest('[inert]'))choose(option.dataset.value!);
+        if(!option||field.readOnly||field.matches(':disabled')||field.closest('[inert]'))return;
+        if((e.target as Element).closest('[data-delete-tag]')){close();remove?.(option.dataset.value!,choose);}
+        else choose(option.dataset.value!);
       };
       field.after(list);
       if(typeof list.showPopover==='function'){
@@ -114,7 +116,7 @@ export function bindChoices(field:HTMLInputElement,names:readonly string[],defau
       }
       field.setAttribute('aria-controls',list.id);
       field.setAttribute('aria-expanded','true');
-      release=positionMenu(field,list,close);
+      release=positionMenu(field,list,close,remove?204:154);
     }
     const text=field.value.trim(),query=filter?text.toLocaleLowerCase():'';
     const options=new Set<string>();
@@ -137,8 +139,17 @@ export function bindChoices(field:HTMLInputElement,names:readonly string[],defau
       item.setAttribute('role','option');
       item.setAttribute('aria-selected',String(name===text));
       item.dataset.value=name;
-      if(kind==='分类'&&name)item.style.setProperty('--hwb-category',categoryTint(name));
-      item.textContent=!name?'清除'+kind:custom&&name===text?'使用「'+text+'」':name;
+      if(kind==='任务标签'&&name)item.style.setProperty('--hwb-category',categoryTint(name));
+      item.textContent=!name?(remove?'仅移除此任务的标签':'清除'+kind):custom&&name===text?(remove?'＋ 新建「':'使用「')+text+'」':name;
+      if(remove&&name&&!(custom&&text===name)){
+        const del=doc.createElement('span');
+        del.dataset.deleteTag='';
+        del.setAttribute('role','button');
+        del.setAttribute('aria-label','删除标签「'+name+'」');
+        del.title='删除标签「'+name+'」…';
+        item.setAttribute('aria-keyshortcuts','Delete');
+        item.append(del);
+      }
       fragment.append(item);
     }
     list.replaceChildren(fragment);
@@ -163,6 +174,10 @@ export function bindChoices(field:HTMLInputElement,names:readonly string[],defau
       if(!list)return;
       const n=list.childElementCount;
       mark(e.key==='ArrowDown'?(active+1)%n:(active<=0?n:active)-1);
+    }else if(list&&e.key==='Delete'&&active>=0&&remove){
+      const item=list.children[active] as HTMLElement;
+      if(!item?.querySelector('[data-delete-tag]'))return;
+      e.preventDefault();e.stopPropagation();close();remove(item.dataset.value!,choose);
     }else if(list&&(e.key==='Enter'||e.key==='Escape')){
       e.preventDefault();e.stopPropagation();
       if(e.key==='Enter'&&active>=0)choose((list.children[active] as HTMLElement).dataset.value!);

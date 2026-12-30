@@ -1,5 +1,5 @@
-import {reviewCompletion} from '../todos/completion-review.ts';
-import {bindColorButton,colorButton,manageFilter} from './task-color-dialog.ts';
+import {toggleReviewed} from '../todos/completion-review.ts';
+import {bindColorButton,colorButton} from './task-color-dialog.ts';
 import type {TaskColors} from './task-color.ts';
 import {prepareNameChange,nameWarning} from '../todos/task-name.ts';
 import {linkWarning} from '../todos/document-picker.ts';
@@ -121,11 +121,7 @@ export class CalendarPlan {
       const filter=e.target as HTMLSelectElement;
       if(!filter.hasAttribute('data-plan-category'))return;
       if(this.blocked||this.disposed){filter.value=this.category??'*';return;}
-      if(manageFilter(root,filter.value,this.category))return;
-      this.category=categoryFilter(filter.value);
-      this.cursor=this.next=undefined;
-      this.undo=undefined;
-      void this.load();
+      this.selectTag(categoryFilter(filter.value));
     };
     this.drag=new CalendarDrag(root,id=>this.rows.get(id),(slot,row,date)=>{
       if(this.blocked||this.loading)return;
@@ -156,7 +152,7 @@ export class CalendarPlan {
           .get(this.day)?.find(r=>r.task.id===id);
       if(this.disposed)return;
       if(!row){
-        this.status(this.fromTask?'这条任务已移出当前范围，请关闭后刷新。':this.timelineWorkId?'项目任务已变更，请关闭后重新打开任务。':this.group?'这条任务不在本组当前日程中。关闭后将刷新首页。':'这条任务已不在当天的日程或当前分类中。关闭后将刷新首页。');
+        this.status(this.fromTask?'这条任务已移出当前范围，请关闭后刷新。':this.timelineWorkId?'项目任务已变更，请关闭后重新打开任务。':this.group?'这条任务不在本组当前日程中。关闭后将刷新首页。':'这条任务已不在当天的日程或当前标签中。关闭后将刷新首页。');
         this.port.changed();
         return;
       }
@@ -176,6 +172,12 @@ export class CalendarPlan {
     this.get('[data-plan=undo]').hidden=!this.undo;
   }
   private busy(){this.root.setAttribute('aria-busy',String(this.saving||this.loading));}
+  private selectTag(tag?:string){
+    this.category=tag;
+    this.cursor=this.next=undefined;
+    this.undo=undefined;
+    void this.load();
+  }
   private async load(message='',focus?:Slot){
     this.stopMonth?.();this.stopMonth=undefined;
     const version=++this.version;
@@ -203,11 +205,11 @@ export class CalendarPlan {
       this.port.changed();void this.load();
     });
     const filter=this.get<HTMLSelectElement>('[data-plan-category]');
-    const showCategories=(names:string[])=>{
+    const showCategories=(names:string[],counts?:ReadonlyMap<string,number>)=>{
       filter.hidden=!names.length&&this.category===undefined;
       filter.toggleAttribute('data-filtered',this.category!==undefined);
-      if(!filter.hidden&&(!filter.length||names.length!==this.categories.length||names.some((name,i)=>name!==this.categories[i]))){
-        filter.innerHTML=categoryOptions(names,this.category,this.port.taskColors?.canManage);
+      if(!filter.hidden){
+        filter.innerHTML=categoryOptions(names,this.category,counts);
         filter.title=filter.selectedOptions[0].textContent??'';
       }
       this.categories=names;
@@ -228,15 +230,20 @@ export class CalendarPlan {
       // unscheduled tray. Never hold it across interactions.
       const state=this.port.api.read();
       const source={kernel:this.port.api.kernel,read:()=>state};
-      const [groups,batch]=await Promise.all([
-        readSchedule(source,start,end,current,undefined,this.category,showCategories,this.group,view),
-        this.tray?readUnscheduled(source,current,this.cursor,this.category,this.group).catch(()=>undefined):undefined
+      // The backlog includes undated tasks. Do not attribute date-range counts to it.
+      const options=this.tray?undefined:showCategories;
+      const [groups,batch,journal]=await Promise.all([
+        readSchedule(source,start,end,current,undefined,this.category,options,this.group,view),
+        this.tray?readUnscheduled(source,current,this.cursor,this.category,this.group).catch(()=>undefined):undefined,
+        state
       ]);
       if(!current())return;
+      if(this.tray)showCategories(categoryNames(journal.items,this.group));
       this.groups=groups;
       const names=groups.size||batch?.rows.length?this.group?.works??this.port.projectNames?.():undefined;
       const remember=(item:ScheduleRow)=>{
         if(item.meta?.workId&&names)item.projectName=names.get(item.meta.workId);
+        if(this.group?.workId)item.implicitProject=true;
         this.rows.set(item.task.id,item);
       };
       for(const list of groups.values())for(const item of list)if(!this.rows.has(item.task.id))remember(item);
@@ -279,7 +286,9 @@ export class CalendarPlan {
           if(el&&(!same||focus))board.scrollLeft=el.offsetLeft-(board.clientWidth-el.offsetWidth)/2;
         }
       }
-      this.status(message||(!groups.size&&this.category!==undefined?'当前分类在这段时间还没有日程。点空白处新建任务。':''));
+      const empty=!message&&!groups.size&&this.category!==undefined;
+      this.status(message||(empty?'这段时间没有符合标签的日程。':''));
+      if(empty)this.get('[role=status]').insertAdjacentHTML('beforeend',action('clear-tag','清除标签筛选'));
     }catch{
       if(!current())return;
       board.textContent='暂时无法读取日程。';
@@ -298,6 +307,7 @@ export class CalendarPlan {
     panel.querySelector('header')!.inert=true;
     this.root.append(layer);return layer;
   }
+  private refreshAfterEdit=false;
   private dismiss(){
     if(this.quick){this.port.close();return;}
     this.clearEditor();
@@ -306,6 +316,7 @@ export class CalendarPlan {
     this.root.closest('.hwb-calendar')!.querySelector('header')!.inert=false;
     if(this.lastFocus?.isConnected)this.lastFocus.focus({preventScroll:true});
     this.lastFocus=undefined;
+    if(this.refreshAfterEdit){this.refreshAfterEdit=false;void this.load();}
   }
   private clearEditor(){
     this.dayList=undefined;
@@ -320,7 +331,11 @@ export class CalendarPlan {
     // plan for the selected day. Keep quick scheduling for wholly undated rows.
     const optionalPlan=!row?.meta?.due&&!!(this.fromTask||this.timelineWorkId||row?.meta?.deadline);
     this.editor=new PlanEditor(layer,this.port.api,slot,row,this.category,this.categories,this.group,this.port.works,
-      !!this.port.openSource,this.port.taskFocus,canOpen,optionalPlan,this.port.taskColors);
+      !!this.port.openSource,this.port.taskFocus,canOpen,optionalPlan,this.port.taskColors,from=>{
+        if(this.disposed)return;
+        if(from&&this.category===from)this.category=undefined;
+        this.refreshAfterEdit=true;this.undo=undefined;this.port.changed();
+      },this.group?()=>this.verifyOwner(row?.meta?.workId):undefined);
     if(this.editor.documents)this.editor.documents.onOpened=()=>{if(!this.saving)this.dismiss();};
   }
   private list(day:string,page=0){
@@ -430,6 +445,7 @@ export class CalendarPlan {
       void this.load();return;
     }
     if(plan==='new'){this.edit(this.view==='month'?{day:this.day}:selectTime(this.day,540));return;}
+    if(plan==='clear-tag'){this.selectTag();return;}
     if(plan==='refresh'){void this.load();return;}
     if(plan==='backlog'||plan==='first'||plan==='more'){
       if(plan==='backlog')this.tray=!this.tray;
@@ -502,7 +518,7 @@ export class CalendarPlan {
     },slot);
   }
   private receipt(message:string,category?:string){
-    return this.category===undefined||this.category===(category??'')?message:message+' · 不在当前分类中';
+    return this.category===undefined||this.category===(category??'')?message:message+' · 不在当前标签中';
   }
   private async checkEvent(row:ScheduleRow,button:HTMLElement){
     const layer=button.closest<HTMLElement>('[data-list-day]');
@@ -531,9 +547,13 @@ export class CalendarPlan {
   private async toggle(row:ScheduleRow,undo=false,skip=false){
     await this.write(async()=>{
       if(this.group)await this.verifyOwner(row.meta?.workId);
-      if(!undo&&!skip&&!await reviewCompletion(this.root,this.port.api,row.task,row.meta,()=>!this.disposed))return;
-      const updated=undo&&row.task.undoRepeat?await this.port.api.toggle(row.task,this.writeScope):
-        await this.port.api.toggle(row.task,this.writeScope,row.meta??null,skip);
+      const result=undo||skip?{saved:undo&&row.task.undoRepeat?await this.port.api.toggle(row.task,this.writeScope):
+        await this.port.api.toggle(row.task,this.writeScope,row.meta??null,skip)}:
+        await toggleReviewed(this.root,this.port.api,row.task,row.meta??null,()=>!this.disposed,this.writeScope,
+          this.group?async()=>{await this.verifyOwner(row.meta?.workId);}:undefined);
+      if(!result)return;
+      const updated=result.saved;
+      if(!updated){this.undo=undefined;this.port.changed();return result.message;}
       this.undo=undo?undefined:{row:{task:updated,meta:row.meta},toggle:true};
       this.port.changed();
       if(undo)return '已撤销';

@@ -1,5 +1,5 @@
 import {pluginIdentity} from '../plugin-identity.ts';
-import {categoryName} from '../category.ts';
+import {categoryName,categoryNames} from '../category.ts';
 import type {TodoService} from '../todos/service.ts';
 import {categoryKey,categoryDefault,defaultCategories} from './task-tint.ts';
 import {validColor} from './project-color.ts';
@@ -7,7 +7,7 @@ import {changeLocal,readLocal} from './local-journal.ts';
 import type {StoragePort} from './store.ts';
 
 const key='task-colors-v1';
-export const colorModes={smart:'智能配色',project:'按项目',category:'按分类'} as const;
+export const colorModes={smart:'智能配色',project:'按项目',category:'按标签'} as const;
 export type ColorMode=keyof typeof colorModes;
 export interface TaskPalette {mode:ColorMode;colors:ReadonlyMap<string,string>;hidden?:ReadonlySet<string>}
 const validMode=(m:unknown):m is ColorMode=>typeof m==='string'&&Object.hasOwn(colorModes,m);
@@ -18,11 +18,11 @@ function readPalette(raw:unknown):TaskPalette{
       'colors' in raw&&Array.isArray(raw.colors)){
     for(const entry of raw.colors){
       if(!Array.isArray(entry)||entry.length!==2||!entry[0]||categoryName(entry[0])!==entry[0]||
-          !validColor(entry[1])||colors.has(entry[0]))throw Error('分类颜色记录无效。');
+          !validColor(entry[1])||colors.has(entry[0]))throw Error('标签颜色记录无效。');
       colors.set(entry[0],entry[1].toLowerCase());
     }
     if('hidden' in raw){
-      if(!Array.isArray(raw.hidden)||raw.hidden.some(name=>!defaultCategories.includes(name)))throw Error('分类建议记录无效。');
+      if(!Array.isArray(raw.hidden)||raw.hidden.some(name=>!defaultCategories.includes(name)))throw Error('标签建议记录无效。');
       return {mode:raw.mode,colors,hidden:new Set<string>(raw.hidden)};
     }
     return {mode:raw.mode,colors};
@@ -87,6 +87,9 @@ export class TaskColors {
   names(){return this.value?.colors.keys()??[];}
   defaults(){return defaultCategories.filter(name=>!this.value?.hidden?.has(name));}
   get canManage(){return !!this.todos;}
+  async usedNames(){
+    return this.todos&&!this.disposed?categoryNames((await this.todos().read()).items):[];
+  }
   async members(name:string){
     if(!this.todos||this.disposed)throw Error('暂时无法读取任务。');
     const {items}=await this.todos().read();
@@ -100,10 +103,10 @@ export class TaskColors {
     let applied=false;
     try{
       const record=await changeLocal(this.storage,key,async raw=>{
-        if(!current()||this.disposed)throw Error('分类窗口已关闭。');
+        if(!current()||this.disposed)throw Error('标签窗口已关闭。');
         const latest=readPalette(raw);
         if(latest.colors.get(from)!==original.colors.get(from)||latest.hidden?.has(from)!==original.hidden?.has(from)||
-           to&&(latest.colors.has(to)||this.defaults().some(n=>n===to)))throw Error('分类已变化或名称重复，请重新核对。');
+           to&&(latest.colors.has(to)||this.defaults().some(n=>n===to)))throw Error('标签已变化或名称重复，请重新核对。');
         const colors=new Map(latest.colors),hidden=new Set(latest.hidden);
         const color=colors.get(from);
         colors.delete(from);
@@ -115,7 +118,7 @@ export class TaskColors {
       });
       this.paint(readPalette(record));
     }catch(err){
-      if(applied)throw Error('任务分类已更新，但配色与建议未保存，请重新打开后核对。');
+      if(applied)throw Error('任务标签已更新，但配色与建议未保存，请重新打开后核对。');
       throw err;
     }
   }
@@ -131,7 +134,7 @@ export class TaskColors {
       };
       if(mode!==original.mode&&latest.mode!==original.mode&&latest.mode!==mode)conflict();
       for(const [name,color] of changes){
-        if(!name||categoryName(name)!==name||color!==undefined&&!validColor(color))throw Error('分类颜色无效。');
+        if(!name||categoryName(name)!==name||color!==undefined&&!validColor(color))throw Error('标签颜色无效。');
         if(colors.get(name)!==original.colors.get(name)&&colors.get(name)!==color)conflict();
         if(color===undefined)colors.delete(name);
         else colors.set(name,color.toLowerCase());

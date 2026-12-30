@@ -225,7 +225,6 @@ ${reviewStyles}
 .sac-custom-color [data-custom-hex]{flex:1;font-variant-numeric:tabular-nums}
 .sac-custom-color button{flex:none}
 .sac-page-inner [data-page-action=clear-todo-category]{background:var(--hwb-soft);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:13em}
-.sac-page-inner .sac-todo-category::before{content:"";display:var(--hwb-tag-dot,inline-block);width:.65em;height:.65em;margin-inline-end:.35em;border-radius:50%;background:var(--hwb-category);box-shadow:inset 0 0 0 1px var(--hwb-line)}
 .sac-page-inner .sac-todo-category{margin-inline-start:9px;color:var(--hwb-label);font-size:12px;font-weight:400}
 .sac-home-entries{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px;padding:0 0 5px 49px}
 .sac-home-entries:not(:has(button:not([hidden]))){display:none}

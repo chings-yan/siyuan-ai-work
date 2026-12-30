@@ -13,7 +13,7 @@ export const calendarViewNames={month:'月',week:'周',day:'日'} as const;
 export type OpenProjectTimeline=(workId:string,day:string)=>void;
 type ReadPort=Pick<ScheduleService,'read'|'kernel'>;
 export type PlanIntent=({kind:'new'}|{kind:'edit';id:string;fromTask?:boolean;timelineWorkId?:string;openProjectTimeline?:OpenProjectTimeline}|{kind:'day'}|{kind:'browse'})&{view?:PlanView;category?:string;group?:WorkGroupScope};
-export interface ScheduleRow {task:NativeTodo; meta?:TodoMeta; projectName?:string}
+export interface ScheduleRow {task:NativeTodo; meta?:TodoMeta; projectName?:string; implicitProject?:boolean}
 export interface Slot {day:string;endDay?:string;start?:number;end?:number}
 export interface Scheduled extends ScheduleRow {slot:Slot}
 export interface Placement {row:Scheduled;start:number;end:number;lane:number;lanes:number}
@@ -141,10 +141,10 @@ export const byDayTime=(a:Scheduled,b:Scheduled,date:string)=>
   Number(a.task.done)-Number(b.task.done)||Number(!!b.meta?.important)-Number(!!a.meta?.important);
 
 export async function readSchedule(api:ReadPort,start:string,end:string,current:()=>boolean,
-    onlyId?:string,category?:string,onCategories?:(names:string[])=>void,group?:WorkGroupScope,view?:PlanView){
+    onlyId?:string,category?:string,onCategories?:import('../category.ts').CategoryChoices,group?:WorkGroupScope,view?:PlanView){
   const groups=new Map<string,Scheduled[]>(),each=visibleDays(start,end);
   await visitDue(api,start,end,current,(task,meta)=>{
-    const slot=fromMeta(meta),row={task,meta,slot};
+    const slot=fromMeta(meta),row={task,meta,slot,...group?.workId&&{implicitProject:true}};
     each(slot.day,slot.endDay,date=>{
       const rows=groups.get(date)??[];
       rows.push(row);groups.set(date,rows);

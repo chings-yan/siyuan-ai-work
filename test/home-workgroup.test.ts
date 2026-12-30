@@ -80,7 +80,7 @@ test('分组按工作区归属联动，无同名误配。列表搜索、状态�
   assert.deepEqual(f.events(),['a','b','g']);
 });
 
-test('组内分类、放大日历、管理与新增共用同一份选择，切组时保留日期并清除分类',async t=>{
+test('组内分类、放大日历、管理与新增共用同一份选择，切组时保留日期和标签，手动清除标签不改变项目范围',async t=>{
   const f=await mount(t);await f.select('阅读');await f.change(category,'会议');
   assert.deepEqual(f.rows(),['a']);assert.deepEqual(f.events(),['a','g']);
   await f.click('[data-agenda-date="'+next+'"]');
@@ -95,7 +95,10 @@ test('组内分类、放大日历、管理与新增共用同一份选择，切�
   await f.click('[data-todo-view=inbox]');
   assert.equal(f.opened[2].group,undefined);assert.equal(f.opened[2].category,undefined);
   assert.equal(f.find(picker).value,'阅读');assert.deepEqual(f.rows(),['a']);
-  await f.select('项目');assert.equal(f.find(category).value,'*');assert.equal(f.page.calendarSelection()!.day,next);
+  await f.select('项目');assert.equal(f.find(category).value,'会议');assert.equal(f.page.calendarSelection()!.day,next);
+  assert.deepEqual(f.rows(),[]);assert.deepEqual(f.events(),[]);
+  assert.match(f.find(category).querySelector('option:checked')!.textContent!,/0 项任务/);
+  await f.change(category,'*');assert.equal(f.find(picker).value,'项目');
   assert.deepEqual(f.rows(),['c']);assert.deepEqual(f.events(),['c']);
   await f.select('');assert.deepEqual(f.events(),['d']);assert.deepEqual(f.rows(),['d']);
   await f.select('*');assert.ok(f.rows().includes('e'));assert.ok(f.events().includes('c'));
@@ -175,7 +178,9 @@ test('首页导航先项目再任务，直达项目搜索和组内任务，不�
   assert.equal(f.opened[0]?.category,'会议');
   assert.equal(f.find(picker).value,'阅读');
   assert.deepEqual(f.counters,before);
-  await f.select('项目');assert.deepEqual(f.events(),['c']);
+  await f.select('项目');assert.deepEqual(f.events(),[]);
+  assert.equal(f.find(category).value,'会议');
+  await f.change(category,'*');assert.deepEqual(f.events(),['c']);
   assert.equal(f.page.calendarSelection()?.view,'month');
   assert.equal(f.find(category).value,'*');
 });

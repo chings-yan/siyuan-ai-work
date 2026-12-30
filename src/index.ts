@@ -55,6 +55,7 @@ import { TodoDaily } from './todos/daily.ts';
 import { TodoAssistant } from './todos/assistant.ts';
 import { TodoHermes } from './todos/hermes.ts';
 import { TodoPanel } from './todos/panel.ts';
+import {readProjectTree} from './todos/project-tree.ts';
 import { TodoService } from './todos/service.ts';
 import { SiyuanTodoKernel } from './todos/siyuan.ts';
 import type { TodoSeed,WorkGroupScope } from './todos/types.ts';
@@ -2122,6 +2123,13 @@ export default class HermesWorkbench extends Plugin {
    if(!reader)throw Error('阅读页暂不可用，请重新打开项目。');
    await reader.openWorkSource(id,documentId,this.readerReturn(page.readerOrigin(selectedId,undefined,id)),undefined,mode);
   };
+  const checkStatus=async(id:string,expected:string,current:()=>boolean)=>{
+   const canChange=()=>!this.disposed&&current()&&!this.chatBusy()&&!this.pendingProposal;
+   if(!canChange())throw Error('请先处理正在回复或待接受的修改，再更改项目状态');
+   const work=await this.workService.readWork(id);
+   if(!work)throw Error('项目已移除或暂时无法读取');
+   if(!canChange()||work.status!==expected)throw Error('页面或项目状态已变化，请刷新后重新确认');
+  };
   const preview=homeTodoSource(this.todoService);
   const page:WorkPage=new WorkPage(element,{taskIntegration,projectVisibility:this.projectVisibility,catalog:this.workCatalog,context,focusTimer:this.focusTimer,projectColors:this.projectColors,
    scenes:{
@@ -2239,13 +2247,15 @@ export default class HermesWorkbench extends Plugin {
    setTags:(id,tags,expected,current)=>this.workService.setTags(id,tags,expected,()=>!this.disposed&&current()),
    setPeriod:(id,period,expected,current)=>this.workService.setPeriod(id,period,expected,()=>!this.disposed&&current()),
    setGroup:(id,group,expected,current)=>this.workService.setGroup(id,group,expected,()=>!this.disposed&&current()),
+   checkStatus,
    setStatus:async(id,status,expectedStatus,current)=>{
     const canChange=()=>!this.disposed&&current()&&!this.chatBusy()&&!this.pendingProposal;
-    if(!canChange())throw Error('请先处理正在回复或待接受的修改，再更改项目状态');
-    const work=await this.workService.readWork(id);
-    if(!work)throw Error('项目已移除或暂时无法读取');
-    if(!canChange()||work.status!==expectedStatus)throw Error('页面或项目状态已变化，请刷新后重新确认');
-    await this.workService.setStatus(id,status,true,{expectedStatus,isCurrent:canChange});
+    await checkStatus(id,expectedStatus,current);
+    await this.workService.setStatus(id,status,true,{expectedStatus,isCurrent:canChange,
+      beforeComplete:async()=>{
+       const tree=await readProjectTree(this.todoService.kernel,await this.todoService.read(),id,canChange);
+       if(tree.unfinished)throw Error('项目仍有 '+tree.unfinished+' 项任务未完成，请重新核对。');
+      }});
     return true;
    },
    linkDocument:async(id,captured,pageCurrent=()=>true)=>{

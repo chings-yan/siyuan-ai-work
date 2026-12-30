@@ -1,4 +1,4 @@
-import {reviewCompletion} from '../todos/completion-review.ts';
+import {toggleReviewed} from '../todos/completion-review.ts';
 import {taskStyle} from './task-tint.ts';
 import {taskScheduleText} from '../todos/timing.ts';
 import {shiftLabel} from '../todos/dependencies.ts';
@@ -245,9 +245,11 @@ export class ProjectGraph{
     const scope={name:'',works:new Map([[this.workId,'']])};
     const reverse=restore!==undefined;
     const expected=reverse?restore:this.page?.meta.get(task.id)??null;
-    if(!reverse&&!await reviewCompletion(this.host,this.service,task,expected,()=>this.live()))return;
-    const saved=await this.service.toggle(task,scope,expected);
-    if(!this.live())return;
+    const result=reverse?{saved:await this.service.toggle(task,scope,expected)}:
+      await toggleReviewed(this.host,this.service,task,expected,()=>this.live(),scope);
+    if(!result||!this.live())return;
+    const saved=result.saved;
+    if(!saved){this.undo=undefined;this.notice=result.message;this.dirty=true;return;}
     this.undo=reverse?undefined:{task:saved,expected:saved.undoRepeat?.after??expected};
     this.notice=reverse?'已撤销上一步。':saved.advancedTo?'已完成本次，下一次 '+saved.advancedTo.replace('T',' '):
       saved.done?'任务已完成。':'已重新打开任务。';

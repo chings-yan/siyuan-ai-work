@@ -1,6 +1,6 @@
 import {dismissIcon,showTaskWindow} from './task-window.ts';
 
-const labels={note:'备注',work:'所属项目',category:'分类',date:'计划与截止',rules:'提醒与重复',tree:'父任务与进度'};
+const labels={note:'备注',work:'所属项目',category:'任务标签',date:'计划与截止',rules:'提醒与重复',tree:'父任务与进度'};
 type Field=keyof typeof labels;
 const fields=Object.keys(labels) as Field[];
 

@@ -6,8 +6,9 @@ import type {TodoMeta,TodoService} from '../todos/service.ts';
 import type {NativeTodo,TodoLink} from '../todos/types.ts';
 
 type Source=Pick<TodoService,'kernel'|'read'>;
-export type TaskRow={task:NativeTodo;meta:TodoMeta;children:boolean;level:number};
-export type TaskPage={rows:TaskRow[];done:number;open:number;more:boolean;offset:number};
+export type TaskRow={task:NativeTodo;meta:TodoMeta;children:boolean;childCount?:number;level:number};
+export type CardFilter={category?:string;scope:ReadonlySet<string>;counts:Map<string,number>;parent?:string};
+export type TaskPage={matched?:{open:number;done:number};rows:TaskRow[];done:number;open:number;more:boolean;offset:number};
 const empty=():TaskPage=>({rows:[],done:0,open:0,more:false,offset:0});
 
 // Absent offsets mean a three-row preview for open tasks and no completed rows.
@@ -17,21 +18,47 @@ export function cardOffset(offset:number,count:number){
   return Math.min(offset,Math.floor(Math.max(0,count-1)/cardPageSize)*cardPageSize);
 }
 type Picks={open:TodoLink[];done:TodoLink[]};
+
+// Group only rows already on this page. Don't fetch off-page parents or
+// replace an urgent child with its parent when choosing the preview.
+function nestVisible(rows:TaskRow[]){
+  if(!rows.some(r=>r.children))return rows;
+  const byId=new Map(rows.map(r=>[r.task.id,r]));
+  const children=new Map<string,TaskRow[]>(),roots:TaskRow[]=[];
+  for(const row of rows){
+    const t=row.task,parent=t.parentId&&byId.get(t.parentId)?.task;
+    if(!parent||parent.done||t.done||parent.box!==t.box||parent.rootId!==t.rootId){roots.push(row);continue;}
+    const siblings=children.get(parent.id)??[];
+    siblings.push(row);children.set(parent.id,siblings);
+  }
+  const ordered:TaskRow[]=[];
+  const append=(row:TaskRow,level:number)=>{
+    row.level=level;ordered.push(row);
+    for(const child of children.get(row.task.id)??[])append(child,level+1);
+  };
+  for(const root of roots)append(root,0);
+  // Invalid cycles can't be reached from a root. Keep them visible.
+  if(ordered.length<rows.length)for(const row of rows)if(!ordered.includes(row))ordered.push(row);
+  return ordered;
+}
 // Fetch native titles for the winners in one batch, never once per card.
 export async function taskCards(service:Source,keys:ReadonlySet<string>,current:()=>boolean,reveal?:string,
-  previews:ReadonlySet<string>=keys,windows?:ReadonlyMap<string,CardWindow>){
+  previews:ReadonlySet<string>=keys,windows?:ReadonlyMap<string,CardWindow>,filter?:CardFilter){
   const pages=new Map<string,TaskPage>();
   if(!keys.size||!current())return pages;
   const state=await service.read();
   if(!current())return pages;
   const {items}=state,{kernel}=service,scopes=scopesOf(state);
-  const picks=new Map<string,Picks>(),names=new Map<string,NativeTodo>(),parents=new Set<string>();
+  const picks=new Map<string,Picks>(),names=new Map<string,NativeTodo>(),parents=new Map<string,number>();
   for(const k of keys)if(validId(k)){
-    pages.set(k,empty());
+    const page=empty();
+    if(filter?.category!==undefined)page.matched={open:0,done:0};
+    pages.set(k,page);
     if(previews.has(k))picks.set(k,{open:[],done:[]});
   }
   const compare=(a:TodoLink,b:TodoLink)=>
     Number(b.id===reveal)-Number(a.id===reveal)||
+    Number(b.id===filter?.parent)-Number(a.id===filter?.parent)||
     projectOrder(state,a.id,a.parentId)-projectOrder(state,b.id,b.parentId)||
     compareProjectDates(state,a.id,b.id);
   // Link batches contain no completion timestamp. SiYuan block IDs start with
@@ -39,7 +66,7 @@ export async function taskCards(service:Source,keys:ReadonlySet<string>,current:
   const newest=(a:TodoLink,b:TodoLink)=>Number(b.id===reveal)-Number(a.id===reveal)||(a.id===b.id?0:a.id>b.id?-1:1);
   const read=async(ids:string[])=>{
     const batch=new Set(ids);
-    const rows=kernel.links&&(ids.length>48||!picks.size)?await kernel.links(ids):await kernel.list({ids,limit:ids.length});
+    const rows=kernel.links&&(ids.length>48||!picks.size||filter?.category!==undefined)?await kernel.links(ids):await kernel.list({ids,limit:ids.length});
     if(!current())return;
     for(const t of rows){
       if(!batch.delete(t.id))continue;
@@ -49,9 +76,14 @@ export async function taskCards(service:Source,keys:ReadonlySet<string>,current:
       if(!page||m.rootId!==t.rootId||m.box!==t.box)continue;
       const group=t.done?'done':'open';
       page[group]++;
+      if(!t.done&&t.parentId&&picks.has(key)&&items[t.parentId]?.workId===key&&items[t.parentId].rootId===t.rootId&&items[t.parentId].box===t.box)
+        parents.set(t.parentId,(parents.get(t.parentId)??0)+1);
+      if(page.matched){
+        if((m.category??'')!==filter?.category)continue;
+        page.matched[group]++;
+      }
       const list=picks.get(key)?.[group];
       if(!list)continue;
-      if(!t.done&&t.parentId&&items[t.parentId]?.workId===key)parents.add(t.parentId);
       const offset=windows?.get(key)?.[group];
       if(offset===undefined&&t.done)continue;
       const limit=offset===undefined?previewSize:cardPageSize;
@@ -68,7 +100,12 @@ export async function taskCards(service:Source,keys:ReadonlySet<string>,current:
   let ids:string[]=[];
   for(const id in items){
     const m=items[id];
-    if(!m.workId||!pages.has(m.workId)||!validId(id)||!m.manual&&!within(scopes,m))continue;
+    if(!m.workId||!validId(id)||!m.manual&&!within(scopes,m))continue;
+    if(filter?.scope.has(m.workId)){
+      const tag=m.category??'';
+      filter.counts.set(tag,(filter.counts.get(tag)??0)+1);
+    }
+    if(!pages.has(m.workId))continue;
     ids.push(id);
     if(ids.length===128){await read(ids);if(!current())return pages;ids=[];}
   }
@@ -97,9 +134,10 @@ export async function taskCards(service:Source,keys:ReadonlySet<string>,current:
       const task=names.get(link.id),meta=items[link.id];
       if(!meta||!task||task.done!==link.done||task.parentId!==link.parentId||meta.workId!==key||
          task.box!==meta.box||task.rootId!==meta.rootId||!meta.manual&&!within(scopes,meta))continue;
-      page.rows.push({task,meta,children:parents.has(task.id),level:0});
+      page.rows.push({task,meta,children:parents.has(task.id),childCount:parents.get(task.id),level:0});
     }
-    page.more=page.rows.length<page.open+page.done;
+    page.rows=nestVisible(page.rows);
+    page.more=page.rows.length<(page.matched??page).open+(page.matched??page).done;
   }
   return pages;
 }
@@ -133,7 +171,7 @@ export async function taskTree(service:Source,key:string,current:()=>boolean,clo
   const tasks=await readTreeRows(service.kernel,state,key,tree,[...levels.keys()],current);
   for(const task of tasks){
     const node=nodes.get(task.id)!;
-    page.rows.push({task,meta:state.items[task.id],children:node.children.length>node.completed,level:levels.get(task.id)!});
+    page.rows.push({task,meta:state.items[task.id],children:node.children.length>node.completed,childCount:node.children.length-node.completed,level:levels.get(task.id)!});
   }
   return page;
 }

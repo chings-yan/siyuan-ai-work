@@ -1,3 +1,4 @@
+import {reopenSelection} from './completion-plan.ts';
 import {projectMoveImpact} from './project-move.ts';
 import {checkSchedule,PendingProjectMove,PendingSchedule,type ScheduleCheck,type ScheduleReview} from './schedule-review.ts';
 import { isValidDocumentRootId as validId } from '../core.ts';
@@ -176,16 +177,16 @@ export class TodoService {
   // its write lock so an old confirmation cannot clear newly assigned tasks.
   async replaceCategory(from:string,to:string|undefined,expected:ReadonlySet<string>,current:()=>boolean){
     if(!from||categoryName(from)!==from||to!==undefined&&(!to||categoryName(to)!==to||from===to))
-      throw Error('请核对分类名称。');
+      throw Error('请核对标签名称。');
     return this.change(state=>{
-      if(!current())throw Error('分类窗口已关闭。');
+      if(!current())throw Error('标签窗口已关闭。');
       const items={...state.items};
       let count=0;
       for(const id in items){
         const meta=items[id];
-        if(to&&meta.category===to)throw Error('该分类已存在，请换一个名称。');
+        if(to&&meta.category===to)throw Error('该标签已存在，请换一个名称。');
         if(meta.category!==from)continue;
-        if(!expected.has(id))throw Error('分类中的任务已变化，请重新核对。');
+        if(!expected.has(id))throw Error('标签中的任务已变化，请重新核对。');
         count++;
         const next={...meta};
         if(to)next.category=to;else delete next.category;
@@ -193,7 +194,7 @@ export class TodoService {
         if(Object.keys(next).every(k=>k==='rootId'||k==='box'))delete items[id];
         else items[id]=next;
       }
-      if(count!==expected.size)throw Error('分类中的任务已变化，请重新核对。');
+      if(count!==expected.size)throw Error('标签中的任务已变化，请重新核对。');
       return count?{...state,items}:state;
     });
   }
@@ -380,11 +381,21 @@ export class TodoService {
     return {confirm:!saved,receipt:receipt!};
   }
   async toggle(task:NativeTodo,group?:WorkGroupScope,expected?:TodoMeta|null,skip=false):Promise<NativeTodo> {
+    if(task.undoChildren){
+      const {undoChildren,...receipt}=task;
+      const {items,workId}=undoChildren;
+      const result=await this.toggle(receipt,group,expected??task.undoRepeat?.after??{box:task.box,rootId:task.rootId,workId},skip);
+      try{await reopenSelection(this,workId,items,()=>true);}
+      catch{throw Error('已撤销父任务，部分子任务已变化，请刷新后核对。');}
+      return result;
+    }
     const finish=!task.done&&!task.undoRepeat&&!task.undoReopen?this.captureCompletion?.(task.id):undefined;
     const state=await this.read();
     assertCollected(state,task);
     const meta=state.items[task.id];
     const stale=()=>Error('任务或重复日期已变化，请刷新后重试。');
+    if(expected!==undefined && (expected?.workId!==meta?.workId ||
+       meta&&(meta.box!==task.box||meta.rootId!==task.rootId)))throw Error('任务归属已变化，请刷新后重试。');
     if(group && (!inWorkGroup(group,meta?.workId) || meta.rootId!==task.rootId || meta.box!==task.box))
       throw Error('任务归属已变化，请刷新后重试。');
     const undo=task.undoRepeat;
@@ -591,13 +602,20 @@ export class TodoService {
       return {...state,items};
     },[task.id],undo,check);
   }
-  async add(input:{title:string;notebook?:string;source?:string;parent?:NativeTodo;fields:TodoFields}) {
+  async add(input:{title:string;notebook?:string;source?:string;parent?:NativeTodo;parentCurrent?:()=>boolean;fields:TodoFields}) {
     const title=input.title.replace(/\u200b/g,'').trim();
     if(!title || title.length>500 || /[\x00-\x1f\x7f\u2028\u2029]/.test(title)) throw new Error('请填写不超过 500 字的任务名称。');
     const extra=fields(input.fields);
     if(extra.dependsOn?.length)throw Error('请先创建任务，再选择前置任务。');
     if(input.source!==undefined && !validId(input.source)) throw invalid();
-    if(input.parent) assertCollected(await this.read(),input.parent);
+    if(input.parent){
+      const parent=input.parent;
+      const native=input.parentCurrent?await this.kernel.get(parent.id):undefined;
+      const state=await this.read();
+      assertCollected(state,parent);
+      if(input.parentCurrent&&(!input.parentCurrent()||parent.done||!native||
+          !sameNative({...parent,updated:native.updated},native)||state.items[parent.id]?.workId!==extra.workId))throw Error('父任务已完成、移组或发生变化，请刷新后重试。');
+    }
     const target=input.parent || await this.inbox(input.notebook);
     const task=await this.kernel.create(target.id,title,target.box,input.parent?.rootId ?? target.id);
     try{

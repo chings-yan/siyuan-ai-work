@@ -29,7 +29,7 @@ function fake(){
     links:async ids=>{stats.links.push(ids.length);return read(ids).map(({updated,title,...rest})=>rest);},
     create:async(key,title)=>{
       stats.creates.push(key);
-      const t={id:id(4000+stats.creates.length),title,box,rootId,updated:'1',done:false};
+      const t={id:id(4000+stats.creates.length),title,box,rootId,updated:'1',done:false,...key!==rootId&&{parentId:key}};
       rows.set(t.id,t);return t;
     },
     toggle:async (task,done,strict,marker)=>{
@@ -382,22 +382,31 @@ test('首次添加选择笔记本，结果未确认时不重发',async t=>{
   assert.equal(v.drafts.size,0);
   assert.equal(v.root.querySelector('form'),null);assert.match(v.root.textContent!,/写入结果未确认/);
 });
-test('任务树折叠后仅隐藏子任务，完成父任务先确认范围，子任务保持未完成',async t=>{
+test('任务树折叠不丢失子项，完成母任务需选择未完成后代且撤销恢复原层级',async t=>{
   const f=fake();f.make(1);f.make(2,{},1);f.make(3,{},2);
   const v=tab(t,f);await tick();
   assert.deepEqual(v.shown(),[1,2,3].map(id));
   await v.click('fold',1);assert.deepEqual(v.shown(),[id(1)]);
   await v.click('toggle',1);
   assert.equal(f.stats.changes,0);
-  assert.match(v.one('dialog strong').textContent!,/1 项直属子任务/);
-  assert.equal(v.one('dialog ol').textContent,'名称 <img> 2');
+  assert.match(v.one('dialog strong').textContent!,/父任务.*名称 <img> 1/);
+  assert.match(v.one('dialog [data-summary]').textContent!,/2 项子任务/);
+  assert.equal(v.root.querySelectorAll('dialog li').length,2);
+  assert.match(v.one('dialog ol').textContent!,/名称 <img> 2.*名称 <img> 3/);
+  assert.ok(v.button('confirm').disabled);
   assert.equal(v.root.querySelector('dialog img'),null);
   await v.click('dismiss');assert.equal(f.stats.changes,0);
-  await v.click('toggle',1);await v.click('confirm');
-  assert.equal(f.stats.changes,1);
-  assert.deepEqual(v.shown(),[id(2),id(3)]);
-  await v.click('done');assert.deepEqual(v.shown(),[id(1)]);
-  await v.click('undo');assert.equal(f.stats.changes,2);
+  await v.click('toggle',1);
+  v.one('dialog li input').click();
+  assert.equal(v.root.querySelectorAll('dialog li input:checked').length,2);
+  v.one('dialog li:last-child input').click();
+  assert.ok(v.button('confirm').disabled);
+  v.one('[data-all]').click();await v.click('confirm');
+  assert.equal(f.stats.changes,3);
+  assert.deepEqual(v.shown(),[]);
+  await v.click('done');assert.deepEqual(v.shown(),[id(1),id(2),id(3)]);
+  await v.click('undo');assert.equal(f.stats.changes,6);
+  for(const task of f.rows.values())assert.equal(task.done,false);
 });
 test('同级排序只变展示顺序，层级调整经明确确认，再次读取后仍可见',async t=>{
   const f=fake();for(let n=1;n<=4;n++)f.make(n);
@@ -613,13 +622,142 @@ test('按页核对直属子任务，不透露其他项目标题，待确认时�
   f.kernel.openChildren=async()=>ids;
   const v=tab(t,f);await tick();
   await v.click('toggle',1);
-  assert.match(v.one('dialog strong').textContent!,/12 项/);
+  assert.match(v.one('dialog [data-summary]').textContent!,/12 项/);
   assert.equal(v.root.querySelectorAll('dialog li').length,10);
   v.one('[data-next]').click();await tick();
   assert.equal(v.root.querySelectorAll('dialog li').length,2);
   assert.doesNotMatch(v.one('dialog ol').textContent!,/14/);
+  v.one('[data-all]').click();
   ids=ids.slice(1);
   await v.click('confirm');
   assert.match(v.one('dialog [role=status]').textContent!,/已变化/);
   assert.equal(f.stats.changes,0);await v.click('dismiss');
+});
+
+test('列表子任务按钮只完成选中项，不关闭母任务、不误处理其他项目或已完成项',async t=>{
+  const f=fake();
+  f.make(1,{due:'2026-12-29'});f.make(2,{},1);f.make(3,{},1);f.make(4,{workId:other},1);f.make(5,{},1,true);
+  // Show only the parent in the preview, with its children beyond the first page.
+  f.make(6,{due:'2026-12-30'});f.make(7,{due:'2026-12-31'});
+  const v=tab(t,f,false);await new Promise(r=>setTimeout(r,100));
+  assert.equal(v.button('children',1).textContent,'查看子任务 2');
+  await v.click('children',1);
+  assert.equal(v.root.querySelectorAll('dialog li').length,2);
+  v.one('dialog [value="'+id(2)+'"]').click();
+  await v.click('confirm');
+  assert.equal(f.rows.get(id(1))?.done,false);
+  assert.equal(f.rows.get(id(2))?.done,true);
+  assert.equal(f.rows.get(id(3))?.done,false);
+  assert.equal(f.stats.changes,1);
+  assert.equal(v.button('children',1).textContent,'查看子任务 1');
+  await v.click('children',1);v.one('[data-all]').click();await v.click('confirm');
+  assert.equal(f.rows.get(id(1))?.done,false);
+  assert.equal(f.rows.get(id(4))?.done,false);
+  assert.equal(f.stats.changes,2);
+  assert.equal(v.root.querySelector('[data-pt=children]'),null);
+});
+
+test('存在重复安排时，批量核对不自动结束重复或关闭上级',async t=>{
+  const f=fake();
+  f.make(1);f.make(2,{},1);f.make(3,{due:'2026-12-30',repeat:'daily'},2);f.make(4,{},1);
+  const v=tab(t,f);await tick();
+  await v.click('toggle',1);
+  assert.equal(v.root.querySelectorAll('dialog li input:disabled').length,2);
+  v.one('[data-all]').click();await v.click('confirm');
+  assert.equal(f.stats.changes,1);
+  assert.equal(f.rows.get(id(4))!.done,true);
+  assert.equal(f.state.items[id(3)].due,'2026-12-30');
+  assert.equal(f.rows.get(id(1))!.done,false);
+});
+
+test('完成子任务时名称或归属已变，阻止旧弹窗写入',async t=>{
+  const f=fake();
+  f.make(1);f.make(2,{},1);
+  const v=tab(t,f);await tick();await v.click('toggle',1);
+  v.one('[data-all]').click();f.rows.get(id(2))!.title='改名';
+  await v.click('confirm');
+  assert.match(v.one('dialog [role=status]').textContent!,/变化/);
+  await v.click('dismiss');await v.click('toggle',1);
+  v.one('[data-all]').click();f.state.items[id(2)].workId=other;
+  await v.click('confirm');
+  assert.match(v.one('dialog [role=status]').textContent!,/变化/);
+  assert.equal(f.stats.changes,0);
+});
+
+test('卡片内同页的子任务跟随父级，跨页时不补读父级正文',async()=>{
+  const f=fake();f.make(1);f.make(2,{},1);f.make(3,{},2);
+  const cards=await taskCards(f.service,new Set([work]),current);
+  assert.deepEqual(cards.get(work)?.rows.map(r=>[r.task.id,r.level]),[[id(1),0],[id(2),1],[id(3),2]]);
+  assert.deepEqual(f.stats.titles,[3]);
+  for(let i=4;i<100;i++)f.make(i,{},1);
+  const more=await taskCards(f.service,new Set([work]),current);
+  assert.equal(more.get(work)?.rows.length,3);
+  assert.equal(f.stats.titles.at(-1),3);
+});
+
+test('快速添加连续写入直属子任务，预填标签但不复制排期，移组后拒绝追加',async t=>{
+  const f=fake(),parent=f.make(1,{category:'工作',due:'2026-12-31',deadline:'2027-01-02',note:'原备注'});
+  const v=tab(t,f);await tick();
+  await v.click('quick-child',1);
+  const pop='[data-quick-child] ';
+  const input=(name:string)=>v.root.querySelector<HTMLInputElement>(pop+'[name='+name+']')!;
+  assert.equal(input('category').value,'工作');
+  assert.equal(input('day').value,'');
+  const add=async(title:string)=>{
+    assert.equal(input('title'),v.root.ownerDocument.activeElement);
+    input('title').value=title;
+    v.one(pop+'[type=submit]').click();await tick();
+  };
+  await add('接洽');
+  input('category').value='';input('day').value='2027-01-01';
+  await add('核对资料');
+  assert.deepEqual(f.stats.creates,[parent.id,parent.id]);
+  assert.equal(f.state.items[id(4001)].workId,work);
+  assert.equal(f.state.items[id(4001)].category,'工作');
+  assert.equal(f.state.items[id(4001)].due,undefined);
+  assert.equal(f.state.items[id(4001)].note,undefined);
+  assert.equal(f.state.items[id(4002)].category,undefined);
+  assert.equal(f.state.items[id(4002)].due,'2027-01-01');
+  assert.equal(f.rows.get(id(4002))?.parentId,parent.id);
+  f.state.items[id(1)].workId=other;
+  await add('过期追加');
+  assert.equal(f.stats.creates.length,2);
+  assert.match(v.one(pop+'output').textContent!,/父任务/);
+  assert.equal(input('title').value,'过期追加');
+  f.state.items[id(1)].workId=work;
+  v.one(pop+'[aria-label="关闭子任务窗口"]').click();await tick();
+  assert.equal(v.root.querySelector('[data-quick-child]'),null);
+  assert.equal(v.shown().length,3);
+});
+
+test('项目标签只筛选任务预览，项目进度、完成核对和其他未加载项目的计数仍完整',async()=>{
+  const f=fake();
+  f.make(1,{category:'工作'});f.make(2,{category:'学习'},1);
+  f.make(3,{},undefined,true);f.make(4,{category:'学习',workId:other});
+  const keys=new Set([work]),counts=new Map<string,number>();
+  const pages=await taskCards(f.service,keys,current,undefined,keys,undefined,{category:'工作',scope:new Set([work,other]),counts});
+  const page=pages.get(work)!;
+  assert.deepEqual([page.open,page.done],[2,1]);
+  assert.deepEqual(page.matched,{open:1,done:0});
+  assert.equal(page.rows.length,1);assert.equal(page.rows[0].childCount,1);
+  assert.equal(counts.get('学习'),2);assert.equal(counts.get(''),1);
+  assert.equal(f.stats.reads,1);
+});
+
+test('预览页原地收起和展开子任务，保留内层展开状态，不重新读取标题',async t=>{
+  const f=fake();f.make(1);f.make(2,{},1);f.make(3,{},2);
+  const v=tab(t,f,false);await new Promise(r=>setTimeout(r,100));
+  const reads=f.stats.reads;
+  assert.equal(v.button('children',1).getAttribute('aria-expanded'),'true');
+  await v.click('children',2);
+  assert.deepEqual(v.shown(),[id(1),id(2)]);
+  await v.click('children',1);
+  assert.deepEqual(v.shown(),[id(1)]);
+  assert.equal(v.button('children',1),v.root.ownerDocument.activeElement);
+  await v.click('children',1);
+  assert.deepEqual(v.shown(),[id(1),id(2)]);
+  await v.click('children',2);
+  assert.deepEqual(v.shown(),[id(1),id(2),id(3)]);
+  assert.equal(f.stats.reads,reads);
+  assert.equal(f.stats.changes,0);
 });

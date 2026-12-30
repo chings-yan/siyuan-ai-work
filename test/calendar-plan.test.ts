@@ -1314,16 +1314,20 @@ test('日历快速完成不启动拖动或编辑，可以撤销并从标题编�
   await f.click('[data-event-edit]');assert.ok(f.get('.plan-editor'));
 });
 
-test('日历完成父任务前列出子任务，取消不写入，确认后子任务仍未完成',async t=>{
+test('日历完成父任务前列出子任务，取消不写入，明确全选后两级一起完成和撤销',async t=>{
   const f=fixture(t,true,false,{kind:'browse',view:'day'});await tick();
   f.rows[1].parentId=id;
   f.disk.state.items[key(2)]={box,rootId,workId};
-  f.kernel.openChildren=async task=>task.id===id?[key(2)]:[];
+  f.kernel.openChildren=async task=>task.id===id&&!f.rows[1].done?[key(2)]:[];
   const check='[data-event-check]';
   await f.click(check);
   assert.equal(f.get('.sac-task-review li').textContent,'没有日期');
   await f.click('.sac-task-review [data-pt=dismiss]');
   assert.equal(f.rows[0].done,false);assert.equal(f.stats.refresh,0);
-  await f.click(check);await f.click('.sac-task-review [data-pt=confirm]');
-  assert.equal(f.rows[0].done,true);assert.equal(f.rows[1].done,false);
+  await f.click(check);
+  assert.equal(f.get<HTMLButtonElement>('.sac-task-review [data-pt=confirm]').disabled,true);
+  await f.click('.sac-task-review [data-all]');await f.click('.sac-task-review [data-pt=confirm]');
+  assert.equal(f.rows[0].done,true);assert.equal(f.rows[1].done,true);
+  await f.act('undo');
+  assert.equal(f.rows[0].done,false);assert.equal(f.rows[1].done,false);
 });

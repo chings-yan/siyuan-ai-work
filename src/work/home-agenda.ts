@@ -1,4 +1,4 @@
-import {reviewCompletion} from '../todos/completion-review.ts';
+import {toggleReviewed} from '../todos/completion-review.ts';
 import {reviewSchedule} from './schedule-review.ts';
 import {getScheduleUndo,scheduleNotice,type ScheduleUndo} from '../todos/dependencies.ts';
 import {repeatReceipt,taskLabels} from '../todos/labels.ts';
@@ -7,7 +7,7 @@ import type {TodoMeta,TodoPlan,TodoService} from '../todos/service.ts';
 import {markDailyNotes,type DailyNoteLinks} from './daily-notes.ts';
 import {monthBars,monthTaskLimit,barAttrs,barStyle,edges,renderBars} from './calendar-bars.ts';
 import {CalendarDrag} from './calendar-drag.ts';
-import {eventActions,eventDetails,moreLabel,safe} from './calendar-plan-view.ts';
+import {eventCaption,eventActions,eventDetails,moreLabel,safe} from './calendar-plan-view.ts';
 import {clockRange,slotLabel,visibleSlot,dayKeys,defaultCalendarView,fieldsFor,fromMeta,moveDeadline,type PlanView,type Scheduled,type ScheduleRow,type Slot} from './calendar-schedule.ts';
 import {readAgenda,type AgendaDay} from './home-agenda-data.ts';
 import {taskStyle} from './task-tint.ts';
@@ -40,12 +40,10 @@ const card=(row:Scheduled,day:string,canCheck:boolean,names?:ReadonlyMap<string,
   const projectName=meta?.workId?names?.get(meta.workId):undefined;
   const {label:detail,progress,limit}=eventDetails({task,meta,projectName});
   const name=safe(task.title);
-  const category=meta?.category?safe(meta.category):'';
-  const title='计划 '+(slot.endDay?slotLabel(slot):label(slot.day)+' '+time)+' · '+name+(category?' · '+category:'')+detail;
-  const project=daily?(projectName?safe(projectName):meta?.workId?'':'未分配'):'';
-  const notes=[limit,project,category===project?'':category].filter(Boolean).join(' · ');
+  const title='计划 '+(slot.endDay?slotLabel(slot):label(slot.day)+' '+time)+' · '+name+detail;
+  const caption=eventCaption({task,meta,projectName},progress,limit,row.implicitProject);
   return `<div role="group" data-event="${safe(task.id)}"${taskStyle(meta,barStyle(span??1))}${barAttrs(span??1)}${part.start!==undefined?' data-timed':''}${meta?.important?' data-important':''}${task.done?' data-finished':''}
-    title="${title}">${eventActions(row,title,canCheck)}${span===undefined?'':edges(row,day)}<time${range?' data-range':''}>${time.slice(0,5)}${time.length>5?'<span>'+time.slice(5)+'</span>':''}</time><b>${progress}${name}</b>${notes?'<small>'+notes+'</small>':''}</div>`;
+    title="${title}">${eventActions(row,title,canCheck)}${span===undefined?'':edges(row,day)}<time${range?' data-range':''}>${time.slice(0,5)}${time.length>5?'<span>'+time.slice(5)+'</span>':''}</time>${caption}</div>`;
 };
 
 // Only the visible period and the latest reversible move are retained. The
@@ -84,7 +82,7 @@ export class HomeAgenda {
     return date?this.days.get(date)?.rows.find(r=>r.task.id===source.dataset.event):undefined;
   }
   ignore(event:MouseEvent){return this.drag.ignore(event);}
-  async refresh(view:PlanView,start:string,end:string,selected:string,today:string,category?:string,options?:(names:string[])=>void,group?:WorkGroupScope){
+  async refresh(view:PlanView,start:string,end:string,selected:string,today:string,category?:string,options?:import('../category.ts').CategoryChoices,group?:WorkGroupScope){
     const ticket=++this.version;
     const current=()=>!this.disposed&&ticket===this.version&&this.port.visible();
     const moved=this.view!==view||start!==this.dates[0]||this.category!==category||this.group!==group;
@@ -152,12 +150,13 @@ export class HomeAgenda {
         </div></div>`;
     });
     const period=month?'本月':daily?'当天':'本周';
-    const tip=this.days.size?'':this.group?.works.size===0?'本组暂无项目。请先新建项目或切换分组。':this.category!==undefined?period+'没有符合分类的日程。':this.group?'本组'+period+'暂无日程，可点空白处新建任务。':'点空白处新建任务，或把下方的任务拖到日期上';
+    const tip=this.days.size?'':this.group?.works.size===0?'本组暂无项目。请先新建项目或切换分组。':this.category!==undefined?period+'没有符合标签的日程。':this.group?'本组'+period+'暂无日程，可点空白处新建任务。':'点空白处新建任务，或把下方的任务拖到日期上';
     const overview=month&&!status?`<div data-month-overview>${monthOverview(this.selected,this.days)}</div>`:'';
     board.innerHTML=`${overview}${axis}<div class="ha-days${month?' ha-month':daily?' ha-day':''}" style="--first:${offset+1}">${cells.join('')}</div>
       <div class="ha-note" role="status"><span>${safe(status||this.message||tip)}</span>${failed?
         '<button type="button" data-agenda-action="retry">重试</button>':this.undo&&!status?
-        '<button type="button" data-agenda-action="undo">撤销</button>':''}</div>`;
+        '<button type="button" data-agenda-action="undo">撤销</button>':!status&&!this.days.size&&this.category!==undefined?
+        '<button type="button" data-page-action="clear-todo-category">清除标签筛选</button>':''}</div>`;
     if(this.api.dailyNotes&&(!status||failed)){
       const ticket=this.version;
       void markDailyNotes(board,this.api.dailyNotes,this.dates[0],this.dates.at(-1)!,
@@ -223,11 +222,16 @@ export class HomeAgenda {
   }
   private async toggle(row:ScheduleRow,undo=false){
     if(!this.api.toggle)return;
+    const service={kernel:this.api.kernel,read:()=>this.api.read(),toggle:this.api.toggle.bind(this.api)};
     await this.write(row,'任务状态未确认，请核对最新日程。',async(group,current)=>{
-      if(!undo&&!await reviewCompletion(this.el,this.api,row.task,row.meta,current))return;
-      const saved=undo&&row.task.undoRepeat?await this.api.toggle!(row.task,group):
-        await this.api.toggle!(row.task,group,row.meta??null);
-      if(!current())return;
+      const result=undo?{saved:row.task.undoRepeat?await this.api.toggle!(row.task,group):await this.api.toggle!(row.task,group,row.meta??null)}:
+        await toggleReviewed(this.el,service,row.task,row.meta??null,current,group,
+          group&&this.api.verifyGroupWork?async()=>{
+            if(!row.meta?.workId||!await this.api.verifyGroupWork!(row.meta.workId,group))throw Error();
+          }:undefined);
+      if(!result||!current())return;
+      const saved=result.saved;
+      if(!saved){this.undo=undefined;this.message=result.message;return;}
       this.undo=undo?undefined:{row:{task:saved,meta:row.meta},toggle:true};
       this.message=undo?'已撤销':saved.advancedTo?repeatReceipt(saved.advancedTo,false):
         saved.done?'已标记完成':'已标记为未完成';

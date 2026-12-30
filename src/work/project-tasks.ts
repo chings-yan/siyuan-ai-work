@@ -1,4 +1,7 @@
-import {reviewCompletion} from '../todos/completion-review.ts';
+import {quickChild} from '../todos/quick-child.ts';
+import {categoryInput,categoryName,categoryNames,bindCategory,sortedTags,categoryOptions} from '../category.ts';
+import type {TaskColors} from './task-color.ts';
+import {toggleReviewed} from '../todos/completion-review.ts';
 import {taskStyle} from './task-tint.ts';
 import {dismissIcon,showTaskWindow} from '../todos/task-window.ts';
 import {isValidDocumentRootId as validId} from '../core.ts';
@@ -17,7 +20,7 @@ import {cardOffset,cardPageSize,previewSize,type CardWindow,taskCards,taskTree,t
 
 export type ProjectTaskService=Pick<TodoService,'kernel'|'read'|'toggle'|'reorder'|'reparent'|'add'>&Partial<Pick<TodoService,'batch'|'reschedule'|'setOpenMarker'|'transfer'>>;
 // Only manual schedule overrides are stored. Missing fields still follow the title.
-export type ProjectTaskDraft={title:string;day?:string;endDay?:string;clock?:string;endTime?:string};
+export type ProjectTaskDraft={title:string;category?:string;day?:string;endDay?:string;clock?:string;endTime?:string};
 type Edit=(workId:string,id:string,day:string)=>void;
 type Entry={key:string;row:TaskRow};
 type Undo={key:string;task:NativeTodo;expected:TodoMeta;marker?:'/'|' ';assigned?:boolean;move?:TransferReceipt};
@@ -85,18 +88,21 @@ export class ProjectTasks{
     else if(view.open!==undefined)view.open=0;
     this.keepWindow(key,view);
   }
+  private releaseChild?:()=>void;
   private closeComposer(){
     this.unmountPicker?.();this.unmountPicker=undefined;
     this.releaseComposer?.();this.releaseComposer=undefined;
   }
   private notebookTicket=0;
+  private revealParent?:string;
   private live=()=>!this.disposed&&this.current();
 
   constructor(private root:HTMLElement,private service:ProjectTaskService,private project:string|undefined,
     private today:string,private current:()=>boolean,private edit:Edit,private drafts=new Map<string,ProjectTaskDraft>(),
     private changed?:()=>void,private verifyTarget?:(id:string)=>Promise<boolean>,
     private expanded?:(id:string,card:HTMLElement)=>void,
-    private windows=new Map<string,CardWindow>(),private restoreScroll?:number){
+    private windows=new Map<string,CardWindow>(),private restoreScroll?:number,private colors?:TaskColors,
+    private tags?:{category?:string;group?:import('../todos/types.ts').WorkGroupScope;scope:()=>ReadonlySet<string>;clear:()=>void}){
     const detail=project?root.querySelector<HTMLElement>('[data-project-todos],[data-project-compose-only]'):null;
     this.composeOnly=!!detail?.hasAttribute('data-project-compose-only');
     if(project){
@@ -139,6 +145,13 @@ export class ProjectTasks{
     }
     if(!this.timer&&!this.loading&&this.incoming.size)void this.load();
   }
+  refreshProject(key:string){
+    if(!this.live()||this.composeOnly||!this.owns(key)&&!this.progress.has(key))return;
+    if(this.undo?.key===key)this.undo=undefined;
+    if(this.info?.key===key)this.info=undefined;
+    if(this.loading||this.timer){this.incoming.add(key);return;}
+    void this.load(key);
+  }
   private initialCards=()=>{
     this.timer=undefined;
     const target=this.restoreScroll;
@@ -166,7 +179,18 @@ export class ProjectTasks{
   }
   // Share the page controller. Expanding a second project never repaints the
   // first one (its focused input, selection and undo button stay intact).
-  setExpanded(key:string,host:HTMLElement,expanded:boolean){
+  setAllExpanded(hosts:HTMLElement[],expanded:boolean){
+    if(this.project||this.busy||this.composeKey||this.releaseChild||!this.live())return false;
+    // Keep the progress bars and cards mounted. Read only the missing previews
+    // in one pass, including when the user toggles during the initial read.
+    for(const host of hosts){
+      if(host.hidden!==expanded)continue;
+      if(!this.setExpanded(host.dataset.workId!,host,expanded,true))return false;
+    }
+    if(expanded&&!this.loading&&!this.timer)void this.load();
+    return true;
+  }
+  setExpanded(key:string,host:HTMLElement,expanded:boolean,batch=false){
     if(this.project||this.busy||!this.live()||!validId(key)||host.dataset.workId!==key||
       host.closest<HTMLElement>('[data-work-card]')?.dataset.workCard!==key||!this.root.contains(host))return false;
     if(expanded){
@@ -175,12 +199,12 @@ export class ProjectTasks{
       host.dataset.ptProject=key;
       if(!this.composeKey&&this.drafts.has(key))this.composeKey=key;
       if(this.loading)this.addedWhileLoading=true;
-      else if(!this.timer)void this.load(key);
+      else if(!batch&&!this.timer)void this.load(key);
     }else{
       if(this.composeKey===key){this.composeKey=undefined;this.closeComposer();}
       delete host.dataset.ptPeek;
       if(!this.progress.has(key))this.loading?.delete(key);
-      this.hosts.delete(key);this.pages.delete(key);this.windows.delete(key);
+      this.hosts.delete(key);this.pages.delete(key);if(!batch)this.windows.delete(key);
       if(!this.hosts.size){
         this.events?.abort();this.events=undefined;
         this.clearMove();this.close();
@@ -192,6 +216,7 @@ export class ProjectTasks{
   dispose(){
     if(this.disposed)return;
     this.disposed=true;
+    this.releaseChild?.();
     this.closeComposer();
     this.events?.abort();
     if(this.timer)clearTimeout(this.timer);
@@ -212,6 +237,7 @@ export class ProjectTasks{
     const keys=new Set(key?[key]:[...this.hosts.keys()].filter(id=>!this.pages.has(id)));
     if(also)keys.add(also);
     const previews=new Set(keys);
+    for(const id of this.incoming)if(this.hosts.has(id))previews.add(id);
     // Only the first, batched read also needs counts for initially folded rows.
     if(includeFolded)for(const id of this.progress.keys())keys.add(id);
     for(const id of this.incoming)keys.add(id);
@@ -226,7 +252,19 @@ export class ProjectTasks{
         this.offset=page.offset;this.pages.set(this.project,page);
       }else{
         const current=()=>this.live()&&keys.size>0;
-        const res=await taskCards(this.service,keys,current,reveal,previews,this.windows);
+        const filter=this.tags||this.revealParent?{category:this.tags?.category,scope:this.tags?.scope()??keys,
+          counts:new Map<string,number>(),parent:this.revealParent}:undefined;
+        this.revealParent=undefined;
+        const res=await taskCards(this.service,keys,current,reveal,previews,this.windows,filter);
+        if(current()&&filter&&this.tags&&filter.category===this.tags.category){
+          const field=this.root.querySelector<HTMLSelectElement>('[data-project-tag]');
+          if(field){
+            const names=sortedTags(filter.counts.keys()).filter(Boolean);
+            field.hidden=!names.length&&filter.category===undefined;
+            field.toggleAttribute('data-selected',filter.category!==undefined);
+            field.innerHTML=categoryOptions(names,filter.category,filter.counts);
+          }
+        }
         if(!current())return;
         for(const [k,p] of res)if(keys.has(k)){
           const target=this.progress.get(k);
@@ -282,7 +320,8 @@ export class ProjectTasks{
       (done||this.done?btn('done','已完成 '+done,'aria-pressed="'+this.done+'"'):'')+
       (offset||more?'<span>'+btn('prev','上一页',offset?'':'disabled')+btn('next','下一页',more?'':'disabled')+'</span>':'')+tools+'</div>':'';
     const content=this.project?rows.map(row=>this.line(row)).join(''):this.preview(key,page);
-    const empty=!this.project&&!open&&!done?'<span class="sac-pt-empty">暂无任务</span>':
+    const empty=page.matched&&!page.matched.open&&!page.matched.done?'<span class="sac-pt-empty">没有符合标签的任务</span>':
+      !this.project&&!open&&!done?'<span class="sac-pt-empty">暂无任务</span>':
       this.project&&!rows.length?'<p>'+(this.done?'暂无已完成任务。':done?'本项目的任务都已完成。':'还没有任务，点上方「添加任务」即可开始。')+'</p>':'';
     return header+'<div data-pt-wrap><div data-pt-status role="status"></div><div data-pt-form></div>'+
       '<div data-pt-root>移到项目顶层</div>'+content+empty+'</div>';
@@ -290,12 +329,12 @@ export class ProjectTasks{
   private preview(key:string,page:TaskPage){
     const view=this.windows.get(key)??{};
     const section=(group:'open'|'done')=>{
-      const total=page[group],done=group==='done';
+      const total=(page.matched??page)[group],done=group==='done';
       if(!total)return '';
       const expanded=view[group]!==undefined;
       const start=cardOffset(view[group]??0,total);
       const control=(act:string,label:string,attr='')=>btn(act,label,'data-group="'+group+'" '+attr);
-      const rows=page.rows.filter(row=>row.task.done===done).map(row=>this.line(row)).join('');
+      const rows=this.previewRows(page,done);
       const toggle=(label:string)=>control('preview',label,'aria-expanded="'+expanded+'"');
       if(!expanded&&!done){
         const left=total-previewSize;
@@ -311,7 +350,22 @@ export class ProjectTasks{
     };
     return section('open')+section('done');
   }
-  private line({task,meta,children,level}:TaskRow){
+  // Only fold the hierarchy when all direct children are on this page. A
+  // partial preview keeps the paged review so filtered children stay reachable.
+  private previewRows(page:TaskPage,done:boolean){
+    const visible=new Map<string,number>();
+    for(const {task,level} of page.rows)if(level&&task.parentId)
+      visible.set(task.parentId,(visible.get(task.parentId)??0)+1);
+    let hiddenBelow=Infinity,html='';
+    for(const row of page.rows){
+      if(row.task.done!==done||row.level>hiddenBelow)continue;
+      const inline=!!row.childCount&&visible.get(row.task.id)===row.childCount;
+      hiddenBelow=inline&&this.closed.has(row.task.id)?row.level:Infinity;
+      html+=this.line(row,inline);
+    }
+    return html;
+  }
+  private line({task,meta,children,childCount,level}:TaskRow,inline=false){
     const title=safe(name(task)),done=task.done;
     const when=rowTime(meta,'all',this.today);
     const date=meta.endDay&&meta.deadline?taskScheduleText(meta,done,this.today):
@@ -324,18 +378,27 @@ export class ProjectTasks{
       [['open','未开始'],['active','进行中'],['done',meta.repeat&&!done?'完成本次':'已完成']].map(([key,label])=>
         '<option value="'+key+'"'+(state===key?' selected':'')+'>'+label+'</option>').join('')+'</select>':'';
     const expand=this.project&&!done&&(children||level)?(children?
-      btn('fold',this.closed.has(task.id)?'›':'⌄','aria-expanded="'+!this.closed.has(task.id)+'" aria-label="展开或收起子任务"'):'<i></i>'):'';
-    return '<div data-project-task="'+task.id+'"'+taskStyle(meta,'--pt-depth:'+Math.min(level,6))+'>'+
+      btn('fold',this.closed.has(task.id)?'›':'⌄','aria-expanded="'+!this.closed.has(task.id)+'" aria-label="展开或收起「'+title+'」的 '+childCount+' 项子任务"'):'<i></i>'):'';
+    return '<div data-project-task="'+task.id+'"'+(!this.project&&level?' data-pt-nested':'')+taskStyle(meta,'--pt-depth:'+Math.min(level,6))+'>'+
       drag+expand+btn('toggle',done?'✓':task.marker==='/'?'–':'','role="checkbox" aria-label="'+
         (done?'重新打开':meta.repeat?'完成本次':'完成')+' · '+title+'" aria-checked="'+done+'"')+
       btn('edit',(meta.important?'★ ':'')+title,'data-open-todo="'+task.id+'" aria-haspopup="dialog" title="'+title+'"')+
+      (meta.category?'<span data-pt-tag title="#'+safe(meta.category)+'">#'+safe(meta.category)+'</span>':'')+
+      (!done?btn('quick-child','＋ 子任务','aria-haspopup="dialog" aria-label="为「'+title+'」添加子任务"'+(children?' data-has-children':'')):'')+
+      (!this.project&&!done&&children?(inline?
+        btn('children','子任务 '+childCount,'aria-expanded="'+!this.closed.has(task.id)+'" aria-label="展开或收起「'+title+'」的 '+childCount+' 项子任务"'):
+        btn('children','查看子任务 '+childCount,'aria-haspopup="dialog" title="含当前列表未显示的子任务" aria-label="查看「'+title+'」的 '+childCount+' 项直属子任务"')):'')+
       btn('date',safe(date),'title="修改日期和时间"'+(when?.late&&!done?' data-pt-late':'')+' aria-haspopup="dialog"')+picker+
       (!done?'<span data-pt-child>设为子任务</span>':'')+'</div>';
   }
-  private status(key:string){
+  status(key:string){
     const el=this.hosts.get(key)?.querySelector<HTMLElement>('[data-pt-status]');
     if(!el)return;
-    el.innerHTML=(this.info?.key===key?safe(this.info.message):'')+
+    const open=this.pages.get(key)?.open;
+    const conflict=open&&el.closest('[data-work-card],[data-workspace-screen]')?.querySelector('[data-quick-work-status][data-work-id="'+key+'"][data-current-status="completed"]');
+    el.innerHTML=(conflict?'<button type="button" data-page-action="review-open" data-work-id="'+key+
+      '" aria-haspopup="dialog">项目已完成，核对剩余 '+open+' 项任务</button>':'')+
+      (this.info?.key===key?safe(this.info.message):'')+
       (this.undo?.key===key?btn('undo','撤销','title="'+(this.undo.move||this.undo.assigned?'撤销移动':'撤销任务状态变更')+'"'):'');
   }
   private message(key:string,message:string){
@@ -373,7 +436,7 @@ export class ProjectTasks{
       (this.service.batch?'<div class="sac-add-modes" role="group" aria-label="添加方式">'+
         btn('compose-new','新建任务','aria-pressed="true"')+btn('attach','从收集箱移入','aria-pressed="false"')+'</div><div data-pt-inbox hidden></div>':'')+
       '<div data-compose-status role="status"></div><form data-project-compose><label class="sac-pt-title">任务名称<input name="title" required maxlength="500" placeholder="例如 明天下午3点回访" autocomplete="off"></label>'+
-      scheduleInputs({})+'<div data-pt-notebook></div>'+
+      '<label>任务标签'+categoryInput('category',this.drafts.get(key)?.category??this.tags?.category)+'</label>'+scheduleInputs({})+'<div data-pt-notebook></div>'+
       '<div class="sac-pt-actions">'+btn('cancel','取消')+'<button type="submit" disabled>添加</button></div></form></dialog>';
     const form=overlay.querySelector('form')!;
     const input=form.querySelector<HTMLInputElement>('[name=title]')!;
@@ -394,6 +457,7 @@ export class ProjectTasks{
     try{
       const state=await this.service.read();
       if(!current())return;
+      bindCategory(form.querySelector<HTMLInputElement>('[name=category]')!,categoryNames(state.items,this.tags?.group),this.colors,name=>{this.deletedTag(name);this.changed?.();});
       if(!state.inbox&&!state.pendingInbox){
         const books=await this.service.kernel.notebooks();
         if(!current())return;
@@ -410,6 +474,27 @@ export class ProjectTasks{
     const card=host.closest<HTMLElement>('[data-work-card]');
     if(card)this.expanded?.(key,card);
   }
+  private tagsDirty=false;
+  private deletedTag(name:string){
+    if(this.tags?.category===name){this.tags.category=undefined;this.tags.clear();}
+    for(const draft of this.drafts.values())if(draft.category===name)draft.category='';
+    this.tagsDirty=true;
+  }
+  setTag(category?:string){
+    if(!this.tags||!this.live())return;
+    this.tags.category=category;
+    for(const key of this.hosts.keys()){
+      this.resetPage(key,false);
+      this.incoming.add(key);
+    }
+    if(!this.loading&&!this.timer)void this.load();
+  }
+  private flushTags(){
+    if(!this.tagsDirty)return;
+    this.tagsDirty=false;
+    for(const key of this.hosts.keys())this.incoming.add(key);
+    if(!this.loading&&!this.timer&&!this.busy)void this.load();
+  }
   private clearDraft(key:string,saved=false){
     this.closeComposer();
     const host=this.hosts.get(key);
@@ -419,7 +504,7 @@ export class ProjectTasks{
       host.hidden=true;
     }
     this.composeKey=undefined;
-    this.drafts.delete(key);
+    this.drafts.delete(key);this.flushTags();
     this.hosts.get(key)?.querySelector('[data-pt-form]')?.replaceChildren();
   }
   private parse(raw:string){
@@ -437,11 +522,12 @@ export class ProjectTasks{
       if(name==='title'){
         draft.title=input.value;
         syncScheduleInputs(form,this.parse(input.value).due);
-      }else if(name==='day'||name==='endDay'||name==='clock'||name==='endTime'){
+      }else if(name==='category')draft.category=input.value;
+      else if(name==='day'||name==='endDay'||name==='clock'||name==='endTime'){
         draft[name]=input.value;
         touchScheduleInput(input);
       }
-      if(draft.title||draft.day!==undefined||draft.endDay||draft.clock!==undefined||draft.endTime)this.drafts.set(key,draft);
+      if(draft.title||draft.category||draft.day!==undefined||draft.endDay||draft.clock!==undefined||draft.endTime)this.drafts.set(key,draft);
       else this.drafts.delete(key);
     }
   };
@@ -464,13 +550,15 @@ export class ProjectTasks{
     submit.textContent='添加中…';
     void this.run(key,async()=>{
       try{
-        const result=await this.service.add({title,fields:{...readSchedule(form),deadline:'',important,workId:key},notebook});
+        const category=categoryName(form.querySelector<HTMLInputElement>('[name=category]')!.value);
+        const result=await this.service.add({title,fields:{...readSchedule(form),...category&&{category},deadline:'',important,workId:key},notebook});
         if(this.drafts.get(key)===draft)this.drafts.delete(key);
         if(!this.owns(key))return;
         this.clearDraft(key,true);
         this.done=false;
         this.resetPage(key,false);
-        this.message(key,result.warning||'已添加任务。');
+        const hidden=this.tags?.category!==undefined&&this.tags.category!==category;
+        this.message(key,result.warning||(hidden?'已添加任务，不符合当前标签筛选。':'已添加任务。'));
         return result.task.id;
       }catch(e){
         if(e instanceof UnconfirmedAppend){
@@ -522,16 +610,25 @@ export class ProjectTasks{
       return task.id;
     });
   }
-  private async complete(key:string,{task,meta,children}:TaskRow){
-    if(children&&!task.done){
-      this.busy=true;
-      try{
-        if(!await reviewCompletion(this.root,this.service,task,meta,()=>this.owns(key),true))return;
-      }catch(e){
-        if(this.owns(key))this.message(key,errorText(e));return;
-      }finally{this.busy=false;}
-    }
-    if(this.owns(key))this.toggle(key,task,meta);
+  private async complete(key:string,{task,meta,children}:TaskRow,childrenOnly=false){
+    if(task.done){this.toggle(key,task,meta);return;}
+    if(this.busy||this.loading||!this.owns(key))return;
+    this.busy=true;
+    try{
+      const result=await toggleReviewed(this.root,this.service,task,meta,()=>this.owns(key),
+        {name:'',works:new Map([[key,'']])},undefined,children,childrenOnly);
+      if(!result||!this.owns(key))return;
+      const saved=result.saved;
+      const old=this.undo?.key;
+      this.undo=saved?{key,task:saved,expected:saved.undoRepeat?.after??meta}:undefined;
+      if(old&&old!==key)this.status(old);
+      this.message(key,result.message??(saved?.advancedTo?'已完成本次，下次 '+saved.advancedTo.replace('T',' '):
+        saved?.undoChildren?'已完成父任务和 '+saved.undoChildren.items.length+' 项子任务。':'任务已完成。'));
+      this.changed?.();
+      if(this.owns(key))await this.load(key,saved&&!saved.done?saved.id:undefined);
+    }catch(e){
+      if(this.owns(key)){this.message(key,errorText(e));await this.load(key);}
+    }finally{this.busy=false;}
   }
   private changeStatus=(event:Event)=>{
     const field=event.target as HTMLSelectElement;
@@ -625,9 +722,9 @@ export class ProjectTasks{
       const group=el.dataset.group==='done'?'done':'open',page=this.pages.get(key);
       if(!page||this.project)return;
       const view=this.windows.get(key)??{};
-      const start=cardOffset(view[group]??0,page[group]);
+      const start=cardOffset(view[group]??0,(page.matched??page)[group]);
       if(act==='preview')view[group]=view[group]===undefined?0:undefined;
-      else view[group]=cardOffset(start+(act==='earlier'?-1:1)*cardPageSize,page[group]);
+      else view[group]=cardOffset(start+(act==='earlier'?-1:1)*cardPageSize,(page.matched??page)[group]);
       this.keepWindow(key,view);
       void this.load(key).then(()=>{
         const host=this.hosts.get(key);
@@ -655,11 +752,42 @@ export class ProjectTasks{
     if(!row)return;
     const {task,meta}=row;
     if(act==='edit'||act==='date')this.edit(key,task.id,(meta.due||meta.deadline)?.slice(0,10)??this.today);
+    if(act==='quick-child'&&!task.done){
+      const host=this.hosts.get(key)!;
+      const project=host.closest('[data-work-card]')?.getAttribute('aria-label')||this.root.querySelector('[data-workspace-screen] h2')?.textContent;
+      this.releaseChild=quickChild(el,this.service,task,meta,{
+        host:this.root,project:project||undefined,colors:this.colors,group:this.tags?.group,filter:this.tags?.category,current:()=>this.owns(key),
+        verify:async()=>{
+          if(this.verifyTarget&&!await this.verifyTarget(key))throw Error('项目已变更，请刷新后重试。');
+        },
+        removed:name=>this.deletedTag(name),
+        changed:(child,dirty)=>{
+          this.releaseChild=undefined;
+          if(!dirty)return;
+          if(child){
+            this.closed.delete(task.id);this.done=false;
+            if(!this.project){
+              this.revealParent=task.id;
+              this.keepWindow(key,{...this.windows.get(key),open:0});
+            }
+            void this.load(key,child.id);
+          }
+          this.flushTags();this.changed?.();
+        }
+      });
+    }
+    if(act==='children'&&el.hasAttribute('aria-expanded')){
+      if(this.closed.has(task.id))this.closed.delete(task.id);else this.closed.add(task.id);
+      const page=this.pages.get(key)!,host=this.hosts.get(key)!;
+      host.innerHTML=this.render(key,page);this.status(key);
+      host.querySelector<HTMLElement>('[data-project-task="'+task.id+'"] [data-pt=children]')?.focus({preventScroll:true});
+      return;
+    }
     if(act==='fold'){
       if(this.closed.has(task.id))this.closed.delete(task.id);else this.closed.add(task.id);
       void this.load(key,task.id);
     }
-    if(act==='toggle')this.complete(key,row);
+    if(act==='toggle'||act==='children')this.complete(key,row,act==='children');
   };
   private reorder(entry:Entry,dest:Entry,after:boolean){
     const {key,row}=entry;

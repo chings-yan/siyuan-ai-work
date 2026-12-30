@@ -1,4 +1,4 @@
-import {reviewCompletion} from '../todos/completion-review.ts';
+import {toggleReviewed} from '../todos/completion-review.ts';
 import {prepareNameChange,nameWarning} from '../todos/task-name.ts';
 import {linkWarning} from '../todos/document-picker.ts';
 import {reviewSchedule} from './schedule-review.ts';
@@ -142,9 +142,10 @@ export class DailyTasks{
   }
   private detail(meta:TodoMeta|undefined,names:ReadonlyMap<string,string>|undefined,done:boolean){
     const date=taskScheduleText(meta,done);
-    const project=meta?.workId?names?.get(meta.workId)||'项目':'收集箱';
-    return '<span class="sac-daily-info"><i'+taskStyle(meta)+'></i>'+
-      safe(project)+(meta?.category?' · '+safe(meta.category):'')+(date?' · '+safe(date):'')+'</span>';
+    const project=meta?.workId?names?.get(meta.workId)||'项目暂不可用':'';
+    const tag=meta?.category;
+    const info=[project,tag&&tag!==project?'#'+tag:'',date].filter(Boolean).join(' · ');
+    return info?'<span class="sac-daily-info"><i'+taskStyle(meta)+'></i>'+safe(info)+'</span>':'';
   }
   private line(ref:DailyRef,row?:ScheduleRow,names?:ReadonlyMap<string,string>){
     const task=row?.task;
@@ -188,7 +189,7 @@ export class DailyTasks{
       dialog.replaceChildren();
       const slot=row?.meta?.due?fromMeta(row.meta):{day:this.options.day};
       const editor=this.editor=new PlanEditor(dialog,this.options.service,slot,row,undefined,names,undefined,
-        this.options.projects?this.works:undefined,false,undefined,false,true,this.options.taskColors);
+        this.options.projects?this.works:undefined,false,undefined,false,true,this.options.taskColors,()=>{this.dirty=true;},row?async()=>{await this.links.verify(this.owner!,row.task,active);}:undefined);
       const form=editor.form;
       if(!row){
         const heading=form.querySelector('.plan-heading')!;
@@ -332,9 +333,12 @@ export class DailyTasks{
   }
   private toggle(doc:string,row:ScheduleRow,undo=false,skip=false){
     this.write(async()=>{
-      if(!undo&&!skip&&!await reviewCompletion(this.host,this.options.service,row.task,row.meta,()=>this.here(doc)))return;
-      await this.links.verify(doc,row.task,()=>this.here(doc));
-      const saved=await this.options.service.toggle(row.task,undefined,row.meta??null,skip);
+      const verify=async()=>{await this.links.verify(doc,row.task,()=>this.here(doc));};
+      if(undo||skip)await verify();
+      const result=undo||skip?{saved:await this.options.service.toggle(row.task,undefined,row.meta??null,skip)}:
+        await toggleReviewed(this.host,this.options.service,row.task,row.meta??null,()=>this.here(doc),undefined,verify);
+      if(!result?.saved)return result?.message;
+      const saved=result.saved;
       if(undo)return '已撤销。';
       this.undo={doc,row:{task:saved,meta:saved.undoRepeat?.after??row.meta}};
       return saved.advancedTo?repeatReceipt(saved.advancedTo,skip):saved.done?'任务已完成。':'已恢复为未完成。';

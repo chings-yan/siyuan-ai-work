@@ -1,6 +1,36 @@
+import {workStatusLabels} from './status-ui.ts';
+import type {WorkStatus} from './service.ts';
+
+export type ProjectFilter=WorkStatus|'all';
+
 // A display preference, independent of project status, task scope and owner.
 export class ProjectVisibility {
   private value?:boolean;
+  private filter?:ProjectFilter;
+  private compactValue?:boolean;
+  get compact(){
+    if(this.compactValue===undefined){
+      try{this.compactValue=localStorage.getItem(this.scope+'-compact-projects')==='1';}
+      catch{this.compactValue=false;}
+    }
+    return this.compactValue;
+  }
+  set compact(value:boolean){
+    this.compactValue=value;
+    try{localStorage.setItem(this.scope+'-compact-projects',value?'1':'0');}catch{/* session only */}
+  }
+  get status():ProjectFilter{
+    if(this.filter===undefined){
+      let saved:string|null=null;
+      try{saved=localStorage.getItem(this.scope+'-project-status');}catch{/* session only */}
+      this.filter=saved==='all'||saved&&Object.hasOwn(workStatusLabels,saved)?saved as ProjectFilter:'active';
+    }
+    return this.filter;
+  }
+  set status(status:ProjectFilter){
+    this.filter=status;
+    try{localStorage.setItem(this.scope+'-project-status',status);}catch{/* session only */}
+  }
   constructor(private readonly scope:string){}
   private get key(){return this.scope+'-hide-completed-projects';}
   get hidden(){

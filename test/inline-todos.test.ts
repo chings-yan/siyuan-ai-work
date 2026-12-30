@@ -354,3 +354,32 @@ test('收集箱的创建字段在筛选列表之前，改变草稿属性不触�
   assert.equal(f.count.queries,count);
   assert.equal(f.get('[data-list-label]').textContent,'筛选列表');
 });
+
+test('任务页原地切换项目，保留标签和填写中的草稿，不增加订阅',async t=>{
+  const project={...group,workId:work},other=key(22);
+  const otherGroup={name:'学习',workId:other,works:new Map([[other,'课程']])};
+  const f=fixture(t,{layout:'list',view:'all',category:'写作',workNames:new Map([[work,'精读'],[other,'课程']])});
+  await f.idle();
+  const picker=f.get('[data-task-project-filter]'),listeners=f.count.listen;
+  assert.equal(picker.textContent,'全部项目');
+  assert.ok(f.panel.applyProjectScope(()=>project));await f.idle();
+  assert.equal(f.get('[data-task-project-filter]'),picker);
+  assert.equal(picker.textContent,'精读');
+  assert.equal(f.get('[data-heading]').textContent,'任务');
+  assert.equal(f.get('[data-add-work]').value,work);
+  f.type('[data-add] [data-title]','先写下的草稿');
+  assert.ok(f.panel.applyProjectScope(()=>otherGroup));await f.idle();
+  assert.equal(picker.textContent,'课程');
+  assert.equal(f.get('[data-category-filter]').value,'写作');
+  assert.equal(f.get('[data-add] [data-title]').value,'先写下的草稿');
+  assert.equal(f.get('[data-add-work]').value,work);
+  assert.equal(f.host.querySelectorAll('article[data-id]').length,0);
+  assert.equal(f.count.listen,listeners);
+  assert.equal(f.count.saved,0);
+  assert.deepEqual(f.changed,[]);
+  f.type('[data-add] [data-title]','');
+  assert.ok(f.panel.applyProjectScope(()=>undefined));await f.idle();
+  assert.equal(picker.textContent,'全部项目');
+  assert.equal(f.get('[data-add-work]').value,'');
+  assert.ok(f.get('article[data-id]'));
+});

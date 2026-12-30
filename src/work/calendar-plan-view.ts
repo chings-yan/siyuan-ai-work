@@ -22,7 +22,7 @@ export function planTools(view:PlanView,day:string,tray:boolean,colors=''){
   return '<div class="plan-nav">'+action('prev',pageIcon('back'),'上一'+viewNames[view])+'<strong>'+title+'</strong>'+
     action('next',pageIcon('next'),'下一'+viewNames[view])+action('today','今天')+'</div>'+
     '<div class="cal-segment" role="group" aria-label="日历视图">'+choices+'</div>'+
-    '<select data-plan-category aria-label="筛选日程分类" hidden></select>'+colors+
+    '<select data-plan-category aria-label="筛选日程标签" hidden></select>'+colors+
     '<button type="button" data-plan="backlog" title="查看未安排时间的任务，拖到日历上安排时间" aria-pressed="'+flag(tray)+'">'+pageIcon('todos')+taskLabels.unscheduled+'</button>'+
     action('new',pageIcon('create')+taskLabels.create,taskLabels.create);
 }
@@ -34,7 +34,7 @@ export function eventDetails({task,meta,projectName}:ScheduleRow){
   const rules=task.done?'':scheduleRules(meta);
   const limit=deadline?'截止 '+safe(deadline.replace('T',' ')):'';
   return {
-    label:(projectName?' · 项目「'+safe(projectName)+'」':'')+(meta?.important?' · 重要':'')+(status?' · '+status:'')+(limit?' · '+limit:'')+(rules?' · '+safe(rules):''),
+    label:(projectName?' · 项目「'+safe(projectName)+'」':'')+(meta?.category?' · 标签「'+safe(meta.category)+'」':'')+(meta?.important?' · 重要':'')+(status?' · '+status:'')+(limit?' · '+limit:'')+(rules?' · '+safe(rules):''),
     progress:status==='进行中'?'进行中 · ':'',
     limit:deadline!==meta?.due?limit:'',
   };
@@ -48,17 +48,26 @@ export function eventActions(row:ScheduleRow,label:string,check=true){
     '" aria-label="'+action+' · '+safe(task.title)+'" title="'+action+'"></button>':'')+
     '<button type="button" data-event-edit aria-haspopup="dialog" aria-label="'+taskLabels.edit+' · '+label+'"></button>';
 }
+// Let complete labels wrap below a clipped first line. The browser fits each
+// bar without a resize observer or a text measurement per task.
+export function eventCaption(row:ScheduleRow,progress:string,limit:string,implicit=false){
+  const {task,meta,projectName}=row;
+  const owner=implicit||projectName===task.title?'':projectName;
+  const tag=meta?.category;
+  return '<b data-caption><span>'+progress+safe(task.title)+'</span>'+
+    (owner?'<span data-event-project>'+safe(owner)+'</span>':'')+
+    (tag&&tag!==projectName&&tag!==task.title?'<span data-event-tag>#'+safe(tag)+'</span>':'')+
+    (limit?'<span data-event-limit>'+limit+'</span>':'')+'</b>';
+}
 interface EventOptions {style?:string;body?:string;resize?:boolean;endResize?:boolean;span?:number}
 function event(row:ScheduleRow,when='',{style='',body='',resize,endResize,span=1}:EventOptions={}){
   const {task,meta}=row;
-  const category=meta?.category?' · '+safe(meta.category):'';
   const {label:detail,progress,limit}=eventDetails(row);
   if(meta?.endDay)when=planLabel(meta);
-  const label=safe((when?'计划 '+when+' · ':'')+task.title)+category+detail;
-  const extra=(limit?' · '+limit:'')+category;
+  const label=safe((when?'计划 '+when+' · ':'')+task.title)+detail;
   return '<div role="group" data-event="'+safe(task.id)+'"'+taskStyle(meta,style||barStyle(span))+barAttrs(span)+
     (task.done?' data-finished':'')+(meta?.important?' data-important':'')+' title="'+label+'" aria-label="'+label+'">'+eventActions(row,label,span!==0)+
-    (resize?'<i data-resize-start title="拖动调整开始时间"></i>':'')+body+'<b>'+progress+safe(task.title)+(extra?'<small>'+extra+'</small>':'')+'</b>'+
+    (resize?'<i data-resize-start title="拖动调整开始时间"></i>':'')+body+eventCaption(row,progress,limit,row.implicitProject)+
     (endResize?'<i data-resize title="拖动调整结束时间"></i>':'')+'</div>';
 }
 export function trayView(rows:ScheduleRow[],next?:string,back=false){

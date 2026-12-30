@@ -202,7 +202,7 @@ export class WorkService {
       if(!valid(actual)||(actual[key]||'')!==next)throw Error(label+'保存结果未能确认，请刷新核对。');
     });
   }
-  async setStatus(workId: string, status: WorkStatus, approved: boolean, guard:{expectedStatus?:WorkStatus;isCurrent?:()=>boolean}={}): Promise<void> {
+  async setStatus(workId: string, status: WorkStatus, approved: boolean, guard:{expectedStatus?:WorkStatus;isCurrent?:()=>boolean;beforeComplete?:()=>Promise<void>}={}): Promise<void> {
     if (!approved) throw new Error('请先确认修改项目状态');
     if (status !== 'planned' && !isStoredStatus(status)) throw new Error('项目状态无效');
     if(guard.isCurrent && !guard.isCurrent())throw new Error('页面或操作状态已变化，请重新确认');
@@ -210,6 +210,10 @@ export class WorkService {
     if (!work) throw new Error('项目不存在');
     if(guard.isCurrent && !guard.isCurrent())throw new Error('页面或操作状态已变化，请重新确认');
     if(guard.expectedStatus && work.status!==guard.expectedStatus)throw new Error('项目状态已变化，请刷新后重新确认');
+    if(status==='completed'&&guard.beforeComplete){
+      await guard.beforeComplete();
+      if(guard.isCurrent&&!guard.isCurrent())throw Error('页面或操作状态已变化，请重新确认');
+    }
     await this.host.setAttrs(workId, statusAttributes(status));
     if ((await this.readWork(workId))?.status !== status) throw new Error('未能确认项目状态，请刷新后查看');
   }

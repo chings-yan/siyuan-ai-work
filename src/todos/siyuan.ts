@@ -107,19 +107,24 @@ export class SiyuanTodoKernel implements TodoKernel {
   // Resolve only direct, unfinished children of this native item. The caller
   // checks collection/project membership before reading any titles.
   async openChildren(task:NativeTodo):Promise<string[]>{
-    const ids:string[]=[];
+    return (await this.openBranches(task,[task.id])).map(link=>link.id);
+  }
+
+  async openBranches(task:NativeTodo,parents:string[]){
+    if(!parents.length||parents.length>128)throw Error('子任务查询范围无效。');
+    const links:{id:string;parentId:string}[]=[],owners=new Set(parents);
     for(;;){
-      const cursor=ids.length?" and b.id>'"+ids[ids.length-1]+"'":'';
-      const rows=await this.rows(`select b.id from blocks l join blocks b on b.parent_id=l.id
-        where l.parent_id='${id(task.id)}' and l.type='l' and b.type='i' and b.subtype='t'
+      const cursor=links.length?" and b.id>'"+links[links.length-1].id+"'":'';
+      const rows=await this.rows(`select b.id,l.parent_id as parent from blocks l join blocks b on b.parent_id=l.id
+        where l.parent_id in (${parents.map(p=>"'"+id(p)+"'").join(',')}) and l.type='l' and b.type='i' and b.subtype='t'
         and b.box='${id(task.box)}' and b.root_id='${id(task.rootId)}'
         and substr(b.markdown,4,1) in (' ','/')${cursor} order by b.id`,128);
       for(const row of rows){
-        const key=id(row.id);
-        if(key===task.id||ids.length&&key<=ids[ids.length-1])throw Error('子任务列表已变化，请刷新后核对。');
-        ids.push(key);
+        const key=id(row.id),parentId=id(row.parent);
+        if(key===task.id||!owners.has(parentId)||links.length&&key<=links[links.length-1].id)throw Error('子任务列表已变化，请刷新后核对。');
+        links.push({id:key,parentId});
       }
-      if(rows.length<128)return ids;
+      if(rows.length<128)return links;
     }
   }
 
