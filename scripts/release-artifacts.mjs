@@ -9,7 +9,7 @@ import { describeArchive, prepareDistribution, safeArchivePath, sha256, verifyPr
 const scriptRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const json = value => Buffer.from(JSON.stringify(value, null, 2) + '\n');
 const publicFiles = new Set([
-  '.gitignore', 'README.md', 'LICENSE', 'CHANGELOG.md', 'RELEASE.md', 'package.json', 'package-lock.json',
+  '.gitignore', 'README.md', 'LICENSE', 'LICENSE-LEGACY.md', 'PRIVACY.md', 'THIRD-PARTY-NOTICES.md', 'CHANGELOG.md', 'RELEASE.md', 'package.json', 'package-lock.json',
   'plugin.json', 'tsconfig.json', 'icon.png', 'preview.png', 'assets/icon.svg', 'docs/BRIDGE-SETUP.md', 'docs/WORKBENCH-GUIDE.md', 'src/work/local-journal.ts',
   'licenses/simple-mind-map-MIT.txt', 'licenses/epub-ZIP-notices.txt', 'test/fixtures/reader-map-quality-samples.json', 'test/fixtures/reader-map-quality-holdout.json',
   'test/fixtures/release-copy-0410.md', 'test/fixtures/release-copy-0411.md', 'test/fixtures/release-copy-0412.md', 'test/fixtures/release-manifest-0412.json', 'test/fixtures/release-copy-0413.md', 'test/fixtures/release-manifest-0413.json', 'test/fixtures/release-copy-0421.md', 'test/fixtures/release-manifest-0421.json', 'test/fixtures/release-copy-0425.md', 'test/fixtures/release-manifest-0425.json', 'test/fixtures/release-copy-0430.md', 'test/fixtures/release-manifest-0430.json', 'test/fixtures/release-copy-0431.md', 'test/fixtures/release-manifest-0431.json', 'test/fixtures/release-copy-0432.md', 'test/fixtures/release-manifest-0432.json', 'test/fixtures/release-copy-0433.md', 'test/fixtures/release-manifest-0433.json', 'test/hermes-local-auto.test.ts', 'test/shared-ui-fixture.ts', 'test/studio-projection-fixture.ts', 'test/helpers/public-upgrade-host.ts',
@@ -21,11 +21,11 @@ const publicFiles = new Set([
   'test/fixtures/release-copy-0460.md', 'test/fixtures/release-manifest-0460.json',
   'test/fixtures/release-copy-0461.md', 'test/fixtures/release-manifest-0461.json',
   'test/fixtures/release-copy-0471.md', 'test/fixtures/release-manifest-0471.json',
-  'test/fixtures/release-copy-0480.md', 'test/fixtures/release-manifest-0480.json',
+  'test/fixtures/release-copy-0480.md', 'test/fixtures/release-manifest-0480.json', 'test/fixtures/release-copy-0484.md', 'test/fixtures/release-manifest-0484.json',
   'test/fixtures/desktop-monitor.mjs', 'test/fixtures/release-copy-0437.md', 'test/fixtures/release-manifest-0437.json',
   'test/helpers/decision.ts', 'test/helpers/desktop-entry.ts', 'test/helpers/reader-a2a-fixture.ts', 'test/helpers/reader-ai-fixture.ts', 'test/helpers/reader-native-fixture.ts', 'test/helpers/reader-pdf-fixture.ts', 'test/helpers/reader-epub-fixture.ts',
   ...['publish-0.3.25', 'publish-0.3.26', 'publish-0.3.27', 'refresh-release-copy-0.3.27',
-    'publish-0.3.28', 'publish-0.3.29', 'publish-0.4.0', 'publish-0.4.8', 'publish-0.4.9', 'publish-0.4.10', 'publish-0.4.11', 'publish-0.4.12', 'publish-0.4.13', 'publish-0.4.21', 'publish-0.4.25', 'publish-0.4.30', 'publish-0.4.31', 'publish-0.4.32', 'publish-0.4.33', 'publish-0.4.37', 'publish-0.4.43', 'publish-0.4.51', 'publish-0.4.52', 'publish-0.4.54', 'publish-0.4.58', 'publish-0.4.60', 'publish-0.4.61', 'publish-0.4.71', 'publish-0.4.80', 'publish-0.4.84'].map(name => '.github/workflows/' + name + '.yml'),
+    'publish-0.3.28', 'publish-0.3.29', 'publish-0.4.0', 'publish-0.4.8', 'publish-0.4.9', 'publish-0.4.10', 'publish-0.4.11', 'publish-0.4.12', 'publish-0.4.13', 'publish-0.4.21', 'publish-0.4.25', 'publish-0.4.30', 'publish-0.4.31', 'publish-0.4.32', 'publish-0.4.33', 'publish-0.4.37', 'publish-0.4.43', 'publish-0.4.51', 'publish-0.4.52', 'publish-0.4.54', 'publish-0.4.58', 'publish-0.4.60', 'publish-0.4.61', 'publish-0.4.71', 'publish-0.4.80', 'publish-0.4.84', 'publish-0.4.86'].map(name => '.github/workflows/' + name + '.yml'),
   ...['bridge.env.example', 'hermes-serve.env.example', 'prepare-bridge.cmd', 'start-bridge.cmd', 'reader-map-eval.ts',
     'bridge-supervisor.mjs.d.mts', 'bridge-supervisor.mjs.d.ts', 'bridge.mjs.d.mts', 'bridge.mjs.d.ts',
     'diagnose-task-read.d.mts', 'reader-document-analysis.d.mts', 'reader-map-a2a-protocol.d.mts', 'reader-map-passages.d.mts',
@@ -126,6 +126,11 @@ async function rebuildFromSnapshot(root, entries) {
 
 export async function createReleaseArtifacts(root = scriptRoot) {
   root = resolve(root);
+  // A private checkout must never enter the historic source-export path.
+  const policy = await lstat(join(root, 'internal/release-policy.json')).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (policy) throw new Error('Private development tree. Use npm run rehearse. Source export is disabled.');
   const {commit, tree, entries, modes, files} = await sourceSnapshot(root);
   const buildScripts = ['scripts/package.mjs', 'scripts/release-artifacts.mjs', 'scripts/desktop-runtime.mjs'];
   for (const name of [...buildScripts, 'tsconfig.json', 'package.json', 'package-lock.json', 'plugin.json', 'README.md', 'RELEASE.md', 'LICENSE', 'icon.png', 'preview.png', 'src/index.ts',
@@ -138,9 +143,12 @@ export async function createReleaseArtifacts(root = scriptRoot) {
   if (!entries.get('README.md').equals(entries.get('RELEASE.md'))) throw new Error('README.md and RELEASE.md must be byte-identical');
   const pkg = JSON.parse(entries.get('package.json'));
   const plugin = JSON.parse(entries.get('plugin.json'));
-  if (pkg.name !== 'siyuan-ai-collab' || pkg.version !== '0.4.84' || plugin.name !== pkg.name || plugin.version !== pkg.version || plugin.preview !== 'preview.png' ||
+  if (pkg.name !== 'siyuan-ai-collab' || !['0.4.84','0.4.86'].includes(pkg.version) || plugin.name !== pkg.name || plugin.version !== pkg.version || plugin.preview !== 'preview.png' ||
       plugin.author !== 'chings-yan' || plugin.url !== 'https://github.com/chings-yan/siyuan-ai-work' || pkg.license !== 'AGPL-3.0-only') {
     throw new Error('Official release identity, version or license differs from public source');
+  }
+  if (pkg.version === '0.4.86') for (const name of ['LICENSE-LEGACY.md', 'PRIVACY.md', 'THIRD-PARTY-NOTICES.md', '.github/workflows/publish-0.4.86.yml']) {
+    if (!entries.has(name)) throw new Error('Required public license and privacy file not tracked: ' + name);
   }
   const dist = join(root, 'dist');
   if (!(await lstat(dist)).isDirectory()) throw new Error('Release dist must be a regular project directory');

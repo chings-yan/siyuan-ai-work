@@ -1,19 +1,20 @@
+import {reviewCompletion} from '../todos/completion-review.ts';
 import {reviewSchedule} from './schedule-review.ts';
 import {getScheduleUndo,scheduleNotice,type ScheduleUndo} from '../todos/dependencies.ts';
-import {taskLabels} from '../todos/labels.ts';
+import {repeatReceipt,taskLabels} from '../todos/labels.ts';
 import type {VerifyGroupWork,WorkGroupScope} from '../todos/types.ts';
 import type {TodoMeta,TodoPlan,TodoService} from '../todos/service.ts';
 import {markDailyNotes,type DailyNoteLinks} from './daily-notes.ts';
 import {monthBars,monthTaskLimit,barAttrs,barStyle,edges,renderBars} from './calendar-bars.ts';
 import {CalendarDrag} from './calendar-drag.ts';
-import {eventDetails,moreLabel,safe} from './calendar-plan-view.ts';
+import {eventActions,eventDetails,moreLabel,safe} from './calendar-plan-view.ts';
 import {clockRange,slotLabel,visibleSlot,dayKeys,defaultCalendarView,fieldsFor,fromMeta,moveDeadline,type PlanView,type Scheduled,type ScheduleRow,type Slot} from './calendar-schedule.ts';
 import {readAgenda,type AgendaDay} from './home-agenda-data.ts';
 import {taskStyle} from './task-tint.ts';
 import {monthOverview} from './calendar-overview.ts';
 import type {OpenCalendar} from './home-calendar.ts';
 
-export type AgendaService=Pick<TodoService,'read'|'kernel'|'reschedule'>&{verifyGroupWork?:VerifyGroupWork;dailyNotes?:DailyNoteLinks};
+export type AgendaService=Pick<TodoService,'read'|'kernel'|'reschedule'>&Partial<Pick<TodoService,'toggle'>>&{verifyGroupWork?:VerifyGroupWork;dailyNotes?:DailyNoteLinks};
 export interface AgendaHost {
   root:HTMLElement;
   projectNames?():ReadonlyMap<string,string>;
@@ -27,11 +28,11 @@ interface AgendaPort extends AgendaHost {
   select(day:string):void;
   visible():boolean;
 }
-type Undo={scheduleUndo?:ScheduleUndo;row:ScheduleRow;previous?:TodoMeta};
+type Undo={toggle?:boolean;scheduleUndo?:ScheduleUndo;row:ScheduleRow;previous?:TodoMeta};
 const previewLines=8;
 const weekdays='一二三四五六日';
 const label=(day:string)=>Number(day.slice(5,7))+'月'+Number(day.slice(8))+'日';
-const card=(row:Scheduled,day:string,names?:ReadonlyMap<string,string>,daily=false,span?:number)=>{
+const card=(row:Scheduled,day:string,canCheck:boolean,names?:ReadonlyMap<string,string>,daily=false,span?:number)=>{
   const {task,slot,meta}=row;
   const part=visibleSlot(slot,day);
   const range=!!slot.endDay&&part.start===undefined;
@@ -43,8 +44,8 @@ const card=(row:Scheduled,day:string,names?:ReadonlyMap<string,string>,daily=fal
   const title='计划 '+(slot.endDay?slotLabel(slot):label(slot.day)+' '+time)+' · '+name+(category?' · '+category:'')+detail;
   const project=daily?(projectName?safe(projectName):meta?.workId?'':'未分配'):'';
   const notes=[limit,project,category===project?'':category].filter(Boolean).join(' · ');
-  return `<button type="button" data-event="${safe(task.id)}"${taskStyle(meta,barStyle(span??1))}${barAttrs(span??1)}${span===undefined&&part.start!==undefined?' data-timed':''}${meta?.important?' data-important':''}${task.done?' data-finished':''}
-    title="${title}" aria-label="${taskLabels.edit} · ${title}" aria-haspopup="dialog">${span===undefined?'':edges(row,day)}<time${range?' data-range':''}>${time.slice(0,5)}${time.length>5?'<span>'+time.slice(5)+'</span>':''}</time><b>${progress}${name}</b>${notes?'<small>'+notes+'</small>':''}</button>`;
+  return `<div role="group" data-event="${safe(task.id)}"${taskStyle(meta,barStyle(span??1))}${barAttrs(span??1)}${part.start!==undefined?' data-timed':''}${meta?.important?' data-important':''}${task.done?' data-finished':''}
+    title="${title}">${eventActions(row,title,canCheck)}${span===undefined?'':edges(row,day)}<time${range?' data-range':''}>${time.slice(0,5)}${time.length>5?'<span>'+time.slice(5)+'</span>':''}</time><b>${progress}${name}</b>${notes?'<small>'+notes+'</small>':''}</div>`;
 };
 
 // Only the visible period and the latest reversible move are retained. The
@@ -122,7 +123,7 @@ export class HomeAgenda {
   private paint(today:string,status='',failed=false){
     const board=this.el.querySelector<HTMLElement>('[data-agenda-body]')!;
     const focus=this.el.ownerDocument.activeElement as HTMLElement|null;
-    const previous=focus&&board.contains(focus)?focus.dataset:undefined;
+    const previous=focus&&board.contains(focus)?focus:undefined;
     const month=this.view==='month',daily=this.view==='day';
     const offset=month||daily?(new Date(this.dates[0]+'T12:00').getDay()+6)%7:0;
     const axis=month?'<div class="hc-weekdays" aria-hidden="true">'+[...weekdays].map(w=>'<span>周'+w+'</span>').join('')+'</div>':'';
@@ -133,8 +134,8 @@ export class HomeAgenda {
     const cells=this.dates.map((day,index)=>{
       const group=this.days.get(day),total=group?.total??0,rows=group?.rows??[];
       const lanes=bars?.[index];
-      const cards=lanes?renderBars(lanes,({row,span})=>card(row,day,names,false,span)):
-        rows.map(row=>card(row,day,names,daily)).join('');
+      const cards=lanes?renderBars(lanes,({row,span})=>card(row,day,!!this.api.toggle,names,false,span)):
+        rows.map(row=>card(row,day,!!this.api.toggle,names,daily)).join('');
       const current=day===today,selected=day===this.selected;
       const count=total?' · '+total+' 项日程，已完成 '+group!.done+' 项':'';
       const more=total-(month?Math.min(rows.length,max(index)):rows.length);
@@ -147,7 +148,7 @@ export class HomeAgenda {
           ${dateText}</button>
         <div class="ha-slots">${cards}
           ${more?`<button type="button" data-agenda-action="day" aria-label="${moreLabel(more)}，查看${label(day)}全部 ${total} 项日程">${moreLabel(more)}</button>`:''}
-          ${(!month&&rows.length)||this.group?.works.size===0?'':`<button type="button" data-agenda-action="add" aria-label="${label(day)} ${taskLabels.create}" title="${label(day)} ${taskLabels.create}">+</button>`}
+          ${(!month&&rows.length)||(this.group?.choices??this.group?.works)?.size===0?'':`<button type="button" data-agenda-action="add" aria-label="${label(day)} ${taskLabels.create}" title="${label(day)} ${taskLabels.create}">+</button>`}
         </div></div>`;
     });
     const period=month?'本月':daily?'当天':'本周';
@@ -163,8 +164,11 @@ export class HomeAgenda {
         ()=>!this.disposed&&this.version===ticket&&this.port.visible());
     }
     if(previous){
-      const next=Array.from(board.querySelectorAll<HTMLButtonElement>('button')).find(b=>
-        (previous.event&&b.dataset.event===previous.event)||(previous.agendaDate&&b.dataset.agendaDate===previous.agendaDate));
+      const id=previous.closest<HTMLElement>('[data-event]')?.dataset.event;
+      const selector=previous.hasAttribute('data-event-check')?'[data-event-check]':'[data-event-edit]';
+      const next=id?Array.from(board.querySelectorAll<HTMLElement>('[data-event]')).find(el=>
+        el.dataset.event===id&&!el.hasAttribute('data-tail'))?.querySelector<HTMLElement>(selector):
+        Array.from(board.querySelectorAll<HTMLElement>('[data-agenda-date]')).find(b=>b.dataset.agendaDate===previous.dataset.agendaDate);
       (next??board.querySelector<HTMLElement>('[data-selected] [data-agenda-date]'))?.focus({preventScroll:true});
     }
   }
@@ -192,7 +196,14 @@ export class HomeAgenda {
     if(cmd==='retry'){this.port.changed();return;}
     if(cmd==='undo'&&this.undo){
       const {row,previous}=this.undo;
-      void this.move(row,previous?.due?fromMeta(previous):undefined,previous??null);
+      if(this.undo.toggle)void this.toggle(row,true);
+      else void this.move(row,previous?.due?fromMeta(previous):undefined,previous??null);
+      return;
+    }
+    const source=target.closest<HTMLElement>('[data-event]');
+    if(source&&button?.hasAttribute('data-event-check')){
+      const row=this.row(source);
+      if(row&&!this.loading)void this.toggle(row);
       return;
     }
     if(day&&day!==this.selected)this.select(day);
@@ -202,31 +213,36 @@ export class HomeAgenda {
     }
     if(this.group?.works.size===0)return;
     if(cmd==='day')this.port.open(this.selected,true,{kind:'day'});
-    else if(cmd==='new'||cmd==='add'||(day&&!button))this.port.open(this.selected,true,{kind:'new'});
-    else if(button?.dataset.event&&!this.loading){
-      const row=this.row(button);
+    else if(cmd==='new'||cmd==='add'||(day&&!button&&!source)){
+      if((this.group?.choices??this.group?.works)?.size!==0)this.port.open(this.selected,true,{kind:'new'});
+    }
+    else if(source&&!this.loading){
+      const row=this.row(source);
       if(row)this.port.open(day??row.slot.day,true,{kind:'edit',id:row.task.id});
     }
+  }
+  private async toggle(row:ScheduleRow,undo=false){
+    if(!this.api.toggle)return;
+    await this.write(row,'任务状态未确认，请核对最新日程。',async(group,current)=>{
+      if(!undo&&!await reviewCompletion(this.el,this.api,row.task,row.meta,current))return;
+      const saved=undo&&row.task.undoRepeat?await this.api.toggle!(row.task,group):
+        await this.api.toggle!(row.task,group,row.meta??null);
+      if(!current())return;
+      this.undo=undo?undefined:{row:{task:saved,meta:row.meta},toggle:true};
+      this.message=undo?'已撤销':saved.advancedTo?repeatReceipt(saved.advancedTo,false):
+        saved.done?'已标记完成':'已标记为未完成';
+    });
   }
   private async move(row:ScheduleRow,slot?:Slot,restore?:TodoMeta|null,date?:string){
     const undo=restore!==undefined;
     const pin=undo?(restore?.deadline===undefined?{deadline:undefined}:{}):moveDeadline(row.meta);
     const fields:TodoPlan={...fieldsFor(slot),...pin};
     if(row.meta?.endDay&&!slot?.endDay)fields.endDay=undefined;
-    if(this.saving||this.disposed||this.loading||!this.port.visible()||
-       (fields.due===row.meta?.due&&fields.endDay===row.meta?.endDay&&fields.endTime===row.meta?.endTime))return;
-    const version=this.version;
-    this.saving=true;
-    this.el.setAttribute('aria-busy','true');
-    try{
-      const group=this.group;
-      if(group&&this.api.verifyGroupWork){
-        if(!row.meta?.workId||!await this.api.verifyGroupWork(row.meta.workId,group))throw Error();
-        if(this.disposed||this.version!==version)return;
-      }
+    if(fields.due===row.meta?.due&&fields.endDay===row.meta?.endDay&&fields.endTime===row.meta?.endTime)return;
+    await this.write(row,'改期未确认，请核对最新日程。',async(group,current)=>{
       const state=await this.api.reschedule(row.task,row.meta,fields,group,restore,undo?this.undo?.scheduleUndo:undefined,
-        undo?undefined:reviewSchedule(this.el,this.api.kernel,()=>!this.disposed&&this.version===version&&this.port.visible()));
-      if(this.disposed||this.version!==version)return;
+        undo?undefined:reviewSchedule(this.el,this.api.kernel,current));
+      if(!current())return;
       const meta=state.items[row.task.id];
       const moved=meta?.due!==row.meta?.due||meta?.endDay!==row.meta?.endDay||meta?.endTime!==row.meta?.endTime||meta?.deadline!==row.meta?.deadline;
       this.undo=undo||!moved?undefined:{row:{task:row.task,meta},previous:row.meta,scheduleUndo:getScheduleUndo(state)};
@@ -234,14 +250,28 @@ export class HomeAgenda {
       this.message=undo?'已撤销改期':'已安排到 '+(actual!.endDay?slotLabel(actual!):label(actual!.day)+' · '+clockRange(actual!))+scheduleNotice(state);
       if(date&&actual?.endDay&&actual.day<=date&&date<=actual.endDay)this.select(date);
       else if(actual&&this.dates.includes(actual.day))this.select(actual.day);
+    });
+  }
+  private async write(row:ScheduleRow,failure:string,apply:(group:WorkGroupScope|undefined,current:()=>boolean)=>Promise<void>){
+    if(this.saving||this.disposed||this.loading||!this.port.visible())return;
+    const version=this.version,group=this.group;
+    const current=()=>!this.disposed&&this.version===version&&this.port.visible();
+    this.saving=true;this.drag.cancel();
+    this.el.setAttribute('aria-busy','true');
+    try{
+      if(group&&this.api.verifyGroupWork){
+        if(!row.meta?.workId||!await this.api.verifyGroupWork(row.meta.workId,group))throw Error();
+        if(!current())return;
+      }
+      await apply(group,current);
     }catch(error){
-      if(this.disposed||this.version!==version)return;
+      if(!current())return;
       this.undo=undefined;
-      this.message=error instanceof Error&&error.message==='已取消改期。'?error.message:'改期未确认，请核对最新日程。';
+      this.message=error instanceof Error&&error.message==='已取消改期。'?error.message:failure;
     }finally{
       this.saving=false;
       if(this.version===version)this.receiptVersion=version+1;
-      this.port.changed();
+      if(!this.disposed)this.port.changed();
     }
   }
   dispose(){

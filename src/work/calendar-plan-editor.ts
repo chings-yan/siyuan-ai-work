@@ -1,3 +1,5 @@
+import type {ScheduleReview} from '../todos/schedule-review.ts';
+import {confirmProjectMove} from '../todos/project-move-warning.ts';
 import type {TaskColors} from './task-color.ts';
 import {taskNameField} from '../todos/task-name.ts';
 import {dismissIcon} from '../todos/task-window.ts';
@@ -15,28 +17,34 @@ import {taskFocusButton,updateTaskFocusButton,type TaskFocusPort} from './task-f
 import {checkDay,fieldsFor,minutes,timeString,type ScheduleRow,type ScheduleService,type Slot} from './calendar-schedule.ts';
 
 function workspace(group:WorkGroupScope,row?:ScheduleRow){
-  const {works}=group,name=safe(group.name||'未分组');
-  if(row)return '<small class="plan-owner">'+name+' · '+safe(works.get(row.meta?.workId??'')||'项目暂不可用')+'</small>';
+  const works=group.choices??group.works,name=safe(group.name||'未分组');
+  if(row)return '<small class="plan-owner">'+name+' · '+safe(group.works.get(row.meta?.workId??'')||'项目暂不可用')+'</small>';
   const options=Array.from(works,([id,title])=>'<option value="'+safe(id)+'">'+safe(title)+'</option>').join('');
   return '<label>项目 · '+name+'<select name="work" aria-label="项目" required>'+
     (works.size===1?'':'<option value="">选择项目</option>')+options+'</select></label>';
 }
 
-export type PlanWorks=(id?:string)=>Promise<{id:string;title:string;unavailable?:boolean}[]>;
+export type PlanWorks=(id?:string)=>Promise<{id:string;title:string;unavailable?:boolean;completed?:boolean}[]>;
 export class PlanEditor {
   readonly documents?:DocumentPicker;
   get renamed(){
     const input=this.form.querySelector<HTMLInputElement>('[name=taskName]');
     return !!input&&input.value.trim()!==this.row?.task.title;
   }
-  get edited(){return this.renamed||this.form.hasAttribute('data-edited')||!!this.documents?.dirty;}
+  get workId(){
+    const select=this.field('work');
+    return select?select.value||undefined:this.row?.meta?.workId;
+  }
+  get reassigned(){return !!this.row&&this.workId!==this.row.meta?.workId;}
+  get edited(){return this.reassigned||this.renamed||this.form.hasAttribute('data-edited')||!!this.documents?.dirty;}
   readonly form:HTMLFormElement;
+  private movePrompt?:AbortController;
   private ready:boolean;
   private loadingWorks=false;
   private unwatchFocus?:()=>void;
   private previousStart?:number;
   constructor(host:HTMLElement,api:ScheduleService,slot:Slot,readonly row?:ScheduleRow,
-      category?:string,names:readonly string[]=[],private readonly group?:WorkGroupScope,works?:PlanWorks,canOpenSource=false,
+      category?:string,names:readonly string[]=[],private readonly group?:WorkGroupScope,private readonly works?:PlanWorks,canOpenSource=false,
       focus?:TaskFocusPort,canOpenTimeline=false,private readonly optionalPlan=false,colors?:TaskColors){
     const editing=!!row;
     this.ready=editing;
@@ -47,6 +55,9 @@ export class PlanEditor {
     form.noValidate=true;
     const start=timeString(this.previousStart);
     const end=slot.start===undefined?'10:00':slot.end!==undefined&&slot.end<1440?timeString(slot.end):'';
+    const owner=row?.meta?.workId;
+    const current=owner?group?.works.get(owner)||row?.projectName||'项目':taskLabels.unassigned;
+    const assign='<label data-plan-owner>归属'+action('assign','<span>'+safe(current)+'</span>',editing?'更改项目':'选择项目')+'</label>';
     const title='<strong>'+(editing?taskLabels.edit:taskLabels.create)+'</strong>';
     form.innerHTML='<div class="plan-heading">'+title+
       (focus&&row&&!row.task.done?taskFocusButton(focus.getState(row.task.id),false)+
@@ -62,9 +73,8 @@ export class PlanEditor {
       '<label>结束时间（可选）<input name="end" type="time" value="'+end+'"></label></div>'+
       '<label class="plan-check"><input name="midnight" type="checkbox" '+(slot.end===1440?'checked':'')+'>至结束日 24:00</label></div>'+
       timeFields(row?.meta)+
-      '<div class="plan-pair">'+(group?workspace(group,row):row?
-        '<small class="plan-owner" data-plan-owner>归属 · '+(row.meta?.workId?'项目':'收集箱')+'</small>':works?
-        '<label>归属'+action('assign',taskLabels.unassigned,'选择项目')+'</label>':'')+
+      '<div class="plan-pair">'+(group&&(!row||!works)?workspace(group,row):works?assign:row?
+        '<small class="plan-owner">归属 · '+safe(current)+'</small>':'')+
       '<label>分类'+categoryInput('category',row?row.meta?.category:category)+'</label></div>'+
       (row&&api.documents?documentField:'')+
       '<label>备注<textarea name="note" maxlength="500" rows="2" placeholder="选填，仅显示在工作台">'+safe(row?.meta?.note||'')+'</textarea></label>'+
@@ -91,11 +101,18 @@ export class PlanEditor {
       });
     }
     if(row)form.oninput=e=>{
-      if((e.target as HTMLInputElement).name!=='taskName')form.dataset.edited='';
+      const key=(e.target as HTMLInputElement).name;
+      if(key!=='taskName'&&key!=='work')form.dataset.edited='';
     };
     form.onchange=e=>{
       const key=(e.target as HTMLInputElement).name;
       if(key==='taskName')return;
+      if(key==='work'){
+        const timeline=form.querySelector<HTMLElement>('[data-plan=timeline]');
+        if(timeline)timeline.hidden=this.reassigned;
+        form.querySelector('.plan-error')!.textContent='';
+        return;
+      }
       if(row)form.dataset.edited='';
       if(key==='end'&&this.field('end').value==='00:00'){
         this.field('midnight').checked=true;this.field('end').value='';
@@ -120,16 +137,17 @@ export class PlanEditor {
   focusResult(message:string){
     this.form.querySelector<HTMLElement>('[data-plan-focus-status]')!.textContent=message;
   }
-  dispose(){this.documents?.dispose();this.unwatchFocus?.();this.unwatchFocus=undefined;}
+  dispose(){this.movePrompt?.abort();this.documents?.dispose();this.unwatchFocus?.();this.unwatchFocus=undefined;}
   private async showOwner(id:string,works:PlanWorks){
-    const label=this.form.querySelector<HTMLElement>('[data-plan-owner]')!;
+    const label=this.form.querySelector<HTMLElement>('[data-plan=assign] span')!;
     // Only resolve the selected task's owner. Keep editing available if it is offline.
     let title='';
     try {
       if(validId(id))title=(await works(id)).find(w=>w.id===id&&!w.unavailable)?.title??'';
     }catch{ /* Keep the existing assignment. */ }
     if(label.isConnected){
-      label.textContent='归属 · '+(title||'项目暂不可用');
+      label.textContent=title||'项目暂不可用';
+      label.parentElement!.title='更改项目 · '+label.textContent;
       if(!title)this.form.querySelector('[data-plan=timeline]')?.remove();
     }
   }
@@ -151,36 +169,62 @@ export class PlanEditor {
     this.form.querySelector<HTMLButtonElement>('[data-plan=save]')!.disabled=locked||!this.ready||this.loadingWorks;
     this.form.inert=locked;
   }
-  async chooseWork(works:PlanWorks){
+  async chooseWork(){
     const button=this.form.querySelector<HTMLButtonElement>('[data-plan=assign]');
-    if(!button||this.loadingWorks||this.group||this.row)return;
+    if(!button||!this.works||this.loadingWorks)return;
     this.loadingWorks=true;
     button.disabled=true;
     this.setSaving(false);
     try{
-      const rows=await works();
+      const rows=await this.works();
       if(!this.form.isConnected)return;
-      const options=rows.filter(w=>!w.unavailable&&validId(w.id));
-      if(!options.length){this.error('没有可用项目，可直接添加到收集箱。');return;}
+      const current=this.row?.meta?.workId;
+      const options=rows.filter(w=>!w.unavailable&&validId(w.id)&&(!w.completed||w.id===current));
+      if(!options.length&&!current){
+        this.error(this.row?'没有可用项目，请先新建项目。':'没有可用项目，可直接添加到收集箱。');return;
+      }
       const select=this.form.ownerDocument.createElement('select');
       select.name='work';
+      select.setAttribute('aria-label','归属');
+      // An offline or archived original is still the selected value until
+      // the user explicitly chooses another project or the inbox.
       select.innerHTML='<option value="">'+taskLabels.unassigned+'</option>'+
+        (current&&!options.some(w=>w.id===current)?'<option value="'+safe(current)+'">原项目（暂不可用）</option>':'')+
         options.map(w=>'<option value="'+w.id+'">'+safe(w.title)+'</option>').join('');
+      select.value=current??'';
       button.replaceWith(select);
       this.form.querySelector('.plan-error')!.textContent='';
       select.focus();
       try{select.showPicker?.();}catch{/* User activation can expire during lookup. */}
     }catch{
-      if(this.form.isConnected)this.error('暂时无法读取项目，可重试或直接添加到收集箱。');
+      if(this.form.isConnected)this.error(this.row?'暂时无法读取项目，请重试。原归属已保留。':'暂时无法读取项目，可重试或直接添加到收集箱。');
     }finally{
       this.loadingWorks=false;
       button.disabled=false;
       if(this.form.isConnected)this.setSaving(false);
     }
   }
+  async prepareMove(review:ScheduleReview){
+    const target=this.workId;
+    const verify=async()=>{
+      if(target&&!(await this.works?.(target))?.some(w=>w.id===target&&!w.unavailable))
+        throw Error('项目暂不可用，请重新选择归属。');
+      if(!review.current()||!this.form.isConnected)throw Error('已关闭任务编辑。');
+    };
+    await verify();
+    review.confirmMove=async impact=>{
+      const host=this.form.parentElement;
+      if(!host||!review.current())return false;
+      const destination=target?'「'+this.form.querySelector<HTMLSelectElement>('[name=work]')!.selectedOptions[0].textContent+'」':'收集箱';
+      this.movePrompt=new AbortController();
+      if(!await confirmProjectMove(host,this.movePrompt.signal,destination,impact))return false;
+      await verify();
+      return true;
+    };
+  }
   private async destination(api:ScheduleService,updateSuggestions?:(names:readonly string[])=>void){
     const book=this.form.querySelector<HTMLElement>('.plan-book')!;
-    if(this.group&&!this.group.works.size){
+    if(this.group&&!(this.group.choices??this.group.works).size){
       book.textContent='本组没有可用项目，请返回首页选择其他分组。';
       return;
     }
@@ -210,13 +254,16 @@ export class PlanEditor {
     if(!this.ready||this.loadingWorks)return;
     const title=this.field('title')?.value.trim(),notebook=this.field('notebook')?.value;
     if(!this.row&&!title){this.error('请填写任务名称。');this.field('title').focus();return;}
-    const workId=this.field('work')?.value;
+    const workId=this.workId;
     if(this.group&&!this.row&&(!workId||!this.group.works.has(workId))){
       this.error('请选择本组内的项目。');this.field('work')?.focus();return;
     }
     if(notebook===''){this.error('请选择存放收集箱的笔记本。');return;}
     const day=this.field('date').value;
-    const unscheduled=this.optionalPlan&&!day&&!this.field('date').validity.badInput;
+    // A tray date is a suggestion, never part of a project-only move.
+    const unscheduled=this.optionalPlan&&!day&&!this.field('date').validity.badInput||
+      this.reassigned&&!this.row?.meta?.due&&!this.optionalPlan&&day===this.field('date').defaultValue&&
+      !this.field('endDay').value&&this.field('allDay').checked;
     if(!unscheduled&&!checkDay(day)){this.error('请填写有效日期。');return;}
     const slot:Slot={day};
     if(!unscheduled){

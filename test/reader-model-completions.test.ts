@@ -7,6 +7,8 @@ import {join} from 'node:path';
 import test, {type TestContext} from 'node:test';
 // @ts-expect-error The Bridge HTTP handler is a native Node module.
 import {createReaderRunRoutes} from '../scripts/reader-map-a2a.mjs';
+// @ts-expect-error Production ACL helper is native ESM.
+import {restrictPrivatePath} from '../scripts/bridge-private-file.mjs';
 import {mapPrompt, reviewPrompt} from '../scripts/reader-map-a2a-protocol.mjs';
 import {readGenerationCatalog} from '../src/reader/work-map-types.ts';
 import {BridgeError,createBridgeClient} from '../src/bridge.ts';
@@ -64,6 +66,7 @@ async function fixture(t:TestContext) {
   const {base,calls,service}=await modelEndpoint(t), bridges:Server[]=[];
   const config={value:{baseUrl:base+'/v1',model,apiKey,revision:1} as Profile|null};
   t.after(async()=>{for(const b of bridges)await close(b);await rm(directory,{recursive:true,force:true});});
+  if(process.platform==='win32')await restrictPrivatePath(directory,true);
   async function start(env:Record<string,string>={},capability=CAP,timeout=3000) {
     const run=createReaderRunRoutes({directory,capability,timeoutMs:100,apiTimeoutMs:timeout,env,fetchImpl:fetch,
       apiSettings:{readProfiles:async()=>config.value?[{

@@ -77,7 +77,9 @@ export class SiYuanWorkHost implements WorkHost {
   /** Only the already registered IDs are eligible. Older kernels may lack
    * batch attrs, so degrade per item with a bounded number of requests. */
   async selectableWorks(ids:readonly string[], signal?:AbortSignal) {
-    type Choice={id:string;title:string;unavailable?:boolean};
+    type Choice={id:string;title:string;unavailable?:boolean;completed?:boolean};
+    const choice=(id:string,title:string,attrs?:Record<string,string>):Choice=>
+      attrs?.['custom-ai-work-status']==='completed'?{id,title,completed:true}:{id,title};
     const choices:Choice[]=[];
     const unavailable=(id:string):Choice=>({id,title:'暂不可读取的项目 · '+id,unavailable:true});
     const single=async(id:string):Promise<Choice>=>{
@@ -86,7 +88,7 @@ export class SiYuanWorkHost implements WorkHost {
         const attrs=await this.getAttrs(id);
         if(!signal?.aborted&&attrs['custom-ai-work-v0']==='1'){
           const title=await this.getDocumentTitle(id);
-          if(title)return {id,title};
+          if(title)return choice(id,title,attrs);
         }
       }catch{/* Keep the remaining registered choices usable. */}
       return unavailable(id);
@@ -112,7 +114,7 @@ export class SiYuanWorkHost implements WorkHost {
           for(const id of batch){
             if(signal?.aborted)break;
             const title=titles.get(id);
-            choices.push(title?{id,title}:attrs.has(id)?unavailable(id):await single(id));
+            choices.push(title?choice(id,title,attrs.get(id)):attrs.has(id)?unavailable(id):await single(id));
           }
           continue;
         }catch{/* Retry validated IDs individually on old or incompatible hosts. */}

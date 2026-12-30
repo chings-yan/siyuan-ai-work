@@ -6,12 +6,12 @@ import {safe} from './calendar-plan-view.ts';
 
 // A project is the single owner of a task. Offer only unassigned inbox tasks
 // here. Moving between projects has its own review for dependencies and links.
-export function mountInboxPicker(dialog:HTMLDialogElement,service:Pick<TodoService,'kernel'|'read'>,
+export function mountInboxPicker(dialog:HTMLElement,service:Pick<TodoService,'kernel'|'read'>,
     project:string,today:string,live:()=>boolean,select:(task:NativeTodo,state:TodoState)=>void){
-  dialog.innerHTML='<h3>关联已有任务</h3><p>从收集箱选择一项未分配的任务，归入'+
+  dialog.innerHTML='<p>从收集箱选择一项未分配的任务，归入'+
     (project?'「'+safe(project)+'」':'当前项目')+'。原文和排期保留。</p>'+
     '<input type="search" aria-label="搜索收集箱任务" placeholder="搜索收集箱任务" maxlength="128" autocomplete="off">'+
-    '<div data-pt-options role="status"></div><footer><button type="button" data-pt="dismiss">取消</button></footer>';
+    '<div data-pt-options role="status"></div><footer><button type="button" data-pt="cancel">取消</button></footer>';
   const input=dialog.querySelector('input')!,list=dialog.querySelector<HTMLElement>('[data-pt-options]')!;
   const cursors:(string|undefined)[]=[undefined];
   let timer:ReturnType<typeof setTimeout>|undefined,version=0;
@@ -31,7 +31,7 @@ export function mountInboxPicker(dialog:HTMLDialogElement,service:Pick<TodoServi
         list.innerHTML=(rows.map((task,i)=>{
           const date=taskScheduleText(state.items[task.id],task.done,today);
           return '<button type="button" data-pt-candidate="'+i+'"><span>'+safe(task.title||'未命名任务')+
-            (date?'<small>'+safe(date)+'</small>':'')+ '</span><b>关联</b></button>';
+            (date?'<small>'+safe(date)+'</small>':'')+ '</span><b>移入项目</b></button>';
         }).join('')||(next?'本页没有匹配的任务。':input.value.trim()?'没有找到匹配的任务。':'暂无未分配的任务。'))+
           (cursors.length>1?'<button type="button" data-pt-prev>上一页</button>':'')+
           (next?'<button type="button" data-pt-next>下一页</button>':'');
@@ -54,11 +54,13 @@ export function mountInboxPicker(dialog:HTMLDialogElement,service:Pick<TodoServi
     };
     if(wait)timer=setTimeout(fetch,180);else void fetch();
   }
-  input.oninput=e=>{if(!(e as InputEvent).isComposing){cursors.length=1;search(true);}};
+  const filter=()=>{cursors.length=1;search(true);};
+  input.addEventListener('compositionend',filter);
+  input.oninput=e=>{if(!(e as InputEvent).isComposing)filter();};
   input.onkeydown=e=>{
     if(e.key==='Enter'&&!e.isComposing){e.preventDefault();cursors.length=1;search();}
     if(e.key==='Escape'&&e.isComposing)e.stopPropagation();
   };
   search();
-  return ()=>{version++;clearTimeout(timer);list.onclick=null;};
+  return ()=>{input.removeEventListener('compositionend',filter);version++;clearTimeout(timer);list.onclick=null;};
 }

@@ -13,6 +13,13 @@ dialog[data-task-palette]{
 dialog[data-task-palette]::backdrop{background:color-mix(in srgb,var(--b3-mask-background,var(--hwb-ink)) 30%,transparent)}
 dialog[data-task-palette] :is(fieldset,button,input){font:inherit;box-sizing:border-box;border:none;margin:0;min-width:0}
 dialog[data-task-palette] fieldset{padding:0}
+dialog[data-task-palette] [hidden]{display:none!important}
+dialog[data-task-palette] [data-tag-review] p{line-height:1.65;color:var(--hwb-label);font-size:14px}
+dialog[data-task-palette] [data-tag-review] input{width:100%;margin-bottom:12px}
+dialog[data-task-palette] [data-delete]{color:var(--b3-theme-error,var(--hwb-link))!important}
+dialog[data-task-palette] [data-tag-fields] .tc-top{flex-wrap:wrap;gap:4px}
+dialog[data-task-palette] [data-tag-title]{flex:1 1 70px;overflow-wrap:anywhere}
+dialog[data-task-palette] button[data-confirm]{background:var(--hwb-link);color:var(--hwb-paper)}
 dialog[data-task-palette] :is(button,input){background:var(--hwb-wash);color:var(--hwb-ink);font-size:13px;padding:5px 9px;line-height:20px;border-radius:8px;min-height:30px}
 dialog[data-task-palette] button{cursor:pointer;background:transparent;white-space:nowrap;flex-shrink:1}
 dialog[data-task-palette] :is(.tc-top,.tc-tags,.tc-footer) button{color:var(--hwb-ink)}

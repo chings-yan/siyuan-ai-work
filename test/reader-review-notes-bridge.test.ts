@@ -4,6 +4,8 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createBridgeClient, type ReaderReviewRunKey } from '../src/bridge.ts';
+// @ts-expect-error The permission helper ships as native ESM.
+import { restrictPrivatePath } from '../scripts/bridge-private-file.mjs';
 import { BEARER, CAP, SOURCE, TITLE, WORK, hash, setup } from './helpers/reader-a2a-fixture.ts';
 
 const reviews = '/reader/review-runs';
@@ -163,6 +165,10 @@ test('a v2 intent written with the shipped MAC continues its article-only task o
   await mkdir(directory, { mode: 0o700 });
   const path = join(directory, hash(ids.operationId) + '.intent.json');
   await writeFile(path, oldIntent, { mode: 0o600 });
+  if (process.platform === 'win32') {
+    await restrictPrivatePath(directory, true);
+    await restrictPrivatePath(path, false);
+  }
   f.tasks.push({ id: taskId, contextId, scope: '/research/' });
   const restarted = await f.bridge();
   const response = await restarted(reviews + '/inspect', key);

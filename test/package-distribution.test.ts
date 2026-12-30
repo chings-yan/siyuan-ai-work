@@ -13,7 +13,7 @@ const project = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const cache = join(project, '.cache');
 const windowsEntries = ['prepare-bridge.cmd', 'start-bridge.cmd'];
 const runtimeSources = [
-  'desktop-runtime.mjs', 'bridge.mjs', 'bridge-supervisor.mjs', 'pair.mjs', 'bridge-config.mjs', 'bridge-metadata.mjs', 'studio-client.mjs',
+  'desktop-runtime.mjs', 'desktop-bridge.mjs', 'bridge.mjs', 'bridge-supervisor.mjs', 'pair.mjs', 'bridge-config.mjs', 'bridge-metadata.mjs', 'studio-client.mjs',
   'chat-codex.mjs', 'codex-subscription.mjs', 'chat-model-routes.mjs', 'model-api-wire.mjs', 'provider-model-discovery.mjs',
   'reader-map-a2a.mjs', 'reader-map-a2a-protocol.mjs', 'reader-map-a2a-store.mjs', 'reader-map-passages.mjs', 'reader-document-analysis.mjs', 'reader-learning-contract.mjs',
   'reader-hermes-studio.mjs', 'reader-hermes-serve.mjs', 'reader-api-identity.mjs', 'reader-api-settings.mjs', 'reader-codex.mjs', 'reader-model-completions.mjs', 'reader-reasoning.mjs',
@@ -54,7 +54,7 @@ test('marketplace manifests identify the complete Windows desktop upgrade', asyn
   const [plugin, pkg, lock] = await Promise.all(['plugin.json', 'package.json', 'package-lock.json'].map(load));
   for (const item of [plugin, pkg, lock, lock.packages['']]) {
     assert.equal(item.name, 'siyuan-ai-collab');
-    assert.equal(item.version, '0.4.84');
+    assert.equal(item.version, '0.4.86');
   }
   assert.equal(plugin.author, 'chings-yan');
   assert.deepEqual(plugin.displayName, {default: '读 · 行', 'zh-CN': '读 · 行 阅读与任务'});
@@ -68,8 +68,8 @@ test('marketplace manifests identify the complete Windows desktop upgrade', asyn
   assert.equal(plugin.description['zh-CN'], card);
   assert.ok(readme.startsWith('# ' + plugin.displayName.default + '\n\n'));
   assert.ok(readme.startsWith(opening + '\n\n## 试着安排一次阅读\n'));
-  assert.ok(readme.indexOf('\n## 版本更新\n\n### 0.4.84 ') > readme.indexOf('## 试着安排一次阅读'));
-  assert.ok(readme.endsWith("[完整使用指南](https://github.com/chings-yan/siyuan-ai-work/blob/v0.4.84/docs/WORKBENCH-GUIDE.md) · [链滴反馈帖](https://ld246.com/article/1794189009556)\n"));
+  assert.ok(readme.indexOf('\n## 版本更新\n\n### 0.4.86 ') > readme.indexOf('## 试着安排一次阅读'));
+  assert.ok(readme.endsWith("[完整使用指南](https://github.com/chings-yan/siyuan-ai-work/blob/v0.4.86/docs/WORKBENCH-GUIDE.md) · [链滴反馈帖](https://ld246.com/article/1794189009556)\n"));
   assert.ok(!readme.includes(card));
   assert.equal(plugin.url, 'https://github.com/chings-yan/siyuan-ai-work');
   assert.doesNotMatch(Object.values(plugin.displayName).join(' '), /local test|本地测试/i);
@@ -100,10 +100,10 @@ async function assertCompanionIdentity(root: string, plugin: JSZip, companion: J
   assert.ok(publicFile, 'Companion must identify its plugin version and release track inside the ZIP');
   const identity = JSON.parse(await publicFile.async('string'));
   assert.deepEqual(identity, { schemaVersion: 1, pluginName: pluginInfo.name, pluginVersion: pluginInfo.version, track });
-  const guideName = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84'].includes(pluginInfo.version) ? 'BRIDGE-SETUP.md' : 'README.md';
+  const guideName = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84', '0.4.86'].includes(pluginInfo.version) ? 'BRIDGE-SETUP.md' : 'README.md';
   const guideFile = companion.file(guideName);
   assert.ok(guideFile, 'Companion must preserve its complete setup guide');
-  if (['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84'].includes(pluginInfo.version)) {
+  if (['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84', '0.4.86'].includes(pluginInfo.version)) {
     const readme = await readFile(join(root, 'README.md'));
     assert.deepEqual(await companion.file('README.md')!.async('nodebuffer'), readme);
     assert.deepEqual(await plugin.file('README.md')!.async('nodebuffer'), readme);
@@ -125,9 +125,10 @@ async function assertCompanionIdentity(root: string, plugin: JSZip, companion: J
   }
   assert.equal(outside.companion.sha256, createHash('sha256').update(await readFile(join(root, 'dist/bridge-companion.zip'))).digest('hex'));
   const entries = Object.keys(companion.files).filter(name => /^scripts\/[^/]+\.mjs$/.test(name)).sort();
-  assert.deepEqual(entries, track === 'shared-service'
-    ? ['scripts/bridge-supervisor.mjs', 'scripts/bridge.mjs', 'scripts/hermes-serve-launcher.mjs', 'scripts/pair.mjs']
-    : ['scripts/bridge-supervisor.mjs', 'scripts/bridge.mjs', 'scripts/pair.mjs']);
+  const expected = ['scripts/bridge-supervisor.mjs', 'scripts/bridge.mjs', 'scripts/pair.mjs'];
+  if (track === 'shared-service') expected.push('scripts/hermes-serve-launcher.mjs');
+  if (pluginInfo.version === '0.4.86') expected.push('scripts/desktop-bridge.mjs');
+  assert.deepEqual(entries, expected.sort());
   assert.equal(Boolean(companion.file('scripts/hermes-serve.env.example')), track === 'shared-service');
   return identity;
 }
@@ -287,6 +288,9 @@ test('extracted actual companion imports without side effects and serves control
   const root = await fixture();
   try {
     for (const name of ['package.json', 'plugin.json', 'icon.png', 'preview.png']) await copyFile(join(project, name), join(root, name));
+    for (const name of ['LICENSE-LEGACY.md', 'PRIVACY.md', 'THIRD-PARTY-NOTICES.md']) {
+      await copyFile(join(project, name), join(root, name));
+    }
     await copyFile(join(project, 'package-lock.json'), join(root, 'package-lock.json'));
     // Include every browser runtime declared by the actual package manifest.
     await mkdir(join(root,'src'));await mkdir(join(root,'licenses'));
@@ -330,8 +334,14 @@ test('extracted actual companion imports without side effects and serves control
     const plugin = await JSZip.loadAsync(await readFile(join(root, 'dist/package.zip')));
     const identity = await assertCompanionIdentity(root, plugin, companion, withLauncher ? 'shared-service' : 'studio-compatible');
     const notices = await companion.file('THIRD-PARTY-NOTICES.md')!.async('string');
-    assert.match(notices, /socket\.io-client 4\./);
-    assert.match(notices, /engine\.io-client 6\./);
+    assert.equal(notices, await readFile(join(project,'THIRD-PARTY-NOTICES.md'),'utf8'));
+    assert.match(notices, /\|socket\.io-client\|4\.8\.3\|/);
+    assert.match(notices, /\|engine\.io-client\|6\.6\.6\|/);
+    for (const name of ['LICENSE','LICENSE-LEGACY.md','PRIVACY.md','THIRD-PARTY-NOTICES.md']) {
+      const reviewed=await readFile(join(project,name));
+      for(const part of [companion.file(name),frontend.file(name),frontend.file('bridge/'+name)])
+        assert.deepEqual(await part!.async('nodebuffer'),reviewed);
+    }
     for (const prefix of ['LICENSES/socket.io-client-', 'LICENSES/engine.io-client-', 'LICENSES/ws-']) {
       const names = Object.keys(companion.files).filter(name => name.startsWith(prefix));
       assert.ok(names.length, `Missing bundled dependency license ${prefix}; archive entries: ${Object.keys(companion.files).join(', ')}`);
@@ -493,7 +503,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import net from 'node:net';
 import { syncBuiltinESMExports } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 const source=process.argv[1];
 const blocked=()=>assert.fail('Metadata import attempted filesystem or network side effects');
 for(const api of [fs,fsp])for(const name of ['readFile','readFileSync','writeFile','writeFileSync','appendFile','appendFileSync',
@@ -512,7 +522,7 @@ for(const api of [fs,fsp])for(const name of ['readFile','readFileSync','writeFil
 }
 net.Server.prototype.listen=blocked;net.Socket.prototype.connect=blocked;globalThis.fetch=blocked;
 syncBuiltinESMExports();
-const {bridgeMetadata}=await import(source);
+const {bridgeMetadata}=await import(pathToFileURL(source).href);
 const expected={schemaVersion:1,bridgeVersion:null,capabilities:['hermes-connection-inspection-v1','hermes-shared-session-v1','hermes-history-snapshot-v1','hermes-session-model-settings-v1','hermes-bot-rooms-v1']};
 assert.deepEqual(bridgeMetadata(),expected);
 const changed=bridgeMetadata();changed.capabilities.push('untrusted');changed.bridgeVersion='77.66.55';

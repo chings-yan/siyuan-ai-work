@@ -1,3 +1,4 @@
+import {reviewCompletion} from '../todos/completion-review.ts';
 import {taskStyle} from './task-tint.ts';
 import {taskScheduleText} from '../todos/timing.ts';
 import {shiftLabel} from '../todos/dependencies.ts';
@@ -244,6 +245,7 @@ export class ProjectGraph{
     const scope={name:'',works:new Map([[this.workId,'']])};
     const reverse=restore!==undefined;
     const expected=reverse?restore:this.page?.meta.get(task.id)??null;
+    if(!reverse&&!await reviewCompletion(this.host,this.service,task,expected,()=>this.live()))return;
     const saved=await this.service.toggle(task,scope,expected);
     if(!this.live())return;
     this.undo=reverse?undefined:{task:saved,expected:saved.undoRepeat?.after??expected};

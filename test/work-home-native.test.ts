@@ -189,6 +189,8 @@ test('旧的任务名称只用于快捷搜索和旧数据兼容，不出现在�
     if(path==='todos/types.ts')source=source.replace("title==='待办收集箱'",'');
     if(path==='todos/daily.ts')source=source.replace(/status===prefix\+'(?:没有到期或逾期的待办。|待办已变化，未转发。)'/g,'');
     if(path==='work/action-center.ts')source=source.replace("term.replaceAll('工作区',projectLabel)",'');
+    // Project cards use 待办 for the remaining unfinished group, never as a destination.
+    if(path==='work/project-tasks.ts')source=source.replace(/再显示 20 项待办| 项待办|收起待办/g,'');
     const found=source.match(/待办|任务任务|新增日程|新建日程|编辑日程|工作区|项目设置|我的项目|管理项目(?!任务)|原助手的 Bridge/g);
     if(found)unexpected.push(path+' '+found.join('、'));
   }

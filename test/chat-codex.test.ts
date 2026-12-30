@@ -100,7 +100,9 @@ async function setup(t: TestContext, config: Any = {}, windows = false) {
   t.after(() => rm(root, {recursive:true,force:true}));
   const bin = join(root, 'bin');
   await mkdir(bin);
-  let native = join(bin, 'codex');
+  // Match the selected host loader for both the direct and the npm fixture.
+  const winBinary = windows || process.platform === 'win32';
+  let native = join(bin, winBinary ? 'codex.exe' : 'codex');
   if (windows) {
     const pkg = join(bin,'node_modules','@openai','codex');
     const vendor = join(pkg,'node_modules','@openai','codex-win32-x64','vendor','x86_64-pc-windows-msvc','bin');
@@ -110,7 +112,7 @@ async function setup(t: TestContext, config: Any = {}, windows = false) {
     await writeFile(join(bin,'codex.cmd'),'exit 93');
     native = join(vendor,'codex.exe');
   }
-  await writeFile(native, windows ? 'MZfixture' : '\x7fELFfixture', {mode:0o700});
+  await writeFile(native, winBinary ? 'MZfixture' : '\x7fELFfixture', {mode:0o700});
   const file = join(root,'app-server.mjs'), stateFile=join(root,'setup'), log=join(root,'trace');
   await writeFile(file,fixtureSource); await writeFile(stateFile,JSON.stringify(config)); await writeFile(log,'');
   const invocations: Any[] = [];

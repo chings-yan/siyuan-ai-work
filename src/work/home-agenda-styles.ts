@@ -1,4 +1,4 @@
-import {barStyles} from './calendar-bars.ts';
+import {barStyles,eventStyles} from './calendar-bars.ts';
 import {taskLabels} from '../todos/labels.ts';
 import {dragLabelStyles} from './calendar-drag.ts';
 import {overviewStyles} from './calendar-overview.ts';
@@ -39,7 +39,7 @@ ${dragLabelStyles('[data-home-calendar]')}
 [data-home-calendar] [data-today] [data-agenda-date] b{background:var(--hwb-accent);color:var(--b3-theme-on-primary)}
 [data-home-calendar] .ha-slots{display:flex;flex:1;flex-direction:column;gap:4px;min-height:53px;padding-top:6px;cursor:cell}
 [data-home-calendar] .ha-slots button{width:100%;padding:2px 6px;border-radius:6px;font-size:12px;min-height:24px}
-[data-home-calendar] .ha-slots [data-event]:not([data-timed])+[data-timed]{margin-block-start:6px}
+[data-home-calendar] .ha-days:not(.ha-month) .ha-slots [data-event]:not([data-timed])+[data-timed]{margin-block-start:6px}
 [data-home-calendar] .ha-slots [data-event]{
   --marker:var(--hwb-link);position:relative;display:grid;gap:1px;justify-items:start;padding:4px 7px 5px 9px;text-align:start;
   color:var(--hwb-ink);background:color-mix(in srgb,var(--marker) 8%,var(--hwb-paper));cursor:grab;touch-action:none;user-select:none;
@@ -54,7 +54,7 @@ ${dragLabelStyles('[data-home-calendar]')}
 [data-home-calendar] [data-event] :is(b,time){min-width:0;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 [data-home-calendar] [data-event] b{font-size:13px;font-weight:550}
 [data-home-calendar] [data-event] time{font-size:11px;font-weight:500;color:color-mix(in srgb,var(--marker) 40%,var(--hwb-ink))}
-[data-home-calendar] .ha-slots [data-event]:enabled:hover{background:color-mix(in srgb,var(--marker) 16%,var(--hwb-paper))}
+[data-home-calendar] .ha-slots [data-event]:hover{background:color-mix(in srgb,var(--marker) 16%,var(--hwb-paper))}
 [data-home-calendar] [data-agenda-action=add]{opacity:0;font-size:17px;line-height:1.25;flex:1}
 [data-home-calendar] [data-month-day]:hover [data-agenda-action=add],[data-home-calendar] [data-agenda-action=add]:focus-visible{opacity:1}
 .sac-home-main [data-dragging]{opacity:.38;cursor:grabbing}
@@ -161,5 +161,11 @@ ${dragLabelStyles('[data-home-calendar]')}
 }
 @media(forced-colors:active){
   [data-home-calendar] [data-event]{border:1px solid ButtonText}
+}
+${eventStyles('[data-home-calendar]')}
+[data-home-calendar] [data-event]{font:inherit;font-size:12px;min-height:23px;min-width:0}
+@container work-list (min-width:745.01px){
+  [data-home-calendar] .ha-month [data-event]:not([data-timed]) time{display:none}
+  [data-home-calendar] .ha-month [data-event]:not([data-timed]) b{grid-column:1/-1}
 }
 `;

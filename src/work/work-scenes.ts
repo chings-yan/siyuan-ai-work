@@ -24,7 +24,7 @@ const links:[WorkArea,PageIcon,string][]=[
 ];
 export const dockDestinations=[
   ['home','home','首页'],['daily-note','document','今日笔记'],['calendar','planned','日历'],
-  ['works','layers',projectLabel],['todos','checklist',taskLabels.tasks]
+  ['works','layers',projectLabel],['todos','checklist',taskLabels.tasks],['inbox','todos',taskLabels.inbox]
 ] as const;
 export function navigation(area:WorkArea,tools:string,filter:boolean,shelf=false,todayNote=false,writing:boolean|'history'=false,
   hint:(key:string)=>string=()=>''){
@@ -34,6 +34,7 @@ export function navigation(area:WorkArea,tools:string,filter:boolean,shelf=false
   return `<nav class="sac-work-nav" aria-label="工作台主导航">
     <div class="sac-nav-pages">${entries}</div>
     ${filter?'<div class="sac-nav-groups" data-work-group-filter role="group" aria-label="按分组筛选项目、日历和任务" hidden></div>':''}
+    ${!writing&&area==='inbox'?'<div data-inbox-projects role="group" aria-label="分配到项目"></div>':''}
     <div class="sac-nav-actions">${tools}</div>
   </nav>`;
 }
@@ -57,7 +58,7 @@ export class WorkScenes {
   // Opening a specific preview must not inherit an unrelated search or completed filter.
   showTaskList(view:'today'|'all'){this.tasks={view};}
   expandAgenda(){this.lastCalendar=undefined;}
-  mount(area:'calendar'|TaskArea,host:HTMLElement,scope:DateState&{group?:WorkGroupScope;workNames?:ReadonlyMap<string,string>},section:(area:TaskArea)=>void,closed:()=>void){
+  mount(area:'calendar'|TaskArea,host:HTMLElement,scope:DateState&{group?:WorkGroupScope;hiddenWorks?:ReadonlySet<string>;workNames?:ReadonlyMap<string,string>},section:(area:TaskArea)=>void,closed:()=>void){
     if(this.live)return;
     const token={};
     const current=()=>this.live?.token===token;
@@ -70,7 +71,7 @@ export class WorkScenes {
     }else{
       const saved=area==='inbox'?this.inbox:this.tasks;
       const seed:TodoSeed={
-        keyword:saved?.keyword,filters:saved?.filters,workNames:scope.workNames,
+        keyword:saved?.keyword,filters:saved?.filters,workNames:scope.workNames,hiddenWorks:scope.hiddenWorks,
         ...(area==='inbox'?{view:'inbox',category:saved?.category}
           :{layout:this.tasks?.layout??(this.tasks?'list':'board'),view:this.tasks?.view??'all',category:scope.category,group:scope.group})
       };

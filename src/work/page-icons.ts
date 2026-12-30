@@ -11,6 +11,7 @@ const paths = {
   closed:'M3 4h18v5H3zM5 9v10q0 1 1 1h12q1 0 1-1V9m-10 4h6',
   checklist:'m3 6 2 2 4-5M12 6h9M3 16l2 2 4-5m3 3h9',
   todos:'M3 12l3-7h12l3 7v6q0 1-1 1H4q-1 0-1-1zM3 12h5l2 3h4l2-3h5',
+  sidebar:'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM14 4v16M17 8h1m-1 4h1',
   shortcuts:'M9 9H6a3 3 0 1 1 3-3v12a3 3 0 1 1-3-3h12a3 3 0 1 1-3 3V6a3 3 0 1 1 3 3Z',
   settings:'M3 7h4m6 0h8M3 17h8m6 0h4M13 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0Zm4 10a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z',
   refresh:'M20 10a8 8 0 1 0-.6 5M20 4v6h-6',

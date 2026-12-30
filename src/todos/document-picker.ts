@@ -3,7 +3,7 @@ import type {DocumentChoice,TaskDocuments} from './documents.ts';
 import type {NativeTodo} from './types.ts';
 
 export const documentField='<div data-task-documents><label>关联文档<input data-document-query type="search" maxlength="100" autocomplete="off" aria-label="搜索文档标题" placeholder="搜索文档标题"></label>'+
-  '<div data-document-results></div><div data-document-linked></div><small role="status"></small></div>';
+  '<div data-document-results aria-live="polite"></div><div data-document-linked></div><small role="status"></small></div>';
 export const linkWarning='任务已保存，文档关联未全部确认，请重新打开任务核对。';
 
 // Lives only while a single task is open. Searches never touch the task draft.
@@ -28,10 +28,13 @@ export class DocumentPicker{
     this.results=this.root.querySelector('[data-document-results]')!;
     this.linked=this.root.querySelector('[data-document-linked]')!;
     this.status=this.root.querySelector('small')!;
+    // Some hosts commit IME text without a final non-composing input event.
+    // Use the same timer for both paths so a commit issues only one query.
+    this.input.addEventListener('compositionend',this.queue);
     this.input.oninput=e=>{
       e.stopPropagation();
-      this.clear();
-      if(this.input.value.trim()&&!(e as InputEvent).isComposing)this.timer=setTimeout(()=>void this.search(),220);
+      if((e as InputEvent).isComposing)this.clear();
+      else this.queue();
     };
     this.input.onchange=e=>e.stopPropagation();
     this.root.onkeydown=e=>{
@@ -57,6 +60,12 @@ export class DocumentPicker{
     clearTimeout(this.timer);this.generation++;
     this.results.replaceChildren();
   }
+  private queue=()=>{
+    this.clear();
+    if(!this.input.value.trim()||!this.current())return;
+    this.hint('正在查找…');
+    this.timer=setTimeout(()=>void this.search(),220);
+  };
   private reset(){
     this.clear();this.input.value='';this.input.focus();
   }
@@ -140,7 +149,7 @@ export class DocumentPicker{
     }
     if(this.current())this.render();
   }
-  dispose(){this.disposed=true;this.onOpened=undefined;clearTimeout(this.timer);}
+  dispose(){this.input.removeEventListener('compositionend',this.queue);this.disposed=true;this.onOpened=undefined;clearTimeout(this.timer);}
 }
 
 export function documentCss(root:string){

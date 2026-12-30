@@ -39,6 +39,15 @@ export function eventDetails({task,meta,projectName}:ScheduleRow){
     limit:deadline!==meta?.due?limit:'',
   };
 }
+// The hit areas are siblings. Checking off an event must not open its editor
+// or start dragging the date, even when the calendar owns pointer capture.
+export function eventActions(row:ScheduleRow,label:string,check=true){
+  const {task,meta}=row;
+  const action=task.done?taskLabels.reopen:meta?.repeat?taskLabels.completeOnce:taskLabels.complete;
+  return (check?'<button type="button" data-event-check role="checkbox" aria-checked="'+task.done+
+    '" aria-label="'+action+' · '+safe(task.title)+'" title="'+action+'"></button>':'')+
+    '<button type="button" data-event-edit aria-haspopup="dialog" aria-label="'+taskLabels.edit+' · '+label+'"></button>';
+}
 interface EventOptions {style?:string;body?:string;resize?:boolean;endResize?:boolean;span?:number}
 function event(row:ScheduleRow,when='',{style='',body='',resize,endResize,span=1}:EventOptions={}){
   const {task,meta}=row;
@@ -47,10 +56,10 @@ function event(row:ScheduleRow,when='',{style='',body='',resize,endResize,span=1
   if(meta?.endDay)when=planLabel(meta);
   const label=safe((when?'计划 '+when+' · ':'')+task.title)+category+detail;
   const extra=(limit?' · '+limit:'')+category;
-  return '<button type="button" data-event="'+safe(task.id)+'"'+taskStyle(meta,style||barStyle(span))+barAttrs(span)+
-    (task.done?' data-finished':'')+(meta?.important?' data-important':'')+' title="'+label+'" aria-label="'+label+'">'+
+  return '<div role="group" data-event="'+safe(task.id)+'"'+taskStyle(meta,style||barStyle(span))+barAttrs(span)+
+    (task.done?' data-finished':'')+(meta?.important?' data-important':'')+' title="'+label+'" aria-label="'+label+'">'+eventActions(row,label,span!==0)+
     (resize?'<i data-resize-start title="拖动调整开始时间"></i>':'')+body+'<b>'+progress+safe(task.title)+(extra?'<small>'+extra+'</small>':'')+'</b>'+
-    (endResize?'<i data-resize title="拖动调整结束时间"></i>':'')+'</button>';
+    (endResize?'<i data-resize title="拖动调整结束时间"></i>':'')+'</div>';
 }
 export function trayView(rows:ScheduleRow[],next?:string,back=false){
   return '<span>'+(rows.length?'拖到日历安排时间':taskLabels.unscheduled)+'</span>'+ (back?action('first','回到首批'):'')+
@@ -121,15 +130,17 @@ export function mountMonth(board:HTMLElement,selected:string,today:string,groups
       const week=Math.floor(i/7),day=days[i],count=groups.get(day)?.length??0;
       if(!count||slots[week]===previous[week])continue;
       const cell=cells[i];
-      const restore=active&&cell.contains(active)&&active.matches('[data-event],[data-list]');
+      const restore=active&&cell.contains(active)&&active.matches('[data-event-edit],[data-event-check],[data-list]');
       if(previous.length)cell.querySelectorAll('[data-event],[data-list],.plan-gap').forEach(button=>button.remove());
       const cards=renderBars(bars[i],({row,span})=>event(row,clockRange(row.slot),{span,
         body:edges(row,day)+(row.slot.start===undefined||row.slot.day!==day?'':'<time>'+timeString(row.slot.start)+'</time>')}));
       cell.insertAdjacentHTML('beforeend',cards+more(day,count-limits[i]));
       if(restore){
         const events=cell.querySelectorAll<HTMLElement>('[data-event]');
-        const target=Array.from(events).find(el=>el.dataset.event===active.dataset.event);
-        (target??cell.querySelector<HTMLElement>('[data-list]')??events[events.length-1])?.focus({preventScroll:true});
+        const id=active.closest<HTMLElement>('[data-event]')?.dataset.event;
+        const target=Array.from(events).find(el=>el.dataset.event===id)?.querySelector<HTMLElement>(
+          active.hasAttribute('data-event-check')?'[data-event-check]':'[data-event-edit]');
+        (target??cell.querySelector<HTMLElement>('[data-list]')??events[events.length-1]?.querySelector<HTMLElement>('[data-event-edit]'))?.focus({preventScroll:true});
       }
     }
     previous=slots;

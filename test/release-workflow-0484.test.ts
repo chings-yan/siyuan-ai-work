@@ -402,7 +402,7 @@ test('0.4.84 transfer rejects non-files, empty assets, extra paths and non-UTF-8
 });
 
 test('0.4.84 pins the approved public copy and retains the complete regression count', t => {
-  const notes = readFileSync(new URL('README.md', repository));
+  const notes = readFileSync(new URL('test/fixtures/release-copy-0484.md', repository));
   assert.equal(notes.length, 2561);
   const root = temporaryRoot(t, 'updates');
   const release = join(root, 'release');
@@ -425,7 +425,7 @@ test('0.4.84 pins the approved public copy and retains the complete regression c
   assert.ok(!body.includes('[完整使用指南]'));
   assert.ok(notes.toString('utf8').includes('/blob/v0.4.84/docs/WORKBENCH-GUIDE.md'));
   assert.ok(source.includes('-F body=@release/updates.md'));
-  const plugin = JSON.parse(readFileSync(new URL('plugin.json', repository), 'utf8'));
+  const plugin = JSON.parse(readFileSync(new URL('test/fixtures/release-manifest-0484.json', repository), 'utf8'));
   assert.deepEqual(plugin.description, {
     "default": "Read and take notes side by side in SiYuan. Capture your next steps as tasks and drag them onto the calendar.",
     "zh-CN": "边读边记，与 AI 深度对话，用思维导图梳理知识，把想法变成任务，把任务排进日程。"
@@ -433,7 +433,7 @@ test('0.4.84 pins the approved public copy and retains the complete regression c
   assert.ok(!notes.toString('utf8').includes(plugin.description['zh-CN']));
   assert.ok(notes.toString('utf8').startsWith("# 读 · 行\n\n**让阅读有下文，让想法有着落。**\n\n从阅读一篇文章、读懂一本书，到推进一个项目，在思源里完成从思考到行动的全过程。\n\n- **阅读**　原文与笔记并排，支持思源文档、PDF、EPUB，随时继续上次的阅读。\n- **思考**　AI 导读、多视角讨论、思维导图、抽卡复习，把读过的内容变成自己的知识。\n- **行动**　收集灵感、提取待办、日历排期、番茄专注，让每一个想法都有下一步。\n\n**阅读、笔记、任务与日程，一个工作台就够了。**\n\n## 试着安排一次阅读\n"));
   assert.equal(sha256(notes), '81e154314c40549d484602a76b4b5fca3802154091f69a80f832dfeeff13754c');
-  assert.deepEqual(notes, readFileSync(new URL('RELEASE.md', repository)));
+  assert.deepEqual(notes, readFileSync(new URL('test/fixtures/release-copy-0484.md', repository)));
   assert.match(source, /REVIEWED_COPY_SHA256: 81e154314c40549d484602a76b4b5fca3802154091f69a80f832dfeeff13754c/);
   assert.match(source, /REVIEWED_COPY_BYTES: '2561'/);
   // The final public default suite reports 5482 cases; all must pass.

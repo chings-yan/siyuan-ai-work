@@ -401,7 +401,7 @@ test('日历点开已有任务只查询本条所属工作区，标题以文本�
   const f=fixture(t,true,false,undefined,day,async key=>{calls.push(key);return [{id:workId,title:'读书 <img>'}];});
   await tick();assert.deepEqual(calls,[]);
   await f.click('[data-event]');await tick();
-  assert.equal(f.get('[data-plan-owner]').textContent,'归属 · 读书 <img>');
+  assert.equal(f.get('[data-plan-owner] [data-plan=assign]').textContent,'读书 <img>');
   assert.equal(f.get('[data-plan-owner] img'),null);
   assert.deepEqual(calls,[workId]);
   f.input('note').value='改好';await f.act('save');
@@ -930,6 +930,12 @@ test('月历另三项只展开当天，保留独立的笔记和当天新建入�
   await f.click(cell+'[data-list]');
   assert.equal(f.doc.querySelectorAll('.plan-list [data-event]').length,5);
   assert.equal(f.stats.reads,reads);
+  const check='.plan-list [data-event="'+key(3)+'"] [data-event-check]';
+  f.get(check).focus();await f.click(check);
+  assert.equal(f.get(check).getAttribute('aria-checked'),'true');
+  assert.equal(f.doc.activeElement,f.get(check));
+  await f.click(check);
+  assert.equal(f.get(check).getAttribute('aria-checked'),'false');
   assert.equal(f.input('title'),null);
   await f.act('cancel');await f.click(cell+'[data-quick]');
   assert.equal(f.input('date').value,tomorrow);
@@ -1162,7 +1168,7 @@ test('月历拉高复用已读取日程，不丢笔记或焦点，窄化后聚�
   const events=f.doc.querySelectorAll(selector+'[data-event]');
   assert.equal(events.length,5);
   assert.equal(f.get(selector+'[data-list]'),null);
-  assert.equal(f.doc.activeElement,events[4]);
+  assert.equal(f.doc.activeElement,events[4].querySelector('[data-event-edit]'));
   height=860;resize();
   assert.equal(f.get(selector+'[data-event]'),events[0]);
   height=280;resize();
@@ -1174,4 +1180,150 @@ test('月历拉高复用已读取日程，不丢笔记或焦点，窄化后聚�
   height=900;resize();
   assert.equal(f.get('.plan-month'),null);
   assert.equal(f.stats.writes,0);
+});
+
+test('编辑已有的收集箱任务可选项目，同时改时间和分类，只在保存时写入一次',async t=>{
+  const calls:(string|undefined)[]=[];
+  const f=fixture(t,true,false,undefined,day,async only=>{
+    calls.push(only);
+    return [{id:workId,title:'项目 <img>'},{id:key(23),title:'失效',unavailable:true}];
+  });
+  const meta=f.disk.state.items[id];
+  delete meta.workId;meta.source=key(55);meta.note='原备注';
+  await tick();await f.click('[data-event]');
+  assert.deepEqual(calls,[]);
+  await f.act('assign');
+  assert.deepEqual(calls,[undefined]);
+  assert.equal(f.input('work').value,'');
+  assert.equal(f.get('img'),null);
+  f.change('work',workId);await f.act('cancel');
+  assert.equal(f.stats.writes,0);
+  await f.click('[data-event]');await f.act('assign');
+  f.change('work',workId);f.change('category','工作');f.change('start','11:00');
+  await f.act('save');
+  assert.equal(f.stats.writes,1);
+  assert.deepEqual(f.disk.state.items[id],{...meta,workId,category:'工作',due:day+'T11:00',endTime:'12:00',deadline:day+'T10:00'});
+  assert.deepEqual(calls,[undefined,undefined,workId]);
+  assert.equal(f.stats.creates,0);
+});
+
+test('项目任务编辑切换归属后再移回收集箱，不覆盖未编辑字段或丢失任务来源',async t=>{
+  const other=key(48);
+  const f=fixture(t,true,false,undefined,day,async()=>[{id:workId,title:'项目甲'},{id:other,title:'项目乙'}]);
+  const initial={...f.disk.state.items[id],category:'生活',source:key(44),note:'保留',projectOrder:{index:2}};
+  f.disk.state.items[id]=structuredClone(initial);
+  await tick();await f.click('[data-event]');await f.act('assign');
+  assert.equal(f.input('work').value,workId);
+  f.change('work',other);assert.ok(f.get('.to-dependencies').hidden);
+  f.disk.state.items[id].note='另一窗口';
+  await f.act('save');
+  const {projectOrder,workId:prior,...rest}=initial;
+  assert.deepEqual(f.disk.state.items[id],{...rest,workId:other,note:'另一窗口'});
+  await f.click('[data-event]');await f.act('assign');
+  assert.equal(f.input('work').value,other);f.change('work','');
+  await f.act('save');
+  assert.deepEqual(f.disk.state.items[id],{...rest,note:'另一窗口'});
+  assert.equal(f.stats.writes,2);
+});
+
+test('归属变更和项目不可用都不能覆盖原任务或丢失输入',async t=>{
+  const other=key(48);
+  let removed=true;
+  const f=fixture(t,true,false,undefined,day,async only=>only===other&&removed?[]:
+    [{id:workId,title:'甲'},{id:other,title:'乙'}]);
+  await tick();await f.click('[data-event]');await f.act('assign');
+  f.change('work',other);f.change('note','未提交');
+  await f.act('save');
+  assert.match(f.get('.plan-error').textContent!,/项目/);
+  assert.equal(f.input('note').value,'未提交');assert.equal(f.stats.writes,0);
+  removed=false;f.disk.state.items[id].workId=key(49);
+  await f.act('save');
+  assert.equal(f.stats.writes,0);assert.equal(f.input('note').value,'未提交');
+  assert.equal(f.disk.state.items[id].workId,key(49));
+});
+
+test('移回收集箱前确认双向依赖与关联，取消保留草稿，其他窗口改动后要求重新确认',async t=>{
+  const f=fixture(t,true,false,undefined,day,async()=>[{id:workId,title:'项目甲'}]);
+  f.disk.state.items[key(2)]={rootId,box,workId,related:[id],dependsOn:[id]};
+  await tick();await f.click('[data-event]');await f.act('assign');
+  f.change('work','');f.change('note','草稿');await f.act('save');
+  assert.match(f.get('[data-move-warning]').textContent!,/1 条任务依赖和1 条普通关联/);
+  await f.click('[data-move-cancel]');
+  assert.equal(f.stats.writes,0);assert.equal(f.input('note').value,'草稿');
+  await f.act('save');
+  delete f.disk.state.items[key(2)].related;
+  await f.click('[data-move-accept]');
+  assert.equal(f.stats.writes,0);
+  await f.act('save');await f.click('[data-move-accept]');
+  assert.equal(f.disk.state.items[id].workId,undefined);
+  assert.equal(f.disk.state.items[id].note,'草稿');
+  assert.equal(f.disk.state.items[key(2)].dependsOn,undefined);
+  assert.equal(f.stats.writes,1);
+});
+
+test('从项目时间线和分组任务直接转移时验证原归属，目标允许其他分组',async t=>{
+  const other=key(23);
+  const group={name:'工作',works:new Map([[workId,'甲']])};
+  for(const intent of [{kind:'edit',id,timelineWorkId:workId},{kind:'edit',id,fromTask:true,group}] as const){
+    const checks:string[]=[];
+    const f=fixture(t,true,false,intent,day,async()=>[{id:workId,title:'甲'},{id:other,title:'乙'}],
+      {verifyGroupWork:async owner=>{checks.push(owner);return owner===workId;}});
+    await tick();await f.act('assign');
+    assert.equal(f.input('work').value,workId);
+    f.change('work',other);await f.act('save');
+    assert.equal(f.stats.writes,1);
+    assert.equal(f.disk.state.items[id].workId,other);
+    assert.deepEqual(checks,'group' in intent?[workId]:[]);
+    assert.equal(f.stats.closed,1);
+  }
+});
+
+test('待安排任务只改归属时不写入建议日期',async t=>{
+  const f=fixture(t,true,false,undefined,day,async()=>[{id:workId,title:'甲'}]);
+  await tick();await f.act('backlog');await f.click('.plan-tray [data-event]');
+  await f.act('assign');f.change('work',workId);await f.act('save');
+  assert.deepEqual(f.disk.state.items[key(2)],{box,rootId,workId});
+  assert.equal(f.stats.writes,1);
+});
+
+test('原项目暂不可用，查看归属并修改备注不会静默清除项目，仍可明确移回收集箱',async t=>{
+  const f=fixture(t,true,false,undefined,day,async()=>[]);
+  await tick();await f.click('[data-event]');await f.act('assign');
+  assert.equal(f.input('work').value,workId);
+  f.change('note','备注');await f.act('save');
+  assert.equal(f.disk.state.items[id].workId,workId);
+  await f.click('[data-event]');await f.act('assign');
+  f.change('work','');await f.act('save');
+  assert.equal(f.disk.state.items[id].workId,undefined);
+  assert.equal(f.disk.state.items[id].note,'备注');
+});
+
+test('日历快速完成不启动拖动或编辑，可以撤销并从标题编辑',async t=>{
+  const f=fixture(t);await tick();
+  const check='[data-event-check]';
+  const button=f.get(check);
+  button.dispatchEvent(new f.dom.window.MouseEvent('pointerdown',{bubbles:true,button:0}));
+  button.dispatchEvent(new f.dom.window.MouseEvent('pointermove',{bubbles:true,clientX:60}));
+  assert.equal(f.get('[data-dragging]'),null);
+  button.focus();await f.click(check);
+  assert.equal(f.doc.activeElement,f.get(check));
+  assert.equal(f.rows[0].done,true);
+  assert.equal(f.get('.plan-editor'),null);
+  assert.equal(f.get(check).getAttribute('aria-checked'),'true');
+  await f.act('undo');assert.equal(f.rows[0].done,false);
+  await f.click('[data-event-edit]');assert.ok(f.get('.plan-editor'));
+});
+
+test('日历完成父任务前列出子任务，取消不写入，确认后子任务仍未完成',async t=>{
+  const f=fixture(t,true,false,{kind:'browse',view:'day'});await tick();
+  f.rows[1].parentId=id;
+  f.disk.state.items[key(2)]={box,rootId,workId};
+  f.kernel.openChildren=async task=>task.id===id?[key(2)]:[];
+  const check='[data-event-check]';
+  await f.click(check);
+  assert.equal(f.get('.sac-task-review li').textContent,'没有日期');
+  await f.click('.sac-task-review [data-pt=dismiss]');
+  assert.equal(f.rows[0].done,false);assert.equal(f.stats.refresh,0);
+  await f.click(check);await f.click('.sac-task-review [data-pt=confirm]');
+  assert.equal(f.rows[0].done,true);assert.equal(f.rows[1].done,false);
 });

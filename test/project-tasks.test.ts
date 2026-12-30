@@ -96,15 +96,19 @@ test('项目卡片批量加载，每项只获取三条任务名称；只查询�
   const more=await taskCards(f.service,new Set([work]),current,id(3));
   assert.equal(more.get(work)?.rows[0].task.id,id(3));
 });
-test('任务全部完成时卡片保留勾选行，可直接恢复，全部可见时隐藏查看全部',async t=>{
+test('任务全部完成时卡片仅显示完成计数，可原地展开并恢复',async t=>{
   const f=fake();f.make(1,{deadline:'2026-12-07'},undefined,true);
   const v=tab(t,f,false);await new Promise(r=>setTimeout(r,95));
+  assert.deepEqual(v.shown(),[]);
+  assert.equal(v.button('preview').textContent,'已完成 1 项');
+  assert.doesNotMatch(v.one('[data-work-card]').textContent!,/暂无任务|查看全部|关联已有任务/);
+  await v.click('preview');
   assert.deepEqual(v.shown(),[id(1)]);
   assert.equal(v.button('toggle',1).getAttribute('aria-checked'),'true');
   assert.equal(v.button('date',1).textContent,'截止 12-07');
   assert.equal(v.root.querySelector('.sac-pt-more'),null);
   assert.match(v.button('drag',1).title,/另一个项目/);
-  assert.deepEqual(f.stats.titles,[1]);
+  assert.deepEqual(f.stats.titles,[1,1]);
   await v.click('toggle',1);
   assert.equal(f.rows.get(id(1))?.done,false);
   assert.equal(v.button('toggle',1).getAttribute('aria-checked'),'false');
@@ -153,7 +157,7 @@ test('已完成任务拖入有待办的项目后仍能看到并撤销，移动�
   await f.service.transfer(f.rows.get(id(1))!,other,work,current,move.receipt,true);
   for(let n=3;n<120;n++){f.rows.delete(id(n));delete f.state.items[id(n)];}
   const v=tab(t,f,false);await new Promise(r=>setTimeout(r,95));
-  v.drag(1,2);await tick();
+  await v.click('preview');v.drag(1,2);await tick();
   assert.equal(v.button('toggle',1).closest('[data-work-card]')!.getAttribute('data-work-card'),other);
   assert.equal(v.button('toggle',1).getAttribute('aria-checked'),'true');
   await v.click('undo');assert.equal(f.state.items[id(1)].workId,work);
@@ -185,19 +189,19 @@ test('项目内用状态菜单切换进行中、未开始和完成，支持撤�
   };
   assert.equal(status().value,'open');await set('active');assert.equal(status().value,'active');
   assert.equal(f.rows.get(id(1))?.marker,'/');await v.click('undo');assert.equal(status().value,'open');
-  await set('active');await set('done');assert.equal(status().value,'done');
+  await set('active');await set('done');await v.click('preview');assert.equal(status().value,'done');
   await v.click('undo');assert.equal(status().value,'active');
   await set('open');await set('done');await set('active');assert.equal(status().value,'active');
   assert.equal(f.stats.writes,0);
 });
-test('已完成候选只读最近三项，跨批遇到未完成时优先处理未完成任务',async()=>{
+test('折叠的已完成组跨批只统计，不加载已完成任务标题',async()=>{
   const f=fake();
   for(let i=1;i<=256;i++)f.make(i,{workId:i%2?work:other},undefined,i!==255);
   const cards=await taskCards(f.service,new Set([work,other]),current);
   assert.deepEqual(f.stats.links,[128,128]);
-  assert.deepEqual(f.stats.titles,[4]);
+  assert.deepEqual(f.stats.titles,[1]);
   assert.deepEqual(cards.get(work)?.rows.map(r=>r.task.id),[id(255)]);
-  assert.deepEqual(cards.get(other)?.rows.map(r=>r.task.id),[256,254,252].map(id));
+  assert.deepEqual(cards.get(other)?.rows,[]);assert.equal(cards.get(other)?.done,128);
   for(const card of cards.values())assert.ok(card.more);
 });
 test('项目详情初次打开只有已完成任务时直接显示完成页，仍能切回未完成页',async t=>{
@@ -385,6 +389,9 @@ test('任务树折叠后仅隐藏子任务，完成父任务先确认范围，�
   await v.click('fold',1);assert.deepEqual(v.shown(),[id(1)]);
   await v.click('toggle',1);
   assert.equal(f.stats.changes,0);
+  assert.match(v.one('dialog strong').textContent!,/1 项直属子任务/);
+  assert.equal(v.one('dialog ol').textContent,'名称 <img> 2');
+  assert.equal(v.root.querySelector('dialog img'),null);
   await v.click('dismiss');assert.equal(f.stats.changes,0);
   await v.click('toggle',1);await v.click('confirm');
   assert.equal(f.stats.changes,1);
@@ -501,6 +508,7 @@ test('折叠后重载仍显示百分比，未全部完成不显示100%，空项�
   for(let n=0;n<2;n++){
     assert.ok(ui.setExpanded(work,host,true));host.hidden=false;
     await tick();
+    if(n){host.querySelector<HTMLButtonElement>('[data-pt=preview]')!.click();await tick();}
     host.querySelector<HTMLButtonElement>('[data-pt=toggle]')!.click();await tick();
     assert.equal(progress.textContent,n?'99%':'100%');
     assert.ok(ui.setExpanded(work,host,false));host.hidden=true;
@@ -542,6 +550,10 @@ test('关联已有任务只接收收集箱的未分配任务，保留时间、�
   const list=f.kernel.list;
   f.kernel.list=async q=>q.scopes?[...f.rows.values()]:list(q);
   const v=tab(t,f);await tick();
+  assert.equal(v.root.querySelector('[data-pt=attach]'),null);
+  v.ui.compose(work);await tick();v.type('保留草稿');
+  await v.click('attach');await v.click('compose-new');
+  assert.equal(v.field('title').value,'保留草稿');
   await v.click('attach');
   assert.equal(v.root.querySelectorAll('[data-pt-candidate]').length,1);
   assert.equal(v.root.querySelector('img'),null);
@@ -555,13 +567,15 @@ test('关联已有任务只接收收集箱的未分配任务，保留时间、�
   assert.deepEqual(f.state.items[id(1)],{box,rootId,...original,workId:work});
   assert.equal(f.state.items[id(3)].workId,other);
   assert.equal(v.root.querySelector('dialog'),null);
+  await v.click('undo');assert.equal(f.state.items[id(1)].workId,undefined);
+  assert.equal(f.state.items[id(1)].due,original.due);
 });
 test('项目卡片关联时并发变更归属则拒绝覆盖，关闭选择框后丢弃延迟返回的结果',async t=>{
   const f=fake();f.make(1,{workId:undefined});
   const list=f.kernel.list;
   f.kernel.list=async q=>q.scopes?[...f.rows.values()]:list(q);
   const v=tab(t,f,false);await new Promise(r=>setTimeout(r,100));
-  await v.click('attach');
+  v.ui.compose(work);await tick();await v.click('attach');
   f.state.items[id(1)].workId=other;
   v.one('[data-pt-candidate]').click();await tick();
   assert.equal(f.state.items[id(1)].workId,other);
@@ -569,9 +583,43 @@ test('项目卡片关联时并发变更归属则拒绝覆盖，关闭选择框�
   assert.match(v.root.textContent!,/已变化/);
   let resolve!:(rows:NativeTodo[])=>void;
   f.kernel.list=()=>new Promise(r=>{resolve=r;});
-  await v.click('attach');
-  await v.click('dismiss');
+  await v.click('compose-new');await v.click('attach');
+  await v.click('dismiss-add');
   resolve([...f.rows.values()]);await tick();
   assert.equal(v.root.querySelector('dialog'),null);
   assert.equal(f.stats.writes,0);
+});
+
+test('卡片分开加载待办和完成，分页与折叠不重复进入项目，长列表只留一页',async t=>{
+  const f=fake();
+  for(let n=1;n<=72;n++)f.make(n,{},undefined,n>62);
+  const v=tab(t,f,false);await new Promise(r=>setTimeout(r,100));
+  assert.equal(v.shown().length,3);
+  assert.equal(v.button('preview').textContent,'再显示 20 项待办');
+  await v.click('preview');assert.equal(v.shown().length,23);
+  const first=v.shown();
+  await v.click('later');assert.equal(v.shown().length,23);
+  assert.ok(v.shown().every(id=>!first.includes(id)));
+  v.one('[data-pt=preview][data-group=done]').click();await tick();
+  assert.equal(v.shown().length,33);
+  await v.click('preview');assert.equal(v.shown().length,13);
+  assert.equal(v.root.querySelector('[data-page-action=detail]'),null);
+});
+
+test('按页核对直属子任务，不透露其他项目标题，待确认时发生变化不能提交',async t=>{
+  const f=fake();f.make(1);
+  for(let n=2;n<=14;n++)f.make(n,n===14?{workId:other}:{},1);
+  let ids=Array.from({length:13},(_,i)=>id(i+2));
+  f.kernel.openChildren=async()=>ids;
+  const v=tab(t,f);await tick();
+  await v.click('toggle',1);
+  assert.match(v.one('dialog strong').textContent!,/12 项/);
+  assert.equal(v.root.querySelectorAll('dialog li').length,10);
+  v.one('[data-next]').click();await tick();
+  assert.equal(v.root.querySelectorAll('dialog li').length,2);
+  assert.doesNotMatch(v.one('dialog ol').textContent!,/14/);
+  ids=ids.slice(1);
+  await v.click('confirm');
+  assert.match(v.one('dialog [role=status]').textContent!,/已变化/);
+  assert.equal(f.stats.changes,0);await v.click('dismiss');
 });

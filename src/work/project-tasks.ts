@@ -1,3 +1,4 @@
+import {reviewCompletion} from '../todos/completion-review.ts';
 import {taskStyle} from './task-tint.ts';
 import {dismissIcon,showTaskWindow} from '../todos/task-window.ts';
 import {isValidDocumentRootId as validId} from '../core.ts';
@@ -12,14 +13,14 @@ import type {NativeTodo} from '../todos/types.ts';
 import {safe} from './calendar-plan-view.ts';
 import {bindDates} from './date-menu.ts';
 import {trapDialogKey} from './dialog-focus.ts';
-import {taskCards,taskTree,taskParent,type TaskPage,type TaskRow} from './project-tasks-data.ts';
+import {cardOffset,cardPageSize,previewSize,type CardWindow,taskCards,taskTree,taskParent,type TaskPage,type TaskRow} from './project-tasks-data.ts';
 
-export type ProjectTaskService=Pick<TodoService,'kernel'|'read'|'toggle'|'reorder'|'reparent'|'add'>&Partial<Pick<TodoService,'batch'|'setOpenMarker'|'transfer'>>;
+export type ProjectTaskService=Pick<TodoService,'kernel'|'read'|'toggle'|'reorder'|'reparent'|'add'>&Partial<Pick<TodoService,'batch'|'reschedule'|'setOpenMarker'|'transfer'>>;
 // Only manual schedule overrides are stored. Missing fields still follow the title.
 export type ProjectTaskDraft={title:string;day?:string;endDay?:string;clock?:string;endTime?:string};
 type Edit=(workId:string,id:string,day:string)=>void;
 type Entry={key:string;row:TaskRow};
-type Undo={key:string;task:NativeTodo;expected:TodoMeta;marker?:'/'|' ';move?:TransferReceipt};
+type Undo={key:string;task:NativeTodo;expected:TodoMeta;marker?:'/'|' ';assigned?:boolean;move?:TransferReceipt};
 type Drop={dest?:Entry;target:HTMLElement;kind:'child'|'root'|'before'|'after'|'project'};
 const btn=(act:string,body:string,attr='')=>'<button type="button" data-pt="'+act+'" '+attr+'>'+body+'</button>';
 const name=(task:NativeTodo)=>task.title||'未命名任务';
@@ -52,6 +53,7 @@ export class ProjectTasks{
   private disposed=false;
   private timer?:ReturnType<typeof setTimeout>;
   private hosts=new Map<string,HTMLElement>();
+  private readonly composeOnly:boolean;
   private pages=new Map<string,TaskPage>();
   private progress=new Map<string,HTMLElement>();
   private closed=new Set<string>();
@@ -70,7 +72,21 @@ export class ProjectTasks{
   private info?:{key:string;message:string};
   private composeKey?:string;
   private releaseComposer?:()=>void;
+  private keepWindow(key:string,view:CardWindow){
+    this.windows.delete(key);
+    if(view.open===undefined&&view.done===undefined)return;
+    this.windows.set(key,view);
+    if(this.windows.size>120)this.windows.delete(this.windows.keys().next().value!);
+  }
+  private resetPage(key:string,done:boolean){
+    if(this.project){this.offset=0;return;}
+    const view=this.windows.get(key)??{};
+    if(done)view.done=0;
+    else if(view.open!==undefined)view.open=0;
+    this.keepWindow(key,view);
+  }
   private closeComposer(){
+    this.unmountPicker?.();this.unmountPicker=undefined;
     this.releaseComposer?.();this.releaseComposer=undefined;
   }
   private notebookTicket=0;
@@ -79,9 +95,12 @@ export class ProjectTasks{
   constructor(private root:HTMLElement,private service:ProjectTaskService,private project:string|undefined,
     private today:string,private current:()=>boolean,private edit:Edit,private drafts=new Map<string,ProjectTaskDraft>(),
     private changed?:()=>void,private verifyTarget?:(id:string)=>Promise<boolean>,
-    private expanded?:(id:string,card:HTMLElement)=>void){
+    private expanded?:(id:string,card:HTMLElement)=>void,
+    private windows=new Map<string,CardWindow>(),private restoreScroll?:number){
+    const detail=project?root.querySelector<HTMLElement>('[data-project-todos],[data-project-compose-only]'):null;
+    this.composeOnly=!!detail?.hasAttribute('data-project-compose-only');
     if(project){
-      const host=root.querySelector<HTMLElement>('[data-project-todos]');
+      const host=detail;
       if(host&&validId(project))this.hosts.set(project,host);
     }else{
       for(const el of root.querySelectorAll<HTMLElement>('div[data-project-summary]')){
@@ -98,12 +117,38 @@ export class ProjectTasks{
       if(!this.composeKey&&drafts.has(key))this.composeKey=key;
     }
     if(this.hosts.size)this.listen();
+    if(this.composeOnly)return;
     if(project)void this.load();
     else this.timer=setTimeout(this.initialCards,60);
   }
+  private readonly incoming=new Set<string>();
+  syncCards(){
+    if(this.project||!this.live())return;
+    for(const [key,bar] of this.progress)if(!this.root.contains(bar)){
+      this.progress.delete(key);this.hosts.delete(key);this.pages.delete(key);
+      this.loading?.delete(key);this.incoming.delete(key);this.windows.delete(key);
+      if(this.composeKey===key){this.composeKey=undefined;this.closeComposer();}
+    }
+    for(const host of this.root.querySelectorAll<HTMLElement>('div[data-project-summary]')){
+      const id=host.dataset.workId,card=host.closest<HTMLElement>('[data-work-card]');
+      if(!id||this.progress.has(id)||!validId(id)||card?.dataset.workCard!==id)continue;
+      const bar=card.querySelector<HTMLElement>('[data-project-progress]');
+      if(!bar)continue;
+      this.progress.set(id,bar);this.incoming.add(id);
+      if(!host.hidden){host.dataset.ptProject=id;this.hosts.set(id,host);this.listen();}
+    }
+    if(!this.timer&&!this.loading&&this.incoming.size)void this.load();
+  }
   private initialCards=()=>{
     this.timer=undefined;
-    void this.load(undefined,undefined,true);
+    const target=this.restoreScroll;
+    this.restoreScroll=undefined;
+    const scroller=target?this.root.querySelector<HTMLElement>('.sac-work-page'):null;
+    const top=scroller?.scrollTop;
+    void this.load(undefined,undefined,true).then(()=>{
+      // The initial empty cards may be too short to restore a deep scroll.
+      if(target&&scroller&&this.live()&&scroller.scrollTop===top&&top<target)scroller.scrollTop=target;
+    });
   };
   private listen(){
     if(this.events)return;
@@ -135,7 +180,7 @@ export class ProjectTasks{
       if(this.composeKey===key){this.composeKey=undefined;this.closeComposer();}
       delete host.dataset.ptPeek;
       if(!this.progress.has(key))this.loading?.delete(key);
-      this.hosts.delete(key);this.pages.delete(key);
+      this.hosts.delete(key);this.pages.delete(key);this.windows.delete(key);
       if(!this.hosts.size){
         this.events?.abort();this.events=undefined;
         this.clearMove();this.close();
@@ -155,7 +200,7 @@ export class ProjectTasks{
     for(const [key,host] of this.hosts)if(host.dataset.ptProject===key){
       host.replaceChildren();delete host.dataset.ptProject;delete host.dataset.ptPeek;
     }
-    this.hosts.clear();this.pages.clear();this.progress.clear();this.closed.clear();
+    this.hosts.clear();this.pages.clear();this.incoming.clear();this.progress.clear();this.closed.clear();
     this.undo=undefined;
   }
   private owns(key:string){
@@ -169,6 +214,8 @@ export class ProjectTasks{
     const previews=new Set(keys);
     // Only the first, batched read also needs counts for initially folded rows.
     if(includeFolded)for(const id of this.progress.keys())keys.add(id);
+    for(const id of this.incoming)keys.add(id);
+    this.incoming.clear();
     if(!keys.size)return;
     this.loading=keys;
     try{
@@ -179,7 +226,7 @@ export class ProjectTasks{
         this.offset=page.offset;this.pages.set(this.project,page);
       }else{
         const current=()=>this.live()&&keys.size>0;
-        const res=await taskCards(this.service,keys,current,reveal,previews);
+        const res=await taskCards(this.service,keys,current,reveal,previews,this.windows);
         if(!current())return;
         for(const [k,p] of res)if(keys.has(k)){
           const target=this.progress.get(k);
@@ -192,11 +239,21 @@ export class ProjectTasks{
         const page=this.pages.get(id);
         if(!page)continue;
         if(this.composeKey===id)this.closeComposer();
+        const active=this.root.ownerDocument.activeElement as HTMLElement|null;
+        const oldRow=active&&host.contains(active)?active.closest<HTMLElement>('[data-project-task]'):null;
+        const neighbor=oldRow?.nextElementSibling??oldRow?.previousElementSibling;
         host.innerHTML=this.render(id,page);
         if(this.project)paintProgress(host.querySelector<HTMLElement>('[data-project-progress]')!,page);
         this.status(id);
         if(this.composeKey===id)void this.form(id,host);
-        if(reveal)host.querySelector<HTMLElement>('[data-project-task="'+reveal+'"] [data-pt=edit]')?.focus();
+        if(oldRow){
+          const control=active?.hasAttribute('data-pt-state')?'[data-pt-state]':active?.dataset.pt==='toggle'?'[data-pt=toggle]':'[data-pt=edit]';
+          for(const target of [oldRow.dataset.projectTask,neighbor?.getAttribute('data-project-task')]){
+            if(!validId(target))continue;
+            const field=host.querySelector<HTMLElement>('[data-project-task="'+target+'"] '+control);
+            if(field){field.focus({preventScroll:true});break;}
+          }
+        }else if(reveal)host.querySelector<HTMLElement>('[data-project-task="'+reveal+'"] [data-pt=edit]')?.focus({preventScroll:true});
       }
     }catch{
       if(!this.live())return;
@@ -212,7 +269,7 @@ export class ProjectTasks{
       }
     }finally{
       this.loading=undefined;
-      if(this.addedWhileLoading){this.addedWhileLoading=false;void this.load();}
+      if(this.addedWhileLoading||this.incoming.size){this.addedWhileLoading=false;void this.load();}
     }
   }
 
@@ -220,18 +277,39 @@ export class ProjectTasks{
     const {rows,open,done,more,offset}=page;
     const tools=this.project&&this.hosts.get(key)?.hasAttribute('data-task-tools')
       ? '<button type="button" data-page-action="todos" aria-haspopup="dialog" title="搜索、筛选或批量修改本项目任务">筛选与批量操作</button>' : '';
-    const attach=this.service.batch?btn('attach','关联已有任务','aria-haspopup="dialog" title="从收集箱选择未分配的任务"'):'';
     const header=this.project?
       '<div class="sac-pt-top">'+projectProgress+btn('open','未完成 '+open,'aria-pressed="'+!this.done+'"')+
       (done||this.done?btn('done','已完成 '+done,'aria-pressed="'+this.done+'"'):'')+
-      (offset||more?'<span>'+btn('prev','上一页',offset?'':'disabled')+btn('next','下一页',more?'':'disabled')+'</span>':'')+attach+tools+'</div>':'';
-    const footer=!this.project&&more?
-      '<button type="button" data-page-action="detail" data-work-id="'+key+'" class="sac-pt-more">'+
-      '查看全部 '+(open+done)+' 项任务 ›</button>':'';
-    const empty=!this.project&&!rows.length&&!more?'<span class="sac-pt-empty">暂无任务</span>':
-      this.project&&!rows.length?'<p>'+(this.done?'暂无已完成任务。':done?'本项目的任务都已完成。':'还没有任务，点上方「新建任务」即可开始。')+'</p>':'';
+      (offset||more?'<span>'+btn('prev','上一页',offset?'':'disabled')+btn('next','下一页',more?'':'disabled')+'</span>':'')+tools+'</div>':'';
+    const content=this.project?rows.map(row=>this.line(row)).join(''):this.preview(key,page);
+    const empty=!this.project&&!open&&!done?'<span class="sac-pt-empty">暂无任务</span>':
+      this.project&&!rows.length?'<p>'+(this.done?'暂无已完成任务。':done?'本项目的任务都已完成。':'还没有任务，点上方「添加任务」即可开始。')+'</p>':'';
     return header+'<div data-pt-wrap><div data-pt-status role="status"></div><div data-pt-form></div>'+
-      '<div data-pt-root>移到项目顶层</div>'+rows.map(row=>this.line(row)).join('')+empty+'</div>'+footer+(this.project?'':attach);
+      '<div data-pt-root>移到项目顶层</div>'+content+empty+'</div>';
+  }
+  private preview(key:string,page:TaskPage){
+    const view=this.windows.get(key)??{};
+    const section=(group:'open'|'done')=>{
+      const total=page[group],done=group==='done';
+      if(!total)return '';
+      const expanded=view[group]!==undefined;
+      const start=cardOffset(view[group]??0,total);
+      const control=(act:string,label:string,attr='')=>btn(act,label,'data-group="'+group+'" '+attr);
+      const rows=page.rows.filter(row=>row.task.done===done).map(row=>this.line(row)).join('');
+      const toggle=(label:string)=>control('preview',label,'aria-expanded="'+expanded+'"');
+      if(!expanded&&!done){
+        const left=total-previewSize;
+        if(left<=0)return rows;
+        return rows+toggle(left>20?'再显示 20 项待办':'展开剩余 '+left+' 项待办');
+      }
+      if(!done&&total<=previewSize)return rows;
+      const pages=expanded&&total>cardPageSize?'<span class="sac-pt-pages">'+
+        control('earlier','上一页',start?'':'disabled')+(start+1)+'–'+Math.min(start+cardPageSize,total)+' / '+total+
+        control('later','下一页',start+cardPageSize<total?'':'disabled')+'</span>':'';
+      return done?'<div>'+toggle('已完成 '+total+' 项')+pages+'</div>'+rows:
+        rows+'<div>'+(total>previewSize?toggle('收起待办'):'')+pages+'</div>';
+    };
+    return section('open')+section('done');
   }
   private line({task,meta,children,level}:TaskRow){
     const title=safe(name(task)),done=task.done;
@@ -258,7 +336,7 @@ export class ProjectTasks{
     const el=this.hosts.get(key)?.querySelector<HTMLElement>('[data-pt-status]');
     if(!el)return;
     el.innerHTML=(this.info?.key===key?safe(this.info.message):'')+
-      (this.undo?.key===key?btn('undo','撤销','title="'+(this.undo.move?'撤销移动':'撤销任务状态变更')+'"'):'');
+      (this.undo?.key===key?btn('undo','撤销','title="'+(this.undo.move||this.undo.assigned?'撤销移动':'撤销任务状态变更')+'"'):'');
   }
   private message(key:string,message:string){
     const feedback=this.hosts.get(key)?.querySelector<HTMLElement>('[data-compose-status]');
@@ -278,7 +356,7 @@ export class ProjectTasks{
     }
     this.composeKey=key;
     if(this.timer){clearTimeout(this.timer);this.initialCards();}
-    else if(this.pages.has(key))void this.form(key,host);
+    else if(this.composeOnly||this.pages.has(key))void this.form(key,host);
     else if(!this.loading)void this.load(key);
     return true;
   }
@@ -289,10 +367,13 @@ export class ProjectTasks{
     if(existing){existing.focus();return;}
     const version=++this.notebookTicket;
     const current=()=>this.owns(key)&&this.composeKey===key&&version===this.notebookTicket&&host.contains(overlay);
-    const project=host.closest('[data-work-card]')?.getAttribute('aria-label')||this.root.querySelector('[data-workspace-screen] h1')?.textContent;
-    overlay.innerHTML='<dialog data-project-composer aria-label="新建任务"><div class="sac-compose-head"><strong>新建任务</strong><span>'+safe(project??'')+'</span>'+
-      btn('dismiss-add',dismissIcon,'aria-label="关闭" title="关闭"')+'</div><form data-project-compose><label class="sac-pt-title">任务名称<input name="title" required maxlength="500" placeholder="例如 明天下午3点回访" autocomplete="off"></label>'+
-      scheduleInputs({})+'<div data-pt-notebook></div><div data-compose-status role="status"></div>'+
+    const project=host.closest('[data-work-card]')?.getAttribute('aria-label')||this.root.querySelector('[data-workspace-screen] h2')?.textContent;
+    overlay.innerHTML='<dialog data-project-composer aria-label="添加任务"><div class="sac-compose-head"><strong>添加任务</strong><span>'+safe(project??'')+'</span>'+
+      btn('dismiss-add',dismissIcon,'aria-label="关闭" title="关闭"')+'</div>'+
+      (this.service.batch?'<div class="sac-add-modes" role="group" aria-label="添加方式">'+
+        btn('compose-new','新建任务','aria-pressed="true"')+btn('attach','从收集箱移入','aria-pressed="false"')+'</div><div data-pt-inbox hidden></div>':'')+
+      '<div data-compose-status role="status"></div><form data-project-compose><label class="sac-pt-title">任务名称<input name="title" required maxlength="500" placeholder="例如 明天下午3点回访" autocomplete="off"></label>'+
+      scheduleInputs({})+'<div data-pt-notebook></div>'+
       '<div class="sac-pt-actions">'+btn('cancel','取消')+'<button type="submit" disabled>添加</button></div></form></dialog>';
     const form=overlay.querySelector('form')!;
     const input=form.querySelector<HTMLInputElement>('[name=title]')!;
@@ -369,7 +450,7 @@ export class ProjectTasks{
     if(!form.matches('[data-project-compose]'))return;
     event.preventDefault();
     const key=form.closest<HTMLElement>('[data-pt-project]')?.dataset.ptProject;
-    if(!key||this.composeKey!==key||!this.owns(key)||this.busy||this.loading||
+    if(form.hidden||!key||this.composeKey!==key||!this.owns(key)||this.busy||this.loading||
        form.querySelector<HTMLButtonElement>('[type=submit]')?.disabled)return;
     const input=form.querySelector<HTMLInputElement>('[name=title]')!;
     const draft=this.drafts.get(key);
@@ -388,6 +469,7 @@ export class ProjectTasks{
         if(!this.owns(key))return;
         this.clearDraft(key,true);
         this.done=false;
+        this.resetPage(key,false);
         this.message(key,result.warning||'已添加任务。');
         return result.task.id;
       }catch(e){
@@ -413,11 +495,11 @@ export class ProjectTasks{
     try{
       const reveal=await op();
       if(this.live())this.changed?.();
-      if(this.owns(key))await this.load(key,reveal||undefined);
+      if(this.owns(key)&&!this.composeOnly)await this.load(key,reveal||undefined);
     }catch(e){
       if(this.owns(key)){
         this.message(key,errorText(e));
-        if(!this.composeKey)await this.load(key);
+        if(!this.composeOnly&&!this.composeKey)await this.load(key);
       }
     }finally{this.busy=false;}
   }
@@ -428,7 +510,7 @@ export class ProjectTasks{
       if(!reverse)this.undo={key,task:result,expected:result.undoRepeat?.after??expected};
       this.message(key,reverse?'已撤销任务状态变更。':result.advancedTo?'已完成本次，下次 '+result.advancedTo.replace('T',' '):
         result.done?'任务已完成。':'任务已重新打开。');
-      if(!result.done&&!this.done)return result.id;
+      if(!result.done&&!this.done){this.resetPage(key,false);return result.id;}
     });
   }
   private marker(key:string,task:NativeTodo,expected:TodoMeta,next:'/'|' ',reverse=false){
@@ -440,10 +522,16 @@ export class ProjectTasks{
       return task.id;
     });
   }
-  private complete(key:string,{task,meta,children}:TaskRow){
-    const toggle=()=>this.toggle(key,task,meta);
-    if(children&&!task.done)this.confirm('仍有子任务未完成','只完成「'+name(task)+'」，未完成的子任务会继续保留。','只完成本项',toggle);
-    else toggle();
+  private async complete(key:string,{task,meta,children}:TaskRow){
+    if(children&&!task.done){
+      this.busy=true;
+      try{
+        if(!await reviewCompletion(this.root,this.service,task,meta,()=>this.owns(key),true))return;
+      }catch(e){
+        if(this.owns(key))this.message(key,errorText(e));return;
+      }finally{this.busy=false;}
+    }
+    if(this.owns(key))this.toggle(key,task,meta);
   }
   private changeStatus=(event:Event)=>{
     const field=event.target as HTMLSelectElement;
@@ -476,26 +564,37 @@ export class ProjectTasks{
     el.innerHTML='<h3>'+safe(title)+'</h3><p>'+safe(body)+'</p><footer>'+btn('dismiss','取消')+btn('confirm',safe(accept))+'</footer>';
     el.querySelector('button')?.focus();
   }
-  private attach(key:string){
-    if(!this.service.batch)return;
+  private composeMode(key:string,existing:boolean){
     const host=this.hosts.get(key)!;
-    const title=host.closest('[data-work-card]')?.getAttribute('aria-label')||
-      host.closest('[data-workspace-screen]')?.querySelector('h2')?.textContent?.trim()||'';
-    const dialog=this.modal('关联已有任务');
-    this.unmountPicker=mountInboxPicker(dialog,this.service,title,this.today,()=>this.dialog===dialog&&this.owns(key),(task,state)=>{
-      this.close();
+    const dialog=host.querySelector<HTMLDialogElement>('[data-project-composer]');
+    const box=dialog?.querySelector<HTMLElement>('[data-pt-inbox]');
+    if(!dialog||!box||!this.service.batch||this.composeKey!==key||existing===!box.hidden)return;
+    const form=dialog.querySelector('form')!;
+    form.hidden=existing;box.hidden=!existing;
+    for(const b of dialog.querySelectorAll<HTMLElement>('.sac-add-modes button'))
+      b.setAttribute('aria-pressed',String((b.dataset.pt==='attach')===existing));
+    this.unmountPicker?.();this.unmountPicker=undefined;box.replaceChildren();
+    this.message(key,'');
+    if(!existing){form.querySelector('input')?.focus();return;}
+    const title=dialog.querySelector('.sac-compose-head span')!.textContent||'';
+    const current=()=>this.owns(key)&&!box.hidden&&host.contains(box);
+    this.unmountPicker=mountInboxPicker(box,this.service,title,this.today,current,(task,state)=>{
       void this.run(key,async()=>{
-        await this.service.batch!([task],state,{kind:'work',workId:key});
+        if(this.verifyTarget&&!await this.verifyTarget(key))throw Error('找不到目标项目，请刷新项目列表。');
+        if(!current())return;
+        const result=await this.service.batch!([task],state,{kind:'work',workId:key});
         if(!this.owns(key))return;
-        this.done=false;
-        this.message(key,'任务已归入本项目。');
+        this.clearDraft(key,true);
+        this.done=task.done;
+        this.resetPage(key,task.done);
+        if(this.service.reschedule)this.undo={key,task,expected:result.items[task.id],assigned:true};
+        this.message(key,'已从收集箱移入本项目。');
         return task.id;
       });
     });
-    dialog.querySelector('input')?.focus();
+    box.querySelector('input')?.focus();
   }
   private close(){
-    this.unmountPicker?.();this.unmountPicker=undefined;
     this.dialog?.close?.();this.dialog?.remove();
     this.dialog=this.onConfirm=undefined;
     if(this.live())this.back?.focus({preventScroll:true});
@@ -522,12 +621,30 @@ export class ProjectTasks{
     }
     const key=el.closest<HTMLElement>('[data-pt-project]')?.dataset.ptProject;
     if(!key||!this.owns(key))return;
-    if(act==='attach'){this.attach(key);return;}
+    if(act==='preview'||act==='earlier'||act==='later'){
+      const group=el.dataset.group==='done'?'done':'open',page=this.pages.get(key);
+      if(!page||this.project)return;
+      const view=this.windows.get(key)??{};
+      const start=cardOffset(view[group]??0,page[group]);
+      if(act==='preview')view[group]=view[group]===undefined?0:undefined;
+      else view[group]=cardOffset(start+(act==='earlier'?-1:1)*cardPageSize,page[group]);
+      this.keepWindow(key,view);
+      void this.load(key).then(()=>{
+        const host=this.hosts.get(key);
+        host?.querySelector<HTMLElement>('[data-group="'+group+'"][data-pt="'+act+'"]:enabled')?.focus({preventScroll:true});
+      });
+      return;
+    }
+    if(act==='attach'||act==='compose-new'){this.composeMode(key,act==='attach');return;}
     if(act==='cancel'||act==='dismiss-add'){this.clearDraft(key);return;}
     if(act==='retry'){void this.load(key);return;}
     if(act==='undo'&&this.undo?.key===key){
-      const {task,expected,marker,move}=this.undo;
-      if(move)this.transfer(key,task,expected,move.from,move,true);
+      const {task,expected,marker,move,assigned}=this.undo;
+      if(assigned)void this.run(key,async()=>{
+        await this.service.reschedule!(task,expected,{...expected,workId:undefined});
+        if(this.owns(key))this.message(key,'已移回收集箱。');
+      });
+      else if(move)this.transfer(key,task,expected,move.from,move,true);
       else if(marker)this.marker(key,task,expected,marker,true);
       else this.toggle(key,task,expected,true);
       return;
@@ -709,6 +826,7 @@ export class ProjectTasks{
       const old=this.undo?.key;
       this.undo=undo?undefined:{key:to,task,expected,move:receipt};
       if(old)this.status(old);
+      this.resetPage(to,task.done);
       this.message(to,undo?'已撤销移动。':'已移到「'+title+'」。');
       this.changed?.();
       await this.load(to,task.id,false,from);

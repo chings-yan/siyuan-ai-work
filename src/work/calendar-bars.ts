@@ -65,3 +65,21 @@ ${root} [data-event] [data-trim-end]{left:auto;right:0}
 ${root} [data-event]:hover :is([data-trim-start],[data-trim-end]){opacity:1}
 ${root} [data-event]:hover :is([data-trim-start],[data-trim-end]):after{content:"";display:block;width:3px;height:60%;border-radius:3px;margin:5px auto;background:currentColor;opacity:.7}
 `;
+
+// Keep the editing hit area over the title, below the check and resize handles.
+export const eventStyles=(root:string)=>`
+${root} [data-event]{position:relative;box-sizing:border-box;border-radius:5px}
+${root} [data-event]:has([data-event-check]){padding-inline-start:23px!important}
+${root} [data-event]:has([data-trim-start]){padding-inline-start:30px!important}
+${root} [data-event] button:is([data-event-edit],[data-event-check]){
+  display:grid;place-items:center;position:absolute;inset:0;min-width:0;min-height:0;width:100%;height:100%;
+  margin:0;padding:0;border:0;background:transparent!important;box-shadow:none;cursor:inherit;touch-action:none;color:inherit}
+${root} [data-event] button[data-event-check]{z-index:2;cursor:pointer;width:20px;left:2px;max-height:32px;margin-block:auto}
+${root} [data-event]:has([data-trim-start]) button[data-event-check]{left:9px}
+${root} [data-event] button[data-event-check]::before{content:'';box-sizing:border-box;width:13px;height:13px;
+  display:grid;place-items:center;border-radius:50%;border:1.5px solid var(--marker,var(--event-color,currentColor));background:var(--hwb-paper)}
+${root} [data-event] button[data-event-check][aria-checked=true]::before{content:'✓';font:bold 10px/1 sans-serif;color:var(--hwb-paper);background:var(--hwb-label);border-color:var(--hwb-label)}
+${root} [data-event] button[data-event-check]:hover::before{outline:2px solid var(--hwb-link);outline-offset:1px}
+${root} [data-event] button:focus-visible{outline:2px solid var(--hwb-link);outline-offset:-2px}
+${root} [data-event] i{z-index:1}
+`;

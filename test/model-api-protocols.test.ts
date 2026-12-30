@@ -61,7 +61,8 @@ async function fixture(t: TestContext, protocol: Protocol, model = 'selected-mod
     return fetch(upstream + url.pathname, init);
   } : fetch;
   const chat = createModelChatRoutes({ apiSettings, capability: CAP, fetchImpl, timeoutMs: 2_000 });
-  const reader = createReaderRunRoutes({ directory, apiSettings, capability: CAP, env: {}, fetchImpl, apiTimeoutMs: 2_000 });
+  // Let the production store create and protect its own directory, including Windows ACLs.
+  const reader = createReaderRunRoutes({ directory: join(directory, 'runs'), apiSettings, capability: CAP, env: {}, fetchImpl, apiTimeoutMs: 2_000 });
   const bridge = createServer(async (req, res) => {
     const url = new URL(req.url!, 'http://localhost');
     const result = (status: number, value: unknown) => send(res, value, status);

@@ -1,28 +1,5 @@
 import {trapDialogKey} from '../work/dialog-focus.ts';
-import type {TodoState} from './service.ts';
-import type {NativeTodo} from './types.ts';
-
-// Only run at the point of reassignment. The receiving endpoint can be off
-// the current page, and a plain link is stored on just one of its endpoints.
-export function projectMoveImpact({items}:TodoState,rows:readonly Pick<NativeTodo,'id'>[],target?:string){
-  const moving=new Set<string>();
-  for(const {id} of rows)if(items[id]?.workId&&items[id].workId!==target)moving.add(id);
-  if(!moving.size)return;
-  const lost=(a:string,b:string)=>{
-    const left=moving.has(a),right=moving.has(b);
-    if(!left&&!right)return false;
-    // The inbox has no project. Even moving both ends there breaks the link.
-    return !target||(!left&&items[a]?.workId!==target)||(!right&&items[b]?.workId!==target);
-  };
-  let dependencies=0,links=0;
-  for(const id in items){
-    const m=items[id];
-    if(m.dependsOn)for(const before of m.dependsOn)if(lost(id,before))dependencies++;
-    if(m.related)for(const peer of m.related)if(lost(id,peer))links++;
-  }
-  if(!dependencies&&!links)return;
-  return [dependencies&&dependencies+' 条任务依赖',links&&links+' 条普通关联'].filter(Boolean).join('和');
-}
+export {projectMoveImpact} from './project-move.ts';
 
 export const moveWarningCss=`
 .hwb-inbox [data-move-warning]{background:var(--paper);color:var(--ink);font:inherit;text-align:start;
@@ -45,17 +22,24 @@ export function confirmProjectMove(host:HTMLElement,signal:AbortSignal,destinati
     '<button type="button" data-move-accept class="to-primary">解除并移动</button></div>';
   dialog.querySelector('strong')!.textContent=question;
   dialog.querySelector('p')!.textContent='移动后会解除 '+impact+'。相关任务都会保留。';
+  if(host.closest('.hwb-calendar,.sac-daily-dialog')){
+    dialog.setAttribute('data-schedule-review','');
+    dialog.querySelector('.to-line')!.setAttribute('data-review-actions','');
+    dialog.querySelector('[data-move-cancel]')!.setAttribute('data-review','cancel');
+    dialog.querySelector('[data-move-accept]')!.setAttribute('data-review','save');
+  }
   host.append(dialog);
   try{
     if(dialog.showModal)dialog.showModal();else dialog.setAttribute('open','');
   }catch(e){dialog.remove();throw e;}
+  const busy=host.getAttribute('aria-busy');
   host.removeAttribute('aria-busy');
   return new Promise<boolean>(resolve=>{
     const cancel=()=>finish(false);
     const finish=(accepted:boolean)=>{
       signal.removeEventListener('abort',cancel);
       const active=!signal.aborted&&dialog.isConnected;
-      if(active)host.setAttribute('aria-busy','true');
+      if(active&&busy!==null)host.setAttribute('aria-busy',busy);
       dialog.close?.();dialog.remove();
       resolve(active&&accepted);
     };

@@ -137,3 +137,38 @@ test('分类搜索限制渲染量，新增自选颜色可在任务表单继续�
   assert.ok(option.style.getPropertyValue('--hwb-category').includes(categoryKey('新分类')));
   assert.deepEqual([...(await store.read()).colors],[['新分类','#557799']]);
 });
+
+test('分类改名与删除覆盖全部归属，核对变更、防止误删、新增会恢复默认建议',async t=>{
+  const {TodoService}=await import('../src/todos/service.ts');
+  const f=fixture(t);
+  const key=(i:number)=>'20261230120000-'+String(i).padStart(7,'0');
+  const fields={rootId:key(5),box:key(6),due:'2026-12-30',category:'工作'};
+  const disk=new Map<string,unknown>();
+  const db={loadData:(k:string)=>structuredClone(disk.get(k)),saveData(k:string,value:unknown){disk.set(k,structuredClone(value));}};
+  const state={schema:1,scopes:[],items:{[key(1)]:{...fields,workId:key(9)},[key(2)]:{...fields,note:'保持不变'}}};
+  disk.set('native-todos-v1',state);
+  const todos=new TodoService(db,{} as import('../src/todos/types.ts').TodoKernel);
+  const store=new TaskColors(db,'test',()=>todos);t.after(()=>store.dispose());
+  f.root.innerHTML=colorButton;
+  const open=async()=>{openTaskColors(f.get('button'),store,['工作'],'工作');await tick();};
+  await open();f.click('[data-delete]');await tick();
+  assert.match(f.get('[data-tag-review]').textContent!,/2 项任务/);
+  f.click('[data-back]');f.click('[data-dismiss]');assert.deepEqual(await todos.read(),state);
+  const before=await store.read(),ids=await store.members('工作');
+  state.items[key(3)]={...fields,note:'外部新增'};
+  await assert.rejects(store.replace(before,'工作',undefined,ids,()=>true),/已变化/);
+  await open();f.click('[data-delete]');await tick();f.click('[data-confirm]');await tick();
+  const changed=await todos.read();
+  assert.equal(changed.items[key(1)].category,undefined);
+  assert.equal(changed.items[key(1)].workId,key(9));assert.equal(changed.items[key(2)].note,'保持不变');
+  assert.equal(changed.items[key(3)].due,fields.due);
+  assert.ok(!store.defaults().some(name=>name==='工作'));
+  const again=new TaskColors(db,'test',()=>todos);
+  await again.read();assert.ok(!again.defaults().some(name=>name==='工作'));
+  await store.save(await store.read(),'smart',new Map([['工作','#123456']]),()=>true);
+  assert.ok(store.defaults().some(name=>name==='工作'));
+  disk.set('native-todos-v1',state);await open();
+  f.click('[data-rename]');await tick();f.fill('[data-next-name]','办公');f.click('[data-confirm]');await tick();
+  assert.equal((await todos.read()).items[key(1)].category,'办公');
+  assert.equal((await store.read()).colors.get('办公'),'#123456');again.dispose();
+});

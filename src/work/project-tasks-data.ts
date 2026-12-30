@@ -10,19 +10,25 @@ export type TaskRow={task:NativeTodo;meta:TodoMeta;children:boolean;level:number
 export type TaskPage={rows:TaskRow[];done:number;open:number;more:boolean;offset:number};
 const empty=():TaskPage=>({rows:[],done:0,open:0,more:false,offset:0});
 
-// On the list page, compute only the three best candidates per project.
+// Absent offsets mean a three-row preview for open tasks and no completed rows.
+export type CardWindow={open?:number;done?:number};
+export const previewSize=3,cardPageSize=previewSize+20;
+export function cardOffset(offset:number,count:number){
+  return Math.min(offset,Math.floor(Math.max(0,count-1)/cardPageSize)*cardPageSize);
+}
+type Picks={open:TodoLink[];done:TodoLink[]};
 // Fetch native titles for the winners in one batch, never once per card.
 export async function taskCards(service:Source,keys:ReadonlySet<string>,current:()=>boolean,reveal?:string,
-  previews:ReadonlySet<string>=keys){
+  previews:ReadonlySet<string>=keys,windows?:ReadonlyMap<string,CardWindow>){
   const pages=new Map<string,TaskPage>();
   if(!keys.size||!current())return pages;
   const state=await service.read();
   if(!current())return pages;
   const {items}=state,{kernel}=service,scopes=scopesOf(state);
-  const picks=new Map<string,TodoLink[]>(),names=new Map<string,NativeTodo>(),parents=new Set<string>();
+  const picks=new Map<string,Picks>(),names=new Map<string,NativeTodo>(),parents=new Set<string>();
   for(const k of keys)if(validId(k)){
     pages.set(k,empty());
-    if(previews.has(k))picks.set(k,[]);
+    if(previews.has(k))picks.set(k,{open:[],done:[]});
   }
   const compare=(a:TodoLink,b:TodoLink)=>
     Number(b.id===reveal)-Number(a.id===reveal)||
@@ -41,27 +47,22 @@ export async function taskCards(service:Source,keys:ReadonlySet<string>,current:
       if(!m?.workId||!m.manual&&!within(scopes,m))continue;
       const key=m.workId,page=pages.get(key);
       if(!page||m.rootId!==t.rootId||m.box!==t.box)continue;
-      const list=picks.get(key);
-      if(!list){
-        // Folded rows only need totals. Never queue their titles for a second read.
-        if(t.done)page.done++;else page.open++;
-        continue;
+      const group=t.done?'done':'open';
+      page[group]++;
+      const list=picks.get(key)?.[group];
+      if(!list)continue;
+      if(!t.done&&t.parentId&&items[t.parentId]?.workId===key)parents.add(t.parentId);
+      const offset=windows?.get(key)?.[group];
+      if(offset===undefined&&t.done)continue;
+      const limit=offset===undefined?previewSize:cardPageSize;
+      // Bound the common first page and skip sorting discarded candidates.
+      const order=t.done?newest:compare;
+      if(!offset&&list.length===limit&&order(t,list[limit-1])>=0)continue;
+      list.push(t);
+      if(!offset&&list.length>=limit){
+        list.sort(order);
+        list.length=limit;
       }
-      if(t.done){
-        page.done++;
-        if(page.open&&t.id!==reveal)continue;
-      }else{
-        // Keep a just-moved completed task visible in the receiving card.
-        if(!page.open&&list.length){
-          for(const old of list)if(old.id!==reveal)names.delete(old.id);
-          list.length=list[0].id===reveal?1:0;
-        }
-        page.open++;
-        if(t.parentId&&items[t.parentId]?.workId===key)parents.add(t.parentId);
-      }
-      list.push(t);list.sort(page.open?compare:newest);
-      if('title' in t)names.set(t.id,t as NativeTodo);
-      if(list.length>3)names.delete(list.pop()!.id);
     }
   };
   let ids:string[]=[];
@@ -74,16 +75,25 @@ export async function taskCards(service:Source,keys:ReadonlySet<string>,current:
   if(ids.length)await read(ids);
   if(!current())return pages;
   ids=[];
-  for(const list of picks.values())for(const t of list)if(!names.has(t.id))ids.push(t.id);
+  for(const [key,groups] of picks)for(const group of ['open','done'] as const){
+    const list=groups[group];
+    list.sort(group==='open'?compare:newest);
+    const start=cardOffset(windows?.get(key)?.[group]??0,list.length);
+    groups[group]=list.slice(start,start+cardPageSize);
+    for(const t of groups[group]){
+      if('title' in t)names.set(t.id,t as NativeTodo);
+      else ids.push(t.id);
+    }
+  }
   for(let i=0;i<ids.length;i+=128){
     const keys=ids.slice(i,i+128);
     const rows=await kernel.list({ids:keys,limit:keys.length});
     if(!current())return pages;
     for(const row of rows)if(keys.includes(row.id))names.set(row.id,row);
   }
-  for(const [key,list] of picks){
+  for(const [key,groups] of picks){
     const page=pages.get(key)!;
-    for(const link of list){
+    for(const link of [...groups.open,...groups.done]){
       const task=names.get(link.id),meta=items[link.id];
       if(!meta||!task||task.done!==link.done||task.parentId!==link.parentId||meta.workId!==key||
          task.box!==meta.box||task.rootId!==meta.rootId||!meta.manual&&!within(scopes,meta))continue;

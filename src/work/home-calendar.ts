@@ -1,4 +1,4 @@
-import {bindColorButton,colorButton} from './task-color-dialog.ts';
+import {bindColorButton,colorButton,manageFilter} from './task-color-dialog.ts';
 import type {TaskColors} from './task-color.ts';
 import {taskLabels} from '../todos/labels.ts';
 import type {WorkGroupScope} from '../todos/types.ts';
@@ -93,7 +93,7 @@ export class HomeCalendar {
     slot.onclick=e=>this.click(e);
     slot.onchange=e=>{
       const select=e.target as HTMLSelectElement;
-      if(select.matches('[data-agenda-category]')&&this.visible())this.setCategory(categoryFilter(select.value));
+      if(select.matches('[data-agenda-category]')&&this.visible()&&!manageFilter(slot,select.value,this.category))this.setCategory(categoryFilter(select.value));
     };
     slot.onkeydown=e=>this.key(e);
     slot.onpointerover=e=>this.preview(e.target);
@@ -176,8 +176,8 @@ export class HomeCalendar {
     field.toggleAttribute('data-filtered',this.category!==undefined);
     field.title=this.category===undefined?'筛选日历和任务':'日历和任务 · '+(this.category||'未分类');
     if(field.hidden){field.replaceChildren();return;}
-    if(field.options.length!==names.length+2||names.some((name,i)=>field.options[i+2].value!==name)){
-      field.innerHTML=categoryOptions(names,this.category);
+    if(field.options.length!==names.length+2+Number(!!this.port.taskColors?.canManage)||names.some((name,i)=>field.options[i+2].value!==name)){
+      field.innerHTML=categoryOptions(names,this.category,this.port.taskColors?.canManage);
     }
     field.value=this.category??'*';
   };
@@ -198,7 +198,7 @@ export class HomeCalendar {
       }
       const add=el.querySelector<HTMLButtonElement>('[data-agenda-action=new]');
       if(add){
-        add.disabled=this.group?.works.size===0;
+        add.disabled=(this.group?.choices??this.group?.works)?.size===0;
         add.title=add.disabled?'请先新建项目或切换分组':'为选中日期'+taskLabels.create;
       }
       this.agenda??=new HomeAgenda(el,this.port.agenda,{...this.host,open:this.openPlan,visible:this.visible,
@@ -274,7 +274,11 @@ export class HomeCalendar {
           '<button type="button" data-metric="'+key+'" aria-pressed="'+(this.metric===key)+'" title="查看'+label+'变化"><span>'+label+'</span><strong></strong></button>').join('')}</div>
         <div data-trend-body></div></div>
         <div class="hc-status" role="status"></div>`}`;
-    if(planning&&!this.collapsed)bindColorButton(el,this.port.taskColors);
+    if(planning&&!this.collapsed)bindColorButton(el,this.port.taskColors,(from,to)=>{
+      if(this.element!==el)return;
+      if(this.category===from)this.applyCategory(to,true);
+      this.host.changed();
+    });
     el.querySelector('[data-trend-action=fold]')!.setAttribute('aria-expanded',String(!this.collapsed));
     if(!this.collapsed&&!planning)this.updateMetrics();
   }

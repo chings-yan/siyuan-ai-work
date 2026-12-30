@@ -84,7 +84,7 @@ test('内嵌任务没有弹窗、焦点陷阱或自动聚焦，打开思源原�
   assert.equal(f.press('[data-title]','Tab'),false);
   assert.equal(f.press('[data-title]','Escape'),false);
   assert.equal(f.host.querySelector('[data-to=open]'),null);
-  await f.click('[data-to=edit-details]');
+  await f.click('[data-to=edit]');
   assert.ok(f.host.querySelector('dialog[data-task-window=edit][open]'));
   assert.equal(f.opened.length,0);
   await f.click('[data-to=open]');
@@ -312,7 +312,7 @@ test('收集箱任务名称和铅笔使用同一浮窗，取消不写，保存�
   f.type('dialog[open] [name=taskName]','撤回此修改');
   await f.click('[data-to=cancel]');
   assert.equal(changes.length,0);
-  await f.click('[data-to=edit-details]');
+  await f.click('[data-to=edit]');
   assert.equal(f.get('[name=taskName]').value,'未分配的事项');
   f.type('[name=taskName]','确认明天的日程');
   await f.click('dialog footer [type=submit]');
@@ -320,4 +320,37 @@ test('收集箱任务名称和铅笔使用同一浮窗，取消不写，保存�
   assert.match(f.get('article .to-task').textContent!,/确认明天的日程/);
   assert.equal(f.get('dialog'),null);
   assert.deepEqual(f.opened,[]);
+});
+
+test('显示内容独立于筛选，隐藏备注和分类不重读任务，支持取消和恢复默认',async t=>{
+  const f=fixture(t,{view:'all'});await f.idle();
+  const reads=f.count.queries;
+  assert.ok(f.get('[data-item-category]'));
+  await f.click('[data-to=fields]');
+  await f.click('[data-field=category]');
+  await f.click('[data-list-fields] [data-dismiss]');
+  assert.ok(f.get('[data-item-category]'));
+  f.get('[data-results]').scrollTop=43;
+  await f.click('[data-to=fields]');
+  await f.click('[data-field=category]');await f.click('[data-field=note]');await f.click('[data-field=work]');
+  await f.click('[data-list-fields] [data-apply]');
+  assert.equal(f.get('[data-item-category],[data-item-work]'),null);
+  assert.equal(f.get('[data-results]').scrollTop,43);
+  assert.match(f.get('.to-task').textContent!,/书摘讨论/);
+  await f.click('[data-to=fields]');
+  assert.equal(f.get('[data-field=note]').checked,false);
+  await f.click('[data-defaults]');await f.click('[data-list-fields] [data-apply]');
+  assert.ok(f.get('[data-item-category]'));
+  assert.equal(f.count.queries,reads);assert.equal(f.count.saved,0);
+});
+
+test('收集箱的创建字段在筛选列表之前，改变草稿属性不触发列表查询',async t=>{
+  const f=fixture(t,{view:'inbox'});await f.idle();
+  const form=f.get('form[data-add]'),filter=f.get('[data-category-filter]'),count=f.count.queries;
+  assert.equal(form.getAttribute('aria-label'),'新建任务');
+  assert.ok(form.compareDocumentPosition(filter)&4);assert.ok(!form.contains(filter));
+  assert.ok(form.querySelector('[data-assign-controls]'));
+  f.type('[data-title]','开会');f.type('[data-add] [name=category]','工作');
+  assert.equal(f.count.queries,count);
+  assert.equal(f.get('[data-list-label]').textContent,'筛选列表');
 });

@@ -10,7 +10,7 @@ import {UnconfirmedAppend} from './inbox-id.ts';
 import type {TodoService} from './service.ts';
 import type {WorkGroupScope} from './types.ts';
 
-type Options={signal:AbortSignal;draft:string;category?:string;source?:string;workId?:string;workTitle?:string;
+type Options={signal:AbortSignal;taskColors?:import('../work/task-color.ts').TaskColors;draft:string;category?:string;source?:string;workId?:string;workTitle?:string;
   group?:WorkGroupScope;verifyWork?:(id:string,group?:WorkGroupScope)=>Promise<void>;onBusy:(writing:boolean)=>void;onSaved:(count:number,category?:string)=>void};
 type Suggestion=Awaited<ReturnType<TodoAssistant['extract']>>[number];
 type Input=Parameters<TodoService['add']>[0];
@@ -203,7 +203,7 @@ export class ExtractPanel {
       const category=this.get('[data-batch-category]');
       if(!category.childElementCount){
         category.innerHTML='所选分类 '+categoryInput('category',this.opts.category);
-        bindCategory(category.querySelector('input')!,categoryNames(state.items,group));
+        bindCategory(category.querySelector('input')!,categoryNames(state.items,group),this.opts.taskColors);
       }
       if(!state.inbox){
         const books=await this.api.kernel.notebooks();

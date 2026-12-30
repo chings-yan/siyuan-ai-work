@@ -37,18 +37,22 @@ export function groupOf(row:CatalogWork){
 }
 // A group's membership comes from the verified catalog, never the rendered
 // cards (which may be folded, paginated or narrowed by status or text).
-export function groupScope(rows:readonly CatalogWork[],name:string|undefined,previous?:WorkGroupScope):WorkGroupScope|undefined {
+export function groupScope(rows:readonly CatalogWork[],name:string|undefined,previous?:WorkGroupScope,hideCompleted=false):WorkGroupScope|undefined {
   if(name===undefined)return;
   const works=new Map<string,string>();
+  const choices=hideCompleted?new Map<string,string>():undefined;
   for(const row of rows){
-    if(groupOf(row)===name && isValidDocumentRootId(row.id))works.set(row.id,row.record.value!.title);
+    if(groupOf(row)!==name||!isValidDocumentRootId(row.id))continue;
+    const work=row.record.value!;
+    works.set(row.id,work.title);
+    if(work.status!=='completed')choices?.set(row.id,work.title);
   }
-  if(previous?.name===name && previous.works.size===works.size){
+  if(previous?.name===name && previous.works.size===works.size && previous.choices?.size===choices?.size){
     let same=true;
-    for(const [id,title] of works)if(previous.works.get(id)!==title){same=false;break;}
+    for(const [id,title] of works)if(previous.works.get(id)!==title||previous.choices?.has(id)!==choices?.has(id)){same=false;break;}
     if(same)return previous;
   }
-  return {name,works};
+  return choices?{name,works,choices}:{name,works};
 }
 // Keep the order of recent work inside each group. Unreadable records have
 // no verified group and should never be presented as ungrouped work.

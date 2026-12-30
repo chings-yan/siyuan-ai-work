@@ -12,7 +12,7 @@ import {DailyTasks} from './daily-tasks.ts';
 export type DiaryRequest={day:string;existing?:boolean};
 export type DiaryPort={
   notes:Pick<DailyNotes,'resolve'>;
-  tasks:Pick<ConstructorParameters<typeof DailyTasks>[1],'service'|'storage'|'openBlock'|'projects'|'projectNames'>;
+  tasks:Pick<ConstructorParameters<typeof DailyTasks>[1],'service'|'storage'|'taskColors'|'openBlock'|'projects'|'projectNames'>;
   create:(el:HTMLElement,id:string,ready:()=>void)=>Protyle;
   editors?:Protyle[];
   openWindow:(id:string)=>void;

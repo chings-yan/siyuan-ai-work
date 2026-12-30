@@ -31,11 +31,14 @@ export function bindDependencies(form:HTMLFormElement,api:Source,task:NativeTodo
   const body=doc.createElement('div');
   details.append(summary,body);
   form.querySelector('.to-time-options')!.after(details);
-  const work=form.elements.namedItem('work') as HTMLSelectElement|null;
   const repeat=form.elements.namedItem('repeat') as HTMLSelectElement;
   const picked=new Set(meta.dependsOn);
   draft.set(form,picked);
-  const moved=()=>work&&work.value!==workId;
+  // Calendar editors replace the trigger with a select on first use.
+  const moved=()=>{
+    const work=form.elements.namedItem('work') as HTMLSelectElement|null;
+    return work&&work.value!==workId;
+  };
   const cursors:(string|undefined)[]=[undefined];
   let version=0,search='',next:string|undefined;
   const count=()=>{summary.textContent='前置任务'+(picked.size?' · '+picked.size+' 项':'');};
@@ -113,7 +116,7 @@ export function bindDependencies(form:HTMLFormElement,api:Source,task:NativeTodo
       status.textContent='读取失败，请收起后重试。';
     }
   };
-  work?.addEventListener('change',sync);
+  form.addEventListener('change',event=>{if((event.target as HTMLElement).getAttribute('name')==='work')sync();});
   repeat.addEventListener('change',()=>{sync();if(details.open)void render();});
   details.ontoggle=()=>{
     ++version;body.replaceChildren();

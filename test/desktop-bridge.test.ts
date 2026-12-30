@@ -7,6 +7,8 @@ import {join,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 // @ts-expect-error runtime packaging helper
 import {prepareDistribution} from '../scripts/package.mjs';
+// @ts-expect-error Bridge permission helpers are shipped as native ESM.
+import {restrictPrivatePath} from '../scripts/bridge-private-file.mjs';
 import {createServer} from 'node:http';
 import {once} from 'node:events';
 
@@ -15,7 +17,16 @@ async function fixture(t:any){
  const server=createServer();server.listen(0,'127.0.0.1');await once(server,'listening');
  const port=(server.address() as any).port;await new Promise<void>(r=>server.close(()=>r()));
  const workers:any[]=[];
- t.after(async()=>{for(const child of workers)if(child.exitCode===null){child.kill('SIGTERM');await once(child,'exit');}await rm(home,{recursive:true,force:true});});
+ t.after(async()=>{
+  // After an explicit SIGTERM the child can have a signalCode but no exitCode.
+  // Guard against waiting for a second exit event during fixture cleanup.
+  for(const child of workers)if(child.exitCode===null&&child.signalCode===null){
+   const exited=once(child,'exit');
+   child.kill('SIGTERM');
+   await exited;
+  }
+  await rm(home,{recursive:true,force:true});
+ });
  const start=async(mode='connect',token='',extra:Record<string,string>={},script:string|URL=new URL('../scripts/desktop-bridge.mjs',import.meta.url),input:Record<string,unknown>={})=>{
   const child=fork(script,[],{silent:true,execArgv:[],env:{PATH:process.env.PATH,HOME:home,USERPROFILE:home,SystemRoot:process.env.SystemRoot,LOCALAPPDATA:home,SIYUAN_BRIDGE_DATA_DIR:join(home,'state'),SIYUAN_BRIDGE_PORT:String(port),...extra}});
   workers.push(child);let logs='';child.stdout?.on('data',b=>logs+=b);child.stderr?.on('data',b=>logs+=b);
@@ -94,6 +105,7 @@ test('desktop bootstrap pairs with the running Bridge configuration even when th
  await mkdir(dirname(file),{mode:0o700});
  const stale='a'.repeat(64),configured='d'.repeat(64);
  await writeFile(file,stale,{mode:0o600});
+ if(process.platform==='win32'){await restrictPrivatePath(dirname(file),true);await restrictPrivatePath(file,false);}
  const env={SIYUAN_BRIDGE_TOKEN:configured};
  const a=await f.start('connect','',env);
  assert.equal(a.result.type,'ready');
@@ -119,6 +131,10 @@ test('inline pairing does not create an unrelated credential and explicit file s
  assert.ok(!(await readdir(join(f.home,'state'))).includes('bridge-token'));
  const second=await fixture(t),explicit=join(second.home,'explicit');
  await writeFile(explicit,'f'.repeat(64),{mode:0o600});
+ if(process.platform==='win32'){
+  await restrictPrivatePath(second.home,true);
+  await restrictPrivatePath(explicit,false);
+ }
  const b=await second.start('connect','',{...env,SIYUAN_BRIDGE_TOKEN_FILE:explicit});
  assert.equal(b.result.type,'ready');
  assert.ok(b.result.token==='f'.repeat(64));
@@ -129,6 +145,7 @@ test('a pre-receipt desktop may recognize an existing local pairing but never st
  const f=await fixture(t);
  const token='d'.repeat(64),dir=join(f.home,'state');
  await mkdir(dir,{mode:0o700});await writeFile(join(dir,'bridge-token'),token,{mode:0o600});
+ if(process.platform==='win32'){await restrictPrivatePath(dir,true);await restrictPrivatePath(join(dir,'bridge-token'),false);}
  assert.equal((await f.start('resume',token)).result.type,'skipped');
  const server=createServer((_req,res)=>res.end(JSON.stringify({ok:true,service:'siyuan-ai-collab-bridge'})));
  server.listen(f.port,'127.0.0.1');await once(server,'listening');
@@ -230,6 +247,8 @@ test('首次启动读取机器自己的监听配置，再次启动复用已验�
 test('首次启动遇到两个被占用的地址，使用系统分配的端口，重开后仍识别原配对',async t=>{
  const f=await fixture(t),headers:any[]=[];
  const listeners=[];
+ // The second fixed port can already belong to a real service on the test machine.
+ try{
  for(const port of [f.port,18782]){
   const server=createServer((req,res)=>{
    headers.push(req.headers);
@@ -237,7 +256,6 @@ test('首次启动遇到两个被占用的地址，使用系统分配的端口�
   });
   server.listen(port,'127.0.0.1');await once(server,'listening');listeners.push(server);
  }
- try{
   const opts={initial:true,expectedUrl:'http://127.0.0.1:8782'};
   const first=await f.start('connect','',{SIYUAN_BRIDGE_TOKEN:'b'.repeat(64)},undefined,opts);
   assert.equal(first.result.type,'ready');assert.ok(first.result.started);

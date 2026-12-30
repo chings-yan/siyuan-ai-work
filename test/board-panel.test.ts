@@ -30,6 +30,7 @@ async function board(t:TestContext,meta:Partial<TodoMeta>={},done=false,group=fa
     (!q.cursor||r.id<q.cursor)&&(q.done===undefined||r.done===q.done)&&(!q.search||r.title.includes(q.search)))
     .reverse().slice(0,q.limit));
   kernel.links=async ids=>rows.filter(r=>ids.includes(r.id));
+  kernel.openChildren=async task=>rows.filter(r=>r.parentId===task.id&&!r.done).map(r=>r.id);
   kernel.toggle=async (task,value,strict)=>{
     const r=rows.find(r=>r.id===task.id)!;
     assert.ok(strict&&sameNative(task,r));

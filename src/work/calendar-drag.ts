@@ -68,6 +68,7 @@ export class CalendarDrag {
     if(e.button!==0||this.active)return;
     this.ignoreClick=false;
     const target=e.target as HTMLElement;
+    if(target.closest('[data-event-check]'))return;
     const source=target.closest<HTMLElement>('[data-event],[data-agenda-source],[data-slot]');
     if(!source||source.closest('.plan-overlay')||this.root.getAttribute('aria-busy')==='true')return;
     const id=source.dataset.event??source.dataset.agendaSource;

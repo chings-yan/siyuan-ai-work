@@ -1,3 +1,4 @@
+import {reviewCompletion} from '../todos/completion-review.ts';
 import {taskStyle} from './task-tint.ts';
 import {rowTime,rowTimeText,sameOccurrence} from '../todos/timing.ts';
 import {repeatReceipt,scheduleRules,taskLabels} from '../todos/labels.ts';
@@ -21,7 +22,7 @@ export interface HomeTodoPort {
   openBlock(id:string):Promise<void>;
 }
 const limit=3;
-const allTasksLabel='查看全部';
+const allTasksLabel='进入任务列表';
 const escape=(s:string)=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]!);
 const empty={all:'暂时没有未完成的任务。',today:taskLabels.emptyToday+'。',inbox:'收集箱已清空。未分配项目的任务会显示在这里。'};
 
@@ -33,6 +34,7 @@ export class HomeTodos {
   private group?:WorkGroupScope;
   private rows:Preview[]=[];
   private more=false;
+  private expanded=false;
   private loading=true;
   private failure=false;
   private status='';
@@ -59,6 +61,7 @@ export class HomeTodos {
   // Don't let an obsolete native query block a newly selected group. Ordinary
   // refreshes within a filter still coalesce into a single follow-up read.
   private invalidateFilter(){
+    this.expanded=false;
     this.version++;this.readGeneration++;this.reading=false;
     // Feedback belongs to this visit and filter, never to a newly mounted home page.
     this.clearReceipt();
@@ -130,7 +133,9 @@ export class HomeTodos {
         ${when}<div class="sac-todo-owner">${meta?.source?'<button type="button" data-page-action="todo-origin" aria-label="查看来源" title="查看来源">来源</button>':''}${owner}</div>
       </div>`;
     }).join('');
-    return status+(rows || (status&&!this.more?'':'<div class="sac-todo-empty">'+message+'</div>'));
+    const expand=rows&&(this.more||this.expanded&&this.rows.length>limit)?
+      '<button type="button" data-page-action="todo-expand" aria-expanded="'+this.expanded+'">'+(this.expanded?'收起任务':'展开更多任务')+'</button>':'';
+    return status+(rows || (status&&!this.more?'':'<div class="sac-todo-empty">'+message+'</div>'))+expand;
   }
 
   private paint() {
@@ -143,7 +148,7 @@ export class HomeTodos {
       button.setAttribute('aria-pressed',String(button.dataset.todoView===this.view));
     const add=this.root.querySelector<HTMLButtonElement>('[data-home-todos] [data-page-action=todo-add]');
     if(add){
-      add.disabled=this.group?.works.size===0;
+      add.disabled=(this.group?.choices??this.group?.works)?.size===0;
       add.title=add.disabled?'请先新建项目或切换分组':taskLabels.create;
     }
     const inbox=this.root.querySelector<HTMLButtonElement>('[data-todo-view=inbox]');
@@ -182,7 +187,8 @@ export class HomeTodos {
     try {
       const state=await this.port.service.read();
       if(!current())return;
-      const page=await projectTodos(this.port.service.kernel,state,{view,limit:limit+1,category:this.category,group:this.group},current);
+      const size=this.expanded?limit+20:limit;
+      const page=await projectTodos(this.port.service.kernel,state,{view,limit:size+1,category:this.category,group:this.group},current);
       if(!current())return;
       if(this.undo){
         const {task,workId}=this.undo,meta=state.items[task.id];
@@ -192,10 +198,10 @@ export class HomeTodos {
           (meta && (meta.rootId!==task.rootId || meta.box!==task.box)) ||
           (!meta?.manual && !within(scopesOf(state),task)))this.clearReceipt();
       }
-      this.rows=page.rows.slice(0,limit).map(task=>{
+      this.rows=page.rows.slice(0,size).map(task=>{
         return {task,meta:state.items[task.id]};
       });
-      this.more=Boolean(page.next || page.rows.length>limit);
+      this.more=Boolean(page.next || page.rows.length>size);
     }catch{
       if(ticket===this.version){this.failure=true;this.rows=[];}
     }finally{
@@ -223,7 +229,7 @@ export class HomeTodos {
     }
     if(!target.closest('[data-home-todos]'))return false;
     if(action==='todos'||action==='todo-add'){
-      if(action==='todo-add'&&this.group?.works.size===0)return true;
+      if(action==='todo-add'&&(this.group?.choices??this.group?.works)?.size===0)return true;
       this.port.open({view:this.view==='inbox'?undefined:this.view,compose:action==='todo-add',workNames:this.names(),...this.group&&{group:this.group},...this.category!==undefined&&{category:this.category}});
     }else if(action==='todo-filter'){
       const key=target.dataset.todoView;
@@ -231,8 +237,13 @@ export class HomeTodos {
       // and open the global inbox explicitly, without changing the group.
       if(key==='inbox'&&this.group){this.port.open({workNames:this.names()});return true;}
       if(key && Object.hasOwn(views,key) && this.view!==key){
-        this.view=key as View;this.rows=[];this.refresh();
+        this.expanded=false;this.view=key as View;this.rows=[];this.refresh();
       }
+    }else if(action==='todo-expand'){
+      if(this.loading||this.writing)return true;
+      this.expanded=!this.expanded;
+      if(this.expanded)this.refresh();
+      else{this.rows.length=Math.min(this.rows.length,limit);this.more=true;this.paint();}
     }else if(action==='todo-retry')this.refresh();
     else {
       const id=target.closest<HTMLElement>('[data-home-todo]')?.dataset.homeTodo;
@@ -287,6 +298,7 @@ export class HomeTodos {
         if(!workId||!await this.port.verifyGroupWork(workId,group))throw Error();
         if(!current())return;
       }
+      if(expected!==undefined&&!await reviewCompletion(this.root,this.port.service,task,expected,current))return;
       const updated=await this.port.service.toggle(task,group,expected);
       if(!current())return;
       this.undo=updated.done||updated.advancedTo?{task:updated,workId}:undefined;

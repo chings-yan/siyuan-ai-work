@@ -1,5 +1,5 @@
 import {documentCss} from '../todos/document-picker.ts';
-import {barStyles} from './calendar-bars.ts';
+import {barStyles,eventStyles} from './calendar-bars.ts';
 import {reviewStyles} from './schedule-review.ts';
 import {dependencyCss} from '../todos/dependency-picker.ts';
 import {timeFieldCss} from '../todos/time-fields.ts';
@@ -164,7 +164,7 @@ ${dragLabelStyles('.hwb-calendar')}
 .hwb-calendar .plan-editor .plan-check{flex:none;display:flex;align-items:center;min-height:34px;color:var(--hwb-ink)}
 .hwb-calendar .plan-editor :is(input:not([type=checkbox]),select,textarea,[data-plan=assign]){width:100%;min-width:0;min-height:35px;background:var(--hwb-wash);color:var(--hwb-ink);padding:5px 9px;border:none;border-radius:8px;font:inherit;font-size:14px;text-overflow:ellipsis}
 .hwb-calendar .plan-editor textarea{resize:vertical;min-height:44px;max-height:140px;white-space:pre-wrap;overflow-wrap:anywhere}
-.hwb-calendar .plan-editor [data-plan=assign]{justify-content:flex-start;color:var(--hwb-link);text-align:start}
+.hwb-calendar .plan-editor [data-plan=assign]{justify-content:flex-start;color:var(--hwb-ink);text-align:start}
 .hwb-calendar .plan-star input{appearance:none;cursor:pointer;width:24px;height:24px;display:grid;place-items:center;padding:0;margin:0}
 .hwb-calendar .plan-star input::before{content:"☆";font:21px/1 sans-serif}
 .hwb-calendar .plan-star input:checked::before{content:"★";font-size:19px}
@@ -235,5 +235,6 @@ ${dragLabelStyles('.hwb-calendar')}
  .hwb-calendar[data-inline] .plan-bottom>span{flex:1 1 120px}
 }
 .hwb-calendar .plan-editor .plan-dates label:not(.plan-check){flex-basis:145px}
+${eventStyles('.hwb-calendar')}
 ${documentCss('.hwb-calendar .plan-editor')}
 `;

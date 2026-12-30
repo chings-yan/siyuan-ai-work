@@ -2,6 +2,7 @@ import {reviewSchedule} from './schedule-review.ts';
 import {taskLabels} from '../todos/labels.ts';
 import {moveTimelineTask} from './timeline-schedule.ts';
 import {DailyPage,type DiaryPort,type DiaryRequest} from './daily-page.ts';
+import type {CardWindow} from './project-tasks-data.ts';
 import {ProjectTasks,projectProgress,type ProjectTaskDraft,type ProjectTaskService} from './project-tasks.ts';
 import {ProjectGraph,type GraphService} from './project-graph.ts';
 import {ProjectTimeline,timelineState} from './project-timeline.ts';
@@ -51,7 +52,7 @@ type ReadingPosition = {
   scroll:number; sourceId?:string; workspaceId?:string; shelf?:ShelfCursor;
   query:string; group?:string; status:WorkStatus|'all'; limit:number;
 };
-export type WorkPageRoute = ({ kind: 'home'; area?: 'works'|'shelf'; diary?:DiaryRequest } | { kind: 'list'; mode?: 'enter' | 'link' } | { kind: 'detail'; workId: string; section?: WorkPageSection; fromCalendar?:{day:string;view?:PlanView;category?:string;group?:string}; taskId?: string; documentId?: string }) & {fromReader?:ReadingPosition};
+export type WorkPageRoute = ({ kind: 'home'; area?: 'works'|'shelf'|'inbox'; diary?:DiaryRequest } | { kind: 'list'; mode?: 'enter' | 'link' } | { kind: 'detail'; workId: string; section?: WorkPageSection; fromCalendar?:{day:string;view?:PlanView;category?:string;group?:string}; taskId?: string; documentId?: string }) & {fromReader?:ReadingPosition};
 type LinkedTask = NonNullable<CatalogWork['tasks']['value']>[number];
 type TaskOwner = { row: CatalogWork; link: LinkedTask };
 type Relation = { task: TaskView; material: CatalogDocument; role: 'primary' | 'supplemental' };
@@ -63,6 +64,7 @@ export type WorkPageActions = {
   calendar?:OpenCalendar;
   todayNote?():void;
   shortcuts?():void;
+  openSidebar?():void;
   todos?(workId?:string):void;
   addTodo?(workId:string):void;
   setTags?(id:string,value:readonly string[],expected:readonly string[]|undefined,current:()=>boolean):Promise<void>;
@@ -135,6 +137,7 @@ export class WorkPage {
   private foldedGroups=new Set<string>();
   private status: WorkStatus | 'all' = 'all';
   private limit = workBatchSize;
+  private inboxProjectLimit=workBatchSize;
   private returnScroll?: number;
   private workFilterGeneration = 0;
   private snapshot: CatalogSnapshot | null = null;
@@ -189,6 +192,8 @@ export class WorkPage {
   private graph?:ProjectGraph;
   private graphCursor?:ReturnType<ProjectGraph['cursor']>;
   private projectTasks?:ProjectTasks;
+  // Only offsets survive navigation. Task records stay with the mounted view.
+  private readonly projectWindows={home:new Map<string,CardWindow>(),works:new Map<string,CardWindow>()};
   private readonly projectDrafts=new Map<string,ProjectTaskDraft>();
   private readonly expandedRecent=new Set<string>();
   private readonly foldedProjects=new Set<string>();
@@ -206,6 +211,7 @@ export class WorkPage {
   constructor(private readonly root: HTMLElement, private readonly options: {
     pluginName?:string;
     projectColors?:ProjectColors;
+    projectVisibility?:{hidden:boolean};
     scenes?:ScenePorts;
     shelf?:ShelfPort;
     taskIntegration?:boolean;
@@ -250,7 +256,11 @@ export class WorkPage {
         });
     }
     if(options.homeTodos && options.taskIntegration===false){
-      this.homeTodos=new HomeTodos(root,options.homeTodos,
+      const home=options.homeTodos;
+      this.homeTodos=new HomeTodos(root,{...home,open:seed=>{
+        if(seed.workNames&&this.hideCompleted)seed.hiddenWorks=this.hiddenWorks();
+        home.open(seed);
+      }},
         ()=>!this.disposed && this.route.kind==='home' && this.area==='home' && isWorkPageVisible(this.root),
         id=>this.snapshot?.works.find(row=>row.id===id && row.record.value?.id===id)?.record.value?.title,
         ()=>this.workNames(),options.homeCalendar?.agenda?()=>{
@@ -265,6 +275,11 @@ export class WorkPage {
     root.addEventListener('change', this.filter);
     root.addEventListener('scroll',this.onPageScroll,true);
     this.render();
+  }
+  private get hideCompleted(){return !!this.options.projectVisibility?.hidden;}
+  private hiddenWorks(){
+    if(!this.hideCompleted)return;
+    return new Set(this.snapshot?.works.filter(row=>row.record.value?.status==='completed').map(row=>row.id));
   }
   workNames(){
     const names=new Map<string,string>();
@@ -371,26 +386,35 @@ export class WorkPage {
     if(this.summaryTimer)clearTimeout(this.summaryTimer);
     this.summaryTimer=undefined;
   }
-  private refreshProjectTasks(){
+  private refreshProjectTasks(adding=false){
     this.stopProjectTasks();
     const port=this.options.homeTodos,request=this.projectRequest,route=this.route;
     if(!port||!this.canTimeline||this.loading||this.disposed||!this.snapshot)return;
     const current=()=>request===this.projectRequest&&!this.disposed&&this.route===route&&isWorkPageVisible(this.root);
     if(!current())return;
     const service=this.options.projectService;
-    const detail=route.kind==='detail'&&route.section==='tasks'&&this.displayedFocusWork()===route.workId;
+    const detail=route.kind==='detail'&&(adding||route.section==='tasks')&&this.displayedFocusWork()===route.workId;
+    const composeOnly=detail&&route.section!=='tasks';
     const list=route.kind==='home'&&this.area==='works'&&!this.timelineMode;
     const recent=route.kind==='home'&&this.area==='home';
     if(service&&!this.diary&&(detail||list||recent)){
       if(!detail&&!this.root.querySelector('div[data-project-summary]:not([hidden]),[data-project-progress]'))return;
+      // Other detail tabs share the composer without mounting a second task list.
+      if(composeOnly){
+        const title=this.root.querySelector('[data-workspace-screen] .sac-workspace-title');
+        if(!title)return;
+        this.root.querySelector('[data-project-compose-only]')?.remove();
+        title.insertAdjacentHTML('afterend','<div data-project-compose-only><div data-pt-status role="status"></div><div data-pt-form></div></div>');
+      }
       this.projectTasks=new ProjectTasks(this.root,service,detail?route.workId:undefined,
         todayKey(this.options.homeCalendar?.now?.()),current,(workId,id,day)=>{
           if(current()&&!this.pending)this.options.actions.calendar?.(day,true,{kind:'edit',id,timelineWorkId:workId});
         },this.projectDrafts,recent?()=>{
           this.homeTodos?.refresh();
           this.homeCalendar?.refresh(true);
-        }:undefined,id=>this.options.verifyTransfer?.(id,this.taskGroup)??Promise.resolve(true),
-        (id,card)=>this.recordProjectExpansion(card,id,true));
+        }:composeOnly?()=>{this.timeline?.refresh();this.graph?.refresh();}:undefined,id=>this.options.verifyTransfer?.(id,this.taskGroup)??Promise.resolve(true),
+        (id,card)=>this.recordProjectExpansion(card,id,true),
+        detail?undefined:recent?this.projectWindows.home:this.projectWindows.works,this.returnScroll);
       return;
     }
     if(route.kind==='detail'&&route.section==='tasks'){
@@ -582,6 +606,7 @@ export class WorkPage {
       this.render();
       if(area==='home')this.refreshHomeTodos();
     }
+    if(area==='inbox')this.ensureInboxProjects();
     const search=area==='works'?this.root.querySelector<HTMLElement>('[data-work-search]'):null;
     (search??this.root.querySelector<HTMLElement>('.sac-nav-pages [aria-current]'))?.focus({preventScroll:true});
   }
@@ -591,15 +616,31 @@ export class WorkPage {
       const value=this.options.shortcutLabel?.(key);
       return value?'data-keytip="'+esc(value)+'"':'';
     };
-    const tools=(actions.shortcuts?toolButton('shortcuts','shortcuts','快捷操作','aria-haspopup="dialog" '+hint('quick-actions')):'')+
+    const tools=(actions.openSidebar?toolButton('open-sidebar','sidebar','对话侧栏',hint('sidebar')):'')+
+      (actions.shortcuts?toolButton('shortcuts','shortcuts','快捷操作','aria-haspopup="dialog" '+hint('quick-actions')):'')+
       (actions.settings?toolButton('settings','settings',globalSettingsLabel,'aria-haspopup="dialog"'):'');
-    return navigation(this.route.kind==='home'?this.area:'works',tools,
-      !!actions.setGroup&&(!!writing||this.route.kind==='home'&&this.area!=='inbox'&&this.area!=='shelf'),!!this.options.shelf,!!actions.todayNote,writing,hint);
+    const home=this.route.kind==='home';
+    const filter=home&&this.area==='inbox'||!!actions.setGroup&&(!!writing||home&&this.area!=='shelf');
+    return navigation(home?this.area:'works',tools,filter,!!this.options.shelf,!!actions.todayNote,writing,hint);
+  }
+  private ensureInboxProjects(){
+    if(this.area!=='inbox'||this.diary||this.route.kind!=='home')return;
+    const nav=this.root.querySelector<HTMLElement>('[data-scene=inbox] .sac-work-nav');
+    if(!nav)return;
+    let list=nav.querySelector<HTMLElement>('[data-inbox-projects]');
+    if(!list){
+      list=nav.ownerDocument.createElement('div');
+      list.dataset.inboxProjects='';
+      list.setAttribute('role','group');list.setAttribute('aria-label','分配到项目');
+      nav.insertBefore(list,nav.querySelector('.sac-nav-actions'));
+    }
+    list.hidden=false;
+    if(!list.childElementCount)this.renderInboxProjects(list);
   }
   private renderScene(){
     const scenes=this.scenes,area=this.area;
     if(!scenes||!isPanel(area)||!this.homeCalendar)return;
-    if(scenes.mounted)return;
+    if(scenes.mounted){this.ensureInboxProjects();return;}
     this.clearReadingQueue();
     this.releaseProjectViews();
     this.homeCalendar.unmount();this.homeTodos?.park();
@@ -615,7 +656,7 @@ export class WorkPage {
       host.textContent='正在读取分组…';return;
     }
     const scope=this.homeCalendar.cursor();
-    scenes.mount(area,host,{...scope,workNames:area==='calendar'?undefined:this.workNames()},next=>{
+    scenes.mount(area,host,{...scope,hiddenWorks:this.hiddenWorks(),workNames:area==='calendar'?undefined:this.workNames()},next=>{
       if(this.disposed||this.area===next)return;
       this.area=next;
       this.root.querySelector<HTMLElement>('[data-scene]')!.dataset.scene=next;
@@ -628,6 +669,7 @@ export class WorkPage {
   }
   focusScene(area:WorkArea){
     if(this.disposed||this.area!==area||!this.panelArea||!this.scenes?.mounted||!isWorkPageVisible(this.root))return false;
+    if(area==='inbox')this.ensureInboxProjects();
     const host=this.root.querySelector<HTMLElement>('[data-scene-host]');
     if(!host?.contains(this.root.ownerDocument.activeElement))host?.focus({preventScroll:true});
     return true;
@@ -737,7 +779,7 @@ export class WorkPage {
     return false;
   }
   private syncTaskGroup(){
-    const next=groupScope(this.snapshot?.works??[],this.group,this.taskGroup);
+    const next=groupScope(this.snapshot?.works??[],this.group,this.taskGroup,this.hideCompleted);
     if(next===this.taskGroup)return false;
     this.taskGroup=next;
     this.homeTodos?.setGroup(next);
@@ -752,7 +794,7 @@ export class WorkPage {
     if(control)this.syncGroupFilter(control);
     // updateHomeResults mounts the filtered list or timeline. Don't start
     // another task read on the previous set of project cards first.
-    if(this.syncTaskGroup()&&this.area!=='works'&&!this.timeline)this.refreshHomeTodos(false,true);
+    if(this.syncTaskGroup()&&this.area!=='works'&&this.area!=='inbox'&&!this.timeline)this.refreshHomeTodos(false,true);
   }
   refreshHomeTodos(added=false,tasksOnly=false,scheduledDay?:string):void {
     if(this.diary){this.diary.refreshTasks();return;}
@@ -1127,6 +1169,7 @@ export class WorkPage {
   dispose(): void {
     this.diary?.dispose();this.diary=undefined;
     this.stopProjectTasks();this.projectDrafts.clear();
+    this.projectWindows.home.clear();this.projectWindows.works.clear();
     this.expandedRecent.clear();this.foldedProjects.clear();
     this.releaseProjectViews();
     this.releaseShelf();
@@ -1576,7 +1619,11 @@ export class WorkPage {
       }
       if(this.route.kind!=='home')return;
       if(value===this.group)return;
-      if(this.panelArea){
+      if(this.area==='inbox'){
+        // The filter only changes drop targets. Keep the inbox and draft mounted.
+        this.inboxProjectLimit=workBatchSize;
+        this.selectGroup(value);
+      }else if(this.panelArea){
         if(!this.scenes?.canLeave())return;
         this.scenes.release();
         this.selectGroup(value);
@@ -1638,6 +1685,16 @@ export class WorkPage {
       this.options.actions.calendar?.();
       return;
     }
+    if(action==='open-sidebar'){this.options.actions.openSidebar?.();return;}
+    if(action==='inbox-next'&&this.area==='inbox'){
+      const list=target.closest<HTMLElement>('[data-inbox-projects]');
+      if(!list||this.loading)return;
+      const start=this.inboxProjectLimit;
+      this.inboxProjectLimit+=workBatchSize;
+      this.renderInboxProjects(list);
+      list.querySelectorAll<HTMLElement>('[data-inbox-project]')[start]?.focus();
+      return;
+    }
     if(action==='shortcuts'){this.options.actions.shortcuts?.();return;}
     if(action==='todos'){
       this.options.actions.todos?.(this.route.kind==='detail'?this.route.workId:undefined);
@@ -1670,7 +1727,10 @@ export class WorkPage {
       return;
     }
     if(action==='add-todo'&&this.route.kind==='detail'&&this.route.workId===id){
-      if(!this.pending&&this.displayedFocusWork()===id&&isValidDocumentRootId(id)&&!this.projectTasks?.compose(id))this.options.actions.addTodo?.(id);
+      if(!this.pending&&this.displayedFocusWork()===id&&isValidDocumentRootId(id)){
+        if(!this.projectTasks&&this.options.projectService&&this.route.section!=='tasks')this.refreshProjectTasks(true);
+        if(!this.projectTasks?.compose(id))this.options.actions.addTodo?.(id);
+      }
       return;
     }
     if(action==='work-tags'){this.changeTags(target,id);return;}
@@ -1692,10 +1752,23 @@ export class WorkPage {
       this.chooseGroup(target,id);
       return;
     }
+    if(action==='hide-completed'&&this.route.kind==='home'&&this.options.projectVisibility){
+      this.options.projectVisibility.hidden=!this.hideCompleted;
+      target.setAttribute('aria-checked',String(this.hideCompleted));
+      if(this.status==='completed')this.status='all';
+      this.syncTaskGroup();
+      const groups=this.root.querySelector<HTMLElement>('[data-work-group-filter]');
+      if(groups)this.syncGroupFilter(groups);
+      this.updateHomeResults();
+      return;
+    }
     if (action === 'home-filter' && this.route.kind === 'home') {
       const status = target.dataset.homeStatus as typeof this.status | undefined;
       if (!status || !Object.hasOwn(homeStatusLabels, status) || status === this.status) return;
+      const changingCompleted=this.hideCompleted&&(this.status==='completed'||status==='completed');
       this.status = status;
+      const groups=changingCompleted&&this.root.querySelector<HTMLElement>('[data-work-group-filter]');
+      if(groups)this.syncGroupFilter(groups);
       this.updateHomeResults();
       return;
     }
@@ -2038,15 +2111,42 @@ export class WorkPage {
       }finally{this.setPending(false);}
     });
   }
+  private renderInboxProjects(list:HTMLElement){
+    if(this.loading){
+      list.innerHTML='<span class="sac-nav-caption">正在读取项目…</span>';return;
+    }
+    let total=0,rows='';
+    for(const row of this.snapshot?.works??[]){
+      const work=row.record.value;
+      if(!work||work.id!==row.id||!isValidDocumentRootId(row.id)||this.hideCompleted&&work.status==='completed'||this.group!==undefined&&groupOf(row)!==this.group)continue;
+      if(++total>this.inboxProjectLimit)continue;
+      const title=esc(work.title);
+      rows+=button('detail','<i aria-hidden="true"></i><span>'+title+'</span>',
+        'data-inbox-project data-work-id="'+row.id+'" title="'+title+' · 点击进入项目，拖入任务以分配"'+projectStyle(row.id));
+    }
+    const more=total-this.inboxProjectLimit;
+    if(more>0)rows+=button('inbox-next','再显示 '+Math.min(more,workBatchSize)+' 个项目');
+    const failed=!this.snapshot||!!this.snapshot.error;
+    const text=failed?'项目暂不可用':this.group!==undefined?'该分组暂无项目':
+      this.hideCompleted&&this.snapshot?.works.length?'已隐藏已完成项目':'暂无项目';
+    list.innerHTML=total?'<span class="sac-nav-caption">项目<small>拖入任务</small></span>'+rows:
+      '<span class="sac-nav-caption">'+text+'</span>'+(failed?button('refresh','重新读取项目'):button('navigate','查看项目','data-area="works"'));
+  }
   private syncGroupFilter(select:HTMLElement,diaryGroups?:readonly string[]){
-    const names=diaryGroups?sortedGroups(new Set(diaryGroups.filter(Boolean))):groupsOf(this.snapshot?.works??[]);
-    if(!diaryGroups&&this.foldedGroups.size&&!this.loading){
+    const projects=select.parentElement?.querySelector<HTMLElement>('[data-inbox-projects]');
+    if(projects)this.renderInboxProjects(projects);
+    const rows=this.snapshot?.works??[];
+    const narrow=this.hideCompleted&&!(this.area==='works'&&this.status==='completed'&&!this.diary);
+    const visible=narrow&&!diaryGroups?rows.filter(row=>row.record.value?.status!=='completed'):rows;
+    const names=diaryGroups?sortedGroups(new Set(diaryGroups.filter(Boolean))):groupsOf(visible);
+    if(!diaryGroups&&!narrow&&this.foldedGroups.size&&!this.loading){
       const seen=new Set([...names,'']);
       for(const name of this.foldedGroups)if(!seen.has(name))this.foldedGroups.delete(name);
     }
     if(this.group&&!names.includes(this.group))names.push(this.group);
     select.hidden=!names.length&&this.group===undefined;
     if(select.classList.contains('sac-nav-groups')){
+      if(projects)select.setAttribute('aria-label','按分组筛选下方项目，收集箱任务不受影响');
       const picker=this.root.querySelector<HTMLSelectElement>('[data-project-group-filter]');
       if(picker){
         picker.hidden=select.hidden;
@@ -2055,7 +2155,7 @@ export class WorkPage {
       if(select.hidden){select.replaceChildren();return;}
       const counts=new Map<string,number>();
       let total=0;
-      for(const row of diaryGroups??this.snapshot?.works??[]){
+      for(const row of diaryGroups??visible){
         const name=typeof row==='string'?row:groupOf(row);
         if(name===undefined)continue;
         total++;counts.set(name,(counts.get(name)??0)+1);
@@ -2181,15 +2281,30 @@ export class WorkPage {
         snapshot.continueWorks.push(row);
         snapshot.continueWorks.sort((a,b) => Date.parse(b.resume.value!.updatedAt)-Date.parse(a.resume.value!.updatedAt));
       }
-      if (route.kind === 'home') this.updateHomeResults(false);
-      else this.render();
+      const field=this.root.querySelector<HTMLSelectElement>('[data-quick-work-status][data-work-id="'+id+'"]');
+      if(field){field.dataset.currentStatus=next;field.value=next;}
+      if(this.hideCompleted&&(before==='completed'||next==='completed')){
+        this.syncTaskGroup();
+        const groups=this.root.querySelector<HTMLElement>('[data-work-group-filter]');
+        if(groups)this.syncGroupFilter(groups);
+      }
+      if(route.kind==='home')this.updateHomeResults(false,true);
+      else if(route.kind==='detail'){
+        const lifecycle=this.root.querySelector('[data-work-lifecycle]');
+        if(lifecycle){
+          const template=doc.createElement('template');
+          template.innerHTML=this.workPlan(saved);
+          const replacement=template.content.querySelector('[data-work-lifecycle]');
+          if(replacement)lifecycle.replaceWith(replacement);
+        }
+      }else this.render();
       refreshed = true;
       this.showStatusFeedback(saved, undo ? undefined : before);
     } catch (error) {
       if (current()) this.updateNotice(error instanceof Error ? error.message : String(error));
     } finally {
       if (!this.disposed) {
-        if (trigger.tagName === 'SELECT' && this.root.contains(trigger)) trigger.value = before;
+        if (!refreshed && trigger.tagName === 'SELECT' && this.root.contains(trigger)) trigger.value = before;
         this.setPending(false);
       }
       if (restoreFocus && this.route === route && (refreshed || current()) && (trigger.contains(doc.activeElement) || doc.activeElement === doc.body)) {
@@ -2316,8 +2431,8 @@ export class WorkPage {
     const attrs=`data-work-id="${esc(row.id)}"`+(recent&&this.canTimeline&&this.options.projectService?'':' aria-haspopup="dialog"');
     const title=esc(work.title);
     if(toggle){
-      const add=this.options.actions.addTodo?toolButton('add-todo','create',taskLabels.create,
-        'data-work-id="'+esc(row.id)+'" aria-label="'+taskLabels.create+' · '+title+'"'):'';
+      const add=this.options.actions.addTodo?toolButton('add-todo','create','添加任务',
+        'data-work-id="'+esc(row.id)+'" aria-haspopup="dialog" aria-label="添加任务 · '+title+'"'):'';
       return `<div class="sac-project-tasks">${toggle}${add}</div>`;
     }
     const list=!recent&&(this.options.actions.todos||this.homeTodos)
@@ -2585,9 +2700,8 @@ export class WorkPage {
       button('section',label,`data-section="${key}" ${section === key ? 'aria-current="page"' : ''}`)).join('')+
       button('work-settings',workPlanLabel,workId+(planning?' aria-current="page"':''));
     const status=planning&&this.options.actions.setStatus?this.statusSelect(work,true):this.quickStatus(row)||statusTag(work);
-    const inline=compact&&section==='tasks';
-    const add=this.options.actions.addTodo?toolButton('add-todo','create',taskLabels.create,
-      workId+(inline?'':' aria-haspopup="dialog"')):'';
+    const add=this.options.actions.addTodo?toolButton('add-todo','create',compact?'添加任务':taskLabels.create,
+      workId+' aria-haspopup="dialog"'):'';
     const clock=this.focusPanel&&isValidDocumentRootId(id);
     const collapsed=compact&&this.focusExpanded!==id;
     const focus=clock?focusDetail(id).replace('<section ',collapsed?'<section hidden ':'<section '):'';
@@ -2628,6 +2742,7 @@ export class WorkPage {
       const latest=new Map<string,CatalogWork>();
       const add=(row:CatalogWork)=>{
         if(!row.record.value||this.group!==undefined&&groupOf(row)!==this.group)return;
+        if(this.hideCompleted&&row.record.value.status==='completed')return;
         if(row.id===this.newWorkId||row.record.value.status==='active')latest.set(row.id,row);
       };
       if(this.newWorkId){const item=data.works.find(row=>row.id===this.newWorkId);if(item)add(item);}
@@ -2649,6 +2764,7 @@ export class WorkPage {
       const status = row.record.value?.status;
       if (status) counts.set(status,(counts.get(status) ?? 0) + 1);
     }
+    if(this.hideCompleted)counts.set('all',works.length-(counts.get('completed')??0));
     return counts;
   }
   private homeFilters(works: CatalogWork[]): string {
@@ -2658,9 +2774,53 @@ export class WorkPage {
       const caption = this.snapshot && !this.snapshot.error ? `${label} <span>${counts.get(status) ?? 0}</span>` : label;
       return button('home-filter', pageIcon(status)+caption, `data-home-status="${status}" aria-pressed="${this.status === status}"`);
     });
-    return `<div class="sac-home-statuses" role="group" aria-label="按项目状态筛选">${choices.join('')}</div>`;
+    const visibility=this.options.projectVisibility?button('hide-completed','隐藏已完成项目',
+      'role="checkbox" aria-checked="'+this.hideCompleted+'" title="同时从任务归属和收集箱的项目选项中隐藏，仍可在「已完成」中查看"'):'';
+    return `<div class="sac-home-statuses" role="group" aria-label="按项目状态筛选">${choices.join('')}${visibility}</div>`;
   }
-  private updateHomeResults(reset=true): void {
+  // Reconcile cards only if a status edit actually affects the search,
+  // order or membership. Keep the other cards, progress and task pages alive.
+  private patchProjectGrid(results:HTMLElement,works:CatalogWork[]){
+    const grid=results.querySelector<HTMLElement>('.sac-home-cards');
+    if(!grid||this.timelineMode)return false;
+    const grouped=this.groupRows(this.byStatus(works));
+    if(!grouped.rows.length)return false;
+    const visible=grouped.rows.slice(0,this.limit).filter(row=>{
+      const key=groupOf(row);
+      return !grouped.canFold||key===undefined||!this.foldedGroups.has(key);
+    });
+    const cards=[...grid.querySelectorAll<HTMLElement>(':scope > [data-work-card]')];
+    if(cards.length===visible.length&&cards.every((c,i)=>c.dataset.workCard===visible[i].id)&&
+       !grouped.folded&&visible.length<this.limit)return true;
+    const existing=new Map(cards.map(card=>[card.dataset.workCard!,card]));
+    const template=results.ownerDocument.createElement('template');
+    template.innerHTML=this.homeWorkResults(works);
+    const next=template.content.querySelector('.sac-home-cards');
+    if(!next)return false;
+    const scroll=results.closest<HTMLElement>('.sac-work-page');
+    const top=scroll?.getBoundingClientRect().top??0;
+    const anchor=scroll?.scrollTop?visible.map(row=>existing.get(row.id))
+      .find(c=>c&&c.getBoundingClientRect().bottom>top):undefined;
+    const y=anchor?.getBoundingClientRect().top;
+    // Keep unaffected rows connected, including their focused controls.
+    const keep=new Set(visible.map(row=>row.id));
+    for(const child of [...grid.children])if(!keep.has((child as HTMLElement).dataset.workCard!))child.remove();
+    let cursor=grid.firstElementChild;
+    for(const child of [...next.children]){
+      const key=(child as HTMLElement).dataset.workCard;
+      const card=key&&existing.get(key)||child;
+      if(card!==cursor)grid.insertBefore(card,cursor);
+      cursor=card.nextElementSibling;
+    }
+    for(const child of [...results.children])if(child!==grid)child.remove();
+    while(next.previousElementSibling)grid.before(template.content.firstElementChild!);
+    next.remove();
+    grid.after(...template.content.children);
+    this.projectTasks?.syncCards();
+    if(scroll&&anchor&&y!==undefined)scroll.scrollTop+=anchor.getBoundingClientRect().top-y;
+    return true;
+  }
+  private updateHomeResults(reset=true,preserveCards=false): void {
     if(reset){this.limit = workBatchSize;this.overviewTime.page=0;this.overviewTime.expanded.clear();}
     this.returnScroll = undefined;
     const works = this.homeWorks(), counts = this.workCounts(works);
@@ -2670,8 +2830,8 @@ export class WorkPage {
       const count = choice.querySelector('span');
       if (count) count.textContent = String(counts.get(status) ?? 0);
     }
-    const results = this.root.querySelector('[data-home-work-results]');
-    if(results){
+    const results = this.root.querySelector<HTMLElement>('[data-home-work-results]');
+    if(results&&!(preserveCards&&this.patchProjectGrid(results,works))){
       this.releaseTimeline();
       results.innerHTML=this.homeWorkResults(works);
       this.mountTimeline();
@@ -2681,6 +2841,7 @@ export class WorkPage {
     this.scheduleReadingLabels();
   }
   private byStatus(works: CatalogWork[]): CatalogWork[] {
+    if(this.status==='all'&&this.hideCompleted)return works.filter(row=>row.record.value?.status!=='completed');
     return this.status === 'all' ? works : works.filter(row => row.record.value?.status === this.status);
   }
   private moreWorks(total:number,folded=false): string {
@@ -2766,6 +2927,8 @@ export class WorkPage {
     const unreadable = works.filter(row => !row.record.value).length;
     const warning = unreadable ? `<p class="sac-page-error" role="status">${unreadable} 个项目的状态暂不可读取。${button('refresh', '重试读取')}</p>` : '';
     if (!matches.length) {
+      if(this.status==='all'&&this.hideCompleted&&works.length)
+        return '<p class="sac-page-empty">符合条件的项目均已完成。可在「已完成」中查看，或取消隐藏。</p>';
       const empty = this.query.trim() || this.group!==undefined ? '没有符合条件的项目。' : `暂无「${homeStatusLabels[this.status]}」项目。`;
       return warning || `<p class="sac-page-empty" role="status">${empty} ${button('clear-filters','清除筛选')}</p>`;
     }

@@ -1,12 +1,16 @@
+import {reviewCompletion} from './completion-review.ts';
+import {PendingProjectMove} from './schedule-review.ts';
 import {taskStyle} from '../work/task-tint.ts';
-import {bindColorButton,colorButton} from '../work/task-color-dialog.ts';
+import {bindColorButton,colorButton,manageFilter} from '../work/task-color-dialog.ts';
 import type {TaskColors} from '../work/task-color.ts';
 import {taskNameField,prepareNameChange,nameWarning} from './task-name.ts';
+import {ListFields} from './list-fields.ts';
 import {dismissIcon,showTaskWindow} from './task-window.ts';
 import {DocumentPicker,documentField,linkWarning} from './document-picker.ts';
 import {watchDialog} from '../work/viewport.ts';
 import {canDismiss} from '../work/dismissible-menu.ts';
 import {scheduleInputs,readSchedule,syncScheduleInputs,touchScheduleInput} from './schedule-inputs.ts';
+import {bindInboxDrag} from './inbox-drag.ts';
 import {bindBoardDrag} from './board-drag.ts';
 import {boardGrip,boardSwitch,isLane,TaskBoard} from './board.ts';
 import {boardCss} from './board-styles.ts';
@@ -55,7 +59,7 @@ interface UiPort {
   tools?:{daily:TodoDaily;hermes:TodoHermes;assistant:(rootId?:string)=>TodoAssistant};
   name:string;
   doc:Document;
-  works:(id?:string)=>Promise<(TodoRef & {unavailable?:boolean})[]>;
+  works:(id?:string)=>Promise<(TodoRef & {unavailable?:boolean;completed?:boolean})[]>;
   verifyGroupWork?(id:string,group:WorkGroupScope):Promise<boolean>;
   openBlock:(id:string)=>Promise<void>;
   listen:(onChange:(event:CustomEvent)=>void)=>()=>void;
@@ -77,7 +81,6 @@ const viewIcons:Record<TodoView,string>={
 };
 const assistantIcon=glyph('M8 3c.7 5.2 1.8 6.3 7 7-5.2.7-6.3 1.8-7 7-.7-5.2-1.8-6.3-7-7 5.2-.7 6.3-1.8 7-7ZM16 1.5v5m-2.5-2.5h5');
 const plusIcon=glyph('M4 10h12M10 4v12');
-const editIcon=glyph('M13.5 3.5a2.12 2.12 0 0 1 3 3l-10 10-4 1 1-4z M12 5l3 3');
 const closeIcon=(action:string)=>button(action,dismissIcon,'class="to-icon to-dismiss" title="关闭" aria-label="关闭"');
 const options=(refs:TodoRef[],current='')=>refs.filter(r=>validId(r.id)).map(r=>`<option value="${r.id}" ${current===r.id?'selected':''}>${esc(r.title)}</option>`).join('');
 const message=(e:unknown)=>e instanceof Error?e.message:'暂时无法读取任务，请稍后再试。';
@@ -104,6 +107,7 @@ export class TodoPanel {
   private documentPicker?:DocumentPicker;
   private readonly el:HTMLElement;
   private readonly events:AbortController;
+  private readonly fields:ListFields;
   private section:'tasks'|'inbox';
   private readonly returnFocus?:HTMLElement;
   private readonly off:()=>void;
@@ -114,6 +118,7 @@ export class TodoPanel {
   private draftGroup?:WorkGroupScope;
   private otherCategory?:string;
   private works?:ReadonlyMap<string,string>;
+  private hiddenWorks?:ReadonlySet<string>;
   private added=false;
   private notebooks:TodoRef[]=[];
   private activeWork?:string;
@@ -149,6 +154,7 @@ export class TodoPanel {
   private branches?:BranchPage;
   private expanded=new Set<string>();
   private clearDrag?:()=>void;
+  private clearInboxDrag?:()=>void;
   private source?:string;
   private literal=false;
   private sequence=0;
@@ -171,9 +177,11 @@ export class TodoPanel {
     this.draftGroup=this.group;
     this.assignment=this.activeWork??this.onlyWork(this.draftGroup);
     this.category=seed.category;
+    this.hiddenWorks=seed.hiddenWorks;
     this.works=seed.workNames?.size && (!this.assignment || seed.workNames.has(this.assignment)) ? seed.workNames : undefined;
     this.source=seed.text && !seed.bind ? seed.blockId || seed.documentId : undefined;
     const doc=ui.doc;
+    this.fields=new ListFields(doc,ui.name);
     this.events=new (doc.defaultView?.AbortController??AbortController)();
     const {signal}=this.events;
     const dialog=ui.host?undefined:doc.createElement('dialog');
@@ -189,6 +197,7 @@ export class TodoPanel {
       ${seed.compose?'<header><strong>'+taskLabels.create+'</strong>'+(seed.group?'<span data-add-group>'+esc(seed.group.name||'未分组')+'</span>':'')+'<span class="to-spacer"></span>'+closeIcon('close')+'</header><div data-main><div class="to-list">':`
       <header><strong data-heading>${esc(title)}</strong>${button('work',glyph('M12 4 6 10l6 6')+'<span>'+returnToWorkTasks+'</span>','hidden aria-label="'+returnToWorkTasks+'" title="'+returnToWorkTasks+'"')}<span class="to-spacer"></span>
       ${ui.taskColors?colorButton:''}
+      ${button('fields',glyph('M1 10Q10-3 19 10Q10 23 1 10ZM13 10a3 3 0 1 1-6 0a3 3 0 1 1 6 0')+'<span>显示内容</span>','title="显示内容" aria-label="显示内容" aria-haspopup="dialog"')}
       ${button('filter','<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M1 4h3m4 0h7M1 12h7m4 0h3"/><circle cx="6" cy="4" r="2"/><circle cx="10" cy="12" r="2"/></svg>','aria-label="筛选任务" title="筛选任务" aria-expanded="false" class="to-icon"')}
       ${ui.tools?button('tools',assistantIcon+'AI 与提醒','title="AI 写入任务与每日提醒" aria-expanded="false"'):''}
       ${button('search','<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4.7"/><path d="m10 10 4 4"/></svg>','aria-label="搜索任务" aria-expanded="false" title="搜索任务" class="to-icon"')}
@@ -205,7 +214,7 @@ export class TodoPanel {
           button('tab','<span class="to-symbol">'+viewIcons[k]+'</span><span>'+labels[k]+'</span>','data-tab="'+k+'"')).join('')}</nav>
         <div class="to-list">
           <div class="to-list-heading"><h2 data-view-title></h2>
-            <select data-category-filter aria-label="筛选任务分类" hidden></select><span data-view-count></span>
+            <span data-list-label>筛选列表</span><select data-category-filter aria-label="筛选任务分类" hidden></select><span data-view-count></span>
             <button type="button" data-to="expand-filter" data-filter-summary hidden></button>
             ${button('select','选择','hidden aria-label="批量选择任务" aria-pressed="false"')}</div>
           <div data-batch class="to-line" hidden></div>
@@ -221,9 +230,10 @@ export class TodoPanel {
             <input maxlength="120" autocomplete="off" data-query role="searchbox" aria-label="搜索任务名称" placeholder="按任务名称搜索">
             <button type="submit">搜索</button>${button('end-search','取消','aria-label="退出搜索"')}
           </div></form>`}
-          <form data-add>
+          <form data-add aria-label="新建任务">
           <span class="to-label" ${seed.compose?'':'hidden'}>${taskLabels.name}</span>
           <div class="to-line">
+            ${seed.compose?'':'<span data-new-label>新建任务</span>'}
             <input maxlength="500" autocomplete="off" data-title aria-label="${taskLabels.name}" placeholder="${seed.compose?'例如：明天下午3点联系供应商':'任务名称，例如「明天下午3点联系供应商」'}">
             <label class="to-star" title="标为重要"><input type="checkbox" name="important" aria-label="标为重要"><span>重要</span></label>
             ${seed.compose?'':`<button aria-label="${taskLabels.create}" type="submit" class="to-submit" aria-haspopup="dialog" title="${taskLabels.create}">${plusIcon}</button>`}
@@ -248,9 +258,18 @@ export class TodoPanel {
           ${seed.compose?'':'<div data-results></div>'}
         </div>
       </div><div data-todo-notice role="status" aria-live="polite"></div>`;
-    bindColorButton(this.el,ui.taskColors);
+    bindColorButton(this.el,ui.taskColors,(from,to)=>{
+      if(this.closed)return;
+      if(this.category===from)this.selectCategory(to);
+      if(this.otherCategory===from)this.otherCategory=to;
+      if(this.draftCategory.value===from)this.draftCategory.value=to??'';
+      this.added=true;this.requestRefresh();
+    });
     this.updateSuggestions=bindCategory(this.draftCategory,this.categories,ui.taskColors);
     if(ui.host&&!seed.compose){
+      const desk=ui.host.closest<HTMLElement>('.sac-desk');
+      if(desk&&ui.onSection)this.clearInboxDrag=bindInboxDrag(this.el,desk,signal,()=>this.canAssignInbox(),
+        (source,workId)=>this.run(()=>this.assignInbox(this.taskOf(source),workId),true));
       this.get('[data-to=close]').hidden=true;
       const heading=this.get('[data-heading]');
       heading.setAttribute('role','heading');heading.setAttribute('aria-level','2');
@@ -262,7 +281,10 @@ export class TodoPanel {
         signal.addEventListener('abort',unbind,{once:true});
       }
       const nav=this.get('[data-main] nav');
-      this.get('.to-list-heading').prepend(nav);
+      const headingRow=this.get('.to-list-heading');
+      headingRow.prepend(nav);
+      // Creation fields belong to the draft. Keep every list control below it.
+      headingRow.before(this.get('[data-add]'));
       this.get('[data-view-title]').hidden=true;
       nav.prepend(this.get('[data-tab=all]'));
       // The workbench already provides a permanent, independent inbox entry.
@@ -333,6 +355,7 @@ export class TodoPanel {
         if(!this.job)this.notice(this.shortcuts?.editing?'请先保存或取消筛选名称。':'请先保存或取消正在编辑的任务。');
         return;
       }
+      if(target.matches('[data-category-filter]')&&manageFilter(this.el,target.value,this.category))return;
       if(target.matches('[data-saved-filter]')){
         this.run(()=>this.applySavedFilter());return;
       }
@@ -421,7 +444,8 @@ export class TodoPanel {
   // other tab, search or list filter can widen the inherited group scope.
   private get group(){return this.view==='inbox'?undefined:this.seed.group;}
   private onlyWork(group?:WorkGroupScope):string|undefined {
-    return group?.works.size===1?group.works.keys().next().value:undefined;
+    const works=group?.choices??group?.works;
+    return works?.size===1?works.keys().next().value:undefined;
   }
   private changeView(view:TodoView){
     const prior=this.group;
@@ -459,8 +483,8 @@ export class TodoPanel {
     if((this.category && !this.categories.includes(this.category))||(category&&!this.categories.includes(category)))
       this.get('[data-category-filter]').replaceChildren();
     this.category=category;
-    // An explicit draft choice survives switching tabs and list filters.
-    if(!this.categoryTouched)this.draftCategory.value=category??'';
+    // An untouched form can adopt a filter, but a draft must never be retagged.
+    if(!this.categoryTouched&&!this.get<HTMLInputElement>('[data-title]').value.trim())this.draftCategory.value=category??'';
   }
   private refreshCategories(state:TodoState){
     const names=categoryNames(state.items,this.group);
@@ -593,7 +617,7 @@ export class TodoPanel {
     const control=this.get('[data-to=tools]');
     control.innerHTML=tab?this.backLabel:assistantIcon+'AI 与提醒';
     control.setAttribute('aria-expanded',String(!!tab));
-    for(const key of ['settings','work','search','filter','reload'])this.get('[data-to='+key+']').hidden=!!tab;
+    for(const key of ['settings','work','search','filter','fields','reload'])this.get('[data-to='+key+']').hidden=!!tab;
     if(!tab){
       box.querySelector('style')?.remove();
       this.get('[data-to=work]').hidden=!!this.activeWork || !this.seed.workId;
@@ -626,7 +650,7 @@ export class TodoPanel {
         '<div class="to-line"><select class="to-spacer" aria-label="新建收集箱的位置" data-ai-book><option value="">选择笔记本</option>'+options(this.notebooks)+'</select>'+
         button('create-inbox','创建收集箱')+'</div>';
     }
-    else new ExtractPanel(root,this.api,ai,{signal,
+    else new ExtractPanel(root,this.api,ai,{signal,taskColors:this.ui.taskColors,
       draft:this.toolDraft??(this.title.value===this.seed.text && this.seed.aiText || this.title.value),
       source:this.source,workId:this.assignment,workTitle:this.assignment?this.workLabel(this.assignment):undefined,
       category:this.draftCategory.value,group:this.draftGroup,
@@ -892,6 +916,32 @@ export class TodoPanel {
     this.notice(target?'已移到「'+target.title.slice(0,32)+'」下':'已移到顶层');
   }
   private async load(first=true,reveal?:string){
+    // A status edit keeps the old rows visible until the replacement page
+    // is ready. Their action targets are invalidated immediately in readPage.
+    const keep=!first&&!this.seed.compose&&!this.closed;
+    const results=keep?this.get('[data-results]'):undefined;
+    const active=this.ui.doc.activeElement as HTMLElement|null;
+    const prior=active&&results?.contains(active)?active.closest<HTMLElement>('article[data-id]'):null;
+    const neighbor=prior?.nextElementSibling??prior?.previousElementSibling;
+    const ids=prior?[prior.dataset.id,neighbor?.getAttribute('data-id')]:[];
+    const pending=this.readPage(first,reveal),seq=this.sequence;
+    try{
+      await pending;
+      if(seq!==this.sequence||!results||this.closed||!prior||this.ui.doc.activeElement!==this.ui.doc.body)return;
+      for(const id of ids){
+        if(!validId(id))continue;
+        const row=results.querySelector<HTMLElement>('article[data-id="'+id+'"]');
+        const target=row?.querySelector<HTMLElement>(active?.dataset.to==='toggle'?'[data-to=toggle]':'.to-task');
+        if(target){target.focus({preventScroll:true});break;}
+      }
+    }catch(error){
+      if(seq===this.sequence&&results&&!this.closed){
+        results.replaceChildren();this.get('[data-view-count]').textContent='';
+      }
+      throw error;
+    }
+  }
+  private async readPage(first:boolean,reveal?:string){
     if(this.closed) return;
     if(!this.seed.compose){
       // A failed read must not leave the previous scope's save controls active.
@@ -915,15 +965,17 @@ export class TodoPanel {
     const left=results?.scrollLeft,top=first?0:results?.scrollTop;
     const scroll=!first&&this.inBoard?Array.from(results.querySelectorAll('[data-cards]'),el=>el.scrollTop):[];
     if(first||!this.inBoard)this.board=this.boardUndo=undefined;
-    this.clearDrag?.();
+    this.clearDrag?.();this.clearInboxDrag?.();
     this.closeWindow();
     this.tree=this.branches=undefined;
     this.rows=[];
     this.next=undefined;
     if(!this.seed.compose){
       this.documentPicker?.dispose();this.documentPicker=undefined;
-      this.get('[data-view-count]').textContent='';
-      this.get('[data-results]').replaceChildren();
+      if(first){
+        this.get('[data-view-count]').textContent='';
+        this.get('[data-results]').replaceChildren();
+      }
     }
     const state=await this.api.read();
     if(this.closed || seq!==this.sequence) return;
@@ -1020,7 +1072,7 @@ export class TodoPanel {
     const picker=this.get<HTMLSelectElement>('[data-category-filter]');
     picker.hidden=!this.categories.length && this.category===undefined;
     if(!picker.hidden){
-      if(!picker.childElementCount)picker.innerHTML=categoryOptions(this.categories,this.category);
+      if(!picker.childElementCount)picker.innerHTML=categoryOptions(this.categories,this.category,this.ui.taskColors?.canManage);
       picker.value=this.category??'*';
       picker.title=picker.selectedOptions[0].textContent || '';
       picker.classList.toggle('to-selected',this.category!==undefined);
@@ -1102,7 +1154,7 @@ export class TodoPanel {
     let html='';
     if(!works)return html;
     for(const [id,title] of works){
-      if(validId(id))html+='<option value="'+id+'">'+esc(title)+'</option>';
+      if(validId(id)&&(!this.hiddenWorks?.has(id)||id===current))html+='<option value="'+id+'">'+esc(title)+'</option>';
     }
     if(validId(current) && !works.has(current))html+='<option disabled value="'+current+'">原项目暂不可用</option>';
     return html;
@@ -1111,7 +1163,7 @@ export class TodoPanel {
     const select=this.get<HTMLSelectElement>('[data-add-work]');
     const trigger=this.get<HTMLButtonElement>('[data-to=assign]');
     const id=this.assignment;
-    const works=this.draftGroup?.works??this.works;
+    const works=this.draftGroup?.choices??this.draftGroup?.works??this.works;
     trigger.hidden=!!works;
     select.hidden=!works;
     if(!works){
@@ -1130,12 +1182,89 @@ export class TodoPanel {
     if(!this.works){
       const rows=await this.ui.works();
       if(this.closed)return;
+      this.hiddenWorks=new Set(rows.filter(w=>w.completed).map(w=>w.id));
       this.works=new Map(rows.filter(w=>!w.unavailable && validId(w.id)).map(w=>[w.id,w.title]));
       this.assignmentControls();
       for(const label of this.el.querySelectorAll<HTMLElement>('[data-item-work]')){
         label.textContent=this.workLabel(label.dataset.itemWork!);
       }
     }
+  }
+  private canAssignInbox(){
+    return !this.closed&&this.view==='inbox'&&!this.selecting&&!this.job&&!this.taskWindow&&!this.toolsBusy&&
+      !this.shortcuts?.editing&&!this.unconfirmed&&!this.get('[data-main]').hidden;
+  }
+  // Use one transient picker for the clicked row, never a project list per task.
+  private async pickInboxProject(trigger:HTMLButtonElement,task:NativeTodo){
+    await this.readWorks();
+    if(this.closed||!this.el.contains(trigger)||this.view!=='inbox')return;
+    if(!this.works?.size||this.hiddenWorks?.size===this.works.size){this.notice('暂无可用项目，请先新建项目。');return;}
+    const picker=this.ui.doc.createElement('select');
+    picker.setAttribute('data-inbox-picker','');
+    picker.setAttribute('aria-label','为「'+task.title+'」选择项目');
+    picker.innerHTML='<option value="" disabled selected>分配项目</option>'+this.workOptions('');
+    const close=()=>{
+      // Detaching a focused select synchronously fires focusout in Chromium.
+      picker.onchange=null;
+      picker.removeEventListener('focusout',outside);
+      picker.remove();trigger.hidden=false;
+    };
+    const outside=(event:FocusEvent)=>{
+      if(!picker.contains(event.relatedTarget as Node|null))close();
+    };
+    picker.onchange=()=>{
+      const workId=picker.value;
+      close();
+      if(this.el.contains(trigger)&&this.canAssignInbox()&&this.works?.has(workId))
+        this.run(()=>this.assignInbox(task,workId),true);
+    };
+    // With appearance:base-select the browser focuses the selected option.
+    // Only a focus change outside the whole control dismisses the picker.
+    picker.addEventListener('focusout',outside);
+    // Chromium can consume keydown in the picker and deliver only keyup.
+    picker.onkeydown=picker.onkeyup=event=>{
+      if(event.key==='Escape'){
+        event.preventDefault();event.stopPropagation();
+        close();trigger.focus();
+      }
+    };
+    trigger.hidden=true;
+    trigger.after(picker);
+    this.openWorkPicker(picker);
+  }
+  private async assignInbox(task:NativeTodo,workId:string){
+    const state=this.state;
+    if(!state||this.view!=='inbox'||!validId(workId)||state.items[task.id]?.workId||!this.rows.includes(task))return;
+    const destination=(await this.ui.works(workId)).find(w=>w.id===workId&&!w.unavailable);
+    if(this.closed)return;
+    if(!destination)throw Error('项目暂不可用，请刷新后重新选择。');
+    // The normal batch operation checks both the original native task and
+    // the latest owner under the journal lock. It never rewrites the block.
+    const result=await this.api.batch([task],state,{kind:'work',workId});
+    if(this.closed)return;
+    const saved=result.items[task.id];
+    this.undo=undefined;
+    await this.load(false);
+    if(!this.rows.length&&this.stack.length>1){this.stack.pop();await this.load(false);}
+    if(this.closed)return;
+    this.notice('已分配到「'+destination.title+'」 ');
+    const undo=this.ui.doc.createElement('button');
+    undo.type='button';undo.dataset.to='undo-assign';undo.textContent='撤销';
+    undo.onclick=event=>{
+      event.stopPropagation();
+      if(!this.canAssignInbox()||!this.el.contains(undo))return;
+      this.run(async()=>{
+        // Recheck the assignment. Never undo through newly added dependencies.
+        try{await this.api.reschedule(task,saved,{...saved,workId:undefined});}
+        catch(error){
+          if(error instanceof PendingProjectMove)throw Error('任务已有新关联，请在编辑任务时确认是否移回收集箱。');
+          throw error;
+        }
+        await this.load(false);
+        if(!this.closed)this.notice('已移回收集箱。');
+      },true);
+    };
+    this.get('[data-todo-notice]').append(undo);
   }
   private async chooseAssignment(){
     const active=this.taskWindow;
@@ -1427,38 +1556,41 @@ export class TodoPanel {
       const folded=!this.expanded.has(t.id);
       const fold=expandable&&!this.selecting?button('fold',glyph('M7 4l6 6-6 6'),
         `aria-expanded="${!folded}" aria-label="${folded?'展开':'收起'}子任务 · ${esc(t.title)}"`):'';
-      const progress=node&&total?`<small data-progress title="已完成 ${node.completed} 项，共 ${total} 项直接子任务" aria-label="已完成 ${node.completed} 项，共 ${total} 项直接子任务">${node.completed}/${total}</small>`:'';
-      const drag=node&&this.clearDrag&&!this.selecting?'draggable="true" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight" title="拖到另一项下成为子任务，或拖到顶部移至顶层。Alt + ← 提升一级，Alt + → 缩进一级"':'';
+      const progress=this.fields.show('tree')&&node&&total?`<small data-progress title="已完成 ${node.completed} 项，共 ${total} 项直接子任务" aria-label="已完成 ${node.completed} 项，共 ${total} 项直接子任务">${node.completed}/${total}</small>`:'';
+      const assign=this.view==='inbox'&&!this.selecting&&!m?.workId;
+      const drag=assign&&this.clearInboxDrag?'draggable="true" data-inbox-drag':
+        node&&this.clearDrag&&!this.selecting?'draggable="true" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight" title="拖到另一项下成为子任务，或拖到顶部移至顶层。Alt + ← 提升一级，Alt + → 缩进一级"':'';
       const up=node?.parentId&&index===0&&!this.selecting?button('branch-up','↑ 上一级','title="回到父任务"'):'';
-      const titles=[node&&parent&&depth&&depth<5?undefined:parent?'子任务 · '+esc(parent.title.slice(0,34)):t.parentId && '子任务',m?.workId && !this.activeWork && `<span data-item-work="${esc(m.workId)}"${projectStyle(m.workId)}>${esc(this.workLabel(m.workId))}</span>`].filter(Boolean);
+      const titles=[!this.fields.show('tree')||node&&parent&&depth&&depth<5?undefined:parent?'子任务 · '+esc(parent.title.slice(0,34)):t.parentId && '子任务',this.fields.show('work')&&m?.workId && !this.activeWork && `<span data-item-work="${esc(m.workId)}"${projectStyle(m.workId)}>${esc(this.workLabel(m.workId))}</span>`].filter(Boolean);
       if(t.marker==='/')titles.unshift('进行中');
-      const rules=scheduleRules(m);
+      const rules=this.fields.show('rules')&&scheduleRules(m);
       if(rules&&!t.done)titles.push(esc(rules));
-      const other=secondaryTime(m,when,today);
+      const other=this.fields.show('date')&&secondaryTime(m,when,today);
       if(other){
         const text=rowTimeText(other,today,dateText(other.value.slice(0,10),today),t.done);
         titles.push(!t.done&&other.late?'<span class="to-late">'+text+'</span>':text);
       }
-      if(m?.category)titles.push('<span data-item-category>'+esc(m.category)+'</span>');
+      if(this.fields.show('category')&&m?.category)titles.push('<span data-item-category>'+esc(m.category)+'</span>');
       const day=due?.slice(0,10);
       const label=day && (this.view==='today'||this.view==='later' && !this.planDay)
         ?day<today?'已逾期':day===today?'今天':day===dayOffset(1,today)?'明天':dateText(day):'';
       const heading=label && label!==group?'<h3 class="to-group">'+label+'</h3>':'';
       group=label;
+      const editHint=assign&&this.clearInboxDrag?'点击编辑，拖到项目以分配':'编辑任务';
       return heading+`<article data-id="${t.id}" ${this.board?'draggable="true"':''} ${node?`data-level="${depth+1}" style="--depth:${Math.min(depth,6)}"`:''}>
         ${up}<div class="to-row"${taskStyle(m)}>${fold}
           ${this.selecting?'<input type="checkbox" data-mark aria-label="选择 '+esc(t.title)+'">':
             button('toggle',t.done?viewIcons.done:t.marker==='/'?'／':'',`role="checkbox" aria-checked="${t.done}" title="${t.done?taskLabels.reopen:m?.repeat?taskLabels.completeOnce:taskLabels.complete}" aria-label="${!t.done&&m?.repeat?taskLabels.completeOnce+' · ':''}${esc(t.title)}"`)}
-          <button class="to-task" ${drag} type="button" data-to="${this.selecting?'mark':'edit'}" ${this.selecting?'':'aria-haspopup="dialog" title="编辑任务"'} aria-expanded="false">
+          <button class="to-task" ${drag} type="button" data-to="${this.selecting?'mark':'edit'}" ${this.selecting?'':'aria-haspopup="dialog" title="'+editHint+'"'} aria-expanded="false">
             <span>${m?.important?'<b aria-label="重要">★</b> ':''}${esc(t.title)}${progress}</span>
-            ${m?.note?'<small data-item-note>'+esc(m.note.slice(0,100))+'</small>':''}
+            ${this.fields.show('note')&&m?.note?'<small data-item-note>'+esc(m.note.slice(0,100))+'</small>':''}
             ${titles.length?' <small>'+titles.join(' · ')+'</small>':''}
           </button>
           ${this.board?boardGrip+'<div data-card-actions>':''}
-          ${when?`<time datetime="${when.value}" ${when.range?'data-range':''} class="${!t.done && when.late?'to-late':''}">${rowTimeText(when,today,dateText(when.value.slice(0,10),today),t.done)}</time>`:''}
+          ${this.fields.show('date')&&when?`<time datetime="${when.value}" ${when.range?'data-range':''} class="${!t.done && when.late?'to-late':''}">${rowTimeText(when,today,dateText(when.value.slice(0,10),today),t.done)}</time>`:''}
+          ${assign?button('assign-project','分配项目','aria-label="为「'+esc(t.title)+'」分配项目" aria-haspopup="listbox"'):''}
           ${!this.selecting && this.ui.taskFocus && !t.done?taskFocusButton(this.ui.taskFocus.getState(t.id),true,'task'):''}
           ${node&&!this.selecting?button('quick-child',glyph('M4 10h12M10 4v12'),`aria-label="为「${esc(t.title)}」添加子任务" title="添加子任务"`):''}
-          ${this.selecting?'':button('edit-details',editIcon,'aria-haspopup="dialog" aria-label="编辑任务 · '+esc(t.title)+'" title="编辑任务"')}
           ${this.board?'</div>':''}
         </div></article>`;
     });
@@ -1871,8 +2003,9 @@ export class TodoPanel {
   }
   private async toggleTask(task:NativeTodo,skip:boolean){
     const canUndo=!task.done && (!task.marker || task.marker===' '||task.marker==='/');
-    this.undo=this.boardUndo=undefined;
     const m=this.state!.items[task.id];
+    if(!skip&&!await reviewCompletion(this.el,this.api,task,m,()=>!this.closed))return;
+    this.undo=this.boardUndo=undefined;
     if(this.group)await this.verifyGroupWork(m?.workId,this.group);
     if(this.closed)return;
     const saved=await this.api.toggle(task,this.group,m??null,skip);
@@ -1889,6 +2022,16 @@ export class TodoPanel {
     if(this.shortcuts?.editing && action!=='cancel-filter' && action!=='remove-filter'){
       this.notice('请先保存或取消筛选名称。');return;
     }
+    if(action==='fields'){
+      if(!this.job&&this.state&&!this.el.querySelector('[data-task-window]'))this.fields.choose(this.el,this.events.signal,()=>{
+        if(this.closed||!this.state)return;
+        const results=this.get('[data-results]'),top=results.scrollTop,left=results.scrollLeft;
+        const lanes=Array.from(results.querySelectorAll('[data-cards]'),el=>el.scrollTop);
+        this.renderRows();results.scrollTop=top;results.scrollLeft=left;
+        results.querySelectorAll('[data-cards]').forEach((el,i)=>el.scrollTop=lanes[i]??0);
+      });
+      return;
+    }
     if(action==='dismiss-task'||action==='dismiss-add'||action==='cancel'){this.dismissTask();return;}
     if(action==='close'){if(!this.writing)void this.dispose();return;}
     if(this.job){
@@ -1896,7 +2039,7 @@ export class TodoPanel {
       return;
     }
     this.run(async()=>{
-      if(['settings','reload','edit','edit-details','work','prev','next','unlink'].includes(action||''))this.checkEdited();
+      if(['settings','reload','edit','work','prev','next','unlink'].includes(action||''))this.checkEdited();
       switch(action){
         case 'layout':{
           if(!this.layout||this.view==='inbox'||btn.getAttribute('aria-pressed')==='true')return;
@@ -2096,8 +2239,8 @@ export class TodoPanel {
           await this.load();
           this.notice('已停止单独收集，原文和任务已保留。仍在收集范围内的任务会继续显示。');
           return;
+        case 'assign-project': return this.pickInboxProject(btn,task);
         case 'works': return this.loadWorks(btn.closest('article')!,true);
-        case 'edit-details':
         case 'edit': return this.edit(task,btn);
         case 'branch-up':{
           this.guardSearch();

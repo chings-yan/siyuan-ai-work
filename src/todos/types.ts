@@ -25,6 +25,7 @@ export interface TodoKernel {
   createInbox(notebook:string,reservedId?:string,reservedTitle?:string):Promise<TodoRef>;
   list(query:TodoQuery):Promise<NativeTodo[]>;
   links?(ids:readonly string[]):Promise<TodoLink[]>;
+  openChildren?(task:NativeTodo):Promise<string[]>;
   get(id:string):Promise<NativeTodo|null>;
   create(parentId:string,title:string,box?:string,expectedRoot?:string):Promise<NativeTodo>;
   prepareRename?(task:NativeTodo,title:string,doc:Document):Promise<()=>Promise<void>>;
@@ -36,10 +37,11 @@ export interface TodoKernel {
 export interface WorkGroupScope {
   readonly name:string;
   readonly works:ReadonlyMap<string,string>;
+  readonly choices?:ReadonlyMap<string,string>;
 }
 export type VerifyGroupWork=(id:string,group:WorkGroupScope)=>Promise<boolean>;
 export function inWorkGroup(group:WorkGroupScope|undefined,workId?:string):boolean {
   return !group || (!!workId && group.works.has(workId));
 }
 export interface TodoFilters { period?:TodoPeriod; hasReminder?:boolean; repeating?:boolean; source?:string; important?:boolean; day?:string }
-export interface TodoSeed { layout?:'board'|'list'; filters?:TodoFilters; group?:WorkGroupScope; category?:string; dueDay?:string; draft?:string; aiText?:string; view?:'inbox'|'today'|'later'|'unscheduled'|'all'|'done'; keyword?:string; compose?:boolean; workNames?:ReadonlyMap<string,string>; workId?:string; documentId?:string; blockId?:string; text?:string; bind?:boolean }
+export interface TodoSeed { layout?:'board'|'list'; filters?:TodoFilters; group?:WorkGroupScope; category?:string; dueDay?:string; draft?:string; aiText?:string; view?:'inbox'|'today'|'later'|'unscheduled'|'all'|'done'; keyword?:string; compose?:boolean; workNames?:ReadonlyMap<string,string>; hiddenWorks?:ReadonlySet<string>; workId?:string; documentId?:string; blockId?:string; text?:string; bind?:boolean }

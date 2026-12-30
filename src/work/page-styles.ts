@@ -108,6 +108,9 @@ ${reviewStyles}
 .sac-home-rail button:hover:enabled{background:color-mix(in srgb,var(--hwb-ink) 6%,transparent)}
 .sac-home-rail .sac-page-icon{color:var(--hwb-link)}
 .sac-home-rail button[aria-pressed=true]{background:color-mix(in srgb,var(--hwb-accent) 14%,transparent);font-weight:600}
+.sac-home-statuses button[data-page-action=hide-completed]{margin-inline-start:auto;display:inline-flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap}
+.sac-home-statuses [data-page-action=hide-completed]::before{content:"";width:13px;height:13px;display:grid;place-items:center;box-sizing:border-box;border:1px solid var(--hwb-label);border-radius:4px}
+.sac-home-statuses [data-page-action=hide-completed][aria-checked=true]::before{content:"✓";background:var(--hwb-link);color:var(--hwb-paper);border-color:transparent;font:700 11px/1 sans-serif}
 .sac-home-statuses button span{font-variant-numeric:tabular-nums;font-weight:500;margin-inline-start:auto;font-size:12px;color:var(--hwb-label)}
 .sac-home-statuses [aria-pressed=true] span{color:inherit}
 .sac-page-grid{container:work-rows / inline-size}

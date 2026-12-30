@@ -155,6 +155,10 @@ test('关联已有任务支持搜索和完成筛选，同一项可在两篇日�
   f.native(2,{},true);
   f.native(3,{manual:true},false,diary);
   await tick();assert.equal(f.queries.length,0);
+  assert.equal(f.host.querySelector('[data-daily-action=attach]'),null);
+  await f.click('add');f.one('[name=title]').value='笔记中的草稿';
+  await f.click('attach');await f.click('compose-new');
+  assert.equal(f.one('[name=title]').value,'笔记中的草稿');
   await f.click('attach');
   assert.equal(f.host.querySelectorAll('[data-daily-match]').length,1);
   assert.equal(f.host.querySelector('[data-daily-match] b'),null);
@@ -386,7 +390,7 @@ test('未确认写入后禁用重复发送，用户可取消关闭',async t=>{
 test('关闭页面会取消搜索计时，迟到的编辑与选择结果不能复活界面或写入笔记',async t=>{
   const f=fixture(t,{blank:true});
   f.native(1);
-  await f.click('attach');
+  await f.click('add');await f.click('attach');
   const input=f.one('[data-daily-search]');input.value='任务';
   input.dispatchEvent(new input.ownerDocument.defaultView!.Event('input'));
   const count=f.queries.length;
@@ -425,7 +429,7 @@ test('关联已有任务和日记中的同一任务同时标出计划时段和�
   const task=f.native(1,{due:'2029-12-30T09:30',endTime:'10:45',deadline:'2030-01-02T18:00'});
   await tick();
   const state=await f.service.read();
-  await f.click('attach');
+  await f.click('add');await f.click('attach');
   const detail=()=>f.one('.sac-daily-info').textContent!;
   const initial=detail();
   assert.match(initial,/计划.*2029-12-30 09:30.*10:45/);
@@ -441,9 +445,25 @@ test('日记中仅有截止日的任务不会补计划，原有共用日期只�
   f.native(1,{deadline:'2030-02-11'});
   f.native(2,{due:'2030-02-12'});
   await tick();
-  await f.click('attach');
+  await f.click('add');await f.click('attach');
   const line=(n:number)=>f.one('[data-daily-match="'+id(n)+'"] .sac-daily-info').textContent!;
   assert.match(line(1),/截止.*2030-02-11/);
   assert.doesNotMatch(line(1),/计划/);
   assert.equal(line(2).match(/2030-02-12/g)?.length,1);
+});
+
+test('日记编辑已关联任务可以分配项目或改回收集箱，保留日记关联且不补日期',async t=>{
+  const f=fixture(t);
+  const task=f.native(1,{category:'生活',source:id(88),important:true});
+  await f.links.change(diary,task,true,()=>true);f.ui.refresh();await tick();
+  for(const target of [project,'']){
+    await f.click('edit');
+    f.one('[data-plan=assign]').click();await tick();
+    f.one('[name=work]').value=target;
+    await f.save();
+    const saved=(await f.service.read()).items[task.id];
+    assert.equal(saved.workId,target||undefined);
+    assert.equal(saved.due,undefined);assert.equal(saved.source,id(88));assert.equal(saved.category,'生活');
+    assert.equal(f.host.querySelectorAll('[data-daily-item]').length,1);
+  }
 });

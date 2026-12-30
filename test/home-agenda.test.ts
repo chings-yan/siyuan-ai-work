@@ -466,3 +466,19 @@ test('首页跨月色条延续到当月，拖动中间日期保持偏移，按�
   assert.equal(f.data.items.b.endDay,next);
   assert.equal(f.data.items.b.deadline,deadline);
 });
+
+test('首页日历一键完成和撤销不打开编辑、不改期，点标题仍编辑',async t=>{
+  const f=fixture(t);await f.show();
+  const key='[data-event="a"]';
+  const check=key+' [data-event-check]';
+  f.el(check).focus();
+  await f.click(check);
+  assert.equal(f.tasks[0].done,true);
+  assert.equal(f.el(check).getAttribute('aria-checked'),'true');
+  assert.equal(f.doc.activeElement,f.el(check));
+  await f.click('[data-agenda-action=undo]');
+  assert.equal(f.tasks[0].done,false);
+  assert.equal(f.writes.length,0);assert.equal(f.opens.length,0);
+  await f.click(key+' [data-event-edit]');
+  assert.equal(f.opens[0][2]?.kind,'edit');
+});

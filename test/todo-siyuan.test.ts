@@ -419,3 +419,18 @@ test('任务改名保护双链、富文本、多段内容和编辑过程中已�
   await assert.rejects(prepare,/多段/);
   assert.ok(!requests.includes('/api/block/updateBlock'));
 });
+
+test('完成前按原生层级分页核对未完成的直属子任务，排除其他文档、完成项和孙任务',async t=>{
+  const {add,kernel,requests}=fixture(t);
+  const parent=(await kernel.get(task))!;
+  assert.deepEqual(await kernel.openChildren(parent),[]);
+  const ids=Array.from({length:130},(_,n)=>uid(300+n));
+  ids.forEach((key,i)=>add(key,uid(7),'i','直接子任务',i%2?'- [/] 进行中':'- [ ] 未开始'));
+  add(uid(60),ids[0],'l');
+  add(uid(61),uid(60),'i','第三级','- [ ] 第三级');
+  add(uid(62),uid(7),'i','不同文档','- [ ] 不同文档',other);
+  add(uid(63),uid(7),'i','其他笔记本','- [ ] 其他笔记本',doc,other);
+  const count=requests.length;
+  assert.deepEqual(await kernel.openChildren(parent),ids);
+  assert.equal(requests.length-count,2);
+});

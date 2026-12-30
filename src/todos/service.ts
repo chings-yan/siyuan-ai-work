@@ -1,4 +1,5 @@
-import {checkSchedule,PendingSchedule,type ScheduleCheck,type ScheduleReview} from './schedule-review.ts';
+import {projectMoveImpact} from './project-move.ts';
+import {checkSchedule,PendingProjectMove,PendingSchedule,type ScheduleCheck,type ScheduleReview} from './schedule-review.ts';
 import { isValidDocumentRootId as validId } from '../core.ts';
 import {scheduleChanges,samePredecessors,validPredecessors,type ScheduleUndo} from './dependencies.ts';
 import {inspectRelation,commitRelation,type RelationOp,type RelationPreview} from './relations.ts';
@@ -170,6 +171,31 @@ export class TodoService {
     });
     this.onChanged?.(state);
     return state;
+  }
+  // Category changes affect only the local journal. Recheck membership under
+  // its write lock so an old confirmation cannot clear newly assigned tasks.
+  async replaceCategory(from:string,to:string|undefined,expected:ReadonlySet<string>,current:()=>boolean){
+    if(!from||categoryName(from)!==from||to!==undefined&&(!to||categoryName(to)!==to||from===to))
+      throw Error('请核对分类名称。');
+    return this.change(state=>{
+      if(!current())throw Error('分类窗口已关闭。');
+      const items={...state.items};
+      let count=0;
+      for(const id in items){
+        const meta=items[id];
+        if(to&&meta.category===to)throw Error('该分类已存在，请换一个名称。');
+        if(meta.category!==from)continue;
+        if(!expected.has(id))throw Error('分类中的任务已变化，请重新核对。');
+        count++;
+        const next={...meta};
+        if(to)next.category=to;else delete next.category;
+        // Keep dependencies, links, manual collection and all other fields.
+        if(Object.keys(next).every(k=>k==='rootId'||k==='box'))delete items[id];
+        else items[id]=next;
+      }
+      if(count!==expected.size)throw Error('分类中的任务已变化，请重新核对。');
+      return count?{...state,items}:state;
+    });
   }
   async previewRelation(op:RelationOp,current:()=>boolean=()=>true):Promise<RelationPreview>{
     const request={...op};
@@ -445,7 +471,7 @@ export class TodoService {
       return {...s,items};
     },ids);
   }
-  async reschedule(task:NativeTodo,base:TodoMeta|undefined,next:TodoPlan,group?:WorkGroupScope,restore?:TodoMeta|null,undo?:ScheduleUndo,review?:ScheduleReview):Promise<TodoState>{
+  async reschedule(task:NativeTodo,base:TodoMeta|undefined,next:TodoFields,group?:WorkGroupScope,restore?:TodoMeta|null,undo?:ScheduleUndo,review?:ScheduleReview):Promise<TodoState>{
     // Date-only drags and old clients omit optional fields. An explicit
     // undefined from the editor clears one field without replacing the others.
     const category=Object.hasOwn(next,'category')?next.category:base?.category;
@@ -454,9 +480,20 @@ export class TodoService {
     const settings=timeSettings(base,restore===undefined?next:{...next,endDay:restore?.endDay});
     const endTime=!Object.hasOwn(next,'endTime')&&base?.due?.slice(11)===next.due?.slice(11)?base?.endTime:next.endTime;
     const plan=fields({due:next.due,endTime,category,important,note,dependsOn:next.dependsOn,...settings});
+    // A missing owner is a schedule-only operation. Only an explicit
+    // change in the editor can reassign a task or return it to the inbox.
+    if(Object.hasOwn(next,'workId')&&next.workId!==base?.workId){
+      if(next.workId!==undefined&&!validId(next.workId))throw Error('请选择有效的项目。');
+      plan.workId=next.workId;
+    }
     if(!review||undo)return this.edit(task,base,plan,undefined,group,restore,undo);
     try{return await this.edit(task,base,plan,undefined,group,restore,undo,{review});}
     catch(error){
+      if(error instanceof PendingProjectMove&&review.confirmMove){
+        // Wait outside the storage lock, then recheck the exact endpoints.
+        if(!review.current()||!await review.confirmMove(error.impact)||!review.current())throw Error('已取消移动，修改尚未保存。');
+        return this.edit(task,base,plan,undefined,group,restore,undo,{review,approvedMove:error.signature});
+      }
       if(!(error instanceof PendingSchedule))throw error;
       if(!review.current()||!await review.confirm(error.shifts)||!review.current())throw Error('已取消改期。');
       return this.edit(task,base,plan,undefined,group,restore,undo,{review,approved:error.signature});
@@ -472,7 +509,7 @@ export class TodoService {
     return this.edit(task,base,data,{workId:data.workId,source},group);
   }
   // Keep the edit baseline in the dialog, never in the persisted document.
-  private async edit(task:NativeTodo,base:TodoMeta|undefined,next:TodoPlan,
+  private async edit(task:NativeTodo,base:TodoMeta|undefined,next:TodoFields,
       details?:Pick<TodoMeta,'workId'|'source'>,group?:WorkGroupScope,restore?:TodoMeta|null,undo?:ScheduleUndo,check?:ScheduleCheck) {
     const current=await this.kernel.get(task.id);
     const moved=(m:TodoMeta|undefined)=>m && (m.rootId!==task.rootId || m.box!==task.box);
@@ -499,6 +536,17 @@ export class TodoService {
           && !sameOccurrence(base,latest))throw conflict();
       // A changed note, star or category can merge with a concurrent
       // move. A same-field conflict rejects the entire edit before saving.
+      const reassign=!details&&Object.hasOwn(next,'workId')&&next.workId!==base?.workId;
+      if(reassign){
+        if(latest?.workId!==base?.workId)throw Error('任务归属已变化，请刷新后再编辑。');
+        if(latest?.workId){
+          const edges:string[]=[];
+          const impact=projectMoveImpact(state,[task],next.workId,edges);
+          const signature=edges.sort().join(',');
+          if(check?.approvedMove&&check.approvedMove!==signature)throw Error('任务关系已变化，请重新核对后保存。');
+          if(impact&&!check?.approvedMove)throw new PendingProjectMove(impact,signature);
+        }
+      }
       let scheduleOnly=!details;
       const desired={...next,...details};
       const scheduleEdited=!sameSchedule(base,next)||next.deadline!==base?.deadline;
@@ -509,7 +557,7 @@ export class TodoService {
         if(next.dependsOn.length)merged.dependsOn=next.dependsOn;else delete merged.dependsOn;
       }
       for(const key of ['note','important','category','workId','source','deadline','reminder','repeat'] as const){
-        if(!details && (key==='workId'||key==='source'))continue;
+        if(!details && (key==='workId'&&!reassign||key==='source'))continue;
         const prev=base?.[key],want=desired[key],now=latest?.[key];
         if(prev===want)continue;
         scheduleOnly=false;

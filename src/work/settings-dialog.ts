@@ -4,6 +4,7 @@ import {DesktopBridgeError,PRIVATE_DESKTOP_URL} from './desktop-bridge.ts';
 import {renderConnectionChoices} from '../ui.ts';
 import {DEFAULT_BRIDGE_URL,type ConnectionView} from '../bridge.ts';
 import {trapDialogKey} from './dialog-focus.ts';
+import {installLicenseViewer} from './license-viewer.ts';
 import {automaticHermes,localHermes,localHelp,oldBridgeGuidance,olderComponent,outdatedLocalBridge,unconfiguredDefaultServe,BridgeInspectionError,connectionAdvice,connectionLabel,STUDIO_PARTIAL_READ_NOTICE,validatedConnections,type BridgeInspection,type BridgeSettingsInput} from './connection-settings.ts';
 import {buildConnectionDiagnostic,type ConnectionKind,type ReportContext,type SaveOutcome} from './connection-report.ts';
 const esc=(value:string)=>value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
@@ -106,6 +107,7 @@ export class SettingsDialog {
         ${this.actions.inboxNotebook?`<div class="sac-save-location"><label>任务收集箱<select data-setting="taskNotebook" disabled></select></label>
           <p>新任务单独保存在「收集箱」文档中。修改日记不会改变任务。</p>
           <button type="button" data-settings-action="create-inbox" disabled hidden>创建任务收集箱</button><span data-inbox-info role="status"></span></div>`:''}
+        <details class="sac-settings-help" data-legal><summary>许可与隐私</summary></details>
       </section>
       <section data-settings-pane="agents" hidden></section>
       <section data-settings-pane="hermes" hidden><h3>${hermesConnectionLabel}</h3>
@@ -133,6 +135,7 @@ export class SettingsDialog {
       </main></div></section>`;
     overlay.addEventListener('input',this.candidateChanged);overlay.addEventListener('change',this.candidateChanged);overlay.addEventListener('click',this.click);overlay.addEventListener('keydown',this.keydown);
     this.doc.body.appendChild(overlay);this.overlay=overlay;overlay.querySelector<HTMLElement>('[data-settings-action="work"]')?.focus();
+    installLicenseViewer(overlay.querySelector<HTMLDetailsElement>('[data-legal]')!,pluginIdentity(this.actions.pluginName).name);
     this.showInspection(overlay,true);
     if(pane!=='work')overlay.querySelector<HTMLButtonElement>(`[data-settings-action="${pane}"]`)?.click();
     void this.loadNotebooks(overlay);

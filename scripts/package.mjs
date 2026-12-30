@@ -164,8 +164,13 @@ export async function prepareDistribution(root, tracked) {
   const pluginJson = await regularFile(join(root, 'plugin.json'));
   const manifest = JSON.parse(pluginJson);
   if (manifest.name !== 'siyuan-ai-collab' || manifest.name !== pkg.name || manifest.version !== pkg.version) throw new Error('Plugin identity and version must match package.json');
-  const official = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84'].includes(manifest.version);
-  if (['0.4.80', '0.4.84'].includes(manifest.version) && manifest.preview !== 'preview.png') throw new Error('The release preview is required');
+  const privateTree = await optionalStat(join(root, 'internal/release-policy.json'));
+  if (pkg.scripts?.rehearse && !privateTree) throw Error('Missing private packaging policy');
+  const policy = privateTree ? JSON.parse(await regularFile(join(root, 'internal/release-policy.json'))) : null;
+  if (policy && (policy.id !== pkg.name || policy.version !== pkg.version || pkg.license !== policy.active ||
+      policy.active !== 'AGPL-3.0-only')) throw new Error('Private package policy differs from project metadata');
+  const official = Boolean(policy) || ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84', '0.4.86'].includes(manifest.version);
+  if ((policy || ['0.4.80', '0.4.84', '0.4.86'].includes(manifest.version)) && manifest.preview !== 'preview.png') throw new Error('The release preview is required');
   const license = await readProjectLicense(root, pkg);
   const lock = official ? JSON.parse(await regularFile(join(root, 'package-lock.json'))) : null;
   if (official && (!license || manifest.icon !== 'icon.png' || manifest.author !== 'chings-yan' ||
@@ -195,7 +200,7 @@ export async function prepareDistribution(root, tracked) {
     companion.set(name, await readFile(join(root, 'scripts', name)));
   }
 
-  const desktopRuntime = ['0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84'].includes(manifest.version);
+  const desktopRuntime = Boolean(policy) || ['0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84', '0.4.86'].includes(manifest.version);
   let frontendProof;
   if (pkg.dependencies?.['simple-mind-map'] || tracked) {
     const desktop = desktopRuntime ? await import(pathToFileURL(join(root, 'scripts/desktop-runtime.mjs')).href) : null;
@@ -241,15 +246,14 @@ export async function prepareDistribution(root, tracked) {
     entries.push(serveLauncher);
     companion.set('scripts/hermes-serve.env.example', await regularFile(join(root, 'scripts/hermes-serve.env.example')));
   } else if (official) throw new Error('The official shared Bridge requires the Serve launcher');
-  // Compact only the desktop service. Keep the bootstrap, supervisor and
-  // standalone command-line entry points unchanged, including script names.
+  // Preserve historic packages. Compact all five entry points for new private builds.
   const groups = desktopBootstrap ? [entries.filter(name => name !== 'bridge.mjs'), ['bridge.mjs']] : [entries];
   const inputs = Object.create(null);
   for (const group of groups) {
     const bundled = await build({
       absWorkingDir: root, entryPoints: group.map(file => 'scripts/' + file), outdir: 'dist/bridge-companion/scripts',
       outExtension: {'.js': '.mjs'}, write: false, bundle: true, preserveSymlinks: true, platform: 'node', format: 'esm', target: 'node24',
-      ...(group.length === 1 && group[0] === 'bridge.mjs' ? {minify: true, keepNames: true} : {}),
+      ...(policy || manifest.version === '0.4.86' || (group.length === 1 && group[0] === 'bridge.mjs') ? {minify: true, keepNames: true} : {}),
       legalComments: 'eof', metafile: true, logLevel: 'silent', define: {__SAC_BRIDGE_VERSION__: JSON.stringify(pkg.version)},
       banner: {js: "import { createRequire as __packageCreateRequire } from 'node:module'; const require = __packageCreateRequire(import.meta.url);"},
     });
@@ -273,10 +277,45 @@ export async function prepareDistribution(root, tracked) {
     companion.set('README.md', plugin.get('README.md'));
     companion.set('BRIDGE-SETUP.md', guide);
   } else companion.set('README.md', guide);
+  if (policy || manifest.version === '0.4.86') {
+    const reviewedPins = policy?.pins ?? {
+      "THIRD-PARTY-NOTICES.md": "f4cc999e889e8d55b853d4290c52ebda3edb450f6c34ab72816e16fca99ec50d",
+      "LICENSE-LEGACY.md": "9d9c4f25a308f6d0c99decf41b3ee2fc662493df22ea8ef9e3425970ca543f21",
+      "PRIVACY.md": "858f067a55386eb7ea3629d330b7580a16d926cd73811246510da276091b77ba",
+      "LICENSES/EPUB-ZIP-transitive.txt": "01e8305fe337eeca7c8b1fba52230f32b804ab2f8e26a83e93fb5805621c0573",
+      "LICENSES/_noble_hashes-LICENSE": "4f221aee6e072336700c408c68ab3b96a3fc09f6aebe6f48f1bd99e5ef13faec",
+      "LICENSES/_socket.io_component-emitter-LICENSE": "0f0b408b8b871d983e767528c6dc51e0ad7efaa022890c449fe2b2e1ee24dbb7",
+      "LICENSES/_svgdotjs_svg.js-LICENSE.txt": "455113977c98c54dad8598e092b99aad6be0ed8c5c4a0722154acf4b21df4730",
+      "LICENSES/debug-LICENSE": "3a61c6c96caf5c1d9b623fb9b04c822b783dfcb78aa7e49c76a3f643e6ed7f95",
+      "LICENSES/deepmerge-license.txt": "df9f7d1de68a86422c9c59579b5febcdefc6705ea3926e911fc29b7eddb75c18",
+      "LICENSES/engine.io-client-LICENSE": "70aebb46c7195354683546b0ffebd5989cb18e726e715d9ba71d964f929f0075",
+      "LICENSES/engine.io-parser-LICENSE": "d96e657000a00ad35280309c8a3d66db9c575efaa652720b82e619185581c835",
+      "LICENSES/eventemitter3-LICENSE": "3aecc12b1cb28832b5f65ab64291de96568c3f236a74d646281b4491f7bcadbf",
+      "LICENSES/jszip-LICENSE.markdown": "566c953c6090b1218ca6217dd7359d45dde46581968586dc607d59a78af6a9c4",
+      "LICENSES/ms-license.md": "1662fae9b5314d11cf51284e2dcd1f006a354f7343f08712a730fcff9a359801",
+      "LICENSES/simple-mind-map-MIT.txt": "8a19b651678a6a644640524d984ed89d0b9a78c662545715218a05130c7329c7",
+      "LICENSES/socket.io-client-LICENSE": "73cb68c437d59e066f9386ef97be57298df4db119fdbd7d7150817c6dbd9f189",
+      "LICENSES/socket.io-parser-LICENSE": "7fcf6b69636551493328a8cd9a5241843d7b246b3c42ed7b06c777fc5f044b86",
+      "LICENSES/uuid-LICENSE.md": "beaa6b04fb82e41dd2ad679e19e27953afb5999b1abbb455b6564e78ebfeb332",
+      "LICENSES/ws-LICENSE": "2b29dcfe0d6471f7e8c92c5fb38c9f93edee10330937055440192f1832b1ecef",
+      "LICENSES/xmlhttprequest-ssl-LICENSE": "a5f35901ee8b2039a7431144c23dd10bd47c1d07bcee0cd3a536421d86412214"
+};
+    if (lock.packages[''].license !== pkg.license) throw Error('Lockfile license mismatch');
+    for (const path of ['THIRD-PARTY-NOTICES.md', 'LICENSE-LEGACY.md', 'PRIVACY.md']) {
+      const bytes = await regularFile(join(root, path));
+      if (sha256(bytes) !== reviewedPins[path]) throw Error('Review legal document: ' + path);
+      plugin.set(path, bytes);
+      companion.set(path, bytes);
+    }
+    for (const files of [plugin, companion]) for (const [path, bytes] of files) {
+      if (path.startsWith('LICENSES/') && sha256(bytes) !== reviewedPins[path]) throw Error('Review license: ' + path);
+    }
+  }
   // Ship the same reviewed runtime, notices and license in the plugin itself.
   // Fresh desktop installs do not need a second download or a terminal window.
   if (desktopBootstrap) for (const [name, bytes] of companion) plugin.set('bridge/' + name, bytes);
-  return {name: manifest.name, version: manifest.version, track, plugin, companion, frontendProof};
+  return {name: manifest.name, version: manifest.version, track, plugin, companion, frontendProof,
+    bridgeInputs: Object.keys(inputs).map(slash)};
 }
 
 export function describeArchive(file, entries, bytes) {

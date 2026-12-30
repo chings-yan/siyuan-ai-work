@@ -28,11 +28,13 @@ export function categoryNames(items:Readonly<Record<string,{category?:string;wor
 }
 export const categoryInput=(name:string,value?:string)=>choiceInput('分类',name,value);
 export const bindCategory=(field:HTMLInputElement,names:readonly string[],colors?:TaskColors)=>
-  bindChoices(field,names,defaultCategories,colors?()=>colors.names():undefined);
-export function categoryOptions(names:readonly string[],selected?:string):string {
+  bindChoices(field,names,colors?[]:defaultCategories,colors?()=>[...colors.defaults(),...colors.names()]:undefined);
+// Longer than any valid category name. It is a command, never a filter value.
+export const manageCategories='__workbench_manage_categories__';
+export function categoryOptions(names:readonly string[],selected?:string,manage=false):string {
   const options=new Set(['*','',...names]);
   if(selected)options.add(selected);
   return Array.from(options,v=>'<option value="'+escape(v)+'"'+((selected??'*')===v?' selected':'')+'>'+
-    (v==='*'?'全部分类':v?escape(v):'未分类')+'</option>').join('');
+    (v==='*'?'全部分类':v?escape(v):'未分类')+'</option>').join('')+(manage?'<option value="'+manageCategories+'">管理分类…</option>':'');
 }
 export const categoryFilter=(value:string)=>value==='*'?undefined:value;

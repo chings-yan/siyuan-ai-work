@@ -2,6 +2,8 @@ import {TaskColors} from './work/task-color.ts';
 import {SavedFilters} from './todos/saved-filters.ts';
 import {taskLabels} from './todos/labels.ts';
 import {pageIcon} from './work/page-icons.ts';
+import {mountQuickRail} from './work/quick-rail.ts';
+import {ProjectVisibility} from './work/project-visibility.ts';
 import {dockDestinations} from './work/work-scenes.ts';
 import { focusLabel, hermesConnectionLabel, hermesGroupLabel, linkHermesSessionLabel, manageHermesGroupsLabel, openGroupLabel, readingWorkLabel, shelfRoute, workListLabel, workListRoute, workPlanRoute } from './work/destinations.ts';
 import type {PlanIntent} from './work/calendar-schedule.ts';
@@ -125,6 +127,8 @@ const taskIntegration = false;
 
 export default class HermesWorkbench extends Plugin {
  private readonly identity = pluginIdentity(this.name);
+ private readonly projectVisibility=new ProjectVisibility(this.identity.key);
+ private removeQuickRail?:()=>void;
  private workToolbarAdded = false;
  private todosToolbarAdded = false;
  private focusToolbarAdded = false;
@@ -147,7 +151,7 @@ export default class HermesWorkbench extends Plugin {
   this.data[key]=structuredClone(value);
  }});
  private readonly chatPreferences=new ChatPreferences(this.workflowStorage);
- private readonly taskColors=new TaskColors(this.workflowStorage,this.identity.name);
+ private readonly taskColors=new TaskColors(this.workflowStorage,this.identity.name,()=>this.todoService);
  private readonly projectColors=new ProjectColors(this.workflowStorage,this.identity.name);
  private localChats?:ModelChatService;
  private readonly modelChatDocks=new Map<HTMLElement,DockModelChat>();
@@ -314,7 +318,7 @@ export default class HermesWorkbench extends Plugin {
    add(manageHermesGroupsLabel,'查看和关联群聊',()=>this.openDockRooms(this.showChatDock('work')),'Hermes 房间 Hermes Bot 群聊 打开群聊 进入 Hermes 群聊 读书群 成员 技能');
    add(linkHermesSessionLabel,'查找已有会话',()=>this.associateFromDock(this.showChatDock('work')),'关联已有会话 查找 私聊 群聊');
   }
-  add('打开协作侧栏','Hermes',()=>{this.showChatDock();},'对话');
+  add('打开侧栏','工作台快捷入口与对话',()=>this.openWorkspaceSidebar(),'协作侧栏 右侧栏 工作对话');
   if(reader)add(readingWorkLabel,'从项目选择书或文章',()=>reader.open(),'读书 Reader 阅读首页 选择阅读资料');
   if(this.focusShortcut)add(focusLabel,'开始或查看专注',()=>this.focusShortcut?.toggle(),'专注计时');
   add('Agent 连接','全局设置',()=>this.openSettings(document.activeElement as HTMLElement||document.body,'agents'),'对话设置 默认模型 思考强度 Codex OpenClaw');
@@ -394,7 +398,7 @@ export default class HermesWorkbench extends Plugin {
  };
  private calendarOptions(doc:Document):Pick<ConstructorParameters<typeof CalendarPanel>[0],'doc'|'name'|'usage'|'todos'|'history'|'works'|'projectNames'|'verifyGroupWork'|'taskColors'|'taskFocus'|'openTask'|'editTask'|'openSource'|'open'|'dailyNotes'>{
   this.projectColors.attach(doc);this.taskColors.attach(doc);
-  return {name:this.name,doc,taskColors:this.taskColors,dailyNotes:this.dailyLinks,usage:this.calendarUsage!,todos:this.todoService,taskFocus:this.taskFocus,history:this.calendarHistory,projectNames:()=>this.workTab?.projectNames?.(),works:id=>this.selectableWorks(id),verifyGroupWork:this.verifyGroupWork,
+  return {name:this.name,doc,taskColors:this.taskColors,dailyNotes:this.dailyLinks,usage:this.calendarUsage!,todos:this.todoService,taskFocus:this.taskFocus,history:this.calendarHistory,projectNames:()=>this.workTab?.projectNames?.(),works:id=>this.taskProjects(id),verifyGroupWork:this.verifyGroupWork,
    openSource:async(id,current)=>{
     if(!await this.todoService.kernel.document(id))throw Error('来源已移动或暂时无法访问。');
     if(!this.disposed&&current())await openTab({app:this.app,doc:{id,action:['cb-get-focus']}});
@@ -517,7 +521,7 @@ export default class HermesWorkbench extends Plugin {
    taskFocusMs:id=>this.focusTimer.taskFocusMs(id),
    tools:{daily:this.dailyReminders(),hermes:this.todoHermes,assistant:root=>this.todoAssistant(root)},
    savedFilters:this.savedTodoFilters,
-   name:this.name,doc,works:id=>this.selectableWorks(id),verifyGroupWork:this.verifyGroupWork,
+   name:this.name,doc,works:id=>this.taskProjects(id),verifyGroupWork:this.verifyGroupWork,
    openBlock:async id=>{await openTab({app:this.app,doc:{id,action:['cb-get-focus']}});},
    listen:this.listenTaskBlocks
   };
@@ -689,6 +693,7 @@ export default class HermesWorkbench extends Plugin {
   }catch(error){console.error('Reader initialization failed',error);}
   this.addCommand?.({langKey:this.identity.key+'-quick-actions',langText:'快捷操作 · '+this.identity.displayName,hotkey:'⌥⇧K',callback:(ctx?:Parameters<typeof selectedTodoSeed>[1])=>this.showActions('actions',ctx)});
   this.addCommand?.({langKey:this.identity.key+'-ai-tasks',langText:'AI 任务 · '+this.identity.displayName,callback:()=>this.showActions('tasks')});
+  this.addCommand?.({langKey:this.identity.key+'-sidebar',langText:'打开侧栏 · '+this.identity.displayName,callback:()=>this.openWorkspaceSidebar()});
   for(const [key,,label] of dockDestinations)this.addCommand?.({
    langKey:this.identity.key+'-'+key,langText:label+' · '+this.identity.displayName,callback:()=>this.openDestination(key)
   });
@@ -730,6 +735,8 @@ export default class HermesWorkbench extends Plugin {
  }
  onLayoutReady():void {
   if(this.disposed)return;
+  if(!this.removeQuickRail&&typeof document!=='undefined')
+   this.removeQuickRail=mountQuickRail(document,this.identity.key,key=>this.openDestination(key),key=>this.shortcutLabel(key));
   // The original Work toolbar occupied SiYuan's implicit slot zero. Its saved visibility and order use that slot.
   if(!this.workToolbarAdded){
    const entry={id:this.identity.workToolbarId,icon:this.identity.iconId,title:this.identity.displayName+' · 工作台首页',position:'right' as const,callback:()=>{void this.openWorkPage({kind:'home'});}};
@@ -752,6 +759,10 @@ export default class HermesWorkbench extends Plugin {
    });
   }
  }
+ private async taskProjects(id?:string){
+  const works=await this.selectableWorks(id);
+  return this.projectVisibility.hidden?works:works.map(row=>row.completed?{id:row.id,title:row.title}:row);
+ }
  private async selectableWorks(workId?:string,signal?:AbortSignal){
   const ids=await this.workStore.listWorksReadOnly(this.workflowStorage);
   return this.workHost.selectableWorks(workId?ids.filter(id=>id===workId):ids,signal);
@@ -768,6 +779,7 @@ export default class HermesWorkbench extends Plugin {
   return this.workController.focusWorkForDocument(id)??id;
  }
  onunload():Promise<void>{
+  this.removeQuickRail?.();this.removeQuickRail=undefined;
   this.projectColors.dispose();this.taskColors.dispose();
   if(typeof document!=='undefined')cancelDecision(document);
   const modelDrafts=Promise.allSettled([...this.modelChatPanels].map(panel=>panel.flushDraft()));
@@ -1387,6 +1399,13 @@ export default class HermesWorkbench extends Plugin {
  private currentDocumentId(){const rootID=this.currentEditor()?.protyle?.block?.rootID||'';return isValidDocumentRootId(rootID)?rootID:'';}
  private currentFocusBlockId(){const editor=this.currentEditor();if(!editor)return null;const input=extractEditorContext({document,activeProtyle:editor.protyle?.element||null,rootID:this.currentDocumentId()});return input.focusBlockId||null;}
  private ensureThread():ChatThread|undefined{const existing=switchThread(this.threads,this.activeThreadId);if(existing)return existing;const documentRootId=this.currentDocumentId();if(!isValidDocumentRootId(documentRootId))return undefined;const thread=newThread(documentRootId,'当前对话');this.threads=[thread];this.activeThreadId=thread.id;return thread;}
+ private openWorkspaceSidebar(){
+  if(this.disposed)return;
+  try{
+   const dock=this.showChatDock();
+   dock.querySelector<HTMLElement>('[data-dock-page=home]')?.focus({preventScroll:true});
+  }catch{showMessage('侧栏暂时无法打开，请重试。',4000,'error');}
+ }
  private openDestination(key:typeof dockDestinations[number][0]){
   if(this.disposed)return;
   switch(key){
@@ -1395,6 +1414,7 @@ export default class HermesWorkbench extends Plugin {
    case 'calendar':return this.openCalendar();
    case 'works':return void this.openWorkPage(workListRoute);
    case 'todos':return this.openTaskList();
+   case 'inbox':if(!this.workTab?.focusScene?.('inbox'))void this.openWorkPage({kind:'home',area:'inbox'});return;
   }
  }
  private shortcutLabel(key:string){
@@ -2103,7 +2123,7 @@ export default class HermesWorkbench extends Plugin {
    await reader.openWorkSource(id,documentId,this.readerReturn(page.readerOrigin(selectedId,undefined,id)),undefined,mode);
   };
   const preview=homeTodoSource(this.todoService);
-  const page:WorkPage=new WorkPage(element,{taskIntegration,catalog:this.workCatalog,context,focusTimer:this.focusTimer,projectColors:this.projectColors,
+  const page:WorkPage=new WorkPage(element,{taskIntegration,projectVisibility:this.projectVisibility,catalog:this.workCatalog,context,focusTimer:this.focusTimer,projectColors:this.projectColors,
    scenes:{
     calendar:(host,state,group,closed)=>new CalendarPanel({
      ...this.calendarOptions(host.ownerDocument),host,initialDay:state.day,plan:state.planning,
@@ -2132,18 +2152,21 @@ export default class HermesWorkbench extends Plugin {
      const batch=ids.slice(i,i+WORK_ATTR_BATCH_SIZE);
      const attrs=await this.workHost.getAttrsBatch(batch).catch(()=>undefined);
      const missing=batch.filter(id=>!attrs?.has(id));
-     for(const value of attrs?.values()??[])if(value['custom-ai-work-v0']==='1')names.push(readGroup(value)??'');
+     const collect=(value:Record<string,string>)=>{
+      if(value['custom-ai-work-v0']==='1'&&!(this.projectVisibility.hidden&&value['custom-ai-work-status']==='completed'))names.push(readGroup(value)??'');
+     };
+     for(const value of attrs?.values()??[])collect(value);
      if(missing.length)await readWorkRows(missing,4,async id=>{
       if(!current())return;
       const value=await this.workHost.getAttrs(id).catch(()=>undefined);
-      if(value?.['custom-ai-work-v0']==='1'&&(!value.id||value.id===id))names.push(readGroup(value)??'');
+      if(value&&(!value.id||value.id===id))collect(value);
      });
     }
     return names;
    },
    diary:{
     notes:this.dailyNotes,editors,
-    tasks:{service:this.todoService,storage:this.workflowStorage,projects:(id?:string)=>this.selectableWorks(id),
+    tasks:{service:this.todoService,storage:this.workflowStorage,taskColors:this.taskColors,projects:(id?:string)=>this.taskProjects(id),
      projectNames:()=>page.workNames(),openBlock:async(id:string)=>{if(!this.disposed)await openTab({app:this.app,doc:{id,action:['cb-get-focus']}});}},
     create:(host,id,ready)=>new Protyle(this.app,host,{blockId:id,rootId:id,action:[],
      render:{title:false,breadcrumb:false,gutter:true,scroll:true,background:false},after:ready}),
@@ -2166,7 +2189,7 @@ export default class HermesWorkbench extends Plugin {
    recentReading:this.canReadInWorkbench()?(id,titleOf)=>this.readerFeature!.recentReading(id,titleOf):undefined,
    documentResumes:()=>this.workStore.listResume(),
    hasReadingProgress:id=>this.readerFeature?.hasReadingProgress(id)??Promise.resolve(false),actions:{
-   todayNote:()=>{void this.openDiary();},
+   todayNote:()=>{void this.openDiary();},openSidebar:()=>this.openWorkspaceSidebar(),
    calendar:(day,plan,intent)=>this.openCalendar(day,plan,intent),shortcuts:()=>this.showActions(),
    todos:workId=>this.openTodos({workId}),
    addTodo:workId=>this.openTodos({workId,compose:true}),

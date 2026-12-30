@@ -115,6 +115,15 @@ test('任务编辑搜索忽略过期结果，取消不写，保存后可从任�
     const key=new dom.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true});
     input.dispatchEvent(key);assert.ok(key.defaultPrevented);await tick();
   };
+  // Windows IMEs can finish with compositionend and no final plain input.
+  f.titles.set(other,'李先生面试');
+  const ime=one('[data-document-query]');ime.value='李';
+  ime.dispatchEvent(new dom.window.InputEvent('input',{bubbles:true,isComposing:true}));
+  ime.dispatchEvent(new dom.window.CompositionEvent('compositionend',{bubbles:true,data:'李'}));
+  await new Promise(resolve=>setTimeout(resolve,270));
+  assert.deepEqual(f.phrases,['李']);
+  assert.match(one('[data-document-add]').textContent!,/李先生面试/);
+  assert.equal(editor.edited,false);
   let respond!:(rows:ExistingDocument[])=>void;
   const query=f.port.searchDocuments.bind(f.port);
   f.port.searchDocuments=(q,books)=>q==='旧'?new Promise(resolve=>respond=resolve):query(q,books);

@@ -106,7 +106,7 @@ test('native changes made in work detail refresh the home preview on back withou
   assert.equal(f.counters.catalog,1);
 });
 
-test('首页一批记录都已完成时，提示指向实际可用的「查看全部」，不要求寻找旧入口',async t=>{
+test('首页一批记录都已完成时，提示指向实际可用的「进入任务列表」，不要求寻找旧入口',async t=>{
   const f=fixture(t);
   // The first three batches can be entirely filtered out by the native kernel.
   for(let i=0;i<13;i++)f.state.items[id(100+i)]={rootId:id(9),box:id(10),due:todayKey()};
@@ -120,7 +120,7 @@ test('首页一批记录都已完成时，提示指向实际可用的「查看�
     preview.handle(host.querySelector<HTMLButtonElement>('[data-todo-view=today]')!);
     await tick();
     const all=host.querySelector<HTMLButtonElement>('[data-page-action=todos]')!;
-    assert.equal(all.textContent,'查看全部');
+    assert.equal(all.textContent,'进入任务列表');
     assert.ok(host.querySelector('.sac-todo-empty')?.textContent?.includes('「'+all.textContent+'」'));
     assert.doesNotMatch(host.textContent!,/管理待办/);
     preview.handle(all);
@@ -175,4 +175,13 @@ test('首页今天按计划和截止分别显示原因，双日期不重复显�
   f.click('[data-todo-view=today]');await tick();
   assert.deepEqual(f.rows(),[id(8),id(7)]);
   assert.deepEqual([...f.root.querySelectorAll('[data-home-todo] time')].map(el=>el.textContent),['今天计划 15:00–16:45','今天截止 21:00']);
+});
+
+test('首页任务按需展开，收起不再读取也不切换工作台',async t=>{
+  const f=fixture(t);await f.page.refresh();await tick();
+  f.act('todo-expand');await tick();
+  assert.ok(f.rows().length>3);
+  const queries=f.requests.length;
+  f.act('todo-expand');await tick();
+  assert.equal(f.rows().length,3);assert.equal(f.requests.length,queries);assert.equal(f.opened.length,0);
 });

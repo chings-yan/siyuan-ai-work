@@ -20,6 +20,9 @@ export const surfaceTokens = `
 // A sized list, a multi-select or a control in the user's document is not a menu.
 export const dropdown='select:not([size],[multiple],.reader-editor *,.protyle *)';
 export const dropdownStyles = `
+[data-plan-owner] [data-plan=assign]{display:flex;align-items:center;gap:6px}
+[data-plan-owner] [data-plan=assign] span{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+[data-plan-owner] [data-plan=assign]::after{flex:none}
 [data-to=assign]::after,[data-plan=assign]::after{
   content:"";display:inline-block;margin:0 4px 3px 9px;width:6px;height:6px;
   border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)
