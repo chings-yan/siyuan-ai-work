@@ -686,9 +686,8 @@ function botDock(f:Awaited<ReturnType<typeof fixture>>){
  const action=(id:string,room='')=>q((room?'[data-bot-room-id="'+room+'"] ':'')+'[data-bot-room-action="'+id+'"]');
  const options=()=>[...f.root.querySelectorAll<HTMLOptionElement>('[data-thread-selector] [data-bot-room-option]')];
  function menu(){
-  q('[data-action=chat-actions-menu]')!.click();
-  const button=q('[data-chat-menu] [data-action=associate-hermes-room]');
-  assert.ok(button,'the dock + menu needs an existing Hermes room action');
+  const button=q('[data-chat-menu-anchor] [data-action=associate-hermes-room]');
+  assert.ok(button,'the dock needs an existing Hermes room action');
   button.click();
  }
  function enter(){
@@ -706,7 +705,7 @@ test('Hermes room dock binds one exact document group, keeps the chat draft, res
   assert.equal(calls().length,0);
   menu();await until(()=>!!action('link','club-2'));
   assert.match(q('[data-hermes-bot-rooms]')!.textContent!,/文档/);
-  assert.equal(q('[data-chat-menu]')?.hidden,true);
+  assert.equal(q('[data-chat-menu]'),null);
   const bind=action('link','club-2')!;bind.click();bind.click();
   await until(()=>!!action('open','club-2')&&options().length===1);
   assert.ok(calls().every(c=>c.path==='/hermes-bots/rooms'&&!c.doc));
@@ -753,8 +752,8 @@ test('Hermes room dock opens a Work association directly from the selector witho
 test('Hermes room dock shortcut cannot finish a pending binding in the next document',async()=>{
  const f=await fixture();try{
   const {q,action,calls,options}=botDock(f);
-  const button=q('[data-messages] [data-action=bind-hermes-room]');
-  assert.ok(button,'the empty state needs a visible binding shortcut');
+  const button=q('[data-chat-menu-anchor] [data-action=associate-hermes-room]');
+  assert.ok(button,'the session toolbar needs a visible binding shortcut');
   button.click();await until(()=>!!action('link'));
   f.delay.bind=gate();action('link')!.click();
   await until(()=>calls().length===2);

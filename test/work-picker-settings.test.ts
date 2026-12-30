@@ -28,6 +28,8 @@ test('dock Work control opens a local menu; entering and linking are distinct ac
   });
   root.querySelector<HTMLButtonElement>('[data-action="work-picker"]')!.click();
   await tick();
+  assert.ok(root.querySelector('.sac-quick-heading [data-quick-action=create]'));
+  assert.equal(root.querySelectorAll('[data-quick-action=create]').length,1);
   assert.equal(browsed, 0);
   assert.equal(root.querySelector<HTMLElement>('[data-work-quick-menu]')!.hidden, false);
   assert.match(root.querySelector('[data-work-quick-menu]')!.textContent||'', /季度培训复盘/);

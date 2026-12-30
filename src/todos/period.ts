@@ -29,7 +29,8 @@ export function periodDate(m:TodoPlan,period:TodoPeriod,span:Window):string|unde
   const {due}=m,deadline=deadlineOf(m);
   const limit=matches(deadline,span)?deadline:undefined;
   if(period==='overdue')return limit;
-  if(period==='missed'&&limit)return;
+  if(period==='missed'&&(limit||m.endDay&&m.endDay>span.end))return;
+  if(due&&m.endDay&&due.slice(0,10)<span.start&&m.endDay>=span.start)return span.start;
   if(matches(due,span)&&(!limit||due<limit))return due;
   return limit;
 }

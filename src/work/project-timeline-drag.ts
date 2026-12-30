@@ -4,10 +4,10 @@ import {periodLabel,type WorkPeriod} from './work-period.ts';
 
 export type DragItem=
   | {kind:'period';period?:WorkPeriod;drop(next:WorkPeriod):void}
-  | {kind:'plan'|'deadline';day?:string;drop(day:string):void};
+  | {kind:'plan'|'deadline';day?:string;endDay?:string;time?:string;endTime?:string;drop(day:string,through?:string):void};
 type Grip='start'|'end'|undefined;
 interface Gesture {
-  pointer:number;x:number;button:HTMLButtonElement;track:HTMLElement;viewport:HTMLElement;
+  pointer:number;x:number;button:HTMLElement;draw:boolean;track:HTMLElement;viewport:HTMLElement;
   item:DragItem;grip:Grip;anchor:number;dates:string[];controller:AbortController;
   ghost?:HTMLElement;label?:HTMLElement;highlight?:HTMLElement;last?:number;
 }
@@ -28,16 +28,33 @@ export function movePeriod(period:WorkPeriod|undefined,grip:Grip,day:string,delt
 function target(a:Gesture,i:number){
   const item=a.item,day=a.dates[i];
   if(!day)return;
+  // Draw only after crossing a day boundary. A tap in an empty cell
+  // must not replace an existing schedule or create an empty task.
+  const anchor=a.dates[a.anchor];
+  if(a.draw&&(!anchor||day===anchor))return;
+  const drawn=a.draw?{start:day<anchor?day:anchor,end:day>anchor?day:anchor}:undefined;
   if(item.kind==='period'){
-    const value=movePeriod(item.period,a.grip,day,i-a.anchor);
+    const value=drawn??movePeriod(item.period,a.grip,day,i-a.anchor);
     if(!value||value.start===item.period?.start&&value.end===item.period?.end)return;
     const from=value.start??value.end!,to=value.end??from;
     if(from>a.dates.at(-1)!||to<a.dates[0])return;
     return {label:periodLabel(value),drop:()=>item.drop(value),
       first:Math.max(0,a.dates.indexOf(from)),last:to>a.dates.at(-1)!?a.dates.length-1:a.dates.indexOf(to)};
   }
+  if(item.kind==='plan'&&(drawn||item.day&&(a.grip||item.endDay))){
+    const value=drawn??movePeriod({start:item.day,end:item.endDay??item.day},a.grip,day,i-a.anchor);
+    if(!value?.start||!value.end)return;
+    const {start,end}=value;
+    if(start===item.day&&end===(item.endDay??item.day))return;
+    const stamp=(d:string,clock?:string)=>d.slice(5).replace('-','/')+(clock?' '+clock:'');
+    const label='计划 '+stamp(start,item.time)+(end!==start?' – '+stamp(end,item.endTime):item.endTime?'–'+item.endTime:'');
+    return {label,first:Math.max(0,a.dates.indexOf(start)),last:end>a.dates.at(-1)!?a.dates.length-1:a.dates.indexOf(end),
+      drop:()=>item.drop(start,end)};
+  }
   if(day===item.day)return;
-  return {label:(item.kind==='plan'?'计划 ':'截止 ')+day.slice(5).replace('-','/'),first:i,last:i,drop:()=>item.drop(day)};
+  const date=item.day&&day.slice(0,4)!==item.day.slice(0,4)?day:day.slice(5).replace('-','/');
+  const label=(item.kind==='plan'?'计划 ':'截止 ')+date+(item.time?' '+item.time+(item.endTime?'–'+item.endTime:''):'');
+  return {label,first:i,last:i,drop:()=>item.drop(day)};
 }
 
 // The host owns one delegated listener. Other listeners and the optional edge
@@ -49,7 +66,7 @@ export class TimelineDrag {
   private edge=0;
   private pointerX=0;
   private pointerY=0;
-  constructor(private root:HTMLElement,private dates:()=>string[],private pick:(button:HTMLButtonElement)=>DragItem|undefined){
+  constructor(private root:HTMLElement,private dates:()=>string[],private pick:(button:HTMLElement)=>DragItem|undefined){
     root.addEventListener('pointerdown',this.down);
   }
   ignore(e:MouseEvent){return this.moved&&e.detail>0;}
@@ -57,16 +74,20 @@ export class TimelineDrag {
     if(event.button!==0||this.active)return;
     this.moved=false;
     const el=event.target as Element;
-    const button=el.closest<HTMLButtonElement>('button[data-time-drag]');
-    if(!button||button.disabled)return;
+    const button=el.closest<HTMLElement>('button,[data-time-draw]');
+    if(!button||!button.matches('[data-time-drag]:enabled,[data-time-draw]'))return;
+    const draw=button.hasAttribute('data-time-draw');
     const item=this.pick(button),track=button.closest<HTMLElement>('.sac-time-track'),viewport=button.closest<HTMLElement>('.sac-time-window');
     if(!item||!track||!viewport)return;
+    // In narrow layouts a swipe in an empty lane scrolls to the next days.
+    // Handles and the task/date controls remain available for touch input.
+    if(draw&&event.pointerType==='touch'&&viewport.scrollWidth>viewport.clientWidth)return;
     const box=track.getBoundingClientRect();
     if(!box.width)return;
     const doc=this.root.ownerDocument,win=doc.defaultView!;
     const controller=new win.AbortController(),opt={signal:controller.signal,capture:true};
     const grip=el.getAttribute('data-time-grip');
-    this.active={controller,pointer:event.pointerId,x:event.clientX,button,track,viewport,item,
+    this.active={controller,pointer:event.pointerId,x:event.clientX,button,draw,track,viewport,item,
       dates:this.dates(),grip:grip==='start'||grip==='end'?grip:undefined,anchor:column(event.clientX,box)};
     doc.addEventListener('pointermove',this.move,opt);
     doc.addEventListener('pointerup',this.up,opt);

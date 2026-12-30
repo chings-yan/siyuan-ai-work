@@ -73,14 +73,15 @@ export function guideBindings(headings:readonly ReaderHeading[],chapters:readonl
 export function readingPin(place:HTMLElement,side:'notes'|'guide',change:(pinned:boolean)=>void){
   const pin=place.ownerDocument.createElement('button');
   pin.type='button';pin.className='reader-button';pin.dataset.readingPin=side;
-  pin.innerHTML='<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="m14 3 7 7-3 1-4 5v3l-9-9h3l5-4zM10 14l-7 7"/></svg>';
-
   const set=(pinned:boolean)=>{
     pin.setAttribute('aria-pressed',String(pinned));
     if(side==='guide'){
       pin.textContent=pinned?'独立翻阅':'原文联动';
       pin.title=pinned?'导读与原文各自翻阅，点击让导读回到原文位置':'原文与导读一起翻，点击独立浏览导读';
-    }else pin.title=pinned?'已固定笔记，点击恢复跟随原文':'固定笔记，翻节时保留当前位置';
+    }else{
+      pin.textContent=pinned?'已固定':'跟随原文';
+      pin.title=pinned?'已固定笔记位置，点击恢复跟随原文':'跟随原文切换到对应笔记，点击固定当前位置';
+    }
     pin.setAttribute('aria-label',pin.title);
   };
   set(false);

@@ -12,14 +12,18 @@ const empty=():TaskPage=>({rows:[],done:0,open:0,more:false,offset:0});
 
 // On the list page, compute only the three best candidates per project.
 // Fetch native titles for the winners in one batch, never once per card.
-export async function taskCards(service:Source,keys:ReadonlySet<string>,current:()=>boolean,reveal?:string){
+export async function taskCards(service:Source,keys:ReadonlySet<string>,current:()=>boolean,reveal?:string,
+  previews:ReadonlySet<string>=keys){
   const pages=new Map<string,TaskPage>();
   if(!keys.size||!current())return pages;
   const state=await service.read();
   if(!current())return pages;
   const {items}=state,{kernel}=service,scopes=scopesOf(state);
   const picks=new Map<string,TodoLink[]>(),names=new Map<string,NativeTodo>(),parents=new Set<string>();
-  for(const k of keys)if(validId(k)){pages.set(k,empty());picks.set(k,[]);}
+  for(const k of keys)if(validId(k)){
+    pages.set(k,empty());
+    if(previews.has(k))picks.set(k,[]);
+  }
   const compare=(a:TodoLink,b:TodoLink)=>
     Number(b.id===reveal)-Number(a.id===reveal)||
     projectOrder(state,a.id,a.parentId)-projectOrder(state,b.id,b.parentId)||
@@ -29,7 +33,7 @@ export async function taskCards(service:Source,keys:ReadonlySet<string>,current:
   const newest=(a:TodoLink,b:TodoLink)=>a.id===b.id?0:a.id>b.id?-1:1;
   const read=async(ids:string[])=>{
     const batch=new Set(ids);
-    const rows=kernel.links&&ids.length>48?await kernel.links(ids):await kernel.list({ids,limit:ids.length});
+    const rows=kernel.links&&(ids.length>48||!picks.size)?await kernel.links(ids):await kernel.list({ids,limit:ids.length});
     if(!current())return;
     for(const t of rows){
       if(!batch.delete(t.id))continue;
@@ -37,7 +41,12 @@ export async function taskCards(service:Source,keys:ReadonlySet<string>,current:
       if(!m?.workId||!m.manual&&!within(scopes,m))continue;
       const key=m.workId,page=pages.get(key);
       if(!page||m.rootId!==t.rootId||m.box!==t.box)continue;
-      const list=picks.get(key)!;
+      const list=picks.get(key);
+      if(!list){
+        // Folded rows only need totals. Never queue their titles for a second read.
+        if(t.done)page.done++;else page.open++;
+        continue;
+      }
       if(t.done){
         page.done++;
         if(page.open)continue;

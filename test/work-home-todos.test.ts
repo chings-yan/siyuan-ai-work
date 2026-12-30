@@ -166,3 +166,13 @@ test('首页重复点击专注只提交一次，保留焦点与撤销，下次�
   assert.equal(f.requests.length,reads);
   f.page.dispose();assert.equal(listeners.size,0);
 });
+
+test('首页今天按计划和截止分别显示原因，双日期不重复显示',async t=>{
+  const f=fixture(t);
+  f.state.items[id(8)].deadline='';
+  f.state.items[id(7)]={rootId:id(9),box:id(10),deadline:todayKey()+'T21:00'};
+  await f.page.refresh();await tick();
+  f.click('[data-todo-view=today]');await tick();
+  assert.deepEqual(f.rows(),[id(8),id(7)]);
+  assert.deepEqual([...f.root.querySelectorAll('[data-home-todo] time')].map(el=>el.textContent),['今天计划 15:00–16:45','今天截止 21:00']);
+});

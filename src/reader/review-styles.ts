@@ -99,7 +99,7 @@ export const REVIEW_CSS = `
   display: flex; align-items: flex-start; flex-wrap: wrap; gap: 4px 12px;
   border-top: 1px solid var(--b3-border-color); padding-top: 6px;
 }
-.hermes-reader [data-reader-review-more] { margin-inline-start: auto; }
+.hermes-reader [data-reader-review-footer] [data-reader-review-regenerate] { margin-inline-start: auto; }
 .hermes-reader [data-reader-review-footer] .reader-button { border-color: transparent; color: var(--b3-theme-on-surface); }
 .hermes-reader .reader-review-dialog [data-reader-review-note-content] {
   margin: 0; padding: 10px 12px; color: var(--b3-theme-on-background); white-space: pre-wrap;

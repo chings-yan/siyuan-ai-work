@@ -2,7 +2,7 @@ import {reviewSchedule} from './schedule-review.ts';
 import {taskLabels} from '../todos/labels.ts';
 import {moveTimelineTask} from './timeline-schedule.ts';
 import {DailyPage,type DiaryPort,type DiaryRequest} from './daily-page.ts';
-import {ProjectTasks,type ProjectTaskService} from './project-tasks.ts';
+import {ProjectTasks,projectProgress,type ProjectTaskDraft,type ProjectTaskService} from './project-tasks.ts';
 import {ProjectGraph,type GraphService} from './project-graph.ts';
 import {ProjectTimeline,timelineState} from './project-timeline.ts';
 import {checkDay,type PlanView} from './calendar-schedule.ts';
@@ -45,7 +45,11 @@ import type {FocusPort} from './focus-timer.ts';
 
 export type WorkPageContext = { documentId: string; title: string; focusBlockId: string | null };
 type WorkPageSection = 'overview' | 'timeline' | 'graph' | 'documents' | 'tasks' | 'sessions' | 'settings';
-export type WorkPageRoute = { kind: 'home'; area?: 'works'|'shelf'; diary?:DiaryRequest } | { kind: 'list'; mode?: 'enter' | 'link' } | { kind: 'detail'; workId: string; section?: WorkPageSection; fromCalendar?:{day:string;view?:PlanView;category?:string;group?:string}; taskId?: string; documentId?: string };
+type ReadingPosition = {
+  scroll:number; sourceId?:string; workspaceId?:string; shelf?:ShelfCursor;
+  query:string; group?:string; status:WorkStatus|'all'; limit:number;
+};
+export type WorkPageRoute = ({ kind: 'home'; area?: 'works'|'shelf'; diary?:DiaryRequest } | { kind: 'list'; mode?: 'enter' | 'link' } | { kind: 'detail'; workId: string; section?: WorkPageSection; fromCalendar?:{day:string;view?:PlanView;category?:string;group?:string}; taskId?: string; documentId?: string }) & {fromReader?:ReadingPosition};
 type LinkedTask = NonNullable<CatalogWork['tasks']['value']>[number];
 type TaskOwner = { row: CatalogWork; link: LinkedTask };
 type Relation = { task: TaskView; material: CatalogDocument; role: 'primary' | 'supplemental' };
@@ -67,7 +71,7 @@ export type WorkPageActions = {
   openMaterial?(workId: string, documentId: string, isCurrent: () => boolean): Promise<void>;
   addPdfMaterial?(workId:string,file:File,isCurrent:()=>boolean):Promise<void>;
   addEpubMaterial?(workId:string,file:File,isCurrent:()=>boolean,navigationCopy?:boolean):Promise<void>;
-  openPdfMaterial?(workId:string,sourceId:string,isCurrent:()=>boolean):Promise<void>;
+  openPdfMaterial?(workId:string,sourceId:string,isCurrent:()=>boolean,selectedId?:string):Promise<void>;
   classifyMaterial?(workId:string,row:CatalogMaterial,category:DocumentCategory,current:()=>boolean):Promise<void>;
   resolveMaterial?(workId:string,row:CatalogMaterial,current:()=>boolean):Promise<ReaderMap|null>;
   openSharedNote?(documentId:string,current:()=>boolean):Promise<void>;
@@ -119,6 +123,7 @@ export class WorkPage {
   private shelf?:ShelfView;
   private catalogDeferred=false;
   private shelfCursor?:ShelfCursor;
+  private readerPosition?:{route:WorkPageRoute;position:ReadingPosition};
   private route: WorkPageRoute = {kind:'home'};
   private history: {route: WorkPageRoute; area:WorkArea; query: string; group?:string; status: WorkStatus | 'all'; limit: number; scroll: number; origin?: PageFocus}[] = [];
   private query = '';
@@ -181,7 +186,7 @@ export class WorkPage {
   private graph?:ProjectGraph;
   private graphCursor?:ReturnType<ProjectGraph['cursor']>;
   private projectTasks?:ProjectTasks;
-  private readonly projectDrafts=new Map<string,string>();
+  private readonly projectDrafts=new Map<string,ProjectTaskDraft>();
   private readonly expandedRecent=new Set<string>();
   private readonly foldedProjects=new Set<string>();
   private diary?:DailyPage;
@@ -327,10 +332,10 @@ export class WorkPage {
       source:port.service,single,editable:!!this.options.actions.setPeriod,
       today:todayKey(this.options.homeCalendar?.now?.()),
       current:()=>!this.disposed&&this.route===route&&isWorkPageVisible(this.root),
-      moveTask:agenda?async(id,task,part,day,trigger)=>{
+      moveTask:agenda?async(id,task,part,day,trigger,through)=>{
         const work=rows.find(w=>w.id===id);
         if(!work||this.pending||!this.timeline?.owns(trigger,id))throw Error('项目已变化，请刷新后重试。');
-        return moveTimelineTask(agenda,work,task,part,day,current,()=>this.timeline?.refresh(),reviewSchedule(host,agenda.kernel,current));
+        return moveTimelineTask(agenda,work,task,part,day,current,()=>this.timeline?.refresh(),reviewSchedule(host,agenda.kernel,current),through);
       }:undefined,
       movePeriod:async(work,next,trigger)=>{
         const write=this.options.actions.setPeriod,id=work.id;
@@ -370,7 +375,7 @@ export class WorkPage {
     const list=route.kind==='home'&&this.area==='works'&&!this.timelineMode;
     const recent=route.kind==='home'&&this.area==='home';
     if(service&&!this.diary&&(detail||list||recent)){
-      if(!detail&&!this.root.querySelector('div[data-project-summary]:not([hidden])'))return;
+      if(!detail&&!this.root.querySelector('div[data-project-summary]:not([hidden]),[data-project-progress]'))return;
       this.projectTasks=new ProjectTasks(this.root,service,detail?route.workId:undefined,
         todayKey(this.options.homeCalendar?.now?.()),current,(workId,id,day)=>{
           if(current()&&!this.pending)this.options.actions.calendar?.(day,true,{kind:'edit',id,timelineWorkId:workId});
@@ -424,6 +429,11 @@ export class WorkPage {
     if(!host||!port||this.loading||(!snapshot&&!this.catalogDeferred)||!isWorkPageVisible(this.root))return;
     this.releaseShelf();
     const home=this.area==='home',session=port.start(snapshot,home);
+    const position=this.readerPosition?.route===route?this.readerPosition.position:undefined;
+    const restored=(result:ShelfState)=>{
+      view.update(result,this.readerPosition?.position===position?position:undefined);
+      this.restoreReadingPosition(true);
+    };
     const current=()=>!this.disposed&&this.shelf===view&&isWorkPageVisible(this.root);
     const view:ShelfView=this.shelf=new ShelfView(host,home,{
       setOnShelf:port.setOnShelf,choose:port.choose,all:()=>this.navigate('shelf'),works:()=>this.navigate('works'),
@@ -439,7 +449,7 @@ export class WorkPage {
       view.loading();
       try{state=await session.next(current);}
       catch{state={...state,loading:false,warning:'暂时无法读取书架，请重试。'};}
-      if(current())view.update(state);
+      if(current())restored(state);
     }
     void next();
   }
@@ -454,6 +464,34 @@ export class WorkPage {
       route.section==='documents'?'项目资料':route.section==='sessions'?'项目对话':route.section==='settings'?'目标与计划':'项目任务';
     if(route.kind==='list')return '文档关联';
     return ({home:'首页',works:this.timelineMode?'项目时间线':'项目列表',calendar:'日历',tasks:'任务',inbox:'收集箱',shelf:'书架'})[area];
+  }
+  // Retain only coordinates. A reader tab can outlive the entire Work page.
+  readerOrigin(sourceId?:string,workspaceId?:string,materialWorkId?:string):{label:string;route:WorkPageRoute}{
+    const {route,area}=this;
+    if(materialWorkId&&(route.kind!=='detail'||route.workId!==materialWorkId))
+      return {label:'返回项目资料',route:{kind:'detail',workId:materialWorkId,section:'documents'}};
+    const fromReader:ReadingPosition={scroll:this.sourceScroll(),sourceId,workspaceId,
+      query:this.query,group:this.group,status:this.status,limit:this.limit,
+      shelf:area==='shelf'?this.shelf?.snapshot()??this.shelfCursor:undefined};
+    if(route.kind==='detail')return {label:'返回项目资料',route:{
+      kind:'detail',section:'documents',workId:route.workId,documentId:sourceId??route.documentId,fromReader}};
+    return {label:'返回'+this.sourceLabel(route,area),route:{kind:'home',
+      area:area==='shelf'||area==='works'?area:undefined,fromReader}};
+  }
+  private restoreReadingPosition(shelfReady=false){
+    const request=this.readerPosition;
+    if(!request||request.route!==this.route||this.disposed||this.loading||!isWorkPageVisible(this.root))return;
+    const {sourceId,workspaceId,scroll}=request.position;
+    const shelf=this.route.kind==='home'&&this.area!=='works'&&this.options.shelf;
+    if(shelf&&!shelfReady)return;
+    this.readerPosition=undefined;
+    const candidates=this.root.querySelectorAll<HTMLElement>(shelf?'[data-shelf-book]':
+      this.route.kind==='detail'?'[data-material-id]':'[data-page-action=resume-reading]');
+    const row=Array.from(candidates).find(el=>(el.dataset.shelfBook??el.dataset.materialId??el.dataset.documentId)===sourceId);
+    const selected=shelf?Array.from(row?.querySelectorAll<HTMLElement>('[data-shelf-context]')??[])
+      .find(el=>el.dataset.shelfContext===workspaceId)??row?.querySelector<HTMLElement>('[data-shelf-open]'):row;
+    selected?.focus({preventScroll:true});
+    if(this.root.firstElementChild)this.root.firstElementChild.scrollTop=this.scrollTop=scroll;
   }
   private sourceScroll(){
     return this.root.querySelector('[data-diary-page]')?this.beforeDiary:
@@ -474,7 +512,7 @@ export class WorkPage {
     this.clearReadingQueue();this.clearStatusFeedback();this.parkedRows=undefined;
     this.closeBotRooms();this.closeMaterialMap?.();this.closeMaterialMap=undefined;
     delete this.root.dataset.modelChatWork;delete this.root.dataset.workTasksId;
-    this.root.innerHTML='<div class="sac-work-page" data-scene="diary"><div class="sac-desk">'+this.nav(true)+
+    this.root.innerHTML='<div class="sac-work-page" data-scene="diary"><div class="sac-desk">'+this.nav(request.day===todayKey()?true:'history')+
       '<main data-diary-page aria-label="每日笔记"></main></div></div>';
     const host=this.root.querySelector<HTMLElement>('[data-diary-page]')!;
     this.diary=new DailyPage(host,request,port,{
@@ -525,7 +563,7 @@ export class WorkPage {
     const search=area==='works'?this.root.querySelector<HTMLElement>('[data-work-search]'):null;
     (search??this.root.querySelector<HTMLElement>('.sac-nav-pages [aria-current]'))?.focus({preventScroll:true});
   }
-  private nav(writing=false){
+  private nav(writing:boolean|'history'=false){
     const actions=this.options.actions;
     const tools=(actions.shortcuts?toolButton('shortcuts','shortcuts','快捷操作','aria-haspopup="dialog"'):'')+
       (actions.settings?toolButton('settings','settings',globalSettingsLabel,'aria-haspopup="dialog"'):'');
@@ -592,6 +630,9 @@ export class WorkPage {
       if(!this.scenes.canLeave())return true;
       this.scenes.release();
     }
+    const {fromReader}=route;
+    if(fromReader){route={...route};delete route.fromReader;}
+    this.readerPosition=undefined;
     if (route.kind==='home' && route.area) {
       if(this.scenes)area=route.area==='shelf'&&!this.options.shelf?'home':route.area;
       route={kind:'home'};
@@ -610,7 +651,9 @@ export class WorkPage {
     }
     this.returnFocus = undefined;
     this.returnScroll = undefined;
-    if (JSON.stringify(route) !== JSON.stringify(this.route)) {
+    const sameMaterials=fromReader&&route.kind==='detail'&&this.route.kind==='detail'&&
+      route.section==='documents'&&this.route.section==='documents'&&route.workId===this.route.workId;
+    if (!sameMaterials&&JSON.stringify(route) !== JSON.stringify(this.route)) {
       this.taskGeneration++;if(this.taskTimer)clearTimeout(this.taskTimer);this.taskLoading=false;this.taskQuery='';this.taskResult=null;
       const home=this.history.find(entry=>entry.route.kind==='home');
       if(this.scenes&&this.route.kind==='home'&&!isPanel(this.area)){
@@ -639,6 +682,16 @@ export class WorkPage {
     }
     if(route.kind==='home')this.area=area;
     this.route = {...route}; this.notice = '';
+    if(fromReader){
+      this.readerPosition={route:this.route,position:fromReader};
+      if(this.route.kind==='home'){
+        this.releaseShelf();
+        if(fromReader.shelf)this.shelfCursor=fromReader.shelf;
+        this.query=fromReader.query;this.group=fromReader.group;this.status=fromReader.status;this.limit=fromReader.limit;
+        this.syncTaskGroup();
+      }
+      this.returnScroll=fromReader.scroll;
+    }
     this.requestedRowFocus = this.hasRequestedRow(route);
     return this.renderRoute();
   }
@@ -671,7 +724,9 @@ export class WorkPage {
     this.newWorkId=undefined;
     const control=this.root.querySelector<HTMLElement>('[data-work-group-filter]');
     if(control)this.syncGroupFilter(control);
-    if(this.syncTaskGroup()&&!this.timeline)this.refreshHomeTodos(false,true);
+    // updateHomeResults mounts the filtered list or timeline. Don't start
+    // another task read on the previous set of project cards first.
+    if(this.syncTaskGroup()&&this.area!=='works'&&!this.timeline)this.refreshHomeTodos(false,true);
   }
   refreshHomeTodos(added=false,tasksOnly=false,scheduledDay?:string):void {
     if(this.diary){this.diary.refreshTasks();return;}
@@ -687,7 +742,7 @@ export class WorkPage {
     if(this.canTimeline&&(this.route.kind==='detail'||this.area==='works')){
       this.refreshProjectTasks();return;
     }
-    if(this.expandedRecent.size)this.refreshProjectTasks();
+    if(this.projectTasks||this.expandedRecent.size)this.refreshProjectTasks();
     this.homeTodos?.refresh(added);this.homeCalendar?.refresh(tasksOnly,scheduledDay);
   }
   calendarSelection(){
@@ -816,6 +871,7 @@ export class WorkPage {
     if(this.diary){this.diary.resume();return;}
     if(this.panelArea){this.renderScene();return;}
     this.restoreRows();
+    this.restoreReadingPosition();
     if(!this.graph&&this.root.querySelector('[data-graph-host]')){
       this.mountGraph();void this.focusPanel?.refresh(true);return;
     }
@@ -1077,6 +1133,10 @@ export class WorkPage {
       }
       return;
     }
+    if(target.matches('select[data-material-class]')){
+      if(event.type==='change')void this.changeMaterialClass(event.target as HTMLSelectElement);
+      return;
+    }
     if (target.matches('select[data-quick-work-status]')) {
       if (event.type === 'change') this.chooseQuickStatus(event.target as HTMLSelectElement);
       return;
@@ -1087,9 +1147,10 @@ export class WorkPage {
       this.taskResult=null;this.taskLoading=Boolean(target.value.trim());this.renderTaskResults();
       if(this.taskLoading)this.taskTimer=setTimeout(()=>void this.searchTasks(target.value.trim(),generation),150);return;
     }
-    if(target.matches('select[data-work-group-filter]')){
+    if(target.matches('select[data-work-group-filter],select[data-project-group-filter]')){
       if(event.type==='change'&&this.route.kind==='home'){
-        if(this.loading || this.pending || target!==(this.root.querySelector('[data-work-group-filter]'))){
+        const selector=target.hasAttribute('data-project-group-filter')?'select[data-project-group-filter]':'select[data-work-group-filter]';
+        if(this.loading || this.pending || target!==this.root.querySelector(selector)){
           target.value=this.group??'*';return;
         }
         if(this.panelArea){
@@ -1286,7 +1347,7 @@ export class WorkPage {
     results.scrollTop=top;results.scrollLeft=left;
     if(page&&pageTop!==undefined&&pageLeft!==undefined){page.scrollTop=pageTop;page.scrollLeft=pageLeft;}
   }
-  private currentEntry(action: 'open-reader' | 'read-material' | 'read-pdf' | 'open-derived' | 'classify-material' | 'document' | 'task-collab' | 'task-read' | 'link' | RelationAction, attributes: DOMStringMap): () => boolean {
+  private currentEntry(action: 'open-reader' | 'read-material' | 'read-pdf' | 'open-derived' | 'document' | 'task-collab' | 'task-read' | 'link' | RelationAction, attributes: DOMStringMap): () => boolean {
     const { workId, taskId, documentId, completed, relation, materialBinding } = attributes;
     const route = this.route, search = this.taskGeneration, filter = this.workFilterGeneration;
     return () => {
@@ -1306,34 +1367,50 @@ export class WorkPage {
     return JSON.stringify([row.workId,row.id,row.kind,row.category,derived?.role,derived?.sourceDocumentId,derived?.linked,derived?.workspaceId,derived?.operationId,
       derived?.pdf&&[derived.pdf.assetPath,derived.pdf.primary,row.title.value]]);
   }
-  private async materialAction(action:'classify-material'|'open-derived'|'document'|'read-material'|'read-pdf',target:HTMLButtonElement):Promise<void>{
+  private boundMaterial(target:HTMLButtonElement|HTMLSelectElement){
     const route=this.route,{workId,documentId,materialBinding}=target.dataset;
     if(route.kind!=='detail'||route.section!=='documents'||route.workId!==workId||!isValidDocumentRootId(documentId)||
        target.closest<HTMLElement>('[data-material-id]')?.dataset.materialId!==documentId)return;
-    const row=this.snapshot?.works.find(work=>work.id===workId)?.materials?.value?.items.find(item=>
-      item.id===documentId&&this.materialBinding(item)===materialBinding);
-    if(!row||row.workId!==workId)return;
-    const entryCurrent=this.currentEntry(action,target.dataset),actions=this.options.actions;
-    const member=()=>this.root.querySelector<HTMLElement>('[data-material-id="'+documentId+'"]:not([data-material-role])');
-    const selected=()=>member()?.querySelector<HTMLSelectElement>('[data-material-class]')?.value;
-    const next=action==='classify-material'?selected():undefined;
-    const current=()=>entryCurrent()&&(action!=='classify-material'||selected()===next);
+    return this.snapshot?.works.find(work=>work.id===workId)?.materials?.value?.items.find(item=>
+      item.workId===workId&&item.id===documentId&&this.materialBinding(item)===materialBinding);
+  }
+
+  private async changeMaterialClass(field:HTMLSelectElement){
+    const next=field.value,route=this.route,save=this.options.actions.classifyMaterial;
+    const snapshot=this.snapshot,row=this.boundMaterial(field);
+    // Only a committed change writes. The label keeps the verified value until
+    // the project catalog confirms the move, including on a failed write.
+    field.value=field.dataset.materialClass!;
+    if(!save||this.loading||this.pending||field.disabled||!isDocumentCategory(next)||!row?.classifiable||
+       row.derived||row.kind==='root'||row.id===row.workId||field.value!==row.category||next===row.category)return;
+    const current=()=>!this.disposed&&!this.loading&&this.route===route&&this.root.contains(field)&&
+      this.snapshot===snapshot&&isWorkPageVisible(field);
+    if(!current())return;
+    this.setPending(true);
+    try{
+      await save(row.workId,row,next,current);
+      if(!current())return;
+      this.notice='';
+      await this.refresh();
+      if(!this.disposed&&this.route===route&&isWorkPageVisible(this.root))
+        this.root.querySelector<HTMLElement>('[data-material-id="'+row.id+'"]:not([data-material-role])')?.focus();
+    }catch(error){
+      if(current())this.updateNotice(error instanceof Error?error.message:'未能保存分类，请重试。');
+    }finally{this.setPending(false);}
+  }
+
+  private async materialAction(action:'open-derived'|'document'|'read-material'|'read-pdf',target:HTMLButtonElement):Promise<void>{
+    const row=this.boundMaterial(target);
+    if(!row)return;
+    const workId=row.workId,current=this.currentEntry(action,target.dataset),actions=this.options.actions;
     if(!current())return;
     try{
-      if(action==='classify-material'){
-        if(!row.classifiable||!isDocumentCategory(next)||!actions.classifyMaterial)return;
-        await actions.classifyMaterial(workId,row,next,current);
-        if(!current())return;
-        await this.refresh();
-        if(this.route===route&&isWorkPageVisible(this.root))member()?.focus({preventScroll:false});
-        return;
-      }
       if(!actions.resolveMaterial)return;
       const map=await actions.resolveMaterial(workId,row,current);
       if(!current())return;
       if(action==='read-pdf'){
         if(!map&&row.category==='pdf'&&row.derived?.role==='reader-pdf')
-          await actions.openPdfMaterial?.(workId,row.derived.sourceDocumentId,current);
+          await actions.openPdfMaterial?.(workId,row.derived.sourceDocumentId,current,row.id);
       }else if(action==='open-derived'){
         const derived=row.derived;
         if(!derived)return;
@@ -1699,7 +1776,7 @@ export class WorkPage {
     }
     void this.perform(async () => {
       const actions = this.options.actions;
-      if ((action==='classify-material'||action==='open-derived'||action==='document'||action==='read-material'||action==='read-pdf')&&
+      if ((action==='open-derived'||action==='document'||action==='read-material'||action==='read-pdf')&&
           (this.options.catalog.hasMaterialCatalog||target.dataset.materialBinding)){
         await this.materialAction(action,target);
       }
@@ -1816,7 +1893,7 @@ export class WorkPage {
   }
   private setPending(pending:boolean):void {
     this.pending=pending;
-    for (const field of this.root.querySelectorAll<HTMLSelectElement|HTMLButtonElement>('[data-quick-work-status],[data-page-action=set-status],[data-page-action=work-group],[data-page-action=edit-period],[data-page-action=add-goal],[data-page-action=add-todo],[data-page-action=toggle-project-todos]')) field.disabled = pending || this.loading;
+    for (const field of this.root.querySelectorAll<HTMLSelectElement|HTMLButtonElement>('[data-material-class],[data-quick-work-status],[data-page-action=set-status],[data-page-action=work-group],[data-page-action=edit-period],[data-page-action=add-goal],[data-page-action=add-todo],[data-page-action=toggle-project-todos]')) field.disabled = pending || this.loading;
     // The fieldset blocks a second gesture without revoking the selected button's own eligibility.
     for(const group of this.root.querySelectorAll<HTMLFieldSetElement>('fieldset.sac-task-document-actions'))group.disabled=pending;
   }
@@ -1901,6 +1978,11 @@ export class WorkPage {
     if(this.group&&!names.includes(this.group))names.push(this.group);
     select.hidden=!names.length&&this.group===undefined;
     if(select.classList.contains('sac-nav-groups')){
+      const picker=this.root.querySelector<HTMLSelectElement>('[data-project-group-filter]');
+      if(picker){
+        picker.hidden=select.hidden;
+        this.fillGroupChoices(picker,names);
+      }
       if(select.hidden){select.replaceChildren();return;}
       const counts=new Map<string,number>();
       let total=0;
@@ -1920,10 +2002,14 @@ export class WorkPage {
       select.innerHTML=markup;
       return;
     }
-    (select as HTMLSelectElement).disabled=this.loading;
+    this.fillGroupChoices(select as HTMLSelectElement,names);
+  }
+  private fillGroupChoices(select:HTMLSelectElement,names:string[]){
+    select.disabled=this.loading;
     select.toggleAttribute('data-selected',this.group!==undefined);
     select.title='筛选项目、日历和任务 · '+(this.group===undefined?'全部分组':this.group||'未分组');
-    select.innerHTML=select.hidden?'':['*',...names,''].map(key=>'<option value="'+esc(key)+'"'+
+    const ungrouped=this.group===''||this.snapshot?.works.some(row=>groupOf(row)==='');
+    select.innerHTML=select.hidden?'':['*',...names,...ungrouped?['']:[]].map(key=>'<option value="'+esc(key)+'"'+
       ((this.group??'*')===key?' selected':'')+'>'+(key==='*'?'全部分组':esc(key||'未分组'))+'</option>').join('');
   }
   private chooseQuickStatus(field: HTMLSelectElement): void {
@@ -2063,19 +2149,6 @@ export class WorkPage {
     if (!this.options.actions.openReader || row.record.value?.id !== row.id) return '';
     return button('open-reader', pageIcon('book')+'<span data-read-label>'+readingHint(this.readingProgress.get(row.id) === true)+'</span>', `data-work-id="${esc(row.id)}"`);
   }
-  private moreWorkActions(row: CatalogWork): string {
-    const attrs = `data-work-id="${esc(row.id)}"`;
-    const native = row.record.value?.id === row.id ? button('enter', '在思源中打开项目主文档', attrs) : '';
-    const resume = row.record.value?.status === 'active' && row.resume.value
-      ? button('resume', '恢复上次协作的文档位置', attrs) : '';
-    const issue = row.resume.error ? errorMarkup(row.resume.error) : '';
-    const repair=this.route.kind==='detail'&&this.route.section==='documents'&&this.options.actions.addEpubMaterial
-      ? `<div class="sac-epub-repair">${button('reimport-epub','修复 EPUB 目录',attrs)}<small>选择原文件，按书中目录导入副本。原资料、笔记和导图会保留，副本使用新笔记。</small></div>`:'';
-    const manage=this.options.projectService&&this.options.actions.todos
-      ?toolButton('todos','checklist','管理项目任务','aria-haspopup="dialog"'):'';
-    return native || resume || issue || repair || manage
-      ? `<details class="sac-work-more"><summary>更多项目操作</summary><div class="sac-page-actions">${manage}${native}${resume}</div>${repair}${issue}</details>` : '';
-  }
   private quickStatus(row: CatalogWork): string {
     const work = row.record.value;
     if (!this.options.actions.setStatus || !work || work.id !== row.id || !isValidDocumentRootId(row.id)
@@ -2143,7 +2216,6 @@ export class WorkPage {
     toggle.title=this.projectToggleLabel(expanded);
     toggle.setAttribute('aria-label',toggle.title+' · '+card.getAttribute('aria-label'));
     if(expanded&&!this.projectTasks)this.refreshProjectTasks();
-    else if(!expanded&&!this.root.querySelector('div[data-project-summary]:not([hidden])'))this.stopProjectTasks();
     return true;
   }
   private projectToggleLabel(expanded:boolean){return expanded?'收起任务':'展开任务';}
@@ -2169,8 +2241,8 @@ export class WorkPage {
     const attrs=`data-work-id="${esc(row.id)}"`+(recent&&this.canTimeline&&this.options.projectService?'':' aria-haspopup="dialog"');
     const title=esc(work.title);
     if(toggle){
-      const add=this.options.actions.addTodo?toolButton('add-todo','create','添加任务',
-        'data-work-id="'+esc(row.id)+'" aria-label="添加任务 · '+title+'"'):'';
+      const add=this.options.actions.addTodo?toolButton('add-todo','create',taskLabels.create,
+        'data-work-id="'+esc(row.id)+'" aria-label="'+taskLabels.create+' · '+title+'"'):'';
       return `<div class="sac-project-tasks">${toggle}${add}</div>`;
     }
     const list=!recent&&(this.options.actions.todos||this.homeTodos)
@@ -2203,7 +2275,8 @@ export class WorkPage {
     const group=this.options.actions.setGroup&&this.route.kind==='home'&&work?.id===row.id&&isValidDocumentRootId(row.id)
       ?button('work-group',esc(work.group||'分组'),`data-work-id="${id}" aria-haspopup="dialog" title="设置分组 · ${esc(work.group||'未分组')}" aria-label="调整「${title}」的分组，当前${esc(work.group||'未分组')}"`):'';
     const color=this.route.kind==='home'&&work?.id===row.id?this.colorButton(work):'';
-    const entry=color||disclosure?`<div class="sac-project-entry">${color}${action}</div>`:action;
+    const progress=disclosure?projectProgress:'';
+    const entry=color||disclosure?`<div class="sac-project-entry">${color}${action}${progress}</div>`:action;
     const todoButton=this.projectTaskActions(row,false,disclosure?.toggle);
     if(disclosure){
       return `<article class="sac-project-row" data-work-card="${id}" aria-label="${title}"${projectStyle(row.id)}>
@@ -2253,12 +2326,20 @@ export class WorkPage {
       ${item('项目状态',statuses[work.status]+' · '+workStatusDescriptions[work.status],actions.setStatus?start+finish:'','data-work-lifecycle')}
     </section>`;
   }
-  private sessionGroup(work:WorkRecord,choices:SessionChoice[],error?:string):string {
+  private sessionGroup(work:WorkRecord,choices:SessionChoice[],row:CatalogWork):string {
+    const error=row.chats.error;
     const id=work.id;
     const label='AI 对话';
     const model=this.options.actions.modelChat?`<section class="sac-session-group" aria-label="模型对话"><div class="sac-section-heading"><h3>模型对话</h3>${button('model-chat','打开模型对话',`data-work-id="${esc(id)}"`)}</div><p>选择自己的模型服务商或本机账户，聊天记录保存在此项目。</p></section>`:'';
     const actions=`${this.options.actions.newChat?button('new-chat','新建 Hermes 对话',`data-work-id="${esc(id)}"`):''}${this.options.actions.associateChat?button('associate-chat','关联已有对话',`data-work-id="${esc(id)}"`):''}`;
-    const rows=choices.map(choice=>`<article class="sac-session-row"><div><strong>${esc(sessionLabel(choice))}</strong><details class="sac-session-metadata"><summary>查看关联信息</summary><small>${esc(`ID：${choice.link.chatId} · 连接：${choice.link.connectionId} · 绑定文档：${choice.link.documentRootId}`)}</small></details></div>${button('session','打开对话',`data-work-id="${esc(id)}" data-session-key="${esc(sessionKey(choice))}"`)}</article>`).join('');
+    const titles=new Map(row.documents.value?.filter(doc=>doc.sourceState==='verified').map(doc=>[doc.id,doc.title.value]));
+    const rows=choices.map(choice=>{
+      const {chatId,connectionId,documentRootId}=choice.link;
+      const title=titles.get(documentRootId);
+      const context=documentRootId===id?'项目主文档 · '+work.title:title?'关联文档 · '+title:'关联文档暂不可读';
+      const ids=esc(`对话 ID：${chatId} · 连接：${connectionId} · 文档 ID：${documentRootId}`);
+      return `<article class="sac-session-row"><div><strong>${esc(sessionLabel(choice))}</strong><small title="${ids}">${esc(context)}</small></div>${button('session','打开对话',`data-work-id="${esc(id)}" data-session-key="${esc(sessionKey(choice))}"`)}</article>`;
+    }).join('');
     const heading = '工作对话';
     const description = `「${esc(work.title)}」的任务可沿用这个项目的工作对话。有多段且尚未选定时，打开文档后可在侧栏顶部选择会话。`;
     return `${model}<section class="sac-session-group" data-session-kind="hermes" aria-label="${label}" tabindex="-1"><div class="sac-section-heading"><h3>${heading} <span>Hermes</span></h3><div class="sac-page-actions">${actions}</div></div><p>${description}</p>${error?errorMarkup(error):rows||`<p class="sac-page-empty">尚未关联${heading}。</p>`}</section>`;
@@ -2301,16 +2382,34 @@ export class WorkPage {
     const supplementalWarning = row.supplementalTaskLinks?.error ? '<p role="status">补充资料关联暂不可核实。</p>' : '';
     return missing + supplementalWarning + (items || '<p>这个项目还没有关联任务。</p>');
   }
+  private materialTools(row: CatalogWork, items: CatalogMaterial[] = []): string {
+    const attrs = `data-work-id="${esc(row.id)}"`;
+    const native = row.record.value?.id === row.id && !items.some(doc=>doc.id===row.id&&!doc.derived)
+      ? button('enter','打开主文档',attrs+' title="在思源中打开项目主文档"') : '';
+    const saved = row.resume.value;
+    const title = saved && this.homeMaterial(row,saved.documentId)?.title.value;
+    const resume = row.record.value?.status==='active' && saved?.workId===row.id
+      ? button('resume','继续上次协作',attrs+' title="回到'+(title?'《'+esc(title)+'》':'文档')+'上次协作的位置"') : '';
+    const link = this.context && this.context.documentId !== row.id ? button('link','关联当前文档作为资料',attrs) : '';
+    const pdf = this.options.actions.addPdfMaterial ? button('add-pdf','添加 PDF',attrs)+button('retry-pdf','重试添加 PDF',attrs+' hidden') : '';
+    const epub = this.options.actions.addEpubMaterial
+      ? button('add-epub','添加 EPUB',attrs+' title="保留电子书原件，按章节导入思源正文，无需 OCR"')+
+        button('retry-epub','继续导入 EPUB',attrs+' hidden')+
+        button('reimport-epub','修复 EPUB 目录（副本）',attrs+' title="选择原文件，按书中目录导入副本。原资料、笔记和导图会保留，副本使用新笔记。"') : '';
+    const tools = native+resume+this.readerButton(row)+link+pdf+epub;
+    return (tools?`<div class="sac-page-actions sac-material-tools">${tools}</div>`:'')+
+      (row.resume.error ? errorMarkup(row.resume.error) : '');
+  }
   private materials(row: CatalogWork): string {
-    if (!row.documents.value) return errorMarkup(row.documents.error);
-    if (row.materials?.error) return errorMarkup(row.materials.error);
-    if (this.options.catalog.hasMaterialCatalog && !row.materials) return '<p role="status">正在核对项目资料…</p>';
+    if (!row.documents.value) return this.materialTools(row)+errorMarkup(row.documents.error);
+    if (row.materials?.error) return this.materialTools(row)+errorMarkup(row.materials.error);
+    if (this.options.catalog.hasMaterialCatalog && !row.materials) return this.materialTools(row)+'<p role="status">正在核对项目资料…</p>';
     const listing=row.materials?.value;
     const items:CatalogMaterial[]=listing?.items??row.documents.value.filter(doc=>doc.sourceState!=='excluded'&&doc.sourceState!=='unverified')
       .map(doc=>({...doc,workId:row.id,category:'document',classifiable:false}));
     const relations=this.tasksEnabled ? this.materialRelations(row) : undefined;
     const selected=this.route.kind==='detail'&&this.route.section==='documents'?this.route.documentId:undefined;
-    const isSelected=(doc:CatalogMaterial)=>(doc.id===selected&&!doc.derived?.linked)||Boolean(doc.derived?.pdf?.primary&&doc.derived.sourceDocumentId===selected);
+    const isSelected=(doc:CatalogMaterial)=>(doc.id===selected&&(!doc.derived?.linked||doc.derived.role==='reader-pdf'))||Boolean(doc.derived?.pdf?.primary&&doc.derived.sourceDocumentId===selected);
     const missing=selected&&!items.some(isSelected)?'<p role="status">这份资料已移出当前项目或暂不可读取。</p>':'';
     const issues=listing?.issues.map(issue=>`<p role="status">${esc(issue)}</p>`).join('')??'';
     const renderRow=(doc:CatalogMaterial)=>{
@@ -2322,7 +2421,7 @@ export class WorkPage {
       const origin=doc.kind==='external'?'引用资料':'本项目资料';
       const actions=this.options.actions;
       let caption=kind,open='';
-      if(!derived)open=button('document','在思源中打开',attrs);
+      if(!derived)open=doc.id===row.id?button('document','打开主文档',attrs+' title="在思源中打开项目主文档"'):button('document','在思源中打开',attrs);
       else if(derived.role==='reader-pdf'){
         caption=derived.pdf?.primary?origin:`${origin} · 关联原文《${esc(derived.sourceTitle)}》`;
         if(actions.resolveMaterial&&actions.openPdfMaterial)open=button('read-pdf','阅读 PDF',attrs);
@@ -2334,8 +2433,10 @@ export class WorkPage {
       }
       const read=!derived&&actions.openReader&&actions.openMaterial&&this.readableMaterial(row,doc.id)
         ?button('read-material','打开阅读',attrs):'';
-      const editor=doc.classifiable&&this.options.actions.classifyMaterial
-        ?`<details class="sac-material-class"><summary>更改分类</summary><label>在此项目归为<select data-material-class>${(['document','note','appendix'] as const).map(value=>`<option value="${value}"${doc.category===value?' selected':''}>${categoryLabels[value]}</option>`).join('')}</select></label>${button('classify-material','保存分类',attrs)}</details>`:'';
+      const editor=doc.classifiable&&!derived&&doc.kind!=='root'&&doc.id!==row.id&&this.options.actions.classifyMaterial
+        ?`<select data-material-class="${doc.category}" ${attrs} aria-label="更改《${esc(doc.title.value||'未命名文档')}》在本项目中的分类" title="更改分类，仅对本项目生效"${this.pending||this.loading?' disabled':''}>
+            ${(['document','note','appendix'] as const).map(value=>`<option value="${value}"${doc.category===value?' selected':''}>${categoryLabels[value]}</option>`).join('')}
+          </select>`:'';
       const taskSource=derived?.pdf?.primary?row.documents.value?.find(item=>item.id===derived.sourceDocumentId):!derived?doc:undefined;
       const tasks=taskSource && relations?`<div data-material-relations="${esc(taskSource.id)}">${this.materialTasksMarkup(row,taskSource,relations)}</div>`:'';
       return `<article class="sac-material-row" data-material-id="${esc(doc.id)}"${source} tabindex="-1"${isSelected(doc)?' aria-current="true"':''}><div><strong>${esc(doc.title.value||doc.id)}</strong><small>${caption}</small>${tasks}</div><div class="sac-page-actions">${read}${open}${editor}</div></article>`;
@@ -2354,7 +2455,7 @@ export class WorkPage {
       return `<div class="sac-material-category" data-material-category="${category}" role="group" aria-label="${categoryLabels[category]}" tabindex="-1"><h3>${categoryLabels[category]}</h3>${hint}${sections}</div>`;
     }).join('');
     const warning = relations ? `<p data-relations-warning role="status"${relations.incomplete?'':' hidden'}>部分任务与资料的关联暂不可核实，以下显示已核实的关联。</p>` : '';
-    return `<div data-work-materials role="region" tabindex="-1" aria-label="项目资料">${index?`<nav data-material-index class="sac-page-actions" aria-label="按资料分类定位">${index}</nav>`:''}${missing}${issues}${warning}${groups||(!missing&&!issues?'<p>还没有资料。可以添加 PDF、EPUB 或关联思源文档。</p>':'')}</div>`;
+    return this.materialTools(row,items)+`<div data-work-materials role="region" tabindex="-1" aria-label="项目资料">${index?`<nav data-material-index class="sac-page-actions" aria-label="按资料分类定位">${index}</nav>`:''}${missing}${issues}${warning}${groups||(!missing&&!issues?'<p>还没有资料。可以添加 PDF、EPUB 或关联思源文档。</p>':'')}</div>`;
   }
   private materialTasksMarkup(row: CatalogWork, doc: CatalogDocument, relations: MaterialRelations): string {
     const related = relations.byMaterial.get(doc.id);
@@ -2397,7 +2498,7 @@ export class WorkPage {
       button('work-settings',workPlanLabel,workId+(planning?' aria-current="page"':''));
     const status=planning&&this.options.actions.setStatus?this.statusSelect(work,true):this.quickStatus(row)||statusTag(work);
     const inline=compact&&section==='tasks';
-    const add=this.options.actions.addTodo?toolButton('add-todo','create',inline?'添加任务':taskLabels.create,
+    const add=this.options.actions.addTodo?toolButton('add-todo','create',taskLabels.create,
       workId+(inline?'':' aria-haspopup="dialog"')):'';
     const clock=this.focusPanel&&isValidDocumentRootId(id);
     const collapsed=compact&&this.focusExpanded!==id;
@@ -2412,26 +2513,23 @@ export class WorkPage {
     if(planning)content=this.workPlan(work);
     else if(section==='graph'&&this.canGraph)content='<section data-graph-host'+projectStyle(id)+' aria-label="任务关系图"></section>';
     else if(section==='timeline'&&this.canTimeline)content='<div data-time-host></div>';
-    else if(section==='tasks'&&this.canTimeline)content=`<section data-project-todos${projectStyle(id)} aria-label="${taskLabels.work}">正在读取任务…</section>`;
+    else if(section==='tasks'&&this.canTimeline)content=`<section data-project-todos${this.options.actions.todos?' data-task-tools':''}${projectStyle(id)} aria-label="${taskLabels.work}">正在读取任务…</section>`;
     else if (section === 'documents') {
-      const link = this.context && this.context.documentId !== row.id ? button('link','关联当前文档作为资料',workId) : '';
-      const pdf=this.options.actions.addPdfMaterial?button('add-pdf','添加 PDF',workId)+button('retry-pdf','重试添加 PDF',workId+' hidden'):'';
-      const epub=this.options.actions.addEpubMaterial?button('add-epub','添加 EPUB',workId+' title="保留电子书原件，按章节导入思源正文，无需 OCR"')+button('retry-epub','继续导入 EPUB',workId+' hidden'):'';
-      content = `<div class="sac-page-actions sac-material-tools">${this.readerButton(row)}${pdf}${epub}${link}</div>${this.materials(row)}`;
+      content = this.materials(row);
     } else if (section === 'sessions') {
       const choices = sessionChoices(id,row.chats.value || []);
       const reading = this.options.actions.openReader
         ? `<section class="sac-reading-conversation" aria-label="阅读问答"><div><h3>阅读问答</h3><p>在阅读页提问。切换本项目的资料后，可以继续这段对话。</p></div>${button('reading-materials','选择资料去阅读',workId)}</section>` : '';
       const botRooms=this.options.botRooms
         ? `<section class="sac-session-group" data-session-kind="hermes-bots" aria-label="${hermesGroupLabel}"><div class="sac-section-heading"><h3>${hermesGroupLabel}</h3><div class="sac-page-actions">${button('bot-rooms',manageHermesGroupsLabel,workId)}</div></div><p>与 Hermes Desktop 的 Bot 在群内讨论。</p></section>` : '';
-      content = this.sessionGroup(work,choices,row.chats.error) + reading + botRooms;
+      content = this.sessionGroup(work,choices,row) + reading + botRooms;
     } else {
       const actions = `${this.options.actions.linkTask ? button('link-task','关联已有任务',workId) : ''}${this.options.actions.createTask ? button('create-task',taskLabels.create) : ''}`;
       const browse = row.tasks.value?.length === 0 ? button('section','选择资料','data-section="documents"') : '';
       content = `<section class="sac-workspace-tasks"><div class="sac-section-heading"><div><h3>${taskLabels.work}</h3><small data-task-progress="${esc(id)}">${this.progressLabel(row)}</small></div><div class="sac-page-actions">${actions}</div></div>
         <div data-linked-tasks tabindex="-1" role="region" aria-label="${taskLabels.work}">${this.linkedTasks(row)}</div>${browse}</section>`;
     }
-    return `<main data-workspace-screen="${esc(id)}" aria-label="${esc(work.title)} 项目">${header}${content}${this.moreWorkActions(row)}</main>`;
+    return `<main data-workspace-screen="${esc(id)}" aria-label="${esc(work.title)} 项目">${header}${content}</main>`;
   }
   private homeWorks(): CatalogWork[] {
     const data = this.snapshot;
@@ -2567,6 +2665,7 @@ export class WorkPage {
         return `<article data-work-card="${id}" aria-label="${title}"${projectStyle(row.id)}${disclosure?' class="sac-project-row"':''}>
           ${color}${button('detail',(color?'':pageIcon('layers'))+'<strong>'+title+'</strong>'+(group?'<span>'+esc(group)+'</span>':'')+(disclosure?'':pageIcon('next')),
             'data-work-id="'+id+'" aria-label="进入项目 '+title+'"')}
+          ${disclosure?projectProgress:''}
           ${this.projectTaskActions(row,true,disclosure?.toggle)}
           ${disclosure?this.projectFiles(row):this.homeEntries(row)}
           ${disclosure?.host??''}
@@ -2589,7 +2688,7 @@ export class WorkPage {
     const dialog = 'aria-haspopup="dialog"';
     return [
       todayNote ? toolButton('today-note','document','今日笔记') : '',
-      todos && !(this.homeTodos&&this.route.kind==='home') ? toolButton('todos','todos',this.route.kind==='detail'?taskLabels.work:taskLabels.inbox,dialog) : '',
+      todos && !(this.homeTodos&&this.route.kind==='home') && !(this.options.projectService&&this.route.kind==='detail') ? toolButton('todos','todos',this.route.kind==='detail'?taskLabels.work:taskLabels.inbox,dialog) : '',
       this.options.actions.calendar && !(this.homeCalendar&&this.route.kind==='home') ? toolButton('calendar','planned','日历',dialog) : '',
       shortcuts ? toolButton('shortcuts','shortcuts','快捷操作',dialog) : '',
       settings ? toolButton('settings','settings',globalSettingsLabel,dialog) : '',
@@ -2611,7 +2710,8 @@ export class WorkPage {
         ${home?shelf+'<section data-home-calendar aria-label="日历"></section>':''}
         <header class="sac-page-header">
           <h2>${home?'最近项目':projectLabel}</h2>${home?'':this.timelineSwitch()}
-          ${home?'':search}
+          ${home?'':'<div class="sac-work-filters">'+search+
+            (this.options.actions.setGroup?'<select data-project-group-filter hidden aria-label="按分组筛选项目、任务和日历"></select>':'')+'</div>'}
           <div class="sac-page-actions">
             ${toolButton('refresh','refresh','刷新')}
             ${home?button('navigate',workListLabel+pageIcon('next'),'data-area="works"'):''}
@@ -2763,7 +2863,7 @@ export class WorkPage {
     this.mountShelf();
     this.mountTimeline();
     this.mountGraph();
-    if(this.route.kind==='detail'||this.area==='works'||this.area==='home'&&this.expandedRecent.size)this.refreshProjectTasks();
+    if(this.route.kind==='detail'||this.area==='works'||this.area==='home'&&this.options.projectService)this.refreshProjectTasks();
     this.focusPanel?.paint();
     this.syncPdfControls();
     this.syncEpubControls();
@@ -2774,6 +2874,7 @@ export class WorkPage {
       this.scrollTop = scroll;
       if (!this.loading) this.returnScroll = undefined;
     }
+    this.restoreReadingPosition();
     if (search && isWorkPageVisible(this.root)) {
       const input = this.root.querySelector<HTMLInputElement>('[data-work-search]');
       input?.focus({preventScroll:true});

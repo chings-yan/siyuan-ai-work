@@ -27,7 +27,7 @@ export class DockBotRooms {
     shell.addEventListener('click', this.click);
   }
   private click = (event: MouseEvent) => {
-    const target = (event.target as Element).closest?.('[data-action=bind-hermes-room],[data-action=associate-hermes-room]');
+    const target = (event.target as Element).closest?.('[data-action=associate-hermes-room]');
     if (target && this.shell.contains(target)) this.options.launch();
   };
   selected() {
@@ -92,7 +92,7 @@ export class DockBotRooms {
     try {
       mountHermesBotRooms(this.shell, {
         port: port(current, controller.signal), current, signal: controller.signal, pluginName: this.options.pluginName,
-        invoker: initial ? this.select : this.shell.querySelector<HTMLElement>('[data-action=chat-actions-menu]'),
+        invoker: initial ? this.select : this.shell.querySelector<HTMLElement>('[data-action=associate-hermes-room]'),
         memory: {storage:this.options.storage,scope:key},
         dock: { document: scope.workId === null, title, initialRoom: initial?.room, settings: this.options.settings, drafts },
         onClose: () => {

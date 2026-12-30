@@ -91,3 +91,37 @@ test('大量分类仅渲染有限条，仍可查找远端名称，失焦释放�
   f.field.readOnly=true;
   f.field.click();assert.equal(f.list(),null);
 });
+
+test('分类弹层按标题栏下方空间翻转，外层滚动时跟随，销毁表单后不再监听',async t=>{
+  const f=setup(t,['项目']),win=f.doc.defaultView!;
+  Object.assign(win,{innerWidth:220,innerHeight:540});
+  const bar=f.doc.createElement('div');bar.id='toolbar';f.doc.body.prepend(bar);
+  bar.getBoundingClientRect=()=>new win.DOMRect(0,0,220,60);
+  let top=290,reads=0;
+  f.field.getBoundingClientRect=()=>{reads++;return new win.DOMRect(148,top,64,34);};
+  f.field.focus();f.field.click();
+  const list=f.list()!;
+  assert.equal(list.style.maxHeight,'218px');
+  assert.equal(list.style.bottom,'254px');
+  assert.equal(list.style.left,'58px');
+  top=185;
+  f.form.dispatchEvent(new win.Event('scroll'));
+  assert.equal(list.style.top,'223px');
+  assert.equal(list.style.maxHeight,'270px');
+  const measured=reads;
+  list.dispatchEvent(new win.Event('scroll'));
+  assert.equal(reads,measured);
+  f.form.remove();await Promise.resolve();
+  win.dispatchEvent(new win.Event('resize'));
+  assert.equal(reads,measured);
+  assert.equal(f.field.getAttribute('aria-expanded'),'false');
+});
+
+test('分类所在表单隐藏即释放浮层，下一页继续接收滚动和点击',async t=>{
+  const f=setup(t),win=f.doc.defaultView!;
+  const next=f.doc.createElement('button');f.doc.body.append(next);
+  f.field.focus();f.field.click();
+  assert.ok(f.list());f.form.hidden=true;await Promise.resolve();
+  assert.equal(f.list(),null);
+  for(const type of ['wheel','pointerdown'])assert.equal(next.dispatchEvent(new win.Event(type,{bubbles:true,cancelable:true})),true);
+});

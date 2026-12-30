@@ -3,8 +3,9 @@ import {reviewStyles} from '../work/schedule-review.ts';
 export const boardCss=reviewStyles+`
 .hwb-inbox[data-inline] [data-view-count]{order:0}
 .hwb-inbox [data-layout-switch]{display:inline-flex;align-items:center;gap:1px;padding:3px;margin-inline-start:8px;background:var(--mist);border-radius:9px}
-.hwb-inbox:has([data-main][hidden]) header :is([data-layout-switch],[data-category-filter]),
+.hwb-inbox:has([data-main][hidden]) header :is([data-layout-switch],[data-category-filter],[data-board-basis]),
 .hwb-inbox[data-board] [data-view-count]{display:none}
+.hwb-inbox [data-board-basis]{margin-inline-start:5px;color:var(--hint);font-size:12px;white-space:nowrap}
 .hwb-inbox[data-board] header [data-category-filter]{margin-inline-start:0;max-width:145px;font-size:13px}
 .hwb-inbox[data-inline] [data-layout]{padding:4px 13px;min-height:26px;line-height:1.4;border-radius:7px}
 .hwb-inbox [data-layout][aria-pressed=true]{background:var(--paper);font-weight:600;color:var(--ink);box-shadow:0 1px 4px var(--line)}

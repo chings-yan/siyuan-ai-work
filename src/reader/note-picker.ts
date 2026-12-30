@@ -1,3 +1,4 @@
+import {duplicateNoteLocations} from './note-selection.ts';
 import {notebookLabels,type NotebookSummary} from './notebook.ts';
 import type { ReaderLibraryPort, ReaderNoteSelection, ReaderSourceCandidate } from './contracts.ts';
 import { trapDialogKey } from '../work/dialog-focus.ts';
@@ -19,7 +20,7 @@ export function readerNotePicker(options: NotePickerOptions): HTMLElement {
   overlay.className = 'reader-overlay';
   overlay.dataset.readerNoteDialog = '';
   overlay.innerHTML = `<section class="reader-dialog reader-note-dialog" role="dialog" aria-modal="true" aria-label="选择阅读笔记" tabindex="-1">
-    <header><h2>选择阅读笔记</h2><p>每篇资料首次打开时会自动创建默认笔记。</p></header>
+    <header><h2>选择阅读笔记</h2><p>同一篇资料在各项目的阅读位置各自保留。</p></header>
     <div class="reader-note-current" data-reader-note-current>
       <div><span class="reader-note-label" data-reader-note-current-label></span><strong data-reader-note-current-title></strong><small data-reader-note-current-path></small></div>
       <button type="button" class="reader-button" data-reader-note-default aria-pressed="false">恢复默认笔记</button>
@@ -38,7 +39,7 @@ export function readerNotePicker(options: NotePickerOptions): HTMLElement {
     <div data-reader-note-target class="reader-note-target" role="status" hidden>
       <span class="reader-note-label" data-reader-note-target-label></span><strong data-reader-note-target-title></strong><small data-reader-note-target-path></small>
     </div>
-    <p data-reader-note-scope>同一篇资料在各项目共用此笔记。打开或切换不发送内容，仅在主动开始「原文＋笔记」复习时向 AI 提供已写的正文。</p>
+    <p data-reader-note-scope>打开同一篇资料的各项目共用笔记。其他项目也会切换，原笔记保留。打开或切换不发送内容，仅在主动开始「原文＋笔记」复习时向 AI 提供已写的正文。</p>
     <p data-reader-note-status role="status"></p>
     <div class="reader-dialog-actions">
       <button type="button" class="reader-button" data-reader-note-cancel>取消</button>
@@ -101,7 +102,12 @@ export function readerNotePicker(options: NotePickerOptions): HTMLElement {
     updateControls();
   }
 
-  function resultButton(item: ReaderSourceCandidate): HTMLButtonElement {
+  function resultButtons(items: ReaderSourceCandidate[]) {
+    const duplicates=duplicateNoteLocations(items);
+    return items.map(item=>resultButton(item,duplicates.has(item.documentId)));
+  }
+
+  function resultButton(item: ReaderSourceCandidate, duplicate: boolean): HTMLButtonElement {
     const button = doc.createElement('button');
     button.type = 'button';
     button.className = 'reader-button reader-note-result';
@@ -109,7 +115,7 @@ export function readerNotePicker(options: NotePickerOptions): HTMLElement {
     const text = doc.createElement('span');
     const title = doc.createElement('strong');
     const path = doc.createElement('small');
-    const location = item.path || item.documentId;
+    const location = item.path ? item.path+(duplicate?' · 文档编号 '+item.documentId:'') : item.documentId;
     title.textContent = item.title;
     path.textContent = location;
     text.append(title, path);
@@ -134,7 +140,7 @@ export function readerNotePicker(options: NotePickerOptions): HTMLElement {
       const found = await options.search(query);
       if (closed || request !== generation) return;
       const items = found.items.filter(item => item.documentId !== options.sourceId && item.documentId !== options.defaultId);
-      results.replaceChildren(...items.map(resultButton));
+      results.replaceChildren(...resultButtons(items));
       updateControls();
       if (found.hasMore) searchStatus.textContent = '仅显示部分文档，可继续输入标题缩小范围。';
       else searchStatus.textContent = items.length ? '' : '没有找到可选笔记。可尝试其他标题或文档 ID。';
@@ -205,7 +211,7 @@ export function readerNotePicker(options: NotePickerOptions): HTMLElement {
       if(!items.length){
         group.hidden=true;other.open=true;openSearch();return;
       }
-      list.replaceChildren(...items.map(item=>resultButton({...item,path:notebookLabels[item.kind]})));
+      list.replaceChildren(...resultButtons(items.map(item=>({...item,path:notebookLabels[item.kind]}))));
       updateControls();
       if(dialog===doc.activeElement)list.querySelector<HTMLButtonElement>('button:enabled')?.focus();
     }).catch(()=>{if(!closed){list.textContent='本篇笔记暂时无法读取，请重新打开。';}});

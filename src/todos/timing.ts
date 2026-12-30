@@ -7,7 +7,24 @@ export const minutes=(s:string)=>Number(s.slice(0,2))*60+Number(s.slice(3,5));
 
 // "due" remains the calendar slot on disk. Old records used it as a deadline
 // too. '' explicitly separates a plan with no deadline without a bulk migration.
-export const deadlineOf=(m?:TodoPlan)=>m?.deadline===undefined?m?.due:m.deadline||undefined;
+export const deadlineOf=(m?:TodoPlan)=>m?.deadline===undefined&&!m?.endDay?m?.due:m?.deadline||undefined;
+
+// End dates are inclusive local calendar dates. Never expand a long range
+// into occurrences. A task with only a deadline has no planned interval.
+export const planEndDay=(m?:TodoPlan)=>m?.endDay??m?.due?.slice(0,10);
+export const inPlan=(m:TodoPlan|undefined,day:string)=>!!m?.due&&m.due.slice(0,10)<=day&&day<=planEndDay(m)!;
+export const daysBetween=(from:string,to:string)=>(Date.parse(to.slice(0,10))-Date.parse(from.slice(0,10)))/86400000;
+export function shiftEndDay(m:TodoPlan|undefined,newStart:string){
+  if(!m?.endDay||!m.due)return;
+  const end=dayOffset(daysBetween(m.due,m.endDay),newStart.slice(0,10));
+  if(!validDate(end))throw Error('结束日期超出范围，请重新选择日期。');
+  return end;
+}
+export function planLabel(m:TodoPlan){
+  if(!m.due)return '';
+  const end=m.endDay?m.endDay+(m.endTime?' '+m.endTime:''):m.endTime;
+  return m.due.replace('T',' ')+(end?'–'+end:'');
+}
 export const reminderNames={
   plan:'计划开始时','plan-15':'计划前 15 分钟','plan-60':'计划前 1 小时','plan-1440':'计划前 1 天',
   deadline:'截止时','deadline-15':'截止前 15 分钟','deadline-60':'截止前 1 小时','deadline-1440':'截止前 1 天',
@@ -51,8 +68,13 @@ export function validDate(value:unknown):value is string {
     && Number.isFinite(Date.parse(value)) && new Date(value.slice(0,10)).toISOString().slice(0,10)===value.slice(0,10);
 }
 export function timingError(plan:TodoPlan){
-  const {due,deadline,repeat,reminder}=plan;
+  const {due,endDay,deadline,repeat,reminder}=plan;
   if((due!==undefined&&!validDate(due))||(deadline!==undefined&&deadline!==''&&!validDate(deadline)))return '请检查计划和截止日期。';
+  if(endDay!==undefined){
+    if(!due)return '请先选择开始日期。';
+    if(!validDate(endDay)||endDay.length!==10)return '请检查结束日期。';
+    if(endDay<due.slice(0,10))return '结束日期不能早于开始日期。';
+  }
   if(reminder!==undefined){
     if(typeof reminder!=='string'||!Object.hasOwn(reminderNames,reminder))return '请选择提醒时间。';
     if(reminder.startsWith('plan')?!due:!deadlineOf(plan))return reminder.startsWith('plan')?'请先设置计划日期或关闭计划提醒。':'请先设置截止日期或关闭截止提醒。';
@@ -67,15 +89,16 @@ export function timingError(plan:TodoPlan){
 export function todayTime(m:TodoPlan,today:string){
   const limit=deadlineOf(m);
   if(limit && limit.slice(0,10)<=today)return limit;
-  return m.due?.slice(0,10)===today?m.due:undefined;
+  if(inPlan(m,today))return m.due!.slice(0,10)===today?m.due:today;
 }
 export function laterTime(m:TodoPlan,today:string,day?:string){
   const due=m.due,deadline=deadlineOf(m);
   const match=(v?:string)=>v && v.slice(0,10)>today && (!day||day===v.slice(0,10));
   if(match(due)&&(!match(deadline)||due!<=deadline!))return due;
   if(match(deadline))return deadline;
+  if(day&&day>today&&inPlan(m,day))return day;
 }
-export const sameOccurrence=(a?:TodoMeta|null,b?:TodoMeta|null)=>a?.due===b?.due && a?.endTime===b?.endTime &&
+export const sameOccurrence=(a?:TodoMeta|null,b?:TodoMeta|null)=>a?.due===b?.due && a?.endDay===b?.endDay && a?.endTime===b?.endTime &&
   a?.deadline===b?.deadline && a?.reminder===b?.reminder && a?.repeat===b?.repeat && a?.repeatDay===b?.repeatDay && a?.occurrence===b?.occurrence &&
   a?.lastAction===b?.lastAction && a?.lastDay===b?.lastDay;
 
@@ -114,9 +137,10 @@ export function advance(meta:TodoMeta,skip:boolean,today=todayKey()):TodoMeta {
   const next={...meta};
   if(repeat==='monthly')next.repeatDay=meta.repeatDay??Number(day.slice(8));
   if(due)next.due=target+due.slice(10);
+  if(meta.endDay)next.endDay=shiftEndDay(meta,target);
   if(deadline){
     // Compute the difference in *dates*, not elapsed local hours.
-    const delta=(Date.parse(target)-Date.parse(day))/86400000;
+    const delta=daysBetween(day,target);
     next.deadline=dayOffset(delta,deadline.slice(0,10))+deadline.slice(10);
     if(!validDate(next.deadline))throw Error('下次截止日期超出范围。');
   }
@@ -136,6 +160,36 @@ export function rowTime(m:TodoPlan|undefined,view:string,today:string,day?:strin
   if(!value)return;
   const limited=deadline===value;
   const late=limited&&value.slice(0,10)<today;
-  return {value,late,limited,prefix:late?'逾期 ':limited?'截止 ':value.slice(0,10)<today?'待改期 ':'计划 ',
-    end:value===m.due && m.endTime?'–'+m.endTime:''};
+  const range=!limited&&m.endDay&&m.due?planLabel(m):undefined;
+  return {value,late,limited,prefix:late?'逾期 ':limited?'截止 ':(m.endDay??value.slice(0,10))<today?'原计划 ':'计划 ',
+    end:value===m.due && !m.endDay && m.endTime?'–'+m.endTime:'',...range&&{range}};
+}
+
+export function secondaryTime(meta:TodoPlan|undefined,primary:ReturnType<typeof rowTime>,today:string){
+  if(!primary||!meta?.due||!meta.deadline)return;
+  if(meta.due===meta.deadline){
+    if(!meta.endDay)return;
+    return rowTime({...meta,deadline:''},'all',today);
+  }
+  return rowTime(meta,'all',today,undefined,primary.limited?meta.due:meta.deadline);
+}
+
+// Use the same reason everywhere a task is shown. Each surface controls only
+// the date format. A completed task no longer needs a missed/overdue warning.
+export function rowTimeText(when:NonNullable<ReturnType<typeof rowTime>>,today:string,dayLabel:string,done=false){
+  const {value,limited,prefix,end}=when;
+  if(when.range)return (done?'计划 ':prefix)+when.range;
+  const kind=limited?'截止':'计划';
+  const day=value.slice(0,10)===today?'今天'+kind:(done?kind+' ':prefix)+dayLabel;
+  return day+(value.length>10?' '+value.slice(11)+end:'');
+}
+
+// Rich labels for pickers and linked tasks. Old combined plan/deadline
+// records retain their semantics but the same instant is shown only once.
+export function taskScheduleText(meta?:TodoPlan,done=false,today=todayKey()){
+  const primary=rowTime(meta,'all',today);
+  if(!primary)return '';
+  const label=(time:NonNullable<typeof primary>)=>rowTimeText(time,today,time.value.slice(0,10),done);
+  const secondary=secondaryTime(meta,primary,today);
+  return label(primary)+(secondary?' · '+label(secondary):'');
 }

@@ -89,7 +89,9 @@ export class SettingsDialog {
   constructor(private readonly doc:Document,private readonly actions:SettingsActions){}
   open(_source:HTMLElement,pane:Pane='work'):void {
     if(this.overlay){this.overlay.querySelector<HTMLElement>('[data-settings-action="close"]')?.focus();return;}
-    this.returnFocus=_source.ownerDocument.activeElement instanceof (_source.ownerDocument.defaultView as any).HTMLElement?_source.ownerDocument.activeElement as HTMLElement:_source;
+    // A temporarily disabled connection button loses focus to body in Chromium.
+    const active=this.doc.activeElement;
+    this.returnFocus=_source.matches('button')||active===this.doc.body||!(active instanceof this.doc.defaultView!.HTMLElement)?_source:active;
     this.notebooksReady=false;this.changingConnection=false;this.pane='work';
     this.readFailed=false;this.inspection=this.actions.lastInspection?.()||null;this.freshness=this.inspection?'previous':'unconfirmed';this.saveOutcome=this.actions.lastSaveOutcome?.()||this.inspection?.saveOutcome||'unknown';this.saveUncertain=this.actions.lastSaveOutcome?.()==='unknown';
     this.inspectionMatchesSaved=!this.inspection||(this.actions.inspectionMatchesSaved?.(this.inspection)??this.inspection.url===this.actions.bridgeUrl());
@@ -126,9 +128,9 @@ export class SettingsDialog {
           <button type="button" data-settings-action="switch-component" hidden></button>
           <button type="button" data-settings-action="check-bridge">测试此地址</button><button type="button" data-settings-action="edit-pairing">更换配对凭证</button><button type="button" data-settings-action="prepare-bridge">选择 Hermes 服务</button>
         </details>
-        <details class="sac-settings-help" data-settings-help="diagnostics"><summary>诊断详情</summary><p class="sac-settings-secondary" data-last-check data-hermes-results-label></p><ul data-hermes-results hidden aria-label="Hermes 检测结果"></ul><p data-companion-info></p><button type="button" data-settings-action="view-diagnostic">查看诊断摘要</button><div data-diagnostic-panel hidden><pre data-diagnostic-preview tabindex="0" aria-label="诊断摘要白名单预览"></pre><button type="button" data-settings-action="copy-diagnostic">复制诊断摘要</button><p data-diagnostic-status role="status"></p></div></details>
+        <details class="sac-settings-help" data-settings-help="diagnostics"><summary>诊断详情</summary><p class="sac-settings-secondary" data-last-check data-hermes-results-label></p><ul data-hermes-results hidden aria-label="Hermes 检测结果"></ul><p data-companion-info></p><button type="button" data-settings-action="view-diagnostic">查看诊断摘要</button><div data-diagnostic-panel hidden><pre data-diagnostic-preview tabindex="0" aria-label="诊断摘要预览"></pre><button type="button" data-settings-action="copy-diagnostic">复制诊断摘要</button><p data-diagnostic-status role="status"></p></div></details>
       </section>
-      </main></div><footer><button type="button" data-settings-action="later">返回</button></footer></section>`;
+      </main></div></section>`;
     overlay.addEventListener('input',this.candidateChanged);overlay.addEventListener('change',this.candidateChanged);overlay.addEventListener('click',this.click);overlay.addEventListener('keydown',this.keydown);
     this.doc.body.appendChild(overlay);this.overlay=overlay;overlay.querySelector<HTMLElement>('[data-settings-action="work"]')?.focus();
     this.showInspection(overlay,true);
@@ -179,7 +181,7 @@ export class SettingsDialog {
     if(this.busy||!this.overlay)return;
     this.unmountAgents?.();this.unmountAgents=undefined;
     this.locations=undefined;
-    this.requestVersion++;this.overlay?.removeEventListener('input',this.candidateChanged);this.overlay?.removeEventListener('change',this.candidateChanged);this.overlay?.removeEventListener('click',this.click);this.overlay?.removeEventListener('keydown',this.keydown);this.overlay?.remove();this.overlay=undefined;this.returnFocus?.isConnected&&this.returnFocus.focus();this.returnFocus=undefined;
+    this.requestVersion++;this.overlay?.removeEventListener('input',this.candidateChanged);this.overlay?.removeEventListener('change',this.candidateChanged);this.overlay?.removeEventListener('click',this.click);this.overlay?.removeEventListener('keydown',this.keydown);this.overlay?.remove();this.overlay=undefined;this.returnFocus?.isConnected&&this.returnFocus.focus({preventScroll:true});this.returnFocus=undefined;
     this.actions.onClose?.();
   }
   dispose():void{this.busyOwner=undefined;this.busy=false;this.close();}
@@ -224,7 +226,6 @@ export class SettingsDialog {
       this.actions.openReadingAI(source);
       return;
     }
-    if(action==='later'){this.close();return;}
     if(action==='view-diagnostic'){this.previewDiagnostic(this.overlay!);return;}
     if(action==='copy-diagnostic'){void this.copyDiagnostic(this.overlay!);return;}
     if(action==='close'){this.close();return;}

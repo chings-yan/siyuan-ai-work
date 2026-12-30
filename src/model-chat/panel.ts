@@ -1,3 +1,4 @@
+import {bindActionMenu} from '../work/action-menu.ts';
 import {modelRefreshIcon,modelRefreshState} from './refresh.ts';
 import {EffortField,effortLabel,type ReasoningOptions,type ReadEffort} from './effort.ts';
 import type {Preference} from './preferences.ts';
@@ -5,6 +6,7 @@ import {setChoices,type Choice} from '../select-options.ts';
 import {MessageRenderer, escapeMessage, markdownMarkup} from '../message-renderer.ts';
 import {CodexConnection,type SubscriptionPort} from './subscription.ts';
 import {BridgeError} from '../bridge.ts';
+import {connectionHint} from '../connection-hint.ts';
 import {markPluginRoot} from '../plugin-identity.ts';
 import type {ModelChatMountContext, ModelChatTarget} from './contracts.ts';
 import type {ModelChatService} from './service.ts';
@@ -16,6 +18,7 @@ export interface ModelChatPanelOptions extends Partial<Omit<ModelChatMountContex
   defaultTarget?:()=>Preference|undefined;
   service:SubscriptionPort & {reasoning?:ReadEffort} & Pick<ModelChatService,'store'|'catalog'|'send'|'stop'|'busy'|'subscribe'|'changed'>;
   manageProviders?:(opener:HTMLElement,useCodex:()=>void)=>void|Promise<void>;
+  openConnectionSettings?:(opener:HTMLElement)=>void;
   pluginName?:string;
 }
 
@@ -37,9 +40,9 @@ function provider(target:ModelChatTarget) {
 function setText(node:HTMLElement,value:string){if(node.textContent!==value)node.textContent=value;}
 
 const layout=`<header class="mc-toolbar">
-  <select data-mc-chat aria-label="当前模型对话"></select>
+  <select data-mc-chat aria-label="会话列表"></select>
   <button type="button" data-mc-new aria-expanded="false">新建对话</button>
-  <details data-mc-menu><summary aria-label="更多对话操作">更多</summary><div class="mc-menu">
+  <details data-mc-menu><summary>管理对话</summary><div class="mc-menu">
     <button type="button" data-mc-archived>已归档</button><button type="button" data-mc-archive>归档此对话</button>
     <button type="button" data-mc-restore hidden>恢复此对话</button><button type="button" data-mc-delete>从本地删除</button>
   </div></details></header>
@@ -67,7 +70,7 @@ const layout=`<header class="mc-toolbar">
       <button type="button" data-mc-read-level>读取思考强度</button></div><button type="button" data-mc-save-level hidden>应用到本会话</button></details>
   <div class="mc-log" data-mc-log role="log" aria-label="聊天记录" aria-live="polite" aria-relevant="additions" tabindex="0"></div>
   <p class="mc-notice" data-mc-status role="status"></p>
-  <div class="mc-actions mc-recovery"><button type="button" data-mc-reread hidden>重新读取</button><button type="button" data-mc-recover hidden>结束待核对状态</button>
+  <div class="mc-actions mc-recovery"><button type="button" data-mc-connection hidden>检查连接</button><button type="button" data-mc-reread hidden>重新读取</button><button type="button" data-mc-recover hidden>继续编辑草稿</button>
     <button type="button" data-mc-save-draft hidden>用当前输入覆盖已存草稿</button><button type="button" data-mc-load-draft hidden>载入已存草稿</button>
     <button type="button" data-mc-discard-draft hidden>放弃当前输入并切换</button></div>
   <form class="mc-composer" data-mc-compose>
@@ -95,7 +98,7 @@ function message(item:LogItem,doc:Document){
 export class ModelChatPanel {
   private readonly root:HTMLElement;
   private readonly fields=new Map<string,HTMLElement>();
-  private readonly knownCatalog=new Map<CatalogKind,{choices:ModelChatTarget[];notice:string}>();
+  private readonly knownCatalog=new Map<CatalogKind,{choices:ModelChatTarget[];notice:string;checkConnection:boolean}>();
   private wasVisible=false;
   private viewVersion=0;
   private mounted=false;
@@ -113,6 +116,8 @@ export class ModelChatPanel {
   private renderedTarget?:ModelChatTarget;
   private picked:Partial<Record<PickerRoute,ModelChatTarget>>={};
   private catalogNotice='';
+  private checkConnection=false;
+  private resumed?:{id:string;question:string};
   private probe?:AbortController;
   private catalogRead=false;
   private snapshot?:Snapshot;
@@ -132,6 +137,7 @@ export class ModelChatPanel {
   private share:string;
   private renderer:MessageRenderer<LogItem>;
   private unsubscribe?:()=>void;
+  private readonly releaseMenu:()=>void;
   private readonly submitting=new Set<string>();
 
   constructor(private readonly options:ModelChatPanelOptions) {
@@ -139,6 +145,7 @@ export class ModelChatPanel {
     const owner=this.root.closest<HTMLElement>('[data-hermes-plugin]')?.dataset.hermesPlugin;
     if(owner&&!options.pluginName)this.root.dataset.hermesPlugin=owner;else markPluginRoot(this.root,options.pluginName);
     this.root.dataset.modelChat='';this.root.classList.add('model-chat-panel');this.root.innerHTML=layout;
+    this.releaseMenu=bindActionMenu(this.field<HTMLDetailsElement>('menu'));
     modelRefreshIcon(this.button('refresh'),'刷新模型目录');
     this.subscription=new CodexConnection(this.field('subscription'),options.service,()=>{
       if(this.live()&&this.route==='codex')void this.readCatalog();
@@ -171,6 +178,7 @@ export class ModelChatPanel {
     this.button('cancel-delete').onclick=()=>{this.deleting='';this.render();this.field('menu').querySelector('summary')?.focus();};
     this.button('confirm-delete').onclick=()=>void this.changeLifecycle('delete');
     this.button('recover').onclick=()=>void this.recover();
+    this.button('connection').onclick=()=>this.options.openConnectionSettings?.(this.button('connection'));
     this.button('reread').onclick=()=>{
       if(this.readIssue){void this.read();return;}
       const chat=this.selectedChat();if(chat)this.route=chat.target.kind==='codex'?'codex':'api';
@@ -224,7 +232,7 @@ export class ModelChatPanel {
     const visible=this.live();if(visible===this.wasVisible)return;
     this.wasVisible=visible;this.viewVersion++;this.readTicket++;
     if(!visible){
-      this.subscription.hide();this.probe?.abort();this.probe=undefined;this.cancelLevel();this.effort.cancel();return;
+      this.closeMenu();this.subscription.hide();this.probe?.abort();this.probe=undefined;this.cancelLevel();this.effort.cancel();return;
     }
     if(this.route==='api'){void this.refresh();return;}
     this.catalog=[];this.catalogRead=false;this.knownCatalog.delete('codex');
@@ -260,9 +268,11 @@ export class ModelChatPanel {
     }
   }
   private message(error:unknown,fallback:string){
-    if(error instanceof BridgeError)return error.message;
     if(error instanceof Error&&error.name==='AbortError')return '已停止本轮请求。';
-    if(error instanceof Error&&error.name==='TimeoutError')return '等候超时，请核对本轮状态。';
+    if(error instanceof Error&&error.name==='TimeoutError')return '等待回复超时。';
+    const hint=connectionHint(error);
+    if(hint)return hint;
+    if(error instanceof BridgeError)return error.message;
     // Native validation messages are short, localized guidance. Transport or storage diagnostics can contain credentials.
     if(error instanceof Error&&/\p{Script=Han}/u.test(error.message)&&error.message.length<=240&&
        !/[\p{Cc}\p{Cf}]|[!-~]{18,}|bearer|api[ _-]?key|token[= :]/iu.test(error.message))return error.message;
@@ -287,9 +297,9 @@ export class ModelChatPanel {
     this.field('log').hidden=showPicker;
     this.field('compose').hidden=showPicker||!chat;
     this.field('binding').hidden=showPicker||!chat;
-    setText(this.field('pinned-hint'),chat?methodHint[chat.target.kind]:'');
+    setText(this.field('pinned-hint'),chat?methodHint[chat.target.kind]+' 更换模型请新建对话。':'');
     const strength=chat?.target.reasoningEffort;
-    setText(this.field('source'),chat?provider(chat.target)+' · '+method[chat.target.kind]+' · '+chat.target.model+(strength?' · 思考强度 '+effortLabel(strength):''):'');
+    setText(this.field('source'),chat?'当前会话 · '+provider(chat.target)+' · '+method[chat.target.kind]+' · '+chat.target.model+(strength?' · 思考强度 '+effortLabel(strength):''):'');
     if(this.levelFor&&(this.levelFor!==chat?.id||this.levelChoice!==strength||showPicker||chat.lifecycle!=='active'))this.cancelLevel();
     this.button('read-level').hidden=!chat||chat.target.kind==='openclaw'||chat.lifecycle!=='active'||!this.options.service.reasoning;
     setText(this.button('archived'),this.mode==='archived'?'返回当前对话':'已归档（'+chats.filter(c=>c.lifecycle==='archived').length+'）');
@@ -318,6 +328,11 @@ export class ModelChatPanel {
     this.input().disabled=!chat;this.input().readOnly=locked;
     const unavailable=this.share!=='none'&&!this.shareAvailable(this.share);
     const pinnedMissing=this.missing(chat);
+    const record=chat&&this.knownCatalog.get(chat.target.kind==='codex'?'codex':'api');
+    const checkConnection=this.picker?this.checkConnection:!!record?.checkConnection;
+    this.button('connection').hidden=!checkConnection||!this.options.openConnectionSettings;
+    const retry=active&&!running&&!chat?.pending&&this.resumed?.id===chat?.id&&this.resumed?.question===this.input().value;
+    setText(this.button('send'),retry?'重新发送':'发送');
     this.select('share').disabled=locked;
     this.button('send').disabled=locked||unavailable||pinnedMissing||!this.input().value.trim();
     this.button('send').hidden=running;this.button('stop').hidden=!running;this.button('stop').disabled=!busy;
@@ -328,7 +343,7 @@ export class ModelChatPanel {
     modelRefreshState(this.button('read-level'),!!this.levelRead,locked);
     this.button('save-level').disabled=!!this.levelRead||locked||!this.pinnedEffort.ready||this.pinnedEffort.value===(chat?.target.reasoningEffort??'');
     this.button('create').disabled=!this.effort.ready||!!this.probe||!this.catalog.some(t=>t.identity===this.picked[this.route]?.identity)||this.actionBusy||!this.snapshot||!!this.readIssue;
-    this.button('recover').hidden=!chat?.pending||running;this.button('recover').disabled=this.actionBusy||!!this.readIssue;
+    this.button('recover').hidden=!active||!chat?.pending||running;this.button('recover').disabled=this.actionBusy||!!this.readIssue;
     this.button('reread').hidden=!this.readIssue&&(!pinnedMissing||this.picker);
     this.button('save-draft').hidden=!this.editor?.error;this.button('save-draft').disabled=this.actionBusy;
     this.button('load-draft').hidden=!this.editor?.error||this.orphanDraft;this.button('load-draft').disabled=this.actionBusy;
@@ -336,10 +351,11 @@ export class ModelChatPanel {
     this.button('discard-draft').hidden=!this.orphanDraft;
     this.button('confirm-delete').disabled=this.actionBusy;
     let status='';
-    if(running)status='正在等候回复…';
-    else if(chat?.pending)status={sending:'上次发送仍待核对。',unknown:'上次请求可能已经送达，结果待核对。',cancelled:'已停止等候回复。',failed:'上次请求未完成。'}[chat.pending.state]+'草稿已保留。可结束待核对状态后编辑。';
+    if(active&&running)status='正在等候回复…';
+    else if(active&&chat?.pending)status={sending:'上次发送结果未确认。',unknown:'上次提问可能已送达，但回复未确认。',cancelled:'已停止等待，回复未确认。',failed:'上次提问未完成。'}[chat.pending.state]+'草稿已保留，不会自动重发。';
     else if(unavailable&&active)status='所选资料当前不可用，请重新选择本轮资料。';
-    else if(pinnedMissing&&!this.picker&&chat)status=this.knownCatalog.get(chat.target.kind==='codex'?'codex':'api')?.notice||'原对话的模型已移除或身份已更改。请核对原服务商，或新建对话。';
+    else if(pinnedMissing&&!this.picker&&chat)status=record?.notice||'原对话的模型已移除或身份已更改。请核对原服务商，或新建对话。';
+    else if(retry)status='上次回复未确认，重新发送可能重复消耗额度。';
     const result=this.error&&chat?.pending?this.error+' '+status:this.error||status;
     setText(this.field('status'),this.readIssue||this.editor?.error||result);
   }
@@ -424,7 +440,7 @@ export class ModelChatPanel {
       const options=await this.options.service.reasoning(chat.target,op.signal);
       if(this.levelRead!==op||!this.live())return;
       this.pinnedEffort.set(chat.target,options,chat.target.reasoningEffort);
-      this.button('save-level').hidden=!options&&!chat.target.reasoningEffort;
+      this.button('save-level').hidden=!options?.efforts.length&&!chat.target.reasoningEffort;
       modelRefreshIcon(this.button('read-level'),'刷新思考强度');
     }catch{
       if(this.levelRead===op)this.button('read-level').textContent='读取失败，重试';
@@ -455,6 +471,7 @@ export class ModelChatPanel {
   }
   private async readCatalog(){
     this.subscription.hide();
+    this.checkConnection=false;
     this.levels=undefined;this.renderedTarget=undefined;this.effort.cancel();
     this.probe?.abort();this.probe=undefined;
     const kind=this.route;
@@ -471,14 +488,20 @@ export class ModelChatPanel {
       if(kind==='codex'&&!this.catalog.length&&this.picker&&this.options.service.codexSubscription&&
          ['chat_codex_unavailable','chat_codex_login','chat_codex_unsupported'].includes(result.issue??'')){
         this.subscription.show(result.managed);this.catalogNotice=result.managed?'登录已失效，请退出后重新登录。':'';
-      }else this.catalogNotice=result.notice||(!this.catalog.length?(kind==='codex'?'本机 Codex 尚未列出可用模型。请在本机登录后刷新。':'点「管理服务商」添加云端或本机模型服务，再选择模型。'):'');
+      }else this.catalogNotice=result.notice||(!this.catalog.length?(kind==='codex'?'本机 Codex 尚未列出可用模型。请在本机登录后刷新。':
+        this.options.manageProviders?'还没有可选模型。请点「管理服务商」添加模型。':'还没有可选模型。请在「全局设置 → 模型服务商」添加模型。'):'');
     } catch(error) {
       if(!this.live()||this.probe!==probe)return;
-      this.catalogRead=true;this.catalogNotice=this.message(error,'无法读取模型目录。请核对本机 Bridge 和配对后刷新。');
+      const hint=connectionHint(error);
+      this.checkConnection=!!hint&&!(error instanceof BridgeError&&
+        (error.status===429||error.code==='auth_failed'&&!error.message.includes('配对')));
+      this.catalogRead=true;
+      this.catalogNotice=(hint??this.message(error,'暂时无法读取模型，请稍后刷新。'))+
+        (this.checkConnection&&!this.options.openConnectionSettings?'请打开「全局设置 → Hermes 连接」。':'');
     } finally {
       if(this.probe===probe){
         this.probe=undefined;
-        if(this.live()){this.knownCatalog.set(kind,{choices:this.catalog,notice:this.catalogNotice});this.renderCatalog();}
+        if(this.live()){this.knownCatalog.set(kind,{choices:this.catalog,notice:this.catalogNotice,checkConnection:this.checkConnection});this.renderCatalog();}
       }
     }
   }
@@ -504,6 +527,7 @@ export class ModelChatPanel {
       this.effort.set(target,this.levels?.[target.identity],effort,explicit);
     }
     if(target)this.picked[this.route]=target;
+    else if(!this.probe&&!this.field('effort').hidden)this.effort.set();
     const name=target?provider(target):'',kind=target?.kind??(this.route==='api'?'api':'codex');
     const groups=[...new Set(this.catalog.map(provider))];
     const targets=this.catalog.filter(t=>provider(t)===name),methods=[...new Set(targets.map(t=>t.kind))];
@@ -585,8 +609,12 @@ export class ModelChatPanel {
   }
   private async recover(){
     const chat=this.selectedChat(),pending=chat?.pending;
-    if(!chat||!pending||this.button('recover').hidden)return;
-    if(await this.action(()=>this.options.service.store.recover(this.options.scope,chat.id,pending.id),true))this.input().focus();
+    if(!chat||!pending||this.button('recover').hidden||this.button('recover').disabled)return;
+    if(await this.action(async()=>{
+      await this.options.service.store.recover(this.options.scope,chat.id,pending.id);
+      // This only unlocks the local draft. It cannot cancel a request already accepted upstream.
+      this.resumed=pending.state==='failed'?undefined:{id:chat.id,question:pending.question};
+    },true))this.input().focus();
   }
   private async send(){
     const chat=this.selectedChat(),draft=this.input().value,share=this.share;
@@ -599,6 +627,7 @@ export class ModelChatPanel {
       await this.flushDraft();if(!current())return;
       const prepare=share==='none'?undefined:()=>this.options.prepare!(share,draft);
       await this.options.service.send(this.options.scope,chat.id,draft,prepare,current);
+      if(this.resumed?.id===chat.id)this.resumed=undefined;
     }catch(error){if(this.live()&&this.selected===chat.id)this.error=error instanceof Error&&error.name==='AbortError'?'':this.message(error,'本轮请求未获确认，请核对状态。');}
     finally{this.submitting.delete(chat.id);if(this.live())await this.read();}
   }
@@ -638,7 +667,7 @@ export class ModelChatPanel {
     catch{if(this.live()){this.catalogNotice='未能打开服务商设置。请核对本机 Bridge 连接。';this.renderCatalog();}}
   }
   dispose(){
-    if(this.disposed)return;this.disposed=true;this.subscription.hide();this.levelRead?.abort();this.effort.cancel();this.probe?.abort();clearTimeout(this.timer);this.unsubscribe?.();this.renderer.dispose();
+    if(this.disposed)return;this.disposed=true;this.releaseMenu();this.subscription.hide();this.levelRead?.abort();this.effort.cancel();this.probe?.abort();clearTimeout(this.timer);this.unsubscribe?.();this.renderer.dispose();
     void this.flushDraft().catch(()=>{});
   }
 }

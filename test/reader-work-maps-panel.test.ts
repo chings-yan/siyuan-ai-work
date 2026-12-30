@@ -758,6 +758,12 @@ test('a confirmed rejected draft starts a new automatic map only on a click and 
     selected=replacement; h.panel.generationPreferenceChanged(); await settled();
     retry.click(); retry.click();
     await settled();
+    const doc=h.dom.window.document;
+    assert.deepEqual(h.capture,[]);
+    assert.match(doc.querySelector('[data-decision-message]')!.textContent!,/全文/);
+    doc.querySelector<HTMLButtonElement>('[data-decision-cancel]')!.click();await settled();
+    assert.deepEqual(h.capture,[]);assert.equal(sends.length,0);
+    retry.click();doc.querySelector<HTMLButtonElement>('[data-decision-accept]')!.click();await settled();
     assert.deepEqual(h.capture,['source']);
     assert.deepEqual(sends.map(send=>send.agent),['review']);
     assert.equal(sends[0].options?.replaceRejectedOperationId,first.operationId);

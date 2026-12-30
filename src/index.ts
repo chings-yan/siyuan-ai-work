@@ -14,6 +14,7 @@ import {forgetRoom} from './work/room-memory.ts';
 import {roomScopeKey} from './work/room-store.ts';
 import pluginManifest from '../plugin.json';
 import {DesktopBridge,DesktopBridgeError,privateAddress,privateEndpoint} from './work/desktop-bridge.ts';
+import {bindPickerBounds} from './work/picker-bounds.ts';
 import {pluginIdentity, markPluginRoot, scopePluginStyles} from './plugin-identity.ts';
 import {ProjectColors} from './work/project-color.ts';
 import {dropdown} from './work/surface.ts';
@@ -40,7 +41,6 @@ import {askDecision,chooseDecision,editDecision,cancelDecision} from './decision
 import { documentLinkConfirmation } from './work/document-link.ts';
 import { automaticHermes,localHermes,localProblem,oldBridgeGuidance,olderComponent,outdatedLocalBridge,unconfiguredDefaultServe,STUDIO_PARTIAL_READ_NOTICE,BridgeInspectionError,inspectLocalBridge,detectLocalBridge,validatedConnections,validConnectionId,connectionLabel,connectionAdvice,type BridgeInspection,type BridgeSettingsInput } from './work/connection-settings.ts';
 import {parseCompanionMetadata,type CompanionMetadata} from './work/connection-report.ts';
-import { bindDismissibleMenu } from './work/dismissible-menu.ts';
 import { SettingsDialog } from './work/settings-dialog.ts';
 import { WorkQuickPicker } from './work/quick-picker.ts';
 import {WorkbenchActionCenter,type Shortcut,type CenterTask,type CenterView} from './work/action-center.ts';
@@ -126,7 +126,7 @@ export default class HermesWorkbench extends Plugin {
  private todosToolbarAdded = false;
  private focusToolbarAdded = false;
  private focusShortcut?:WorkFocusShortcut;
- private dock:any; private floatingPanel?:HTMLElement; private styleElement?:HTMLStyleElement; private snapshot:Snapshot|null=null; private pendingProposal:FrozenProposal|null=null; private proposalNeedsReview=false; private recentBlockIds:string[]=[]; private observer?:RecentEditorObserver; private bridgeUrl=DEFAULT_BRIDGE_URL; private bridgeToken=''; private connectionText='Bridge 未配对'; private connectionOk=false; private connectionViews:ConnectionView[]=[]; private selectedConnectionId='serve-local'; private confirmedConnectionId?:string; private workLoadSeq=0; private newChatInFlight=false; private associationOpen=false; private associationRoot?:HTMLElement; private associationOverlay?:HTMLElement; private associationGeneration=0; private activeBindingKeys=new Set<string>(); private references=new ReferenceBasket(); private quoteSeq=0; private threads:ChatThread[]=[]; private activeThreadId=''; private pendingPinsByThread=new Map<string,ContextRef[]>(); private abortController?:AbortController; private sendInFlight=false; private activeRunPhase:'preparing'|'submitting'|null=null; private preSubmitCancelled=false; private activeRunChatId=''; private activeRunBridge?:{chatId:string;documentRootId:string;bridgeUrl:string;capabilityToken:string;runId?:string}; private mentionIndex=0; private mentionOpen=false; private readonly composingInputs=new WeakSet<HTMLTextAreaElement>(); private readonly mentionContexts=new WeakMap<HTMLElement,{textarea:HTMLTextAreaElement;explicit:boolean;current:()=>boolean}>(); private reconnectController?:ReconnectController;
+ private dock:any; private floatingPanel?:HTMLElement; private styleElement?:HTMLStyleElement; private snapshot:Snapshot|null=null; private pendingProposal:FrozenProposal|null=null; private proposalNeedsReview=false; private recentBlockIds:string[]=[]; private observer?:RecentEditorObserver; private bridgeUrl=DEFAULT_BRIDGE_URL; private bridgeToken=''; private connectionText=connectionStatus({hasToken:false,syncOk:false}); private connectionOk=false; private connectionViews:ConnectionView[]=[]; private selectedConnectionId='serve-local'; private confirmedConnectionId?:string; private workLoadSeq=0; private newChatInFlight=false; private associationOpen=false; private associationRoot?:HTMLElement; private associationOverlay?:HTMLElement; private associationGeneration=0; private activeBindingKeys=new Set<string>(); private references=new ReferenceBasket(); private quoteSeq=0; private threads:ChatThread[]=[]; private activeThreadId=''; private pendingPinsByThread=new Map<string,ContextRef[]>(); private abortController?:AbortController; private sendInFlight=false; private activeRunPhase:'preparing'|'submitting'|null=null; private preSubmitCancelled=false; private activeRunChatId=''; private activeRunBridge?:{chatId:string;documentRootId:string;bridgeUrl:string;capabilityToken:string;runId?:string}; private mentionIndex=0; private mentionOpen=false; private readonly composingInputs=new WeakSet<HTMLTextAreaElement>(); private readonly mentionContexts=new WeakMap<HTMLElement,{textarea:HTMLTextAreaElement;explicit:boolean;current:()=>boolean}>(); private reconnectController?:ReconnectController;
  private associationDirectory?:HermesSessionDirectory;
  private readonly sessionMemory = new SessionMemory();
  private readonly replyActivities=new ReplyActivityStore();
@@ -434,7 +434,11 @@ export default class HermesWorkbench extends Plugin {
  private todoDaily?:TodoDaily;
  private savedTodoFilters?:SavedFilters;
  private todoAlarms?:TodoAlarms;
- private readonly todoService=new TodoService(this.workflowStorage,new SiyuanTodoKernel());
+ private readonly todoService=new TodoService(this.workflowStorage,new SiyuanTodoKernel(),undefined,{
+  listNotebooks:()=>this.workHost.listNotebooks(),
+  searchDocuments:(term,books)=>this.workHost.searchDocuments(term,books),
+  open:async id=>{if(!this.disposed)await openTab({app:this.app,doc:{id,action:['cb-get-focus']}});}
+ });
  private readonly taskFocus=new TaskFocusController(this.focusTimer,this.todoService);
  private todoConnection(){
   return {bridgeUrl:this.bridgeUrl,capabilityToken:this.disposed||this.settingsSaving||this.lastSettingsSaveOutcome==='unknown'?undefined:this.bridgeToken};
@@ -471,6 +475,7 @@ export default class HermesWorkbench extends Plugin {
   }
   return this.todoDaily=daily;
  }
+ private unbindPickerBounds?:()=>void;
  private unbindTodos?:()=>void;
  private openTaskList(view:'all'|'today'|'later'='all',dockDocument?:Document){
   if(this.disposed)return;
@@ -672,6 +677,7 @@ export default class HermesWorkbench extends Plugin {
   this.addCommand?.({langKey:this.identity.key+'-calendar',langText:'日历 · '+this.identity.displayName,callback:()=>this.openCalendar()});
   this.addCommand?.({langKey:this.identity.key+'-todos',langText:taskLabels.tasks+' · '+this.identity.displayName,callback:()=>this.openTaskList()});
   this.dailyReminders();
+  this.unbindPickerBounds=bindPickerBounds(document,this.identity.key);
   this.unbindTodos=bindTodoCapture(this,seed=>this.openTodos(seed));
   this.workTab=new WorkNativeTab(this,this.openWorkbenchTab,(element,context,editors)=>this.mountWorkPage(element,context,editors),getAllTabs,{taskIntegration});
   this.addIcons(`<symbol id="${this.identity.iconId}" viewBox="0 0 32 32"><path d="M6 5h4v9h12V5h4v22h-4v-9H10v9H6V5Z"/><path d="m27 1 1 2 2 1-2 1-1 2-1-2-2-1 2-1 1-2Z"/></symbol><symbol id="${this.identity.todosIconId}" viewBox="0 0 32 32"><path fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" d="m4 9 3 3 6-7m4 4h11M4 22l3 3 6-7m4 4h11"/></symbol><symbol id="${this.identity.focusIconId}" viewBox="0 0 32 32"><g fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><circle cx="16" cy="18" r="10.5"/><path d="M13 3h6m-3 1v3m8 3 2-2m-10 5v5l3 2"/></g></symbol>`);
@@ -754,6 +760,7 @@ export default class HermesWorkbench extends Plugin {
   this.todoService.onCompleted=undefined;
   this.todoService.onChanged=undefined;this.todoAlarms?.dispose();this.todoAlarms=undefined;
   this.todoDaily?.dispose();this.todoDaily=undefined;
+  this.unbindPickerBounds?.();this.unbindPickerBounds=undefined;
   this.unbindTodos?.();this.unbindTodos=undefined;
   this.dailyDialog.abort();this.dailyNotes.dispose();
   this.calendarPanel?.dispose(false);this.calendarUsage?.dispose();this.calendarUsage=undefined;
@@ -799,15 +806,14 @@ export default class HermesWorkbench extends Plugin {
   if(!['serve','studio','legacy-api'].includes(chat.kind)||!['creating','pending','ready','unknown'].includes(chat.state)||!chat.chatId||!chat.connectionId||!chat.profile||!chat.documentRootId)throw new Error('Bridge Chat 响应不完整，不能保存正式关系');
   return {chatId:chat.chatId,workId,documentRootId:chat.documentRootId,connectionId:chat.connectionId,adapter:chat.kind,profile:chat.profile,storedSessionId:chat.storedSessionId,installId:chat.installId,title:chat.title,state:chat.state as ChatLink['state']};
  }
-  private renderConnectionChoices(root:HTMLElement){const choice=root.querySelector<HTMLSelectElement>('[data-connection-choice]');if(choice){const id=this.selectedConnection()?.id||this.selectedConnectionId;choice.innerHTML=renderConnectionChoices(this.connectionViews,id);choice.value=id;}const disabled=this.newChatInFlight||this.selectedConnection()?.kind==='legacy-api';root.querySelectorAll<HTMLButtonElement>('[data-action="new-thread"],[data-action="chat-menu-new"]').forEach(button=>button.disabled=disabled);}
+  private renderConnectionChoices(root:HTMLElement){const choice=root.querySelector<HTMLSelectElement>('[data-connection-choice]');if(choice){const id=this.selectedConnection()?.id||this.selectedConnectionId;choice.innerHTML=renderConnectionChoices(this.connectionViews,id);choice.value=id;}const disabled=this.associationOpen||this.newChatInFlight||this.selectedConnection()?.kind==='legacy-api';root.querySelectorAll<HTMLButtonElement>('[data-action="new-thread"],[data-action="chat-menu-new"]').forEach(button=>button.disabled=disabled);}
  private localRoute(){
   if(this.confirmedConnectionId&&this.confirmedConnectionId!==this.selectedConnectionId)return;
   return automaticHermes(this.connectionViews,this.confirmedConnectionId);
  }
  private selectedConnection(){return this.localRoute()??this.connectionViews.find(view=>view.id===this.selectedConnectionId);}
  private checkSelectedConnection(){const local=this.localRoute();if(local)return local;if(!this.confirmedConnectionId||this.confirmedConnectionId!==this.selectedConnectionId)throw Error('请先在「全局设置 → Hermes 连接」选择服务并检查连接，再新建或关联');const connection=this.selectedConnection();if(!connection)throw new Error('所选 Hermes 连接不可用，请刷新连接');if(connection.kind!=='legacy-api'&&connection.state!=='ready')throw new Error('Hermes 服务未连接，请检查服务或显式选择其他连接');if(connection.state==='offline'||connection.state==='auth_missing'||connection.state==='auth_failed'||connection.state==='incompatible'||connection.state==='install_changed'||connection.state==='install_mismatch')throw new Error('所选 Hermes 连接不可用，请核对后重试');return connection;}
-  private setChatMenuOpen(root:HTMLElement,open:boolean){const menu=root.querySelector<HTMLElement>('[data-chat-menu]'),button=root.querySelector<HTMLButtonElement>('[data-action="chat-actions-menu"]');if(!menu||!button)return;const next=open&&!this.associationOpen;menu.hidden=!next;button.setAttribute('aria-expanded',String(next));if(next)menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();}
-  private setAssociationOpen(root:HTMLElement,open:boolean){this.associationOpen=open;if(open){this.associationRoot=root;this.setChatMenuOpen(root,false);}else if(this.associationRoot===root)this.associationRoot=undefined;this.updateAssociationButtons(open);}
+  private setAssociationOpen(root:HTMLElement,open:boolean){this.associationOpen=open;if(open)this.associationRoot=root;else if(this.associationRoot===root)this.associationRoot=undefined;this.updateAssociationButtons(open);}
  private invalidateAssociationFor(root?:HTMLElement){if(!root||this.associationRoot!==root)return;this.associationGeneration++;this.associationDirectory?.dispose();this.associationDirectory=undefined;this.associationOverlay?.remove();this.associationOverlay=undefined;this.setAssociationOpen(root,false);}
  private async priorUnknownCandidate(workId:string|null,documentRootId:string,connection:ConnectionView,storedSessionId:string):Promise<{chatId:string;state:string;link?:ChatLink}|null>{
   const links=workId?await this.workStore.listChats(workId):await this.workStore.listDocumentChats(documentRootId);
@@ -1092,7 +1098,7 @@ export default class HermesWorkbench extends Plugin {
    const cancelPicker=()=>{
     if(bindingInFlight)return;
     closePicker();
-    if(sceneCurrent())root.querySelector<HTMLButtonElement>('[data-action=chat-actions-menu]')?.focus({preventScroll:true});
+    if(sceneCurrent())root.querySelector<HTMLButtonElement>('[data-action=associate-studio]')?.focus({preventScroll:true});
    };
    const directory=this.associationDirectory=new HermesSessionDirectory({
     mode:'choose',name:this.identity.key+'-studio-session',linkedHeading:scopeName,
@@ -1415,8 +1421,7 @@ export default class HermesWorkbench extends Plugin {
   root.querySelector<HTMLButtonElement>('[data-action="retry-connection"]')!.onclick=()=>void this.retryStatus(root);
   const resizeCleanup=bindComposerResize(root);
   const toolsCleanup=bindDockTools(root);
-  const menuCleanup=bindDismissibleMenu(root.querySelector('.sac-chat-menu-anchor'),root.querySelector('[data-chat-menu]'),root.querySelector('[data-action="chat-actions-menu"]'),()=>this.setChatMenuOpen(root,false));
-  this.viewCleanup.set(root,()=>{rooms.dispose();this.dockRooms.delete(root);events.abort();resizeCleanup();toolsCleanup();menuCleanup();const area=root.querySelector<HTMLElement>('[data-messages]');if(area)this.messageRenderers.get(area)?.dispose();for(const el of root.querySelectorAll<HTMLElement>('*')){el.onclick=null;el.onchange=null;}});
+  this.viewCleanup.set(root,()=>{rooms.dispose();this.dockRooms.delete(root);events.abort();resizeCleanup();toolsCleanup();const area=root.querySelector<HTMLElement>('[data-messages]');if(area)this.messageRenderers.get(area)?.dispose();for(const el of root.querySelectorAll<HTMLElement>('*')){el.onclick=null;el.onchange=null;}});
   this.renderConnection(root);this.ensureThread();this.renderThreads(root);this.renderMessages(root);this.renderReferences(root);this.activateDraft();this.renderStatus(root);applyGeneratingState(root,this.chatBusy());void this.workController.refreshFromEditor();if(this.bridgeToken&&!this.connectionOk)void this.refreshConnection();
  }
  private bind(root:HTMLElement,signal?:AbortSignal){this.bindChatActions(root);
@@ -1451,7 +1456,7 @@ export default class HermesWorkbench extends Plugin {
   root.querySelector<HTMLButtonElement>('[data-action="reconnect-hermes"]')!.onclick=async()=>{const button=root.querySelector<HTMLButtonElement>('[data-action="reconnect-hermes"]')!;if(!this.isHermesSurface(root)||button.disabled)return;button.disabled=true;try{await this.retryHermesConnection();}finally{if(this.chatViews.has(root))button.disabled=false;}};
   root.querySelector<HTMLButtonElement>('[data-action="review-send"]')!.onclick=()=>void this.reviewSend(root);
   root.querySelector<HTMLButtonElement>('[data-action="confirm-send-reviewed"]')!.onclick=()=>{if(!this.isHermesSurface(root))return;this.setStatus(root,'人工核对不会解除共享服务未决请求；请继续核对原会话与 Bridge 执行状态。');};
- root.querySelector<HTMLButtonElement>('[data-action="associate-studio"]')!.onclick=()=>this.associateFromDock(root);root.querySelector<HTMLButtonElement>('[data-action="dismiss-status"]')!.onclick=()=>this.setStatus(root,'');root.querySelector<HTMLSelectElement>('[data-thread-selector]')!.onchange=()=>void this.selectSession(root);root.querySelector<HTMLButtonElement>('[data-action="toggle-settings"]')!.onclick=()=>this.openSettings(root);root.querySelector<HTMLButtonElement>('[data-action="add-reference"]')!.onclick=()=>this.addCurrentReference(root);root.querySelector<HTMLButtonElement>('[data-action="mention-reference"]')!.onclick=()=>this.openReferencePicker(root);root.querySelector<HTMLButtonElement>('[data-action="snapshot"]')!.onclick=()=>this.takeSnapshot(root);root.querySelector<HTMLButtonElement>('[data-action="send-stop"]')!.onclick=()=>{if(!this.isHermesSurface(root))return;if(this.sendInFlight)void this.stopCurrentRun(root);else void this.send(root);};const textarea=root.querySelector<HTMLTextAreaElement>('textarea')!; textarea.addEventListener('input',()=>{this.saveDraft(root);for(const other of this.chatViews.keys())if(other!==root){const input=other.querySelector<HTMLTextAreaElement>('[data-composer] textarea');if(input)input.value=textarea.value;}this.updateMentionPicker(root);},{signal});textarea.addEventListener('compositionstart',()=>{this.composingInputs.add(textarea);this.closeMentionPicker(root);},{signal});textarea.addEventListener('compositionend',()=>{this.composingInputs.delete(textarea);this.updateMentionPicker(root);},{signal}); textarea.addEventListener('keydown',event=>{const refs=this.currentMentionCandidates(root);const action=mentionKeyAction({key:event.key,index:this.mentionIndex,count:refs.length,open:this.mentionOpen,isComposing:event.isComposing||this.composingInputs.has(textarea)});if(action.kind==='move'){event.preventDefault();this.mentionIndex=action.index;this.renderMentionPicker(root,refs);return;}if(action.kind==='choose'){event.preventDefault();const chosen=refs[action.index];if(chosen){this.chooseMentionReference(root,chosen);}this.closeMentionPicker(root);return;}if(action.kind==='close'){event.preventDefault();this.closeMentionPicker(root);return;}if(!this.mentionOpen&&!this.composingInputs.has(textarea)&&isSendKey(event)){event.preventDefault();void this.send(root);}},{signal});root.querySelector<HTMLFormElement>('[data-composer]')!.addEventListener('submit',event=>{event.preventDefault();if(!this.mentionOpen)void this.send(root);},{signal});textarea.addEventListener('blur',()=>{window.setTimeout(()=>{if(!signal?.aborted&&root.ownerDocument.activeElement!==textarea&&!root.querySelector('.sac-mention-option:hover'))this.closeMentionPicker(root);},0);},{signal});root.ownerDocument.addEventListener('pointerdown',event=>{const target=event.target as Element;if(!root.querySelector('.sac-mention-wrap')?.contains(target)&&!root.querySelector('[data-action="mention-reference"]')?.contains(target))this.closeMentionPicker(root);},{signal});}
+ root.querySelector<HTMLButtonElement>('[data-action="associate-studio"]')!.onclick=()=>this.associateFromDock(root);root.querySelector<HTMLButtonElement>('[data-action="dismiss-status"]')!.onclick=()=>this.setStatus(root,'');root.querySelector<HTMLSelectElement>('[data-thread-selector]')!.onchange=()=>void this.selectSession(root);root.querySelector<HTMLButtonElement>('[data-action="toggle-settings"]')!.onclick=()=>this.openSettings(root);root.querySelector<HTMLButtonElement>('[data-action="add-reference"]')!.onclick=()=>this.addCurrentReference(root);root.querySelector<HTMLButtonElement>('[data-action="mention-reference"]')!.onclick=()=>this.openReferencePicker(root);root.querySelector<HTMLButtonElement>('[data-action="snapshot"]')!.onclick=()=>{if(!this.preparing)void this.takeSnapshot(root,true);};root.querySelector<HTMLButtonElement>('[data-action="send-stop"]')!.onclick=()=>{if(!this.isHermesSurface(root))return;if(this.sendInFlight)void this.stopCurrentRun(root);else void this.send(root);};const textarea=root.querySelector<HTMLTextAreaElement>('textarea')!; textarea.addEventListener('input',()=>{this.saveDraft(root);for(const other of this.chatViews.keys())if(other!==root){const input=other.querySelector<HTMLTextAreaElement>('[data-composer] textarea');if(input)input.value=textarea.value;}this.updateMentionPicker(root);},{signal});textarea.addEventListener('compositionstart',()=>{this.composingInputs.add(textarea);this.closeMentionPicker(root);},{signal});textarea.addEventListener('compositionend',()=>{this.composingInputs.delete(textarea);this.updateMentionPicker(root);},{signal}); textarea.addEventListener('keydown',event=>{const refs=this.currentMentionCandidates(root);const action=mentionKeyAction({key:event.key,index:this.mentionIndex,count:refs.length,open:this.mentionOpen,isComposing:event.isComposing||this.composingInputs.has(textarea)});if(action.kind==='move'){event.preventDefault();this.mentionIndex=action.index;this.renderMentionPicker(root,refs);return;}if(action.kind==='choose'){event.preventDefault();const chosen=refs[action.index];if(chosen){this.chooseMentionReference(root,chosen);}this.closeMentionPicker(root);return;}if(action.kind==='close'){event.preventDefault();this.closeMentionPicker(root);return;}if(!this.mentionOpen&&!this.composingInputs.has(textarea)&&isSendKey(event)){event.preventDefault();void this.send(root);}},{signal});root.querySelector<HTMLFormElement>('[data-composer]')!.addEventListener('submit',event=>{event.preventDefault();if(!this.mentionOpen)void this.send(root);},{signal});textarea.addEventListener('blur',()=>{window.setTimeout(()=>{if(!signal?.aborted&&root.ownerDocument.activeElement!==textarea&&!root.querySelector('.sac-mention-option:hover'))this.closeMentionPicker(root);},0);},{signal});root.ownerDocument.addEventListener('pointerdown',event=>{const target=event.target as Element;if(!root.querySelector('.sac-mention-wrap')?.contains(target)&&!root.querySelector('[data-action="mention-reference"]')?.contains(target))this.closeMentionPicker(root);},{signal});}
  private currentMentionCandidates(root:HTMLElement){const textarea=root.querySelector<HTMLTextAreaElement>('[data-composer] textarea')!;if(this.mentionContexts.get(root)?.explicit)return this.references.list();const match=mentionQueryAtCursor(textarea.value,textarea.selectionStart,this.mentionMarkers());if(!match)return [];return filterMentionCandidates(this.references.list(),match.query);}
  private mentionMarkers(){return this.references.list().map((ref,index)=>referenceMarker(ref,index+1));}
  private mentionNumbers(){return new Map(this.references.list().map((r,i)=>[r.id,i+1]));}
@@ -1574,14 +1579,14 @@ export default class HermesWorkbench extends Plugin {
    }
   }catch(e:any){if(current())this.setStatus(root,`加入引用失败：${e.message}`);}
  }
- private async takeSnapshot(root:HTMLElement):Promise<Snapshot|null>{
+ private async takeSnapshot(root:HTMLElement,manual=false):Promise<Snapshot|null>{
   const version=++this.snapshotVersion,workId=this.workController.currentWorkId,chatId=this.activeThreadId,connection=this.connectionIdentity();
   const documentRootId=this.currentDocumentId();
   if(!isValidDocumentRootId(documentRootId)){this.setStatus(root,'请先打开一个思源文档');return null;}
   const current=()=>!this.disposed&&this.chatViews.has(root)&&version===this.snapshotVersion&&this.currentDocumentId()===documentRootId&&this.workController.currentWorkId===workId&&this.activeThreadId===chatId&&this.connectionIdentity()===connection;
   const editor=this.currentEditor();const input=extractEditorContext({document,activeProtyle:editor?.protyle?.element||null,rootID:documentRootId,recentBlockIds:this.recentBlockIds});
-  try{const enriched=await enrichEditorContext(input,id=>this.api('/api/block/getBlockKramdown',{id}));if(!current())return null;this.snapshot=buildSnapshot(enriched,{maxChars:12000});this.setStatus(root,'上下文已刷新');return this.snapshot;}
-  catch(e:any){if(current())this.setStatus(root,`读取上下文失败：${e.message}`);return null;}
+  try{const enriched=await enrichEditorContext(input,id=>this.api('/api/block/getBlockKramdown',{id}));if(!current())return null;this.snapshot=buildSnapshot(enriched,{maxChars:12000});if(manual)this.setStatus(root,'已重新读取当前文档。');return this.snapshot;}
+  catch{if(current())this.setStatus(root,'无法读取当前文档，请重新打开文档后再试。');return null;}
  }
  private async prepareRequestSnapshot(root:HTMLElement,documentId:string,choice:ContextChoice,refs:ReturnType<ReferenceBasket['list']>):Promise<Snapshot>{
   const base=await this.takeSnapshot(root);
@@ -1818,6 +1823,11 @@ export default class HermesWorkbench extends Plugin {
    report(attempted?`已尝试写入，结果需人工核对${failure?`（${failure.attempted}/${failure.total} 块已尝试）`:''}：${error instanceof Error?error.message:String(error)}；未决记录保留，勿重复写入。`:`未写入：${error instanceof Error?error.message:String(error)}${retained?'；未决记录未能解除，请先核对。':''}`);
   }finally{this.accepting=false;render();}
  }
+ private readerReturn({label,route}:ReturnType<WorkPage['readerOrigin']>){
+  return {label,open:async(current:()=>boolean)=>{
+   if(current()&&!this.disposed)await this.openWorkPage(route);
+  }};
+ }
  private async openWorkPage(route:WorkPageRoute):Promise<void>{
   const editor=this.currentEditor();
   const documentId=editor?.protyle?.block?.rootID||'';
@@ -1850,7 +1860,14 @@ export default class HermesWorkbench extends Plugin {
    }});
  }
  private openOrdinaryChat(element:HTMLElement,context:ModelChatMountContext){
-  const panel=new ModelChatPanel({...context,element,defaultTarget:()=>this.chatPreferences.resolve(context.scope),pluginName:this.identity.name,service:this.ordinaryChatService(),
+  const panel:ModelChatPanel=new ModelChatPanel({...context,element,defaultTarget:()=>this.chatPreferences.resolve(context.scope),pluginName:this.identity.name,service:this.ordinaryChatService(),
+   openConnectionSettings:opener=>{
+    const before=this.connectionIdentity();
+    this.openSettings(opener,'hermes',()=>{
+     if(!this.disposed&&this.modelChatPanels.has(panel)&&context.current()&&before!==this.connectionIdentity())
+      void panel.refresh().catch(()=>{});
+    });
+   },
    current:()=>!this.disposed&&context.current(),manageProviders:(opener,useCodex)=>this.openChatProviders(opener,useCodex)});
   this.modelChatPanels.add(panel);
   void panel.open().catch(()=>{if(element.isConnected&&context.current())element.textContent='未能打开模型对话，请重开后核对本机记录。';});
@@ -1901,7 +1918,7 @@ export default class HermesWorkbench extends Plugin {
   });
  }
  private async openDockRooms(root:HTMLElement,initial?:DockRoom){
-  this.setChatMenuOpen(root,false);
+
   const dock=this.dockRooms.get(root),doc=root.ownerDocument;
   if(!dock||this.associationOpen)return;
   const origin=foregroundNativeTabPanel(doc);
@@ -2033,13 +2050,11 @@ export default class HermesWorkbench extends Plugin {
  }
  private mountWorkPage(element:HTMLElement,context:WorkPageContext|null,editors?:Protyle[]):WorkPage{
   markPluginRoot(element,this.name);
-  const openMaterial=async(id:string,documentId:string,current:()=>boolean,mode:'document'|'pdf')=>{
+  const openMaterial=async(id:string,documentId:string,current:()=>boolean,mode:'document'|'pdf',selectedId=documentId)=>{
    if(this.disposed||!current())return;
    const reader=this.readerFeature;
    if(!reader)throw Error('阅读页暂不可用，请重新打开项目。');
-   await reader.openWorkSource(id,documentId,{label:'返回项目资料',open:async visible=>{
-    if(visible()&&!this.disposed)await this.openWorkPage({kind:'detail',workId:id,section:'documents'});
-   }},undefined,mode);
+   await reader.openWorkSource(id,documentId,this.readerReturn(page.readerOrigin(selectedId,undefined,id)),undefined,mode);
   };
   const preview=homeTodoSource(this.todoService);
   const page:WorkPage=new WorkPage(element,{taskIntegration,catalog:this.workCatalog,context,focusTimer:this.focusTimer,projectColors:this.projectColors,
@@ -2073,8 +2088,9 @@ export default class HermesWorkbench extends Plugin {
     setOnShelf:(entry,on)=>this.readingShelf.setOnShelf(entry,on),
     open:async(entry,current)=>{
      const active=()=>!this.disposed&&current();
+     const origin=this.readerReturn(page.readerOrigin(entry.sourceId,entry.workspaceId));
      if(!entry.workId)await this.readingShelf.verifyStandalone(entry,active);
-     if(active())await this.readerFeature!.reopenShelfReading(entry,active);
+     if(active())await this.readerFeature!.reopenShelfReading(entry,active,origin);
     }
    }:undefined,
    recentReading:this.canReadInWorkbench()?(id,titleOf)=>this.readerFeature!.recentReading(id,titleOf):undefined,
@@ -2085,19 +2101,19 @@ export default class HermesWorkbench extends Plugin {
    todos:workId=>this.openTodos({workId}),
    addTodo:workId=>this.openTodos({workId,compose:true}),
    modelChat:(id,current)=>{if(this.disposed||!current())return;const root=this.showChatDock('work');const scope=this.dockChatScope(root.ownerDocument);if(scope?.kind!=='work'||scope.id!==id)throw Error('请在此项目的详情页重新打开模型对话。');this.showModelConversation(root);},
-   resumeReading:this.canReadInWorkbench()?(id,reading,current)=>this.readerFeature!.resumeReading(id,reading,()=>!this.disposed&&current()):undefined,
+   resumeReading:this.canReadInWorkbench()?(id,reading,current)=>this.readerFeature!.resumeReading(id,reading,()=>!this.disposed&&current(),this.readerReturn(page.readerOrigin(reading.sourceId))):undefined,
    resumeDocument:async(id,documentId,current)=>{
     await this.workController.resumeWork(id,{documentId,isCurrent:()=>!this.disposed&&current(),beforeSelect:async()=>{
      await this.readerWorkContext.assertReviewSource(id,documentId);
     }});
     if(!this.disposed&&this.workController.currentWorkId===id)this.showChatDock('work');
    },
-   openReader:this.canReadInWorkbench()?async(id,current)=>{if(current()&&!this.disposed)await this.readerFeature?.openWork(id);}:undefined,
+   openReader:this.canReadInWorkbench()?async(id,current)=>{if(current()&&!this.disposed)await this.readerFeature?.openWork(id,this.readerReturn(page.readerOrigin()));}:undefined,
    classifyMaterial:(workId,row,next,current)=>this.workMaterials.classify(workId,row,next,()=>!this.disposed&&current()),
    resolveMaterial:(workId,row,current)=>this.workMaterials.resolve(workId,row,()=>!this.disposed&&current()),
    openSharedNote:async(documentId,current)=>{if(!this.disposed&&current())await openTab({app:this.app,doc:{id:documentId}});},
    openMaterial:this.canReadInWorkbench()?(id,documentId,current)=>openMaterial(id,documentId,current,'document'):undefined,
-   openPdfMaterial:this.canReadInWorkbench()?(id,documentId,current)=>openMaterial(id,documentId,current,'pdf'):undefined,
+   openPdfMaterial:this.canReadInWorkbench()?(id,documentId,current,selectedId)=>openMaterial(id,documentId,current,'pdf',selectedId):undefined,
    addPdfMaterial:this.canReadInWorkbench()?async(workId,file,current)=>{
     if(this.disposed||!current())return;
     const reader=this.readerFeature;
@@ -2173,12 +2189,14 @@ export default class HermesWorkbench extends Plugin {
   this.modelChatDocks.get(root)?.dispose();this.modelChatDocks.delete(root);this.modelControls.get(root)?.dispose();this.modelControls.delete(root);this.adoptionPanels.get(root)?.dispose();this.adoptionPanels.delete(root);this.adoptionSources.delete(root);this.knowledgePanels.get(root)?.dispose();this.knowledgePanels.delete(root);this.replySyncPanels.get(root)?.dispose();this.replySyncPanels.delete(root);this.activityPanels.get(root)?.dispose();this.activityPanels.delete(root);this.settingsDialog?.dispose();this.documentPanels.get(root)?.dispose();this.documentPanels.delete(root);this.quickPickers.get(root)?.dispose();this.quickPickers.delete(root);this.statusRetry.delete(root);this.operationNotices.delete(root);if(this.associationRoot===root)this.closeAssociation();if(this.chatViews.has(root))this.saveDraft(root);this.viewCleanup.get(root)?.();this.viewCleanup.delete(root);this.workController.detachRoot(root);this.chatViews.delete(root);}
  private chatBusy(){return [...this.modelControls.values()].some(control=>control.isSaving)||this.settingsSaving||this.sendInFlight||this.preparing||Boolean(this.abortController)||this.accepting||Boolean(this.answerAdoption?.isBusy);}
  private bindChatActions(root:HTMLElement):void{
-  root.querySelector<HTMLButtonElement>('[data-action="chat-actions-menu"]')!.onclick=()=>this.setChatMenuOpen(root,root.querySelector<HTMLElement>('[data-chat-menu]')!.hidden);
-  root.querySelector<HTMLButtonElement>('[data-action="chat-menu-new"]')!.onclick=()=>{this.setChatMenuOpen(root,false);void this.startNewChat(root);};
+  root.querySelector<HTMLButtonElement>('[data-action="chat-menu-new"]')!.onclick=()=>{void this.startNewChat(root);};
   root.querySelector<HTMLButtonElement>('[data-action="open-associated-chat"]')!.onclick=()=>this.openAssociatedChat(root);
  }
  private updateAssociationButtons(disabled:boolean):void {
-  for(const root of this.chatViews.keys())root.querySelectorAll<HTMLButtonElement>('[data-action="associate-studio"],[data-action="chat-actions-menu"]').forEach(button=>button.disabled=disabled);
+  for(const root of this.chatViews.keys()){
+   root.querySelectorAll<HTMLButtonElement>('[data-action="associate-studio"],[data-action="associate-hermes-room"]').forEach(button=>button.disabled=disabled);
+   this.renderConnectionChoices(root);
+  }
  }
  private closeAssociation(){this.associationGeneration++;this.associationDirectory?.dispose();this.associationDirectory=undefined;this.associationOverlay?.remove();this.associationOverlay=undefined;this.associationRoot=undefined;this.associationOpen=false;this.updateAssociationButtons(false);}
  private chatScopeKey(workId=this.workController.currentWorkId,documentId=this.workController.activeDocumentId||this.currentDocumentId()){return workId||JSON.stringify(['document',documentId]);}
@@ -2888,7 +2906,13 @@ export default class HermesWorkbench extends Plugin {
   const el=root.querySelector<HTMLElement>('[data-status]'),alert=root.querySelector<HTMLElement>('[data-status-alert]');
   if(el)el.textContent=detail;if(alert)alert.toggleAttribute('hidden',!detail&&!root.querySelector<HTMLElement>('[data-pending-chats]')?.textContent);
   const retryButton=root.querySelector<HTMLButtonElement>('[data-action="retry-connection"]');
-  if(retryButton){retryButton.hidden=Boolean(pending)||!detail||(!retry&&!(text.startsWith('Hermes · 未连接')&&Boolean(this.bridgeToken)));retryButton.disabled=false;retryButton.textContent=retry?'重试读取对话':'重连';retryButton.setAttribute('aria-label',retry?'重新读取 Hermes 对话':'重新连接 Hermes');}
+  if(retryButton){
+   const setup=!this.bridgeToken&&!this.resumePrivateStartup&&!this.operationNotices.get(root);
+   retryButton.hidden=Boolean(pending)||!detail||(!retry&&!setup&&!(text.startsWith('Hermes · 未连接')&&Boolean(this.bridgeToken)));
+   retryButton.disabled=false;
+   retryButton.textContent=retry?'重试读取对话':setup?'连接 Hermes':'重连';
+   retryButton.setAttribute('aria-label',retry?'重新读取 Hermes 对话':setup?'连接 Hermes':'重新连接 Hermes');
+  }
  }
  private async reviewSend(root:HTMLElement):Promise<void>{
   const draft=this.activeDraft,thread=this.ensureThread();if(!this.isHermesSurface(root)||!draft?.pending||!thread||this.chatBusy())return;
@@ -2924,7 +2948,11 @@ export default class HermesWorkbench extends Plugin {
   if(!this.isHermesSurface(root)||!button||button.hidden||button.disabled)return;
   const retry=this.statusRetry.get(root);
   button.disabled=true;
-  try{if(retry)await retry();else await this.retryHermesConnection();}
+  try{
+   if(retry)await retry();
+   else if(!this.bridgeToken&&!this.resumePrivateStartup)this.openSettings(button,'hermes');
+   else await this.retryHermesConnection();
+  }
   catch(error){this.setStatus(root,`重连失败：${connectionFailureMessage(error)}`,retry);}
   finally{if(this.chatViews.has(root))button.disabled=false;}
  }

@@ -112,3 +112,14 @@ test('单日大量活动按需展开，切换日期后回到紧凑视图',async 
   await h.click('[data-cal=more]');assert.equal(count(),118);assert.equal(h.get('[data-cal=more]'),null);
   await h.click('[data-date="2028-02-01"]');await h.click('[aria-current=date]');assert.equal(count(),41);
 });
+
+test('清除确认、记录设置、日历按顺序退出，焦点逐层返回',async t=>{
+  const h=create(t);await settle();await h.click('[data-cal=settings]');await h.click('[data-cal=clear]');
+  const esc=()=>h.doc.activeElement!.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+  esc();
+  assert.equal(h.closed(),0);assert.equal(h.get('[data-check]').hidden,true);
+  assert.equal(h.doc.activeElement,h.get('[data-cal=clear]'));
+  esc();assert.equal(h.closed(),0);assert.equal(h.get('[data-options]').hidden,true);
+  assert.equal(h.doc.activeElement,h.get('[data-cal=settings]'));
+  esc();assert.equal(h.closed(),1);assert.equal(h.doc.activeElement,h.from);assert.deepEqual(h.cleared,[]);
+});

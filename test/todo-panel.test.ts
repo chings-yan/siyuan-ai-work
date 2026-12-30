@@ -76,6 +76,45 @@ function fixture(seed:TodoSeed={},gate?:Promise<void>,overrides:Partial<PanelOpt
     counts:()=>({reads,writes,works,listeners,closed})};
 }
 
+test('空白点加号展开任务时间，重复点击不丢草稿，填写名称后一次保存',async t=>{
+  const f=fixture();t.after(()=>f.dom.window.close());await f.idle();
+  await f.click('.to-submit');
+  assert.equal(f.query('[data-add-schedule]').hidden,false);
+  assert.equal(f.doc.activeElement,f.input);
+  assert.equal(f.counts().writes,0);
+  const field=(name:string)=>f.query('[data-add] [name='+name+']') as HTMLInputElement;
+  field('day').value='2030-03-20';
+  field('clock').value='09:30';
+  field('endTime').value='11:30';
+  field('note').value='带上书';
+  await f.add('   ');
+  assert.equal(f.counts().writes,0);
+  assert.equal(f.doc.activeElement,f.input);
+  assert.equal(f.input.getAttribute('aria-invalid'),'true');
+  await f.add('读书会',true);
+  assert.equal(f.rows.length,1);
+  const task=(await f.service.read()).items[f.rows[0].id];
+  assert.equal(task.due,'2030-03-20T09:30');
+  assert.equal(task.endTime,'11:30');
+  assert.equal(task.note,'带上书');
+  assert.equal(f.input.hasAttribute('aria-invalid'),false);
+  assert.equal(f.query('[data-add-schedule]').hidden,true);
+});
+
+test('读取期间加号不可提交，读取完成后恢复并保留输入',async t=>{
+  let release!:()=>void;
+  const f=fixture({},new Promise<void>(r=>{release=r;}));
+  t.after(()=>{release();f.dom.window.close();});
+  const submit=f.query('.to-submit') as HTMLButtonElement;
+  assert.ok(submit.disabled);
+  f.input.value='准备会议';
+  f.input.dispatchEvent(new f.dom.window.Event('input'));
+  release();await f.idle();
+  assert.ok(!submit.disabled);
+  assert.equal(f.input.value,'准备会议');
+  assert.equal(f.counts().writes,0);
+});
+
 test('new inbox is opt-in, tasks are literal text, repeated submits cannot duplicate writes, and close releases listeners',async t=>{
   const f=fixture(); t.after(()=>f.dom.window.close());
   await f.idle();
@@ -83,6 +122,7 @@ test('new inbox is opt-in, tasks are literal text, repeated submits cannot dupli
   await f.add('明天下午3点联系供应商');
   assert.equal(f.counts().writes,0);
   assert.match(f.query('[role=status]').textContent!,/选择/);
+  assert.ok(f.doc.activeElement===f.query('[data-destination]'),'首次添加缺少保存位置时聚焦笔记本选择框');
   (f.query('[data-destination]') as HTMLSelectElement).value=box;
   f.query('.to-submit').click();
   f.query('.to-submit').click();
@@ -169,12 +209,17 @@ test('escaping collection settings refreshes immediately and revokes an expanded
   f.service.kernel.document=async()=>({id:docId,box,title:'测试资料'});
   f.rows.push({id:id(102),rootId:docId,box,done:false,title:'外部待办',updated:''});
   await f.click('[data-to=settings]');
+  assert.match(f.query('[data-settings]').textContent!,/从哪些文档收集任务/);
+  assert.match(f.query('[data-settings]').textContent!,/任务归属/);
   await f.click('[data-to=current]');
+  assert.match(f.query('[data-settings]').textContent!,/不会删除原文或任务/);
+  assert.match(f.query('[data-to=remove]').getAttribute('aria-label')!,/测试资料/);
   await f.click('[data-to=settings]');
   await f.click('[data-to=edit]');
   assert.ok(f.el.querySelector('[data-edit]'));
   await f.click('[data-to=settings]');
   await f.click('[data-to=remove]');
+  assert.match(f.query('[data-todo-notice]').textContent!,/原文和任务已保留/);
   f.el.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
   await f.idle();
   assert.equal(f.el.querySelector('article'),null);
@@ -608,6 +653,37 @@ test('新建任务可直接安排时间，列表和编辑器保留时间段，�
   await f.panel.dispose();
 });
 
+test('跨年任务在列表直接展示完整区间，快捷移动保留天数，清空或收为单日不会修改独立截止',async t=>{
+  const f=fixture({view:'all'});t.after(()=>f.dom.window.close());await f.idle();
+  const field=(name:string)=>f.query('[name='+name+']') as HTMLInputElement;
+  f.input.value='2030-12-31 21:30 清点库存';
+  await f.click('[data-to=schedule]');
+  assert.equal(field('endDay').min,'2030-12-31');
+  field('endDay').value='2031-01-02';
+  field('endTime').value='07:00';
+  field('deadlineDay').value='2031-01-05';
+  (f.query('[data-destination]') as HTMLInputElement).value=box;
+  await f.click('.to-submit');
+  const item=async()=>(await f.service.read()).items[f.rows[0].id];
+  assert.equal((await item()).endDay,'2031-01-02');
+  assert.match(f.query('time').textContent!,/2030-12-31 21:30–2031-01-02 07:00/);
+  await f.click('[data-to=edit]');
+  await f.click('[data-to=due-tomorrow]');
+  assert.equal(field('day').value,dayOffset(1));
+  assert.equal(field('endDay').min,dayOffset(1));
+  assert.equal(field('endDay').value,dayOffset(3));
+  assert.equal(field('deadlineDay').value,'2031-01-05');
+  await f.click('[data-to=due-clear]');
+  for(const name of ['day','endDay','clock','endTime'])assert.equal(field(name).value,'');
+  field('day').value=field('endDay').value='2031-01-01';
+  await f.click('[data-edit] [type=submit]');
+  assert.equal((await item()).due,'2031-01-01');
+  assert.equal((await item()).endDay,undefined);
+  assert.equal((await item()).endTime,undefined);
+  assert.equal((await item()).deadline,'2031-01-05');
+  await f.panel.dispose();
+});
+
 test('快捷添加处理时间冲突，不会在报错时写入原生块或丢掉已选时间',async t=>{
   const f=fixture({compose:true,dueDay:'2032-02-29'});t.after(()=>f.dom.window.close());await f.idle();
   const field=(s:string)=>f.query(s) as HTMLInputElement;
@@ -705,13 +781,42 @@ test('详情中的日期快捷键优先于名称解析，清除日期后重新�
   assert.equal(f.rows[0].title,'复盘会议');
 });
 
+test('更改项目首次点击即打开选项，取消不写入，缓存的项目列表不会自行弹出',async t=>{
+  const f=fixture();t.after(()=>f.dom.window.close());await f.idle();
+  await f.add('校对文稿',true);
+  const task=f.rows[0];
+  await f.service.update(task,{workId:work});
+  await f.click('[data-tab=all]');
+  const shown:string[]=[];
+  f.dom.window.HTMLSelectElement.prototype.showPicker=function(){shown.push(this.value);};
+  await f.click('[data-to=edit]');
+  assert.equal(f.counts().works,0);
+  assert.deepEqual(shown,[]);
+  await f.click('[data-to=works]');
+  assert.deepEqual(shown,[work]);
+  const owner=f.query('[data-edit] [name=work]') as HTMLSelectElement;
+  assert.equal(f.doc.activeElement,owner);
+  owner.value='';owner.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));
+  await f.click('[data-edit] [data-to=cancel]');
+  assert.equal((await f.service.read()).items[task.id].workId,work);
+  await f.click('[data-to=edit]');
+  assert.equal(f.query('[data-to=works]').hidden,true);
+  assert.deepEqual(shown,[work]);
+  await f.panel.dispose();
+});
+
 test('任务改归属前只复查所选工作区，已删除时保留收集箱记录和编辑内容',async t=>{
   const f=fixture({text:'校对摘要'},undefined,{works:async key=>key?[]:[{id:work,title:'临时工作区'}]});
   t.after(()=>f.dom.window.close());
   await f.idle();
   (f.query('[data-destination]') as HTMLSelectElement).value=box;
-  await f.click('.to-submit');await f.click('[data-to=edit]');await f.click('[data-to=works]');
-  (f.query('[name=work]') as HTMLSelectElement).value=work;
+  await f.click('.to-submit');await f.click('[data-to=edit]');
+  const owner=f.query('[name=work]') as HTMLSelectElement;
+  owner.showPicker=()=>{throw new f.dom.window.DOMException('用户操作已过期','NotAllowedError');};
+  await f.click('[data-to=works]');
+  assert.equal(f.doc.activeElement,owner);
+  assert.equal(f.query('[data-todo-notice]').textContent,'');
+  owner.value=work;
   const note=f.query('[data-edit] [name=note]') as HTMLTextAreaElement;
   note.value='仍在编辑';await f.click('[data-edit] [type=submit]');
   assert.match(f.el.textContent!,/所选项目暂不可用/);
@@ -841,6 +946,32 @@ test('只在选择时显示批量栏，取消不更改完成状态，批量分�
   await f.click('[data-tab=unscheduled]');
   assert.equal(f.el.querySelectorAll('article').length,1);
   assert.match(f.query('article').textContent!,/补充引用/);
+  await f.panel.dispose();
+});
+
+test('批量改期按每个任务自己的时长平移跨日区间，未排期项不继承结束日期',async t=>{
+  const f=fixture({view:'all'});t.after(()=>f.dom.window.close());await f.idle();
+  const field=(key:string)=>f.query(key) as HTMLInputElement;
+  await f.add('2031-01-01 22:00 夜班',true);
+  await f.click('[data-to=edit]');
+  field('[name=endDay]').value='2031-01-03';
+  field('[name=endTime]').value='06:30';
+  field('[name=deadlineDay]').value='2031-01-10';
+  await f.click('[data-edit] [type=submit]');
+  await f.add('整理报告');
+  await f.click('[data-to=select]');
+  await f.click('[data-all-page]');
+  field('[data-batch] input[type=date]').value='2032-02-28';
+  field('[data-batch] input[type=time]').value='19:30';
+  await f.click('[data-to=batch-save]');
+  const {items}=await f.service.read();
+  const [overnight,report]=f.rows.map(t=>items[t.id]);
+  assert.equal(overnight.due,'2032-02-28T19:30');
+  assert.equal(overnight.endDay,'2032-03-01');
+  assert.equal(overnight.endTime,'04:00');
+  assert.equal(overnight.deadline,'2031-01-10');
+  assert.equal(report.due,overnight.due);
+  assert.equal(report.endDay,undefined);
   await f.panel.dispose();
 });
 
@@ -1173,7 +1304,7 @@ test('计划已过和已逾期分开，主日期跟着命中条件，添加不�
   await set('data-period','missed');
   assert.equal(f.el.querySelectorAll('article').length,1);
   assert.match(f.query('article').textContent!,/应改期/);
-  assert.match(f.query('time').textContent!,/待改期/);
+  assert.match(f.query('time').textContent!,/原计划/);
   await set('data-period','overdue');
   assert.equal(f.el.querySelectorAll('article').length,1);
   assert.match(f.query('article').textContent!,/已超时/);
@@ -1462,4 +1593,47 @@ test('批量移到收集箱会解除组内关系，关闭面板期间取消确�
   assert.deepEqual(items[a.id].related,[b.id]);
   assert.equal(items[b.id].workId,work);
   assert.equal(f.doc.querySelector('[data-move-warning]'),null);
+});
+
+test('移除一个收集来源时，双击不应误移下一篇文档，原任务与项目归属仍在',async t=>{
+  const f=fixture({view:'all'});t.after(()=>f.dom.window.close());
+  await f.idle();
+  for(const n of [21,22]){
+    const source=id(n);
+    await f.service.setScope({kind:'document',id:source,box,title:'资料'+n},true);
+    const row={id:id(100+n),rootId:source,box,title:'记录'+n,done:false,updated:''};
+    f.rows.push(row);
+    await f.service.update(row,{workId:work,due:todayKey(),deadline:''});
+  }
+  const before=(await f.service.read()).items;
+  await f.click('[data-to=settings]');
+  await f.click('[data-to=remove]');
+  f.query('[data-to=remove]').dispatchEvent(new f.dom.window.MouseEvent('click',{bubbles:true,detail:2}));
+  await f.idle();
+  const current=await f.service.read();
+  assert.deepEqual(current.scopes.map(s=>s.id),[id(22)]);
+  assert.deepEqual(current.items,before);
+  assert.deepEqual(f.rows.map(r=>r.title),['记录21','记录22']);
+  await f.click('[data-to=settings]');
+  assert.equal(f.el.querySelectorAll('article').length,1);
+  assert.equal(f.query('article').dataset.id,id(122));
+});
+
+test('任务编辑到一半切换收集范围或刷新时，先提示处理草稿',async t=>{
+  const f=fixture({view:'all'});t.after(()=>f.dom.window.close());await f.idle();
+  await f.add('阅读日记',true);
+  await f.click('[data-to=edit]');
+  const note=f.query('[data-edit] [name=note]') as HTMLTextAreaElement;
+  note.value='这段记录还没保存';
+  note.dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));
+  for(const action of ['settings','reload','edit']){
+    await f.click('[data-to='+action+']');
+    assert.ok(f.query('[data-settings]').hidden);
+    assert.equal(f.query('[data-edit] [name=note]'),note);
+    assert.equal(note.value,'这段记录还没保存');
+    assert.match(f.query('[data-todo-notice]').textContent!,/先保存或取消/);
+  }
+  await f.click('[data-to=cancel]');
+  await f.click('[data-to=settings]');
+  assert.equal(f.query('[data-settings]').hidden,false);
 });

@@ -150,7 +150,8 @@ test('a document route, editor, Reader and classification all keep targeting the
     await v.click(original,'document');await v.click(original,'read-material');
     assert.deepEqual(v.opened,[['editor',notesId],['reader',notesId]]);
     original.querySelector<HTMLSelectElement>('[data-material-class]')!.value='note';
-    await v.click(original,'classify-material');
+    original.querySelector('[data-material-class]')!.dispatchEvent(new v.root.ownerDocument.defaultView!.Event('change',{bubbles:true}));
+    await new Promise<void>(resolve=>setTimeout(resolve,0));
     assert.equal(v.member().closest<HTMLElement>('[data-material-category]')?.dataset.materialCategory,'note');
     assert.equal(v.root.ownerDocument.activeElement,v.member());
     assert.equal(v.root.querySelectorAll('[data-material-category="note"] [data-material-id="'+notesId+'"]').length,3);

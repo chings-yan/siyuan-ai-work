@@ -18,6 +18,8 @@ export const timelineStyles=`
 .sac-time-key span{display:inline-flex;align-items:center;gap:6px}
 .sac-time-key span:before,.sac-time-point:after{content:"";display:block;border-radius:50%;background:var(--hwb-project,var(--hwb-label));width:9px;height:9px}
 .sac-time-key span:first-child:before{width:20px;border-radius:3px;background:var(--hwb-line);box-shadow:inset 2px 0 var(--hwb-label)}
+.sac-time-key [data-range-key][hidden]{display:none}
+.sac-time-key [data-range-key]:before{width:20px;box-sizing:border-box;border-radius:3px;background:var(--hwb-wash);border:1px dashed var(--hwb-label)}
 .sac-time-key span:last-child:before,.sac-time-point[data-deadline]:after{border-radius:2px;transform:rotate(45deg);background:var(--hwb-paper);border:2px solid var(--hwb-project,var(--hwb-label));box-sizing:border-box}
 .sac-time-window{overflow:auto;overscroll-behavior-inline:contain;border-block:1px solid var(--hwb-line);max-height:min(630px,68cqh)}
 .sac-time-window:focus-visible{outline:2px solid var(--hwb-accent)}
@@ -41,6 +43,12 @@ export const timelineStyles=`
 .sac-time-track button{grid-row:1;min-height:24px;padding:0 3px;font-size:12px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 .sac-time-track .sac-time-bar{margin:0 3px;border-radius:6px;background:color-mix(in srgb,var(--hwb-project) 23%,var(--hwb-paper));box-shadow:inset 3px 0 var(--hwb-project);color:var(--hwb-ink)}
 .sac-time-track .sac-time-bar:enabled:hover{background:color-mix(in srgb,var(--hwb-project) 34%,var(--hwb-paper))}
+.sac-time-track .sac-time-bar[data-inferred]{box-shadow:none;border:1px dashed var(--hwb-project);background:color-mix(in srgb,var(--hwb-project) 9%,var(--hwb-paper))}
+[data-time-id] .sac-time-track .sac-time-bar{min-height:20px;border-radius:5px;background:color-mix(in srgb,var(--hwb-project) 31%,var(--hwb-paper));box-shadow:inset 0 -2px var(--hwb-project)}
+[data-time-id] .sac-time-track .sac-time-bar:enabled:hover{background:color-mix(in srgb,var(--hwb-project) 42%,var(--hwb-paper))}
+[data-time-id] .sac-time-track .sac-time-bar[data-paired]{min-height:17px;line-height:16px;transform:translateY(-8px)}
+.sac-time-track button.sac-time-bar[data-before]{margin-left:0;border-left:0;border-radius:0 5px 5px 0}
+.sac-time-track button.sac-time-bar[data-after]{margin-right:0;border-right:0;border-top-right-radius:0;border-bottom-right-radius:0}
 .sac-time-track .sac-time-point{justify-self:center;display:grid;place-items:center;width:24px}
 .sac-time-track .sac-time-point[data-paired]{min-height:16px;transform:translateY(-8px)}
 .sac-time-track .sac-time-point[data-paired][data-deadline]{transform:translateY(8px)}
@@ -60,6 +68,9 @@ export const timelineStyles=`
 .sac-time-linked{position:relative}
 .sac-time-linked>svg{position:absolute;inset:0 0 0 var(--left);width:calc(100% - var(--left));height:100%;pointer-events:none;fill:none;stroke:var(--hwb-project);opacity:.55;stroke-width:1.5}
 .sac-time-name .sac-time-dep{width:12px;height:12px;flex:none;stroke:var(--hwb-label);fill:none;stroke-width:1.6;stroke-linejoin:round;stroke-linecap:round}
+.sac-time-track[data-time-draw]{cursor:crosshair;user-select:none}
+@container time-line (min-width:630px){.sac-time-track[data-time-draw]{touch-action:pan-y}}
+.sac-time-track[data-dragging]{cursor:ew-resize}
 .sac-time-track button[data-time-drag]{cursor:grab;touch-action:pan-y;user-select:none;position:relative}
 .sac-time-track button[data-time-drag].sac-time-out{position:sticky}
 .sac-time-track button[data-dragging]{opacity:.42;cursor:grabbing}
@@ -68,7 +79,8 @@ export const timelineStyles=`
 .sac-time-track [data-time-grip=end]{right:0}
 .sac-time-track [data-time-grip]:after{content:'';width:2px;height:12px;border-radius:1px;background:var(--hwb-project);opacity:.45}
 .sac-time-track [data-time-grip=start]:after{margin-inline-start:3px}
-.sac-time-track .sac-time-bar:is(:hover,:focus-visible) [data-time-grip]:after{opacity:1;background:var(--hwb-ink)}
+.sac-time-track .sac-time-point [data-time-grip]:after{opacity:0;margin:0}
+.sac-time-track button:is(:hover,:focus-visible) [data-time-grip]:after{opacity:1;background:var(--hwb-ink)}
 .sac-time-track [data-time-hover]{background:var(--hwb-soft);color:var(--hwb-link)}
 .sac-time-ghost,.sac-time-preview{pointer-events:none;border-radius:5px;z-index:1}
 .sac-time-ghost{grid-row:1;margin-inline:2px;height:26px;border:1px dashed var(--hwb-project);background:color-mix(in srgb,var(--hwb-project) 15%,transparent)}

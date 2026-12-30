@@ -1,7 +1,7 @@
 import {isValidDocumentRootId as validId} from '../core.ts';
 import {dayOffset} from './date.ts';
 import {scopesOf,within} from './projection.ts';
-import {deadlineOf,sameOccurrence,validDate} from './timing.ts';
+import {deadlineOf,planEndDay,shiftEndDay,sameOccurrence,validDate} from './timing.ts';
 import type {TodoMeta,TodoState} from './service.ts';
 import type {TodoKernel} from './types.ts';
 
@@ -15,10 +15,10 @@ export function samePredecessors(a?:string[],b?:string[]){
 
 // Compact receipts live only as long as the view's last undo. Never put them
 // in the journal or retain an entire task snapshot, document or task title.
-const keys=['due','endTime','deadline','dependsOn'] as const;
+const keys=['due','endDay','endTime','deadline','dependsOn'] as const;
 export function schedule(m:TodoMeta):TodoMeta {
-  const {rootId,box,workId,due,endTime,deadline,dependsOn,reminder,repeat}=m;
-  return {rootId,box,workId,due,endTime,deadline,dependsOn,reminder,repeat};
+  const {rootId,box,workId,due,endDay,endTime,deadline,dependsOn,reminder,repeat}=m;
+  return {rootId,box,workId,due,endDay,endTime,deadline,dependsOn,reminder,repeat};
 }
 type Delta={before:TodoMeta;after:TodoMeta};
 export interface ScheduleUndo {readonly taskId:string}
@@ -26,18 +26,25 @@ const undos=new WeakMap<ScheduleUndo,Map<string,Delta>>();
 const results=new WeakMap<TodoState,{undo?:ScheduleUndo;notice:string}>();
 export const getScheduleUndo=(state:TodoState)=>results.get(state)?.undo;
 export const scheduleNotice=(state:TodoState)=>results.get(state)?.notice??'';
+export interface DateChange {id:string;before:string;after:string;beforeEnd?:string;afterEnd?:string;late:boolean}
+function rangeEnd(m:TodoMeta){
+  return m.endDay&&m.endDay+(m.endTime?'T'+m.endTime:'');
+}
+export const shiftLabel=(start:string,end?:string)=>start.replace('T',' ')+(end?'–'+end.replace('T',' '):'');
 export function scheduleShifts(state:TodoState){
   const token=getScheduleUndo(state);
-  const shifts:{id:string;before:string;after:string;late:boolean}[]=[];
+  const shifts:DateChange[]=[];
   if(token)for(const [id,{before,after}] of undos.get(token)!){
     if(before.due&&after.due&&before.due!==after.due)
-      shifts.push({id,before:before.due,after:after.due,late:isLate(after)});
+      shifts.push({id,before:before.due,after:after.due,late:isLate(after),
+        ...before.endDay&&{beforeEnd:rangeEnd(before)},...after.endDay&&{afterEnd:rangeEnd(after)}});
   }
   return shifts;
 }
 function isLate(m:TodoMeta){
   const deadline=deadlineOf(m);
-  return !!deadline&&!!m.due&&deadline<(deadline.length===10?m.due.slice(0,10):m.due);
+  const finish=rangeEnd(m)??m.due;
+  return !!deadline&&!!finish&&deadline<(deadline.length===10?finish.slice(0,10):finish);
 }
 const stale=()=>Error('任务或前置关系已变化，请刷新后重试。');
 const cycle=()=>Error('任务不能互相等待，请移除形成循环的前置任务。');
@@ -106,7 +113,7 @@ export async function scheduleChanges(kernel:TodoKernel,before:TodoState,next:To
     if(m?.dependsOn?.some(p=>!old?.dependsOn?.includes(p)))checkAncestors(items,id,m.dependsOn);
     if(!m?.workId&&m?.dependsOn?.length&&!moved.has(id))throw Error('请选择项目后再关联前置任务。');
     if(!undo&&old?.workId===m?.workId&&old?.due?.slice(0,10)===m?.due?.slice(0,10)&&
-       old?.repeat===m?.repeat&&samePredecessors(old?.dependsOn,m?.dependsOn))continue;
+       old?.endDay===m?.endDay&&old?.repeat===m?.repeat&&samePredecessors(old?.dependsOn,m?.dependsOn))continue;
     if(old?.workId)owners.add(old.workId);
     if(m?.workId)owners.add(m.workId);
   }
@@ -202,7 +209,7 @@ export async function scheduleChanges(kernel:TodoKernel,before:TodoState,next:To
     if(!m.due)continue;
     let last='';
     for(const parent of parents.get(id)??[]){
-      const day=items[parent].due?.slice(0,10);
+      const day=planEndDay(items[parent]);
       if(day&&!done.has(parent)&&day>last)last=day;
     }
     if(last>=m.due.slice(0,10)){
@@ -211,10 +218,10 @@ export async function scheduleChanges(kernel:TodoKernel,before:TodoState,next:To
       if(!validDate(day))throw Error('任务顺延超出日期范围，本次未修改。');
       // Legacy plans double as deadlines until the first move. Pin that
       // deadline exactly like a manual drag in Calendar.
-      m=items[id]={...m,due:day+m.due.slice(10),deadline:m.deadline??m.due};
+      m=items[id]={...m,due:day+m.due.slice(10),...m.endDay&&{endDay:shiftEndDay(m,day)},deadline:deadlineOf(m)??''};
       shifted++;
     }
-    if(m.due!==before.items[id]?.due){
+    if(m.due!==before.items[id]?.due||m.endDay!==before.items[id]?.endDay){
       if(isLate(m))late++;
       if(changes&&before.items[id])changes.set(id,{before:schedule(before.items[id]),after:schedule(m)});
     }

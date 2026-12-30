@@ -1,12 +1,13 @@
 import {categoryNames} from '../category.ts';
 import {scopesOf,within} from '../todos/projection.ts';
-import {deadlineOf} from '../todos/timing.ts';
+import {dayOffset} from '../todos/date.ts';
+import {deadlineOf,planEndDay} from '../todos/timing.ts';
 import {inWorkGroup,type WorkGroupScope,type NativeTodo} from '../todos/types.ts';
 import type {TodoService,TodoMeta} from '../todos/service.ts';
 
 type Source=Pick<TodoService,'read'|'kernel'>;
 export interface Due {
-  kind:'task';day:string;id:string;title:string;time:string;endTime?:string;done:boolean;category?:string;
+  kind:'task';day:string;id:string;title:string;time:string;endDay?:string;endTime?:string;done:boolean;category?:string;
   inProgress?:boolean;deadline?:string;source?:string;workId?:string;
 }
 
@@ -47,7 +48,7 @@ export async function visitDue(service:Source,start:string,end:string,current:()
   onCategories?.(categoryNames(state.items,group));
   function include(id:string){
     const item=state.items[id],day=item.due?.slice(0,10);
-    if(day&&day>=start&&day<=end&&inWorkGroup(group,item.workId)&&(category===undefined||(item.category??'')===category)&&
+    if(day&&day<=end&&planEndDay(item)!>=start&&inWorkGroup(group,item.workId)&&(category===undefined||(item.category??'')===category)&&
        (item.manual||within(scopes,item)))ids.push(id);
   }
   if(onlyId!==undefined){
@@ -59,9 +60,25 @@ export async function visitDue(service:Source,start:string,end:string,current:()
   if(ids.length&&current())await load();
 }
 
+// Clip before iterating, including tasks that started before this page.
+// Cache at most one successor per visible day, not a date array per task.
+export function visibleDays(start:string,end:string){
+  const next=new Map<string,string>();
+  return (first:string,last:string|undefined,visit:(date:string)=>void)=>{
+    let date=first<start?start:first;
+    const stop=(last??first)<end?(last??first):end;
+    while(date<=stop){
+      visit(date);
+      if(date===stop)break;
+      if(!next.has(date))next.set(date,dayOffset(1,date));
+      date=next.get(date)!;
+    }
+  };
+}
+
 export async function dueDays(service:Source,start:string,end:string,current:()=>boolean,group?:WorkGroupScope,category?:string){
-  const days=new Set<string>();
-  await visitDue(service,start,end,current,(_,m)=>days.add(m.due!.slice(0,10)),undefined,category,undefined,group);
+  const days=new Set<string>(),each=visibleDays(start,end);
+  await visitDue(service,start,end,current,(_,m)=>each(m.due!.slice(0,10),m.endDay,day=>days.add(day)),undefined,category,undefined,group);
   return days;
 }
 
@@ -69,7 +86,7 @@ export async function dueItems(service:Source,month:string,current:()=>boolean,g
   const items:Due[]=[];
   await visitDue(service,month+'-01',month+'-31',current,(t,m)=>items.push({
     kind:'task',id:t.id,title:t.title,done:t.done,day:m.due!.slice(0,10),time:m.due!.slice(11),
-    ...m.workId&&{workId:m.workId},...m.endTime&&{endTime:m.endTime},...m.category&&{category:m.category},
+    ...m.endDay&&{endDay:m.endDay},...m.workId&&{workId:m.workId},...m.endTime&&{endTime:m.endTime},...m.category&&{category:m.category},
     ...t.marker==='/'&&{inProgress:true},deadline:deadlineOf(m),...m.source&&{source:m.source}
   }),undefined,category,undefined,group);
   return items.sort((x,y)=>Number(x.done)-Number(y.done)||(x.time||'~').localeCompare(y.time||'~'));

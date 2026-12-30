@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import {TodoPanel} from '../src/todos/panel.ts';
 import {TodoService,type TodoMeta,type TodoState} from '../src/todos/service.ts';
+import {alarmTime} from '../src/todos/timing.ts';
 import {todayKey,dayOffset} from '../src/todos/date.ts';
 import {within} from '../src/todos/projection.ts';
 import {SiyuanTodoKernel} from '../src/todos/siyuan.ts';
@@ -63,13 +64,17 @@ test('任务分区共用一次读取，任务只出现一次，切换列表再�
   assert.equal(f.info.reads,1);
   assert.equal(f.host.querySelectorAll('[data-lane]').length,4);
   assert.equal(f.host.querySelectorAll('article').length,1);
-  assert.match(f.get('[data-lane=today] time').textContent!,/待改期/);
+  assert.match(f.get('[data-lane=today] time').textContent!,/原计划/);
+  assert.doesNotMatch(f.get('[data-lane=today] article').textContent!,/逾期/);
+  assert.equal(f.get('[data-board-basis]').textContent,'按计划日');
+  assert.equal(f.get('[data-board-basis]').hidden,false);
   assert.equal(f.panel.snapshot().layout,'board');
   const input=f.get('[data-title]') as HTMLInputElement;
   input.value='明天读书';
   await f.click('[data-layout=list]');
   assert.equal(f.host.querySelector('[data-lane]'),null);
   assert.equal(f.panel.snapshot().layout,'list');
+  assert.equal(f.get('[data-board-basis]').hidden,true);
   assert.ok(!f.get('[data-main] nav').hidden);
   await f.click('[data-layout=board]');
   assert.equal(input.value,'明天读书');
@@ -203,4 +208,68 @@ test('已完成卡片使用特殊标记时拒绝可能破坏原标记的拖动',
   await f.click('[data-choice=today]');
   assert.match(f.get('[data-todo-notice]').textContent!,/自定义标记/);
   assert.equal(f.info.toggles,0);assert.equal(f.info.writes,0);
+});
+
+
+test('只设今晚截止的任务在待安排和今天共用一条记录，列表完成后回到分区可撤销',async t=>{
+  const f=await board(t,{deadline:today+'T20:30'});
+  const key=f.rows[0].id;
+  assert.equal(f.get('[data-lane=unscheduled] time').textContent,'今天截止 20:30');
+  assert.equal(f.host.querySelectorAll('article').length,1);
+  await f.click('[data-layout=list]');
+  await f.click('[data-tab=today]');
+  assert.equal(f.get('article').dataset.id,key);
+  assert.equal(f.get('article time').textContent,'今天截止 20:30');
+  await f.click('[data-to=toggle]');
+  await f.click('[data-layout=board]');
+  assert.equal(f.get('[data-lane=done] article').dataset.id,key);
+  assert.equal(f.item().due,undefined);
+  await f.click('[data-to=undo]');
+  assert.equal(f.get('[data-lane=unscheduled] article').dataset.id,key);
+  assert.equal(f.item().deadline,today+'T20:30');
+  assert.equal(f.info.toggles,2);
+});
+
+test('计划在未来而今天截止时，未来分区和今天列表都显示计划时段与截止时间',async t=>{
+  const f=await board(t,{due:future+'T09:30',endTime:'10:45',deadline:today+'T18:00'});
+  assert.equal(f.get('[data-lane=later] time').textContent,'今天截止 18:00');
+  assert.match(f.get('[data-lane=later] article').textContent!,/计划 .*09:30–10:45/);
+  await f.click('[data-layout=list]');await f.click('[data-tab=today]');
+  assert.equal(f.get('article time').textContent,'今天截止 18:00');
+  assert.equal(f.host.querySelectorAll('article').length,1);
+  await f.click('[data-tab=later]');
+  assert.match(f.get('article time').textContent!,/计划 .*09:30–10:45/);
+  assert.match(f.get('article').textContent!,/今天截止 18:00/);
+  assert.equal(f.info.writes,0);
+});
+
+test('今天计划、逾期和已错过的单独计划含义不同，今天列表不显示错过的单独计划',async t=>{
+  const f=await board(t,{due:today+'T09:00',endTime:'10:00',deadline:''},false,false,3);
+  const first=f.rows[0].id,late=f.rows[1].id,past=f.rows[2].id;
+  f.state.items[late].deadline=dayOffset(-1);
+  f.state.items[past].due=dayOffset(-1)+'T13:00';delete f.state.items[past].endTime;
+  await f.click('[data-layout=list]');await f.click('[data-tab=today]');
+  assert.equal(f.get('[data-id="'+first+'"] time').textContent,'今天计划 09:00–10:00');
+  assert.match(f.get('[data-id="'+late+'"] time.to-late').textContent!,/逾期/);
+  assert.match(f.get('[data-id="'+late+'"]').textContent!,/今天计划 09:00–10:00/);
+  assert.equal(f.host.querySelector('[data-id="'+past+'"]'),null);
+});
+
+
+test('月末重复任务在分区连点两次只推进一期，列表中撤销后恢复原截止提醒',async t=>{
+  const f=await board(t,{due:'2028-01-31T09:00',endTime:'10:00',deadline:'2028-02-01T16:00',
+    reminder:'deadline-15',repeat:'monthly'});
+  const before=structuredClone(f.item());
+  f.get('[data-to=toggle]').click();
+  f.get('[data-to=toggle]').click();
+  await f.idle();
+  assert.equal(f.item().due,'2028-02-29T09:00');
+  assert.equal(f.item().deadline,'2028-03-01T16:00');
+  assert.equal(alarmTime(f.item()),Date.parse('2028-03-01T15:45'));
+  assert.equal(f.info.completed,1);
+  assert.equal(f.info.toggles,0);
+  await f.click('[data-layout=list]');await f.click('[data-to=undo]');
+  assert.equal(alarmTime(f.item()),Date.parse('2028-02-01T15:45'));
+  assert.deepEqual(f.item(),before);
+  assert.equal(f.rows.length,1);
 });

@@ -54,7 +54,12 @@ test('a completed older guide offers explicit update; an older Bridge does not s
   assert.equal(button.hidden,false);assert.equal(button.textContent,'更新导读');assert.equal(f.calls(),0);
   assert.match(f.host.querySelector('[data-study-budget]')!.textContent!,/重新调用.*旧结果保留/);
   button.click();await tick();assert.equal(f.calls(),0);assert.match(f.host.querySelector('[data-study-status]')!.textContent!,/更新配套 Bridge/);
-  f.service.describe=async()=>({sections:2,total:3,concurrency:1,plan:'learning-v4'});button.click();await tick();assert.equal(f.calls(),1);
+  f.service.describe=async()=>({sections:2,total:3,concurrency:1,plan:'learning-v4'});
+  button.click();await tick();assert.equal(f.calls(),0);
+  const doc=f.dom.window.document;
+  doc.querySelector<HTMLButtonElement>('[data-decision-cancel]')!.click();await tick();
+  assert.equal(f.calls(),0);assert.match(f.host.querySelector('[data-study-status]')!.textContent!,/保留/);
+  button.click();await tick();doc.querySelector<HTMLButtonElement>('[data-decision-accept]')!.click();await tick();assert.equal(f.calls(),1);
  }finally{p.dispose();f.dom.window.close();}
 });
 

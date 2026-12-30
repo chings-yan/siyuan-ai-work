@@ -39,9 +39,12 @@ async function regularFile(path, label = 'Package input') {
 }
 export function frontendPackageFiles(manifest) {
   const files = ['plugin.json', 'README.md', 'index.js'];
-  if (manifest.icon === undefined) return files;
-  if (manifest.icon !== 'icon.png') throw new Error('The marketplace icon must be declared as icon.png');
-  return [...files, manifest.icon];
+  for (const key of ['icon', 'preview']) {
+    if (manifest[key] === undefined) continue;
+    if (manifest[key] !== key + '.png') throw new Error('The marketplace ' + key + ' must be declared as ' + key + '.png');
+    files.push(manifest[key]);
+  }
+  return files;
 }
 export async function readProjectLicense(root, pkg) {
   // Unlicensed historical packages predate the public AGPL declaration.
@@ -161,7 +164,8 @@ export async function prepareDistribution(root, tracked) {
   const pluginJson = await regularFile(join(root, 'plugin.json'));
   const manifest = JSON.parse(pluginJson);
   if (manifest.name !== 'siyuan-ai-collab' || manifest.name !== pkg.name || manifest.version !== pkg.version) throw new Error('Plugin identity and version must match package.json');
-  const official = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71'].includes(manifest.version);
+  const official = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80'].includes(manifest.version);
+  if (manifest.version === '0.4.80' && manifest.preview !== 'preview.png') throw new Error('The release preview is required');
   const license = await readProjectLicense(root, pkg);
   const lock = official ? JSON.parse(await regularFile(join(root, 'package-lock.json'))) : null;
   if (official && (!license || manifest.icon !== 'icon.png' || manifest.author !== 'chings-yan' ||
@@ -177,6 +181,8 @@ export async function prepareDistribution(root, tracked) {
     if (name === 'index.js') continue;
     const bytes = name === 'plugin.json' ? pluginJson : await regularFile(join(root, name));
     if (name === manifest.icon && (!bytes.length || bytes.length > 64 * 1024)) throw new Error('The marketplace icon must be up to 64 KiB');
+    if (name === manifest.preview && (bytes.length < 24 || bytes.length > 512 * 1024 ||
+        !bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')))) throw new Error('The marketplace preview must be a PNG up to 512 KiB');
     plugin.set(name, bytes);
   }
   if (license) {
@@ -189,7 +195,7 @@ export async function prepareDistribution(root, tracked) {
     companion.set(name, await readFile(join(root, 'scripts', name)));
   }
 
-  const desktopRuntime = ['0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71'].includes(manifest.version);
+  const desktopRuntime = ['0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80'].includes(manifest.version);
   let frontendProof;
   if (pkg.dependencies?.['simple-mind-map'] || tracked) {
     const desktop = desktopRuntime ? await import(pathToFileURL(join(root, 'scripts/desktop-runtime.mjs')).href) : null;

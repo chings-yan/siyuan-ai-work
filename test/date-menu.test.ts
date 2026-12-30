@@ -76,3 +76,36 @@ test('没有顶层弹出能力时保留系统日期选择和手动输入',t=>{
   assert.equal(f.key('ArrowDown',true).defaultPrevented,false);
   assert.equal(f.popup(),null);
 });
+
+test('窗口缩放时日历弹层避开窗口按钮，保留选中日与键盘焦点，关闭后释放',t=>{
+  const f=setup(t),win=f.doc.defaultView!;
+  Object.assign(win,{innerWidth:230,innerHeight:430});
+  const controls=f.doc.createElement('div');controls.id='windowControls';f.doc.body.prepend(controls);
+  controls.getBoundingClientRect=()=>new win.DOMRect(130,0,100,43.5);
+  let reads=0;
+  f.field.getBoundingClientRect=()=>{reads++;return new win.DOMRect(96,274,130,30);};
+  f.field.focus();f.key('F4');
+  const popup=f.popup()!;
+  assert.equal(popup.style.width,'214px');
+  assert.equal(popup.style.left,'8px');
+  assert.equal(popup.style.maxHeight,'218px');
+  assert.equal(popup.style.bottom,'160px');
+  Object.assign(win,{innerHeight:730});win.dispatchEvent(new win.Event('resize'));
+  assert.equal(popup.style.top,'308px');
+  assert.equal(popup.style.maxHeight,'320px');
+  assert.equal(f.doc.activeElement,f.date('2028-03-31'));
+  f.key('Escape');
+  const last=reads;win.dispatchEvent(new win.Event('resize'));
+  assert.equal(reads,last);
+  assert.equal(f.doc.activeElement,f.field);
+});
+
+test('点日期菜单外只关闭日期，不触发后面的保存，滚轮不传到父表单',t=>{
+  const f=setup(t);f.field.focus();f.key('F4');
+  const win=f.doc.defaultView!,save=f.form.querySelector<HTMLButtonElement>('button:not([type])')!;
+  let hits=0;f.form.onsubmit=e=>{e.preventDefault();hits++;};
+  assert.equal(save.dispatchEvent(new win.WheelEvent('wheel',{bubbles:true,cancelable:true})),false);
+  save.dispatchEvent(new win.Event('pointerdown',{bubbles:true,cancelable:true}));save.click();
+  assert.equal(hits,0);assert.equal(f.popup(),null);assert.equal(f.doc.activeElement,f.field);
+  save.click();assert.equal(hits,1);
+});

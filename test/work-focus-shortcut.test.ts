@@ -89,3 +89,57 @@ test('a new focused dialog dismisses the clock without taking focus back or rest
   assert.equal(h.doc.activeElement,other);assert.equal(h.doc.querySelector('[data-focus-popover]'),null);
   assert.equal(h.button.getAttribute('aria-expanded'),'false');assert.equal(h.writes,0);
 });
+
+test('短窗口的番茄钟避开工具栏，窗口变化重新限高，关闭后不再调整',async t=>{
+  const h=setup(t),win=h.dom.window;
+  const bar=h.doc.createElement('div');bar.id='toolbar';
+  h.doc.body.prepend(bar);bar.append(h.button);
+  let height=76;
+  bar.getBoundingClientRect=()=>new win.DOMRect(0,0,320,height);
+  h.button.getBoundingClientRect=()=>new win.DOMRect(260,8,32,32);
+  Object.defineProperty(win,'innerWidth',{value:320});
+  Object.defineProperty(win,'innerHeight',{value:240});
+  await h.open();
+  const popup=h.find('[data-focus-popover]');
+  assert.equal(popup.style.left,'8px');
+  assert.equal(popup.style.top,'82px');assert.equal(popup.style.maxHeight,'150px');
+  height=32;win.dispatchEvent(new win.Event('resize'));
+  assert.equal(popup.style.top,'46px');assert.equal(popup.style.maxHeight,'186px');
+  h.find('[data-focus-close]').click();
+  height=88;win.dispatchEvent(new win.Event('resize'));
+  assert.equal(popup.style.top,'46px');assert.equal(h.writes,0);
+});
+
+test('番茄钟不拦截上层弹窗、项目下拉、子浮层或输入法的 Escape',async t=>{
+  const h=setup(t),win=h.dom.window;
+  await h.open();
+  const clock=h.find('[data-focus-popover]'),picker=h.find<HTMLSelectElement>('[data-focus-choose-work]');
+  const esc=(node:HTMLElement,composing=false)=>node.dispatchEvent(new win.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true,isComposing:composing}));
+  const modal=h.doc.createElement('dialog');modal.open=true;
+  const item=h.doc.createElement('button');modal.append(item);h.doc.body.append(modal);
+  item.focus();item.click();
+  assert.ok(clock.isConnected);
+  assert.equal(esc(item),true);assert.equal(h.doc.activeElement,item);
+  modal.remove();
+  const popover=h.doc.createElement('section');popover.setAttribute('popover','manual');clock.append(popover);popover.append(item);
+  item.focus();assert.equal(esc(item),true);assert.equal(h.doc.activeElement,item);popover.remove();
+  picker.focus();
+  const matches=picker.matches.bind(picker);
+  picker.matches=selector=>selector===':open'||matches(selector);
+  assert.equal(esc(picker),true);assert.equal(h.doc.activeElement,picker);
+  picker.matches=matches;
+  assert.equal(esc(picker,true),true);assert.ok(clock.isConnected);
+  assert.equal(esc(picker),false);assert.equal(h.doc.activeElement,h.button);
+  assert.equal(clock.isConnected,false);assert.equal(h.writes,0);
+});
+
+test('专注浮层挡住背景滚轮和关闭时同一次点击，释放后正常操作',async t=>{
+  const h=setup(t);await h.open();
+  const win=h.dom.window,article=h.find('article');
+  let hits=0;article.onclick=()=>hits++;
+  const wheel=()=>article.dispatchEvent(new win.WheelEvent('wheel',{bubbles:true,cancelable:true}));
+  assert.equal(wheel(),false);
+  article.dispatchEvent(new win.Event('pointerdown',{bubbles:true,cancelable:true}));
+  article.click();assert.equal(hits,0);assert.equal(h.doc.activeElement,h.button);
+  assert.equal(wheel(),true);article.click();assert.equal(hits,1);
+});

@@ -55,10 +55,13 @@ export class WorkNativeTab {
   async open(route: WorkPageRoute, context: WorkPageContext | null): Promise<void> {
     if(this.disposed)return;
     this.route=route;this.context=context;
-    const existing=this.page;
+    const existing=this.page,invalidated=this.refreshOnReturn;
     this.refreshOnReturn=false;
     if(route.kind!=='home'||!route.diary)existing?.setContext(context);
     const startedRefresh=existing?.show(route);
+    // Restore the reader cursor only once, after the last catalog render.
+    // A prior import or an invalidation while reading requires fresh materials.
+    if(route.fromReader&&existing&&!startedRefresh&&(route.kind==='detail'||invalidated))void existing.refresh();
     const identity=pluginIdentity(this.plugin.name);
     const open=(id:string)=>this.openTab({app:this.plugin.app,custom:{id,data:{},title:identity.workTitle,icon:identity.iconId},openNewTab:false});
     const legacy=publicPluginName+'ai-work-home';
@@ -69,7 +72,7 @@ export class WorkNativeTab {
       if(this.page||this.disposed)return;
     }
     await open(this.id);
-    if(existing&&!startedRefresh)void existing.refresh();
+    if(existing&&!startedRefresh&&!route.fromReader)void existing.refresh();
   }
   workIdForPanel(panel:HTMLElement):string|null {
     return this.element && panel.contains(this.element) && this.visible() ? this.page?.displayedFocusWork()??null : null;

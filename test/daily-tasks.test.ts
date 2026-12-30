@@ -12,7 +12,7 @@ const id=(n:number)=>'20261230101010-'+String(n).padStart(7,'0');
 const diary=id(1000),diary2=id(1001),box=id(2000),inbox=id(3000),project=id(4000);
 const tick=()=>new Promise<void>(resolve=>setImmediate(resolve));
 const day='2026-12-29',key='daily-tasks-v1-'+diary;
-function fixture(t:TestContext,options:{blank?:boolean;noInbox?:boolean}={}){
+function fixture(t:TestContext,options:{blank?:boolean;noInbox?:boolean;documents?:boolean}={}){
   const dom=new JSDOM('<section></section>',{pretendToBeVisual:true});
   const host=dom.window.document.querySelector('section')!;
   let doc:string|undefined=options.blank?undefined:diary,creates=0,ensures=0,books=0,reads=0;
@@ -55,11 +55,15 @@ function fixture(t:TestContext,options:{blank?:boolean;noInbox?:boolean}={}){
       rows.set(task.id,saved);return saved;
     }
   };
-  const service=new TodoService(store,kernel,()=>inbox);
+  const service=new TodoService(store,kernel,()=>inbox,options.documents?{
+    async listNotebooks(){return [{id:box,name:'笔记本'}];},
+    async searchDocuments(){return [{id:diary2,title:'复盘',notebookId:box}];},
+    async open(){}
+  }:undefined);
   const links=new DailyLinks(store,service);
   const opts={
     service,storage:store,day,document:()=>doc,current:()=>current,projects:async()=>[{id:project,title:'读书会'}],
-    ensureDocument:async()=>{ensures++;return doc=diary;}
+    ensureDocument:async():Promise<string|undefined>=>{ensures++;return doc=diary;}
   };
   const mount=()=>new DailyTasks(host,opts);
   const ui=mount();
@@ -69,11 +73,33 @@ function fixture(t:TestContext,options:{blank?:boolean;noInbox?:boolean}={}){
   };
   const click=async (act:string)=>{one('[data-daily-action="'+act+'"]').click();await tick();};
   const save=async()=>{one('[data-plan=save]').click();await tick();};
-  return {map,host,ui,service,links,rows,queries,native,one,click,save,mount,
+  return {map,host,ui,service,links,rows,queries,native,one,click,save,mount,store,opts,
     switchDoc:(d:string)=>{doc=d;ui.refresh();},
-    broken:()=>{failWrite=true;},uncertain:()=>{uncertain=true;},hide:()=>{current=false;},
+    broken:(value=true)=>{failWrite=value;},uncertain:()=>{uncertain=true;},hide:()=>{current=false;},
     get counts(){return {ensures,creates,reads,books};}};
 }
+
+test('日记编辑任务可以改关联文档，移除此篇后刷新日记，不改动任务块、排期或来源',async t=>{
+  const f=fixture(t,{documents:true});
+  const task=f.native(7,{source:id(97),workId:project});
+  await f.links.change(diary,task,true,()=>true);
+  f.ui.refresh();await tick();
+  await f.click('edit');
+  assert.equal(f.one('[data-document-open]').dataset.documentOpen,diary);
+  f.one('[data-document-remove]').click();
+  const query=f.one('[data-document-query]');
+  query.value='复盘';
+  query.dispatchEvent(new f.host.ownerDocument.defaultView!.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+  await tick();
+  f.one('[data-document-add]').click();
+  assert.equal((await f.links.read(diary)).length,1);
+  await f.save();
+  assert.equal(f.host.querySelector('[data-daily-item]'),null);
+  assert.deepEqual(await f.links.read(diary),[]);
+  assert.equal((await f.links.read(diary2))[0].id,task.id);
+  assert.equal(f.rows.get(task.id),task);
+  assert.deepEqual((await f.service.read()).items[task.id],{box,rootId:inbox,source:id(97),workId:project});
+});
 
 test('打开空日记不创建文档或查询任务，确认新建才创建并关联独立原生任务，保存后仅留 ID',async t=>{
   const f=fixture(t,{blank:true});
@@ -177,6 +203,40 @@ test('未排期任务可直接编辑分类和备注，不覆盖原有项目和�
   assert.equal((await f.service.read()).items[task.id].due,'2026-12-31');
 });
 
+test('日记里的跨日任务可修改和缩短，倒序日期不创建，关联始终指向同一任务',async t=>{
+  const f=fixture(t,{blank:true});
+  await f.click('add');
+  f.one('[name=title]').value='跨年轮值';
+  f.one('[name=endDay]').value='2026-12-28';
+  await f.save();
+  assert.equal(f.counts.ensures,0);
+  assert.match(f.one('.plan-error').textContent!,/结束日期/);
+  f.one('[name=endDay]').value='2027-01-02';
+  f.one('[name=allDay]').click();
+  f.one('[name=start]').value='23:00';
+  f.one('[name=end]').value='06:00';
+  await f.save();
+  const read=async()=>(await f.service.read()).items[id(701)];
+  assert.equal((await read()).endDay,'2027-01-02');
+  assert.match(f.one('.sac-daily-info').textContent!,/2026-12-29 23:00–2027-01-02 06:00/);
+  await f.click('edit');
+  assert.equal(f.one('[name=endDay]').value,'2027-01-02');
+  f.one('[name=endDay]').value='2026-12-30';
+  await f.save();
+  assert.equal((await read()).endDay,'2026-12-30');
+  await f.click('edit');
+  f.one('[name=endDay]').value='';
+  await f.save();
+  assert.match(f.one('.plan-error').textContent!,/跨天/);
+  f.one('[name=allDay]').click();
+  await f.save();
+  assert.equal((await read()).due,day);
+  assert.equal((await read()).endDay,undefined);
+  assert.equal((await read()).endTime,undefined);
+  assert.equal(f.counts.creates,1);
+  assert.deepEqual(await f.links.read(diary),[{id:id(701),box,rootId:inbox}]);
+});
+
 test('重复任务完成后可撤销，撤销前若日期已被其他窗口改变则保留外部改动',async t=>{
   const f=fixture(t);
   const task=f.native(1,{due:'2026-12-31',repeat:'daily',note:'不丢'});
@@ -229,9 +289,89 @@ test('任务创建成功而关联保存失败时只提示重新关联，不重�
   await f.click('add');f.one('[name=title]').value='先保留原任务';
   await f.save();
   assert.equal(f.counts.creates,1);
-  assert.match(f.one('[data-daily-result]').textContent!,/关联已有任务/);
+  assert.match(f.one('[data-daily-result]').textContent!,/任务已创建.*尚未关联.*重新关联/);
   assert.equal(f.host.querySelector('[data-plan=save]'),null);
   assert.equal(f.rows.get(id(701))?.title,'先保留原任务');
+  const before=await f.service.read();
+  await f.click('relink'); // still offline
+  assert.deepEqual(await f.links.read(diary),[]);
+  f.broken(false);
+  const again=f.one('[data-daily-action=relink]');
+  again.click();again.click();
+  assert.match(f.one('[data-daily-result]').textContent!,/正在核对/);await tick();
+  assert.doesNotMatch(f.one('[data-daily-result]').textContent!,/新建/);
+  assert.equal(f.host.querySelector('[data-daily-action=relink]'),null);
+  assert.equal(f.one('[data-daily-item]').dataset.dailyItem,id(701));
+  assert.equal((await f.links.read(diary)).length,1);
+  assert.deepEqual(await f.service.read(),before);
+  assert.equal(f.counts.creates,1);
+});
+
+test('关联回执丢失时读取实际结果，不再提示补写已存在的关联',async t=>{
+  const f=fixture(t);await tick();
+  const save=f.store.saveData;
+  f.store.saveData=async(k,v)=>{await save(k,v);if(k===key)throw Error('timeout');};
+  await f.click('add');f.one('[name=title]').value='核对回执';await f.save();
+  assert.equal(f.counts.creates,1);
+  assert.equal(f.one('[data-daily-item]').dataset.dailyItem,id(701));
+  assert.match(f.one('[data-daily-result]').textContent!,/已新建并关联/);
+  assert.equal(f.host.querySelector('[data-daily-action=relink]'),null);
+});
+
+test('另一窗口补全关联时，重新关联只核对，不再次写入',async t=>{
+  const f=fixture(t);await tick();f.broken();
+  await f.click('add');f.one('[name=title]').value='只建一次';await f.save();f.broken(false);
+  await f.links.change(diary,f.rows.get(id(701))!,true,()=>true);
+  let writes=0;
+  f.store.saveData=()=>{writes++;};
+  await f.click('relink');
+  assert.equal(writes,0);assert.equal(f.counts.creates,1);
+  assert.equal(f.one('[data-daily-item]').dataset.dailyItem,id(701));
+});
+
+test('关联记录无法核对或任务移出原位置时，引导选择已有任务，保留原数据',async t=>{
+  const f=fixture(t);await tick();f.broken();
+  await f.click('add');f.one('[name=title]').value='已移动';await f.save();f.broken(false);
+  f.rows.get(id(701))!.rootId=diary2;
+  await f.click('relink');
+  assert.match(f.one('[data-daily-result]').textContent!,/关联已有任务/);
+  assert.equal(f.host.querySelector('[data-daily-action=relink]'),null);
+  assert.deepEqual(await f.links.read(diary),[]);
+  await f.click('add');f.one('[name=title]').value='核对关联';
+  const bad={schema:9,tasks:[]};
+  f.map.set(key,bad);await f.save();
+  assert.match(f.one('[data-daily-result]').textContent!,/关联已有任务/);
+  assert.equal(f.host.querySelector('[data-daily-action=relink]'),null);
+  assert.deepEqual(f.map.get(key),bad);
+  assert.equal(f.counts.creates,2);
+});
+
+test('空白日期创建笔记失败时保留任务草稿，重试只创建一次',async t=>{
+  const f=fixture(t,{blank:true});
+  const ensure=f.opts.ensureDocument;
+  f.opts.ensureDocument=async()=>undefined;
+  await f.click('add');f.one('[name=title]').value='保留草稿';await f.save();
+  assert.match(f.one('.plan-error').textContent!,/任务未创建.*笔记/);
+  assert.equal(f.one('[name=title]').value,'保留草稿');
+  assert.equal(f.counts.creates,0);assert.equal(f.one('[data-plan=save]').disabled,false);
+  f.opts.ensureDocument=ensure;
+  await f.save();assert.equal(f.counts.creates,1);
+});
+
+test('慢写入期间重复提交或切换日记，不重复创建或补写已切换的日记',async t=>{
+  const f=fixture(t);await tick();
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>release=resolve),add=f.service.add.bind(f.service);
+  f.service.add=async input=>{await gate;return add(input);};
+  await f.click('add');f.one('[name=title]').value='一次';
+  const form=f.one('dialog form');
+  for(let i=0;i<2;i++)form.dispatchEvent(new form.ownerDocument.defaultView!.Event('submit',{bubbles:true,cancelable:true}));
+  await tick();assert.equal(f.ui.busy,true);
+  f.switchDoc(diary2);release();await tick();
+  assert.equal(f.counts.creates,1);
+  assert.deepEqual(await f.links.read(diary),[]);assert.deepEqual(await f.links.read(diary2),[]);
+  assert.equal(f.host.querySelector('[data-daily-action=relink]'),null);
+  assert.equal(f.one('[data-daily-result]').textContent!,'');
 });
 
 test('未确认写入后禁用重复发送，用户可取消关闭',async t=>{
@@ -255,4 +395,55 @@ test('关闭页面会取消搜索计时，迟到的编辑与选择结果不能�
   assert.equal(f.queries.length,count);
   assert.equal(f.host.childElementCount,0);assert.equal(f.host.onclick,null);
   assert.equal(f.counts.ensures,0);
+});
+
+test('重新关联只在原日记中有效，切换日记后不会复用失败的关联',async t=>{
+  const f=fixture(t);await tick();f.broken();
+  await f.click('add');f.one('[name=title]').value='不可跨日记关联';await f.save();
+  const retry=f.one('[data-daily-action=relink]');
+  f.switchDoc(diary2);f.broken(false);await tick();
+  assert.equal(f.host.querySelector('[data-daily-action=relink]'),null);
+  retry.click();await tick();
+  assert.deepEqual(await f.links.read(diary2),[]);
+  assert.equal(f.counts.creates,1);
+});
+
+test('无法确认写入时禁止重复回车，不能误报任务未创建或提供重新关联',async t=>{
+  const f=fixture(t);await tick();f.uncertain();
+  await f.click('add');f.one('[name=title]').value='只发送一次';
+  await f.save();
+  const form=f.one('dialog form');
+  form.dispatchEvent(new form.ownerDocument.defaultView!.Event('submit',{bubbles:true,cancelable:true}));await tick();
+  assert.equal(f.counts.creates,1);assert.equal(f.one('[name=title]').value,'只发送一次');
+  assert.doesNotMatch(f.one('.plan-error').textContent!,/未创建/);
+  assert.match(f.one('.plan-error').textContent!,/未确认/);
+  assert.equal(f.host.querySelector('[data-daily-action=relink]'),null);
+});
+
+test('关联已有任务和日记中的同一任务同时标出计划时段和独立截止时间，引用不改排期',async t=>{
+  const f=fixture(t);
+  const task=f.native(1,{due:'2029-12-30T09:30',endTime:'10:45',deadline:'2030-01-02T18:00'});
+  await tick();
+  const state=await f.service.read();
+  await f.click('attach');
+  const detail=()=>f.one('.sac-daily-info').textContent!;
+  const initial=detail();
+  assert.match(initial,/计划.*2029-12-30 09:30.*10:45/);
+  assert.match(initial,/截止.*2030-01-02 18:00/);
+  await f.click('link');
+  assert.equal(f.one('[data-daily-item]').dataset.dailyItem,task.id);
+  assert.equal(detail(),initial);
+  assert.deepEqual(await f.service.read(),state);
+});
+
+test('日记中仅有截止日的任务不会补计划，原有共用日期只显示一次',async t=>{
+  const f=fixture(t);
+  f.native(1,{deadline:'2030-02-11'});
+  f.native(2,{due:'2030-02-12'});
+  await tick();
+  await f.click('attach');
+  const line=(n:number)=>f.one('[data-daily-match="'+id(n)+'"] .sac-daily-info').textContent!;
+  assert.match(line(1),/截止.*2030-02-11/);
+  assert.doesNotMatch(line(1),/计划/);
+  assert.equal(line(2).match(/2030-02-12/g)?.length,1);
 });

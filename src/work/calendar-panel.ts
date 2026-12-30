@@ -1,7 +1,10 @@
+import {canDismiss} from './dismissible-menu.ts';
+import {trapDialogKey} from './dialog-focus.ts';
 import {taskLabels} from '../todos/labels.ts';
 import {markPluginRoot,scopePluginStyles} from '../plugin-identity.ts';
 import {todayKey} from '../todos/date.ts';
-import {dueItems,type Due} from './calendar-due.ts';
+import {planLabel} from '../todos/timing.ts';
+import {dueItems,visibleDays,type Due} from './calendar-due.ts';
 import {shiftPeriod} from './calendar-trends.ts';
 import type {WorkGroupScope} from '../todos/types.ts';
 import type {TodoService} from '../todos/service.ts';
@@ -15,6 +18,7 @@ import type {TaskFocusPort} from './task-focus-controls.ts';
 import type {OpenProjectTimeline,PlanIntent,PlanView,ScheduleService} from './calendar-schedule.ts';
 import {planStyles} from './calendar-plan-styles.ts';
 import {calendarStyles} from './calendar-styles.ts';
+import {watchDialog} from './viewport.ts';
 
 type Item=CalendarEntry|Due;
 interface CalendarPort {
@@ -58,6 +62,7 @@ export const shiftMonth=(day:string,by:number)=>shiftPeriod('month',day,by);
 
 export class CalendarPanel {
   private el:HTMLElement;
+  private releaseDialog?:()=>void;
   private day:string;
   private plan?:CalendarPlan;
   private planView?:PlanView;
@@ -125,6 +130,7 @@ export class CalendarPanel {
       try{port.usage.setEnabled(c.checked);this.changed=true;this.render();}catch{c.checked=port.usage.enabled;this.status('无法保存设置，请检查本机存储。');}
     };
     el.onclick=e=>{
+      if(!port.host)e.stopPropagation();
       if(e.target===el){
         if(port.host)return;
         const b=el.getBoundingClientRect();
@@ -138,7 +144,8 @@ export class CalendarPanel {
     if(port.host)port.host.append(el);
     else {
       const dialog=el as HTMLDialogElement;
-      dialog.oncancel=e=>{e.preventDefault();if(!this.plan?.escape())this.dispose();};
+      this.releaseDialog=watchDialog(dialog,'--cal-safe-top');
+      dialog.oncancel=e=>{e.preventDefault();this.escape();};
       dialog.onclose=()=>this.dispose();
       doc.body.append(dialog);
       if(dialog.showModal)dialog.showModal();else dialog.open=true;
@@ -231,12 +238,14 @@ export class CalendarPanel {
     const [activity,tasks]=await Promise.allSettled([this.port.history.month(month),
       dueItems(this.port.todos,month,current,group,group?this.category:undefined)]);
     if(!current())return;
-    const failed:string[]=[];
+    const failed:string[]=[],each=visibleDays(month+'-01',month+'-31');
     for(const [index,res] of [activity,tasks].entries()){
       if(res.status==='rejected'){failed.push(index===0?'使用记录':'任务');continue;}
       for(const row of res.value){
-        const items=this.days.get(row.day)??[];
-        items.push(row);this.days.set(row.day,items);
+        each(row.day,row.kind==='task'?row.endDay:undefined,date=>{
+          const items=this.days.get(date)??[];
+          items.push(row);this.days.set(date,items);
+        });
       }
     }
     if(failed.length)this.error=failed.join('和')+'暂时无法读取。';
@@ -267,7 +276,7 @@ export class CalendarPanel {
       const dots=kinds.filter(k=>items.some(row=>row.kind===k));
       const hint=dots.map(k=>labels[k]+items.filter(row=>row.kind===k).length+'项').join('，');
       if(items.some(item=>item.kind!=='task'))activeDays++;
-      visible.push(...items);
+      for(const item of items)if(n===1||item.day===day)visible.push(item);
       html.push(`<button type="button" data-date="${day}" aria-label="${day}${hint?'，'+hint:''}" ${day===today?'aria-current="date"':''} aria-pressed="${day===this.day}" tabindex="${day===this.day?0:-1}" ${n===1?'style="grid-column-start:'+(offset+1)+'"':''}><span>${n}</span><small>${dots.map(badge).join('')}</small></button>`);
     }
     this.get('.cal-grid').innerHTML=html.join('');
@@ -299,7 +308,7 @@ export class CalendarPanel {
         const task=item.kind==='task';
         const icon=task?'checklist':item.kind==='reading'?'book':'document';
         const info=task?(item.done?'已完成':item.inProgress?'进行中':'计划')+
-          (item.time?' · '+item.time+(item.endTime?'–'+item.endTime:''):'')+
+          (item.endDay?' · '+escape(planLabel({due:item.day+(item.time?'T'+item.time:''),endDay:item.endDay,endTime:item.endTime})):item.time?' · '+item.time+(item.endTime?'–'+item.endTime:''):'')+
           (item.deadline?' · 截止 '+escape(item.deadline.replace('T',' ')):'')+
           (item.category?' · '+escape(item.category):''):total([item]);
         const index=indices.get(item);
@@ -376,16 +385,27 @@ export class CalendarPanel {
     }catch{if(current())this.status('无法打开这条记录。请检查原文或项目关联是否仍然可用。');}
     finally{this.opening=false;}
   }
+  private escape(){
+    if(this.plan?.escape())return true;
+    if(!this.get('[data-check]').hidden){
+      this.confirm(false);this.get('[data-cal=clear]').focus({preventScroll:true});
+    }else if(!this.get('[data-options]').hidden){
+      this.get('[data-options]').hidden=true;
+      const button=this.get('[data-cal=settings]');
+      button.setAttribute('aria-expanded','false');button.focus({preventScroll:true});
+    }else if(!this.port.host)this.dispose();
+    else return false;
+    return true;
+  }
   private key(e:KeyboardEvent){
     if(e.key==='Escape'){
-      if(!this.plan?.escape()){
-        if(!this.port.host)this.dispose();
-        else if(!this.get('[data-options]').hidden){
-          this.get('[data-options]').hidden=true;
-          const button=this.get('[data-cal=settings]');button.setAttribute('aria-expanded','false');button.focus();
-        }else return;
-      }
-      e.preventDefault();e.stopPropagation();return;
+      if(canDismiss(e)&&this.escape()){e.preventDefault();e.stopPropagation();}
+      return;
+    }
+    if(e.key==='Tab'){
+      const layer=this.el.querySelector<HTMLElement>('.plan-overlay');
+      if(layer||!this.port.host)trapDialogKey(e,layer??this.el,false,()=>{});
+      return;
     }
     if(this.opening||!(e.target as HTMLElement)?.hasAttribute('data-date'))return;
     const steps:Record<string,number>={ArrowLeft:-1,ArrowRight:1,ArrowUp:-7,ArrowDown:7};
@@ -403,6 +423,7 @@ export class CalendarPanel {
     this.get('[data-record]').onchange=null;
     if(!this.port.host){
       const dialog=this.el as HTMLDialogElement;
+      this.releaseDialog?.();this.releaseDialog=undefined;
       dialog.oncancel=dialog.onclose=null;
       if(dialog.open)dialog.close?.();
     }

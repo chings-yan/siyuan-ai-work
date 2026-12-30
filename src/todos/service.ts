@@ -6,17 +6,18 @@ import {readProjectTree,readTreeRows} from './project-tree.ts';
 import { categoryName } from '../category.ts';
 import { changeLocal, readLocal } from '../work/local-journal.ts';
 import type { StoragePort } from '../work/store.ts';
-import {advance, minutes, sameOccurrence, timeString, timingError, validDate, type reminderNames, type RepeatRule} from './timing.ts';
+import {advance, daysBetween, deadlineOf, minutes, sameOccurrence, shiftEndDay, timeString, timingError, validDate, type reminderNames, type RepeatRule} from './timing.ts';
+import {dayOffset} from './date.ts';
 import { inboxId } from './inbox-id.ts';
+import {TaskDocuments,type DocumentHost} from './documents.ts';
 import { projectTodos, scopesOf, within, type TodoFilter, type TodoPage, type TodoView } from './projection.ts';
 import { inWorkGroup, inboxDocumentTitle, isInboxReservationTitle, sameNative, type WorkGroupScope, type NativeTodo, type TodoKernel, type TodoRef, type TodoScope } from './types.ts';
 
 export const TODO_KEY = 'native-todos-v1';
 export type { TodoView, TodoPage, TodoFilter } from './projection.ts';
 export type { RelationOp, RelationPreview } from './relations.ts';
-// Local wall-clock time. A date-only due is all day. An optional end belongs
-// to the same date and can reach the exclusive day boundary at 24:00.
-export interface TodoSchedule { due?:string; endTime?:string }
+// The start and optional end share one task. Single-day records need no endDay.
+export interface TodoSchedule { due?:string; endDay?:string; endTime?:string }
 export interface TodoPlan extends TodoSchedule {
   dependsOn?:string[];
   deadline?:string;
@@ -50,12 +51,13 @@ const MAX_MANUAL = 1024;
 const invalid = () => new Error('任务设置无法核实，已保留原数据。');
 const ref = (v:unknown):v is TodoRef => !!v && typeof v==='object' && 'id' in v && validId(v.id)
   && 'title' in v && typeof v.title==='string' && (!('box' in v) || validId(v.box));
-function validEnd({due,endTime}:TodoSchedule) {
+function validEnd({due,endDay,endTime}:TodoSchedule) {
   return endTime===undefined || (typeof due==='string' && due.length===16 && typeof endTime==='string'
-    && /^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/.test(endTime) && endTime>due.slice(11));
+    && /^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/.test(endTime)
+    && (endDay!==undefined&&endDay>due.slice(0,10)||endTime>due.slice(11)));
 }
 function sameSchedule(a:TodoSchedule|undefined,b:TodoSchedule|undefined){
-  return a?.due===b?.due && a?.endTime===b?.endTime;
+  return a?.due===b?.due && a?.endDay===b?.endDay && a?.endTime===b?.endTime;
 }
 function validCategory(raw:unknown) {
   if(raw===undefined)return true;
@@ -108,22 +110,25 @@ function fields(input:TodoFields):TodoFields {
   const error=timingError(input);
   if(error)throw Error(error);
   if(input.dependsOn!==undefined&&!validPredecessors(input.dependsOn))throw Error('请选择不超过 16 项的前置任务。');
-  if (!validFields(input)) throw new Error(validEnd(input)?'请检查日期和项目。':'请选择开始时间，结束时间须晚于开始时间且不超过当天 24:00。');
+  if (!validFields(input)) throw new Error(validEnd(input)?'请检查日期和项目。':'请选择开始时间，结束时间须晚于开始时间。跨天请设置结束日期。');
   if(!validNote(input.note))throw Error('请填写不超过 500 字的有效备注。');
   const note=input.note?.trim();
   const category=categoryName(input.category);
   return {...input.dependsOn!==undefined && {dependsOn:[...input.dependsOn]},...note && {note},...category && {category},...input.due && {due:input.due},...input.endTime && {endTime:input.endTime},
+    ...input.endDay && input.endDay!==input.due?.slice(0,10) && {endDay:input.endDay,deadline:''},
     ...input.deadline!==undefined && (input.due||input.deadline) && {deadline:input.deadline},
     ...input.reminder && {reminder:input.reminder},...input.repeat && {repeat:input.repeat},
     ...input.workId && {workId:input.workId},...input.important && {important:true}};
 }
 
 function timeSettings(base:TodoMeta|undefined,patch:TodoPlan){
-  const deadline=Object.hasOwn(patch,'deadline')?patch.deadline:base?.deadline;
+  const deadline=Object.hasOwn(patch,'deadline')?patch.deadline:
+    patch.endDay&&!base?.endDay&&base?.deadline===undefined?base?.due:base?.deadline;
   const canRemind=base?.reminder?.startsWith('plan')?patch.due:deadline??patch.due;
   const reminder=Object.hasOwn(patch,'reminder')?patch.reminder:canRemind?base?.reminder:undefined;
   const repeat=Object.hasOwn(patch,'repeat')?patch.repeat:patch.due||deadline?base?.repeat:undefined;
-  return {deadline,reminder,repeat};
+  const endDay=Object.hasOwn(patch,'endDay')?patch.endDay:patch.due?shiftEndDay(base,patch.due):undefined;
+  return {deadline,reminder,repeat,endDay};
 }
 function put(items:TodoState['items'],id:string,m:TodoMeta){
   if(!m.note&&!m.source&&!m.manual&&!m.due&&!m.deadline&&!m.important&&!m.workId&&!m.category)delete items[id];
@@ -134,7 +139,10 @@ export type BatchEdit={kind:'work';workId?:string}|{kind:'category';category?:st
 // No index of document text, no cached completion status, no background sync.
 // The journal is read on demand. Only the reminder scheduler needs a startup check.
 export class TodoService {
-  constructor(private readonly store:StoragePort, readonly kernel:TodoKernel,private readonly reserveId:()=>string=inboxId) {}
+  readonly documents?:TaskDocuments;
+  constructor(private readonly store:StoragePort,readonly kernel:TodoKernel,private readonly reserveId:()=>string=inboxId,host?:DocumentHost){
+    if(host)this.documents=new TaskDocuments(store,this,host);
+  }
   async read() { return decode(await readLocal(this.store,TODO_KEY)); }
   onChanged?:(state:TodoState)=>void;
   onCompleted?:(id:string,old:TodoMeta)=>void;
@@ -300,7 +308,7 @@ export class TodoService {
            !sameOccurrence(m,undo?.after??meta))throw stale();
         const next={...m};
         if(undo){
-          for(const k of ['due','deadline','repeatDay','lastDay','lastAction','occurrence'] as const){
+          for(const k of ['due','endDay','deadline','repeatDay','lastDay','lastAction','occurrence'] as const){
             const prev=undo.before[k];
             if(prev===undefined)delete next[k];else Object.assign(next,{[k]:prev});
           }
@@ -348,12 +356,17 @@ export class TodoService {
         const next:TodoMeta={...m,rootId:task.rootId,box:task.box};
         if(patch.kind==='date'){
           if(!sameOccurrence(prev,m)||!samePredecessors(prev?.dependsOn,m?.dependsOn))throw stale();
-          next.deadline=m?.deadline??m?.due??'';
+          next.deadline=deadlineOf(m)??'';
           next.due=patch.day+(patch.clock?'T'+patch.clock:m?.due?.slice(10)??'');
+          if(m?.endDay)next.endDay=shiftEndDay(m,patch.day);
           if(patch.clock&&m?.endTime&&m.due){
-            const end=minutes(patch.clock)+minutes(m.endTime)-minutes(m.due.slice(11));
-            if(end>1440)throw Error('部分任务会跨天，本次未修改。请选择更早的开始时间，或留空保留原时段。');
-            next.endTime=timeString(end);
+            const end=minutes(patch.clock)+minutes(m.endTime)-minutes(m.due.slice(11))+
+              (m.endDay?daysBetween(m.due,m.endDay)*1440:0);
+            if(!m.endDay&&end>1440)throw Error('部分任务会跨天，本次未修改。请选择更早的开始时间，或留空保留原时段。');
+            const offset=Math.floor((end-1)/1440);
+            if(offset)next.endDay=dayOffset(offset,patch.day);else delete next.endDay;
+            next.endTime=timeString(end-offset*1440);
+            if(!validFields(next))throw Error('结束日期超出范围，本次未修改。');
           }
           if(patch.day!==(m?.due||m?.deadline)?.slice(0,10))delete next.repeatDay;
         }else if(patch.kind==='category'){
@@ -372,7 +385,9 @@ export class TodoService {
     const category=Object.hasOwn(next,'category')?next.category:base?.category;
     const important=Object.hasOwn(next,'important')?next.important:base?.important;
     const note=Object.hasOwn(next,'note')?next.note:base?.note;
-    const plan=fields({due:next.due,endTime:next.endTime,category,important,note,dependsOn:next.dependsOn,...timeSettings(base,next)});
+    const settings=timeSettings(base,restore===undefined?next:{...next,endDay:restore?.endDay});
+    const endTime=!Object.hasOwn(next,'endTime')&&base?.due?.slice(11)===next.due?.slice(11)?base?.endTime:next.endTime;
+    const plan=fields({due:next.due,endTime,category,important,note,dependsOn:next.dependsOn,...settings});
     if(!review||undo)return this.edit(task,base,plan,undefined,group,restore,undo);
     try{return await this.edit(task,base,plan,undefined,group,restore,undo,{review});}
     catch(error){
@@ -442,6 +457,7 @@ export class TodoService {
         if(!sameSchedule(base,latest) && (scheduleOnly || !sameSchedule(next,latest)))throw conflict();
         if(scheduleOnly && sameSchedule(next,latest))return state;
         if(next.due)merged.due=next.due;else delete merged.due;
+        if(next.endDay)merged.endDay=next.endDay;else delete merged.endDay;
         if(next.endTime)merged.endTime=next.endTime;else delete merged.endTime;
       }
       if(merged.repeat!==latest?.repeat || (merged.due||merged.deadline)?.slice(0,10)!==(latest?.due||latest?.deadline)?.slice(0,10))delete merged.repeatDay;

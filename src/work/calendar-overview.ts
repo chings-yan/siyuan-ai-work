@@ -9,11 +9,14 @@ export function monthOverview(day:string,days:ReadonlyMap<string,AgendaDay|Sched
   for(const [date,rows] of days){
     if(date.slice(0,7)!==month)continue;
     if(Array.isArray(rows)){
-      total+=rows.length;
-      for(const row of rows)if(row.task.done)done++;
+      for(const row of rows){
+        if(row.slot.day!==date&&!date.endsWith('-01'))continue;
+        total++;
+        if(row.task.done)done++;
+      }
     }else{
-      total+=rows.total;
-      done+=rows.done;
+      total+=rows.total-(rows.continued??0);
+      done+=rows.done-(rows.continuedDone??0);
     }
   }
   const label=Number(day.slice(5,7))+' 月';

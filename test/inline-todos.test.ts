@@ -260,3 +260,18 @@ test('损坏或与列表不兼容的动态日期条件不扩大任务范围',asy
     assert.match(f.get('[data-results]').textContent!,/已过期/);
   }
 });
+
+test('在今天新建明天的项目任务，回到未完成列表即可看到，不跳转收集箱',async t=>{
+  const f=fixture(t,{view:'today',layout:'list'});
+  await f.idle();
+  f.type('[data-title]','明天核对方案');
+  await f.click('[data-to=assign]');
+  f.type('[data-add-work]',work,'change');
+  await f.click('.to-submit');
+  assert.deepEqual(f.changed,[]);
+  assert.equal(f.panel.snapshot().view,'all');
+  const task=f.get('[data-id="'+key(98)+'"]');
+  assert.match(task.textContent!,/核对方案/);
+  assert.equal(task.querySelector('[data-item-work]')?.getAttribute('data-item-work'),work);
+  assert.equal(task.querySelector('time')?.dateTime,dayOffset(1));
+});

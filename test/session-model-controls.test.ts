@@ -156,3 +156,21 @@ test('会话刷新图标保留键盘名称，读取期间禁用，模型和思�
   assert.equal(refresh.querySelector('svg'),icon);assert.equal(f.writes.length,0);
  }finally{f.close();}
 });
+
+test('会话模型说明立即保存，读取前和不可调整时隐藏思考强度，失效后不复用旧选项',async()=>{
+ const f=await panel();
+ try{
+  const reasoning=select(f.host,'reasoning');
+  f.p.setContext(context());
+  assert.ok(reasoning.closest('label')!.hidden);
+  await tick();assert.ok(!reasoning.closest('label')!.hidden);
+  assert.match(f.host.textContent!,/当前会话.*立即保存/);
+  f.value=data({canSetReasoning:false,reasoningMode:'unavailable',reasoningOptions:null});
+  await f.p.refresh();assert.ok(reasoning.closest('label')!.hidden);assert.ok(reasoning.disabled);
+  choose(f.host,'reasoning','high');assert.equal(f.writes.length,0);
+  f.value=data({current:{...data().current,reasoningEffort:'ultra'}});
+  await f.p.refresh();assert.ok(!reasoning.closest('label')!.hidden);
+  assert.deepEqual(Array.from(reasoning.options).filter(o=>!o.disabled).map(o=>o.value),['','low','high']);
+  assert.ok(reasoning.selectedOptions[0].disabled);
+ }finally{f.close();}
+});

@@ -88,7 +88,7 @@ export async function projectDetail(host:HTMLElement,source:Source,project:strin
   const item=(task:NativeTodo)=>{
     const m=state.items[task.id],when=task.done?undefined:rowTime(m,'all',today);
     days.set(task.id,when?.value.slice(0,10)??today);
-    const date=when?'<time'+(when.late?' data-late':'')+'>'+safe(when.prefix+when.value.replace('T',' ')+when.end)+'</time>':'';
+    const date=when?'<time'+(when.late?' data-late':'')+'>'+safe(when.prefix+(when.range??when.value.replace('T',' ')+when.end))+'</time>':'';
     const depth=levels.get(task.id)??0;
     const status=task.done?taskLabels.done:task.marker==='/'?'进行中':taskLabels.open;
     return '<button type="button" data-open-todo="'+task.id+'" title="'+safe(task.title)+'" aria-haspopup="dialog" style="--level:'+Math.min(depth,6)+'">'+

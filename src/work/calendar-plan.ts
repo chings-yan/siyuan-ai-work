@@ -1,3 +1,4 @@
+import {linkWarning} from '../todos/document-picker.ts';
 import {reviewSchedule} from './schedule-review.ts';
 import {getScheduleUndo,scheduleNotice,samePredecessors,type ScheduleUndo} from '../todos/dependencies.ts';
 import {repeatReceipt,taskLabels} from '../todos/labels.ts';
@@ -15,7 +16,7 @@ import {monthOverview} from './calendar-overview.ts';
 import {PlanEditor,type PlanWorks} from './calendar-plan-editor.ts';
 import {taskFocusError,type TaskFocusPort} from './task-focus-controls.ts';
 import {action,listView,planGrid,planTools,trayView} from './calendar-plan-view.ts';
-import {checkDay,clockRange,defaultCalendarView,fieldsFor,fromMeta,moveDeadline,rangeFor,readSchedule,readUnscheduled,selectTime,
+import {checkDay,clockRange,slotLabel,visibleSlot,defaultCalendarView,fieldsFor,fromMeta,moveDeadline,rangeFor,readSchedule,readUnscheduled,selectTime,
   type OpenProjectTimeline,type PlanIntent,type PlanView,type ScheduleService,type Scheduled,type ScheduleRow,type Slot} from './calendar-schedule.ts';
 
 interface PlanPort {
@@ -116,9 +117,9 @@ export class CalendarPlan {
       this.undo=undefined;
       void this.load();
     };
-    this.drag=new CalendarDrag(root,id=>this.rows.get(id),(slot,row)=>{
+    this.drag=new CalendarDrag(root,id=>this.rows.get(id),(slot,row,date)=>{
       if(this.blocked||this.loading)return;
-      if(row)void this.change(row,slot);else this.edit(slot);
+      if(row)void this.change(row,slot,false,undefined,date);else this.edit(slot);
     });
     void this.load();
   }
@@ -218,7 +219,7 @@ export class CalendarPlan {
         if(item.meta?.workId&&names)item.projectName=names.get(item.meta.workId);
         this.rows.set(item.task.id,item);
       };
-      for(const list of groups.values())for(const item of list)remember(item);
+      for(const list of groups.values())for(const item of list)if(!this.rows.has(item.task.id))remember(item);
       if(batch){
         const available=batch.rows.filter(r=>!this.rows.has(r.task.id));
         for(const item of available)remember(item);
@@ -240,11 +241,16 @@ export class CalendarPlan {
           }
         }else board.scrollTop=top;
       }else{
-        const initial=focus?.start??groups.get(day)?.find(r=>r.slot.start!==undefined)?.slot.start??540;
+        if(focus)focus=visibleSlot(focus,day);
+        let initial=focus?.start;
+        if(initial===undefined)for(const row of groups.get(day)??[]){
+          const {start}=visibleSlot(row.slot,day);
+          if(start!==undefined)initial=Math.min(start,initial??1440);
+        }
         const visibleHeight=board.clientHeight-(board.querySelector<HTMLElement>('.plan-sticky')?.offsetHeight??0);
         const visible=focus?.start===undefined||
           (focus.start/60*64>=top&&(focus.end??focus.start+15)/60*64<=top+visibleHeight);
-        board.scrollTop=same&&visible?top:Math.max(0,(initial/60-1.5)*64);
+        board.scrollTop=same&&visible?top:Math.max(0,((initial??540)/60-1.5)*64);
         if(same)board.scrollLeft=left;
         if(board.scrollWidth>board.clientWidth){
           const el=board.querySelector<HTMLElement>('[data-slot="'+day+'"]');
@@ -287,8 +293,12 @@ export class CalendarPlan {
     const layer=this.quick?this.root:this.overlay();
     layer.setAttribute('aria-label',row?taskLabels.edit:taskLabels.create);
     const canOpen=!!(this.port.openProjectTimeline&&row?.meta?.workId&&validId(row.meta.workId));
+    // Editing an independent deadline in the tray must not turn it into a
+    // plan for the selected day. Keep quick scheduling for wholly undated rows.
+    const optionalPlan=!row?.meta?.due&&!!(this.timelineWorkId||row?.meta?.deadline);
     this.editor=new PlanEditor(layer,this.port.api,slot,row,this.category,this.categories,this.group,this.port.works,
-      !!this.port.openSource,this.port.taskFocus,canOpen,!!this.timelineWorkId&&!row?.meta?.due);
+      !!this.port.openSource,this.port.taskFocus,canOpen,optionalPlan);
+    if(this.editor.documents)this.editor.documents.onOpened=()=>{if(!this.saving)this.dismiss();};
   }
   private list(day:string,page=0){
     // One busy day can contain thousands of items. Page the snapshot the
@@ -322,7 +332,7 @@ export class CalendarPlan {
           return;
         }
         if(plan==='timeline'&&this.port.openProjectTimeline&&row.meta?.workId&&validId(row.meta.workId)){
-          if(this.editor.form.hasAttribute('data-edited')){
+          if(this.editor.edited){
             this.editor.error('请先保存修改，再查看项目时间线。');return;
           }
           const day=row.meta.due?.slice(0,10)??this.day;
@@ -332,7 +342,7 @@ export class CalendarPlan {
         }
         if(plan==='skip-repeat'||plan==='toggle'||plan==='unschedule'){
           if(e.detail>1)return;
-          if(this.editor.form.hasAttribute('data-edited')){
+          if(this.editor.edited){
             this.editor.error('请先保存修改，再'+(plan==='skip-repeat'?taskLabels.skipOnce:plan==='unschedule'?'移出日历':'更改完成状态')+'。');
             return;
           }
@@ -441,6 +451,10 @@ export class CalendarPlan {
     const {slot,title,notebook,category,important,note,workId,deadline,reminder,repeat}=value;
     if(editor.row){
       const {meta}=editor.row;
+      // In the tray the selected day is just a suggestion. A document-only
+      // change must not silently put a previously undated task on that day.
+      if(!meta?.due&&editor.documents?.dirty&&!editor.form.hasAttribute('data-edited'))
+        return this.change(editor.row);
       // Showing an inherited deadline on the form must not migrate the
       // record when the user edits only a note, category or star.
       const unchanged=(deadlineOf(meta)??'')===deadline;
@@ -469,10 +483,19 @@ export class CalendarPlan {
       return row.task.done?'已标记为未完成':'已标记完成';
     });
   }
-  private async change(row:ScheduleRow,slot?:Slot,undo=false,details?:Details){
+  private async change(row:ScheduleRow,slot?:Slot,undo=false,details?:Details,date?:string){
+    const picker=!undo&&this.editor?.row===row?this.editor.documents:undefined;
+    const links=picker?.dirty?picker:undefined;
     const fields:TodoPlan={...fieldsFor(slot),...details};
-    const rescheduled=fields.due!==row.meta?.due||fields.endTime!==row.meta?.endTime;
+    if(row.meta?.endDay&&!slot?.endDay)fields.endDay=undefined;
+    const rescheduled=fields.due!==row.meta?.due||fields.endDay!==row.meta?.endDay||fields.endTime!==row.meta?.endTime;
     if(!rescheduled&&!details){
+      if(links)return this.write(async()=>{
+        if(this.group)await this.verifyOwner(row.meta?.workId);
+        await links.save();
+        this.undo=undefined;this.port.changed();
+        return '已更新关联文档';
+      });
       if(this.editor)this.dismiss();return;
     }
     if(rescheduled&&!undo){
@@ -501,16 +524,17 @@ export class CalendarPlan {
       const scheduleUndo=getScheduleUndo(result);
       const previous=details?.dependsOn?{...row.meta,dependsOn:row.meta?.dependsOn??[]}:row.meta;
       const reverse=details?changes({...row.meta,...details},previous??{}):undefined;
-      const moved=saved.meta?.due!==row.meta?.due||saved.meta?.endTime!==row.meta?.endTime;
-      this.undo=undo||!moved&&!reverse?undefined:{row:saved,previous:row.meta,slot:before(rescheduled||scheduleUndo?row:saved),
+      const moved=saved.meta?.due!==row.meta?.due||saved.meta?.endDay!==row.meta?.endDay||saved.meta?.endTime!==row.meta?.endTime;
+      this.undo=undo||links||!moved&&!reverse?undefined:{row:saved,previous:row.meta,slot:before(rescheduled||scheduleUndo?row:saved),
         details:reverse,scheduleUndo};
+      if(links)try{await links.save();}catch{this.port.changed();return {warning:linkWarning};}
       this.port.changed();
       const actual=before(saved);
-      const message=undo?'已撤销日程修改':!rescheduled?'已更新日程详情':actual?'已安排到 '+actual.day+' · '+clockRange(actual):'已移出日历，任务仍在任务列表中';
+      const message=undo?'已撤销日程修改':!rescheduled?'已更新日程详情':actual?'已安排到 '+(actual.endDay?slotLabel(actual):actual.day+' · '+clockRange(actual)):'已移出日历，任务仍在任务列表中';
       return this.receipt(message+scheduleNotice(result),saved.meta?.category);
-    },rescheduled?slot:undefined);
+    },rescheduled?slot:undefined,date);
   }
-  private async write(run:()=>Promise<string|{warning:string}>,slot?:Slot){
+  private async write(run:()=>Promise<string|{warning:string}>,slot?:Slot,date?:string){
     if(this.saving||this.disposed)return;
     this.saving=true;this.busy();this.drag?.cancel();
     this.editor?.setSaving(true);this.status('正在保存…');
@@ -518,7 +542,10 @@ export class CalendarPlan {
       const result=await run();
       if(this.disposed)return;
       if(this.undo?.scheduleUndo&&!this.undo.toggle)slot=before(this.undo.row);
-      if(slot)this.day=slot.day;
+      if(slot){
+        const focus=date??this.day;
+        this.day=slot.endDay&&slot.day<=focus&&focus<=slot.endDay?focus:slot.day;
+      }
       if(this.quick){
         if(typeof result!=='string')this.editor!.error(result.warning,true);
         else if(this.undo&&(this.undo.toggle||this.undo.scheduleUndo||!this.undo.row.meta?.due)){

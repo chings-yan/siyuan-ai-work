@@ -455,3 +455,18 @@ test('已验证私有记录启动时自动避让旧端口，保留原配对标�
  assert.equal(f.p.catalogConnection().pairingOrigin,privateUrl);
  assert.deepEqual(f.data.get('settings'),saved);
 });
+
+test('未连接时侧栏可直接进入 Hermes 连接，不能重发消息或用重连代替首次设置',async t=>{
+ const f=await fixture({confirmed:false});t.after(()=>f.close());
+ let opened=0;
+ f.p.openSettings=(_root:HTMLElement,pane:string)=>{assert.equal(pane,'hermes');opened++;};
+ f.p.retryHermesConnection=()=>assert.fail('不能在未配对时直接重连');
+ f.p.bridgeToken='';f.p.updateConnectionUI(false);
+ const action=f.root.querySelector<HTMLButtonElement>('[data-action="retry-connection"]')!;
+ assert.equal(action.hidden,false);
+ assert.equal(action.textContent,'连接 Hermes');
+ action.click();assert.equal(opened,1);
+ f.p.bridgeToken='fixture';f.p.updateConnectionUI(false,new Error('Failed to fetch'));
+ assert.match(action.textContent!,/重连/);
+ f.p.updateConnectionUI(true);assert.ok(action.hidden);
+});

@@ -1074,3 +1074,85 @@ test('shelf restores a standalone linked note when the host returns the Reader C
     assert.deepEqual(h.writes,[]);
   }finally{h.feature.dispose();h.dom.window.close();}
 });
+
+test('核对保存状态先等待编辑器，提交失败和新增输入都不能报告核对成功',async()=>{
+ const h=harness();
+ try{
+  await h.feature.openWorkspace(workspace().workspaceId);await tick();
+  const root=h.customs[0].element,editor=h.editors[1].editor;
+  const button=root.querySelector<HTMLButtonElement>('[data-reader-verify]')!;
+  const status=()=>root.querySelector('[data-reader-status]')!.textContent!;
+  let reads=0,release!:()=>void;
+  h.library.verifySaved=async()=>{reads++;return {source:'原文',notes:'笔记'};};
+  editor.flushPendingTransactions=async()=>{throw Error('无法提交修改');};
+  button.click();await tick();
+  assert.equal(reads,0);assert.match(status(),/无法提交修改/);assert.equal(button.disabled,false);
+  editor.flushPendingTransactions=()=>new Promise<void>(r=>{release=r;});
+  button.click();button.click();await tick();
+  assert.equal(reads,0);assert.equal(button.disabled,true);
+  release();await tick();assert.equal(reads,1);assert.match(status(),/已核对/);
+  editor.flushPendingTransactions=async()=>{};
+  h.library.verifySaved=async()=>{
+   editor.protyle.contentElement!.dispatchEvent(new h.dom.window.Event('input',{bubbles:true}));
+   return {source:'旧原文',notes:'旧笔记'};
+  };
+  button.click();await tick();
+  assert.match(status(),/新输入/);assert.doesNotMatch(status(),/已核对/);
+  assert.equal(button.disabled,false);
+ }finally{h.feature.dispose();h.dom.window.close();}
+});
+
+test('笔记选择等待提交时又有编辑，不写入旧选择或替换笔记',async()=>{
+ const h=noteChoiceHarness();
+ try{
+  await h.feature.openWorkspace(workspace().workspaceId);await tick();
+  const root=h.customs[0].element,note=h.editors[1];
+  let finish!:()=>void;
+  note.editor.flushPendingTransactions=()=>new Promise<void>(r=>{finish=r;});
+  root.querySelector<HTMLButtonElement>('[data-reader-note-picker]')!.click();await tick();
+  root.querySelector<HTMLButtonElement>('[data-reader-note-result="'+linkedNote+'"]')!.click();
+  root.querySelector<HTMLButtonElement>('[data-reader-note-confirm]')!.click();await tick();
+  note.editor.protyle.contentElement!.dispatchEvent(new h.dom.window.Event('input',{bubbles:true}));
+  finish();await tick();
+  assert.deepEqual(h.writes,[]);assert.equal(note.destroyed,0);
+  assert.match(root.querySelector('[data-reader-note-status]')!.textContent!,/新输入/);
+  note.editor.flushPendingTransactions=async()=>{};
+ }finally{h.feature.dispose();h.dom.window.close();}
+});
+
+test('选中未加载笔记章节时中文输入尚未结束，不重建编辑器或改写阅读位置',async()=>{
+ const h=harness({notesOutline:async()=>[{id:'20261115090000-note002',sourceHeadingId:null,text:'第二章'}]});
+ try{
+  await h.feature.openWorkspace(workspace().workspaceId);await tick();
+  h.editors.forEach(row=>row.options.after?.(row.editor as any));await tick();
+  const root=h.customs[0].element,body=h.editors[1].editor.protyle.contentElement!;
+  root.querySelector<HTMLButtonElement>('[data-reader-notes-outline-toggle]')!.click();await tick();
+  body.dispatchEvent(new h.dom.window.Event('compositionstart',{bubbles:true}));
+  root.querySelector<HTMLButtonElement>('[data-reader-notes-heading]')!.click();await tick();
+  assert.equal(h.editors.length,2);assert.equal(h.editors[1].destroyed,0);
+  assert.match(root.querySelector('[data-reader-status]')!.textContent!,/中文输入/);
+  assert.ok(!(h.data.get('reader-v1-ui-'+workspace().workspaceId) as any)?.notesChapterId);
+  body.dispatchEvent(new h.dom.window.Event('compositionend',{bubbles:true}));
+  root.querySelector<HTMLButtonElement>('[data-reader-notes-heading]')!.click();await tick();
+  assert.equal(h.editors.length,3);assert.equal(h.editors[1].destroyed,1);
+ }finally{h.feature.dispose();h.dom.window.close();}
+});
+
+test('切换章节最后一次提交失败不提前写入章节，可直接重试',async()=>{
+ const h=harness({notesOutline:async()=>[{id:'20261115090000-note002',sourceHeadingId:null,text:'第二章'}]});
+ try{
+  await h.feature.openWorkspace(workspace().workspaceId);await tick();
+  h.editors.forEach(row=>row.options.after?.(row.editor as any));await tick();
+  const root=h.customs[0].element;
+  root.querySelector<HTMLButtonElement>('[data-reader-notes-outline-toggle]')!.click();await tick();
+  let flushes=0;
+  h.editors[1].editor.flushPendingTransactions=async()=>{if(++flushes===2)throw Error('笔记未写入');};
+  const go=()=>root.querySelector<HTMLButtonElement>('[data-reader-notes-heading]')!.click();
+  go();await tick();
+  assert.equal(h.editors.length,2);
+  assert.match(root.querySelector('[data-reader-status]')!.textContent!,/笔记未写入/);
+  const saved=()=>(h.data.get('reader-v1-ui-'+workspace().workspaceId) as any)?.notesChapterId;
+  assert.ok(!saved());
+  go();await tick();assert.equal(saved(),'20261115090000-note002');
+ }finally{h.feature.dispose();h.dom.window.close();}
+});

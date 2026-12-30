@@ -118,21 +118,21 @@ const dialog=`<section class="reader-generation-dialog" role="dialog" aria-modal
             <button type="button" data-reader-provider-manage>管理服务商</button></div>
           <label>模型<select data-reader-generation-model></select></label>
         </div>
-        <label data-reader-generation-effort-field hidden>思考力度<select data-reader-generation-effort><option value="">模型默认</option></select></label>
+        <label data-reader-generation-effort-field hidden>思考强度<select data-reader-generation-effort><option value="">模型默认</option></select></label>
         <div data-reader-generation-effort-panel hidden>
           <button type="button" data-reader-generation-effort-info aria-expanded="false">
-            <span>思考力度</span><strong data-reader-generation-effort-value></strong>
+            <span>思考强度</span><strong data-reader-generation-effort-value></strong>
           </button>
           <div data-reader-generation-effort-details hidden>
             <p data-reader-generation-effort-levels></p>
-            <p>本机 Hermes 共用阅读任务设置，不支持单次切换。要单独调整此项目，可选择支持调节力度的 Studio 模型或直接 API。</p>
+            <p>本机 Hermes 共用阅读任务设置，不支持单次切换。要单独调整此项目，可选择支持调整思考强度的 Studio 模型或直接 API。</p>
             <button type="button" data-reader-generation-effort-api>查看直接 API</button>
           </div>
         </div>
         <p data-reader-generation-effort-hint></p>
         <div class="reader-generation-summary">
           <p data-reader-generation-current aria-live="polite"></p>
-          <p>本项目的导读、全文分析、AI 导图和题卡共用此模型。</p>
+          <p><span data-reader-generation-apply-hint>点「使用此模型」保存选择。</span>本项目的导读、全文分析、AI 导图和题卡共用此模型。对话模型保持不变。</p>
           <p data-reader-generation-destination></p>
         </div>
         <div data-reader-generation-subscription hidden></div>
@@ -423,7 +423,9 @@ export class ReaderGenerationSettings {
   }
   private renderEffort(work:WorkSelection|undefined,choice:WorkMapChoice|undefined,canChoose:boolean){
     const select=this.select('effort'),levels=choice?work?.reasoning?.filter(r=>r.modelIdentity===this.modelIdentity(choice))??[]:[];
-    const local=!!choice&&choice.identity===work?.localAgentIdentity&&!levels.length;
+    const localModel=work?.localModel;
+    const local=!!choice&&choice.identity===work?.localAgentIdentity&&!levels.length&&!localModel?.unsupported&&
+      (localModel?.configured!==undefined||!!localModel?.levels?.length);
     this.field('effort-panel').hidden=!local;
     this.field('effort-field').hidden=!levels.length;
     select.disabled=!canChoose||!levels.length;
@@ -438,11 +440,11 @@ export class ReaderGenerationSettings {
     const levelsText=details?.levels?.map(level=>effortNames[level]).join('、');
     const model=details?.route==='auto'?'参考模型':'模型';
     this.field('effort-levels').textContent=!local?'':(value===undefined?'服务未报告阅读任务的当前档位。':'')+
-      (details?.unsupported?model+'未提供推理能力。':levelsText?model+'声明的档位为'+levelsText+'。':'服务未报告具体可用档位。');
+      (levelsText?model+'声明的档位为'+levelsText+'。':'服务未报告具体可用档位。');
     this.button('effort-api').disabled=!canChoose;
-    this.field('effort-hint').textContent=!choice||local||this.source==='codex'?'':levels.length?
+    this.field('effort-hint').textContent=levels.length&&this.source!=='codex'?
       '选择越高，等待可能越久。是否生效取决于服务和模型支持。':
-      '此接入方式未提供可调力度，沿用服务默认。';
+      '';
   }
   private render(){
     const work=this.work,pref=work?.preference;
@@ -498,6 +500,7 @@ export class ReaderGenerationSettings {
     if(offerLogin)this.subscription.show();
     else this.subscription.hide();
     if(offerLogin){this.field('hermes').hidden=true;this.button('save').hidden=true;}
+    this.field('apply-hint').hidden=this.button('save').hidden||this.button('save').disabled;
     const connectionIssue=this.source==='hermes'&&work?readingConnectionIssue(work,work.preference?.unavailable):undefined;
     const blockedHermes=!!work&&this.source==='hermes'&&!busy&&!work.loading&&!available.length&&(!issue||issue.source==='hermes');
     this.field('hermes-actions').hidden=!blockedHermes;

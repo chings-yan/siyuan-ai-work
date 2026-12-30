@@ -1,5 +1,5 @@
 import {isTodoPeriod,periodDate,periodWindow} from './period.ts';
-import {laterTime,todayTime} from './timing.ts';
+import {inPlan,laterTime,todayTime} from './timing.ts';
 import {todayKey} from './date.ts';
 import type {TodoState} from './service.ts';
 import {inWorkGroup,type WorkGroupScope,type NativeTodo,type TodoFilters,type TodoKernel,type TodoScope} from './types.ts';
@@ -82,7 +82,7 @@ export async function projectTodos(kernel:TodoKernel,state:TodoState,request:Tod
       if(!inWorkGroup(group,m.workId) || (workId && m.workId!==workId) || (view==='inbox' && m.workId) ||
           (category!==undefined && (m.category??'')!==category) ||
           (important && !m.important) || (hasReminder && !m.reminder) || (repeating && !m.repeat) || (pending && m.due) ||
-          (day && view!=='later' && m.due?.slice(0,10)!==day) ||
+          (day && view!=='later' && !inPlan(m,day)) ||
           (!(manual && m.manual) && !within(scopes,m)))continue;
       const date=when(id);
       if((period||view==='today'||view==='later') && !date)continue;

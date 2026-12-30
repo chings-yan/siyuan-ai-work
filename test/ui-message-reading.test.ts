@@ -65,3 +65,21 @@ test('message renderer skips layout scans on a regular update and notices conten
   assert.equal(area.firstElementChild,first);
  }finally{renderer.dispose();dom.window.close();}
 });
+
+test('侧栏无文档不声称会发送全文，引用数量仅在存在引用时显示',async()=>{
+  const f=await fixture();
+  try{
+    const {p,root}=f;
+    p.workController.documentId=null;
+    p.workController.restoreContext({mode:'document',documentIds:[]});
+    await p.workController.renderAll();
+    const summary=root.querySelector('[data-context-details] > summary')!;
+    assert.match(summary.textContent!,/请先打开文档/);
+    assert.doesNotMatch(summary.textContent!,/当前文档全文/);
+    const refs=summary.querySelector<HTMLElement>('[data-context-references]')!;
+    assert.equal(refs.hidden,true);
+    p.workController.updateReferenceSummary(1);
+    assert.equal(refs.hidden,false);
+    assert.match(refs.textContent!,/引用 1 项/);
+  }finally{f.close();}
+});

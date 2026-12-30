@@ -46,17 +46,23 @@ export class DailyPage {
   private readonly sheet:HTMLElement;
   private readonly feedback:HTMLElement;
   private leaving=false;
+  private opening=false;
   private composing=false;
+  private revision=0;
+  private readonly changed=()=>{this.revision++;};
+  private readonly windowButton:HTMLButtonElement;
   private refreshing=false;
   constructor(private host:HTMLElement,readonly request:DiaryRequest,private port:DiaryPort,private nav:Nav){
     const [y,m,d]=request.day.split('-');
     host.innerHTML='<div class="sac-diary-header"><button type="button" data-diary="back">'+pageIcon('back')+
-      '返回'+safe(nav.back)+'</button><button type="button" data-diary="window">'+pageIcon('expand')+'在新窗口打开</button></div>'+
+      '返回'+safe(nav.back)+'</button><button type="button" data-diary="window" disabled>'+pageIcon('expand')+'<span>在新窗口打开</span></button></div>'+
       '<div class="sac-diary-heading"><h2>'+y+'年'+Number(m)+'月'+Number(d)+'日</h2>'+
       (request.day===todayKey()?'<span>今天</span>':'')+'<button type="button" data-diary="calendar">'+pageIcon('planned')+'在日历中查看</button></div>'+
       '<div role="status" data-diary-status></div><div data-diary-sheet></div><div data-diary-tasks></div>';
     this.sheet=host.querySelector('[data-diary-sheet]')!;
     this.feedback=host.querySelector('[data-diary-status]')!;
+    this.windowButton=host.querySelector<HTMLButtonElement>('[data-diary=window]')!;
+    this.sheet.addEventListener('input',this.changed);
     this.sheet.addEventListener('compositionstart',this.composition);
     this.sheet.addEventListener('compositionend',this.composition);
     host.onclick=e=>{
@@ -80,11 +86,14 @@ export class DailyPage {
     if(!this.editor)this.sheet.innerHTML='<button type="button" data-diary="retry">重新打开日记</button>';
   }
   private async separate(){
-    if(!this.live()||this.leaving)return;
-    const id=await this.ensure();
-    if(!id||!this.live()||!await this.flush()||!this.live())return;
-    try{this.port.openWindow(id);}
-    catch{this.feedback.textContent='暂时无法在新窗口打开。可以在这里继续写。';}
+    if(!this.live()||this.leaving||this.opening)return;
+    this.opening=true;
+    try{
+      const id=await this.ensure();
+      if(!id||!this.live()||this.leaving||!await this.flush()||!this.live()||this.leaving)return;
+      this.port.openWindow(id);
+    }catch{this.feedback.textContent='暂时无法在新窗口打开。可以在这里继续写。';}
+    finally{this.opening=false;}
   }
   private ensure(focus=false){
     if(!this.current())return Promise.resolve(undefined);
@@ -101,17 +110,24 @@ export class DailyPage {
     return pending;
   }
   private async resolve(mode:'read'|'existing'|'create',focus=false){
+    this.windowButton.disabled=true;
     const token=++this.token,current=()=>this.current()&&this.token===token;
     try{
       const note=await this.port.notes.resolve(this.request.day,mode,current,mode==='create'||this.id?this.book:undefined);
       if(!current())return;
       if(!note){this.fail('暂未打开日记，请核对笔记本和日期。');return;}
+      if(!note.id&&(mode!=='read'||this.request.day!==todayKey())){
+        this.fail('这一天的日记暂时找不到，请返回日历刷新。');
+        return;
+      }
       if(this.id&&this.id!==note.id){
         this.fail('这一天的日记已变更。请返回后重新打开，核对关联任务。');
         return;
       }
       this.book=note.book;
       this.id=note.id;
+      this.windowButton.disabled=false;
+      this.windowButton.querySelector('span')!.textContent=note.id?'在新窗口打开':'新建并在新窗口打开';
       this.feedback.textContent='';
       if(note.id&&this.nav.visible())this.mount(note.id,focus);
       else if(!note.id)this.sheet.innerHTML='<button data-diary="write" type="button">开始写今天的笔记…</button>';
@@ -181,11 +197,24 @@ export class DailyPage {
   }
   private async flush(){
     try{
-      if(this.composing||this.editor?.isUploading?.())throw Error();
+      const waiting=()=>{
+        if(this.composing)this.feedback.textContent='请先完成正在输入的文字，再切换。';
+        else if(this.editor?.isUploading?.())this.feedback.textContent='附件正在上传，请等上传完成后再切换。';
+        else return false;
+        return true;
+      };
+      if(waiting())return false;
+      const revision=this.revision;
       await this.editor?.flushPendingTransactions?.();
+      if(this.retired||waiting())return false;
+      if(this.revision!==revision){
+        this.feedback.textContent='保存时又输入了新内容，请稍后再试。';
+        return false;
+      }
+      this.feedback.textContent='';
       return true;
     }catch{
-      this.feedback.textContent='请等待输入和附件保存完成后再切换。';
+      this.feedback.textContent='笔记保存未确认，已保留当前内容。请稍后重试。';
       return false;
     }
   }
@@ -196,7 +225,8 @@ export class DailyPage {
       return false;
     }
     this.leaving=true;
-    this.host.inert=true;
+    // Making the editor inert mid-composition can discard unfinished input.
+    if(!this.composing)this.host.inert=true;
     if(!await this.flush()||this.retired){this.leaving=false;this.host.inert=false;return false;}
     this.dispose(true);
     return true;
@@ -204,8 +234,8 @@ export class DailyPage {
   async park(){
     if(this.leaving||!this.current()||this.nav.visible()||this.pending)return;
     if(!await this.flush()||!this.current()||this.leaving||this.nav.visible()||this.pending)return;
-    // Retire the document independently of a task draft or an in-flight task write.
-    if(this.tasks?.busy||this.tasks?.editing){this.release(true);return;}
+    // Preserve a pending task action, but retire the heavy native editor.
+    if(this.tasks?.busy||this.tasks?.editing||this.tasks?.canRelink){this.release(true);return;}
     this.parked=true;this.token++;this.refreshing=false;
     this.tasks?.dispose();this.tasks=undefined;
     this.release(true);
@@ -224,6 +254,7 @@ export class DailyPage {
     if(this.retired)return;
     this.retired=true;
     this.host.onclick=null;
+    this.sheet.removeEventListener('input',this.changed);
     this.sheet.removeEventListener('compositionstart',this.composition);
     this.sheet.removeEventListener('compositionend',this.composition);
     this.tasks?.dispose();this.tasks=undefined;

@@ -58,8 +58,8 @@ export class DocumentAssociationPanel {
   if(this.disposed)return;if(section)this.section=section==='tasks'&&this.taskActions?'tasks':'work';this.visible=view==='associations';this.scene++;this.read++;clearTimeout(this.timer);
   this.root.dataset.dockView=view;this.panel.hidden=!this.visible;this.options.onViewChanged?.(view);
   this.root.querySelectorAll<HTMLElement>('[data-dock-tools-menu] [data-dock-tab]').forEach(b=>{if(b.dataset.dockTab===view)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
-  for(const menu of this.root.querySelectorAll<HTMLElement>('[data-work-quick-menu],[data-recent-task-menu],[data-chat-menu]'))menu.hidden=true;
-  for(const button of this.root.querySelectorAll<HTMLElement>('[aria-expanded="true"]'))if(button.matches('[data-action="work-picker"],[data-work-action="recent-tasks"],[data-action="chat-actions-menu"]'))button.setAttribute('aria-expanded','false');
+  for(const menu of this.root.querySelectorAll<HTMLElement>('[data-work-quick-menu],[data-recent-task-menu]'))menu.hidden=true;
+  for(const button of this.root.querySelectorAll<HTMLElement>('[aria-expanded="true"]'))if(button.matches('[data-action="work-picker"],[data-work-action="recent-tasks"]'))button.setAttribute('aria-expanded','false');
   if(this.visible){this.captureDocument();this.notice('');this.updateHeading();void this.refresh();}
  }
  documentChanged():void{

@@ -1,3 +1,4 @@
+import {showProjectDialog} from './viewport.ts';
 import {trapDialogKey} from './dialog-focus.ts';
 import {automaticColor,validColor,type ProjectColors} from './project-color.ts';
 
@@ -69,7 +70,7 @@ export function chooseProjectColor(trigger:HTMLButtonElement,id:string,title:str
   dialog.oncancel=e=>{e.preventDefault();if(!busy)close();};
   dialog.onkeydown=e=>{if(!e.isComposing)trapDialogKey(e,dialog,busy,close);};
   host.append(dialog);
-  if(dialog.showModal)dialog.showModal();else dialog.open=true;
+  showProjectDialog(dialog);
   cancel.focus();
   void colors.get(id).then(color=>{
     if(!live())return;

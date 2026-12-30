@@ -17,12 +17,12 @@ type Ports={
 };
 export function mountAgentSettings(host:HTMLElement,ports:Ports){
   const {preferences,service,context}=ports;
-  host.innerHTML=`<h3>Agent 连接</h3>
+  host.innerHTML=`<h3>默认助手</h3>
     <div class="sac-agent-scope" role="group" aria-label="应用范围">
       <button type="button" data-agent-global>全局默认</button>
       <button type="button" data-agent-local>${context?.kind==='document'?'本文档':'本项目'}</button>
     </div>
-    <p>选择新对话使用的助手。已有会话保留原来的连接和模型。</p>
+    <p>点「保存」后仅用于新对话。已有会话和阅读模型保持不变。</p>
     <label>对话方式<select aria-label="对话方式" data-agent-mode disabled></select></label>
     <label hidden>模型或 Agent<select aria-label="模型或 Agent" data-agent-model></select></label>
     <div data-agent-effort hidden></div>
@@ -43,7 +43,11 @@ export function mountAgentSettings(host:HTMLElement,ports:Ports){
   const selected=()=>choices.find(row=>row.identity===model.value);
   const hasModel=()=>!!mode.value&&mode.value!=='hermes';
   const sync=()=>{save.disabled=disposed||!!pending||writing||mode.disabled||hasModel()&&(!selected()||!effort.ready);};
-  const effort=new EffortField(get('effort'),(target,signal)=>service.reasoning(target,signal),sync);
+  const savedNotice='已保存，新对话将使用此设置。';
+  const effort=new EffortField(get('effort'),(target,signal)=>service.reasoning(target,signal),()=>{
+    if(status.textContent===savedNotice)status.textContent='';
+    sync();
+  });
   const subscription=new CodexConnection(get('subscription'),service,()=>void load(),busy=>{refresh.disabled=busy;});
   const cancel=()=>{pending?.abort();pending=undefined;subscription.hide();effort.cancel();};
   const change=(saved?:Preference,explicit=false)=>{
@@ -58,7 +62,7 @@ export function mountAgentSettings(host:HTMLElement,ports:Ports){
     effort.set();refresh.hidden=!hasModel();connect.hidden=kind!=='hermes';
     providers.hidden=kind!=='api'&&kind!=='openclaw';
     if(!hasModel()){
-      status.textContent=kind==='hermes'?ports.hermesStatus()+'。打开已连接的会话后，可在会话中读取和调整模型与思考强度。':scope?'沿用全局默认设置。':'新建时手动选择对话方式。';
+      status.textContent=kind==='hermes'?ports.hermesStatus()+'。打开会话后可查看该会话支持的模型设置。':scope?'沿用全局默认设置。':'新建时手动选择对话方式。';
       sync();return;
     }
     const request=pending=new AbortController();modelRefreshState(refresh,true);status.textContent='正在读取可用模型…';sync();
@@ -109,7 +113,7 @@ export function mountAgentSettings(host:HTMLElement,ports:Ports){
     try{
       await preferences.save(scope,data);
       ports.changed();
-      if(!disposed)status.textContent='已保存，新对话将使用此设置。';
+      if(!disposed)status.textContent=savedNotice;
     }catch{if(!disposed)status.textContent='保存未确认，请重新打开设置核对。';}
     finally{writing=false;mode.disabled=model.disabled=refresh.disabled=false;get('effort').inert=false;sync();}
   };

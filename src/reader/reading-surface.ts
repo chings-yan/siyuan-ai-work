@@ -85,6 +85,17 @@ export const READING_SURFACE_CSS=String.raw`
 .hermes-reader .reader-column-header .reader-eyebrow {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--reading-secondary);}
 .hermes-reader .reader-column-header :is(.reader-source-title,.reader-note-title) {font-weight:650;letter-spacing:-.012em;}
 
+.hermes-reader .reader-source-meta {display:flex;align-items:center;gap:6px;min-width:0;}
+.hermes-reader .reader-column-header .reader-button[data-reader-shelf-mark] {
+  font-size:12px;line-height:1.5;min-height:24px;margin-block:-3px;padding:3px 6px;
+}
+@container reader-column (max-width:380px) {
+  .hermes-reader .reader-column .reader-column-header:has(.reader-source-meta):has([data-reader-resource-switch]:not([hidden])) {flex-wrap:wrap;}
+  .hermes-reader .reader-column-header .reader-heading-group:has(.reader-source-meta) {flex-basis:121px;}
+  .hermes-reader .reader-column-header:has(.reader-source-meta) .reader-resource-switch {order:1;}
+  .hermes-reader .reader-column-header .reader-button[data-reader-shelf-mark] {padding-inline:3px;}
+}
+
 /* The material chooser uses a single scrollable list with a compact filter. */
 .hermes-reader [data-reader-work-materials] {
   background:var(--b3-mask-background,color-mix(in srgb,var(--b3-theme-on-background) 14%,transparent));backdrop-filter:blur(6px);
@@ -172,7 +183,7 @@ export const READING_SURFACE_CSS=String.raw`
   position:relative;padding:2px var(--read-pad) 10px;border-bottom:1px solid var(--reading-edge);
 }
 .hermes-reader .reader-notes-toc[hidden] {display:none;}
-.hermes-reader .reader-notes-tools {width:100%;min-width:0;flex-wrap:nowrap;}
+.hermes-reader .reader-notes-tools {width:100%;min-width:0;flex-wrap:wrap;}
 .hermes-reader .reader-notes-tools button[data-reader-section-note] {background:var(--reading-soft);color:var(--reading-tint);font-weight:600;}
 .hermes-reader .reader-source-tools [data-reader-document-navigation] {min-width:0;flex:1 1 126px;}
 .hermes-reader .reader-column .reader-source-tools .reader-chapter-field {
@@ -329,11 +340,10 @@ export const READING_SURFACE_CSS=String.raw`
   .hermes-reader .reader-column .reader-column-header:has([data-paired=true]:not([hidden])) {flex-wrap:wrap;}
   .hermes-reader .reader-column-header .reader-resource-switch[data-paired=true] {order:1;}
   .hermes-reader .reader-column .reader-source-tools [data-reader-document-navigation] {flex-basis:100%;}
-  .hermes-reader .reader-notes-tools {flex-wrap:wrap;}
   .hermes-reader .reader-guide-switch {flex-wrap:wrap;}
 }
 
-@container reader-column (max-width:286px) {
+@container reader-column (max-width:360px) {
   .hermes-reader .reader-column .reader-note-header {flex-wrap:wrap;justify-content:flex-start;}
   .hermes-reader .reader-column .reader-note-header .reader-heading-group {flex-basis:100%;}
 }
@@ -498,7 +508,9 @@ export const JOURNEY_CSS=String.raw`
   background:var(--reading-wash);color:var(--reading-tint);
 }
 .hermes-reader button[data-reading-pin][aria-pressed=true] {color:var(--reading-tint);background:var(--reading-soft);}
-.hermes-reader button[data-reading-pin][aria-pressed=true] svg {fill:currentColor;}
+.hermes-reader .reader-notes-tools button[data-reading-pin=notes] {
+  width:auto;min-width:5em;white-space:nowrap;padding:4px 6px;font-size:12px;
+}
 .hermes-reader .reader-guide-switch button[data-reading-pin=guide] {width:auto;gap:4px;padding:4px 7px;font-size:12px;white-space:nowrap;}
 .hermes-reader .reader-guide-switch button[data-reading-pin=guide]::before {
   content:'';width:14px;height:14px;background:currentColor;

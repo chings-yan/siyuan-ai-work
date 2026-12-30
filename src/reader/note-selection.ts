@@ -1,6 +1,6 @@
 import {notebookLabels,type NotebookKind} from './notebook.ts';
 import {isValidDocumentRootId} from '../core.ts';
-import type {ReaderWorkspace} from './contracts.ts';
+import type {ReaderSourceCandidate,ReaderWorkspace} from './contracts.ts';
 import type {ReaderKernelPort} from './kernel.ts';
 import {PRIMARY_PDF_SOURCE_ATTR, READER_ATTRS as A, type ReaderNativeDocument} from './types.ts';
 
@@ -98,4 +98,17 @@ async function assertNoPayload(kernel:ReaderKernelPort,id:string,pathIds:string[
     where b.root_id in (${roots}) and a.value!='' and (a.name in ('custom-hermes-reader-payload','${PRIMARY_PDF_SOURCE_ATTR}')
     or (b.root_id='${id}' and a.name='custom-ai-work-create-op')) limit 1`});
   if (!Array.isArray(markers) || markers.length!==0) throw ordinaryOnly();
+}
+
+// A human-readable path in SiYuan is relative to a notebook. Detect
+// collisions only in the displayed results, without opening any documents.
+export function duplicateNoteLocations(items:readonly ReaderSourceCandidate[]){
+  const seen=new Map<string,string>(),duplicates=new Set<string>();
+  for(const item of items){
+    const key=JSON.stringify([item.title,item.path]);
+    const prior=seen.get(key);
+    if(prior){duplicates.add(prior);duplicates.add(item.documentId);}
+    else seen.set(key,item.documentId);
+  }
+  return duplicates;
 }

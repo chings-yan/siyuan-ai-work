@@ -1,6 +1,9 @@
+import {documentCss} from '../todos/document-picker.ts';
+import {barStyles} from './calendar-bars.ts';
 import {reviewStyles} from './schedule-review.ts';
 import {dependencyCss} from '../todos/dependency-picker.ts';
 import {timeFieldCss} from '../todos/time-fields.ts';
+import {dragLabelStyles} from './calendar-drag.ts';
 import {overviewStyles} from './calendar-overview.ts';
 
 export const planStyles=`
@@ -15,7 +18,7 @@ ${overviewStyles('.hwb-calendar')}
 ${timeFieldCss('.hwb-calendar .plan-editor')}
 ${dependencyCss('.hwb-calendar .plan-editor')}
 .hwb-calendar[data-planning]{
-  width:min(1080px,calc(100vw - 24px));height:min(824px,calc(100dvh - 34px));overflow:hidden;
+  width:min(1080px,calc(100vw - 24px));height:min(824px,calc(var(--cal-height) - 34px));overflow:hidden;
   --plan-hour:64px;--plan-gutter:56px;--plan-rule:1px solid var(--hwb-line)
 }
 .hwb-calendar[data-planning][open]{display:flex;flex-direction:column}
@@ -69,14 +72,23 @@ ${dependencyCss('.hwb-calendar .plan-editor')}
 .hwb-calendar [data-allday] [data-quick]{position:absolute;top:5px;left:calc(50% - 11px)}
 .hwb-calendar [data-allday]:has([data-event]) [data-quick]{display:none}
 .hwb-calendar [data-quick]:focus-visible,.hwb-calendar :is([data-month-day],[data-allday]):hover [data-quick]{opacity:1}
-.hwb-calendar [data-month-day] [data-quick]{float:right;margin:2px}
+.hwb-calendar .plan-month [data-month-day]{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-content:start;align-items:center;justify-items:start}
+.hwb-calendar .plan-month [data-quick]{grid-column:3}
+.hwb-calendar .plan-month :is([data-list],[data-event]){grid-column:1/-1}
+.hwb-calendar .plan-month [data-list]{min-width:0;max-width:100%;overflow-wrap:anywhere;line-height:1.3}
+.hwb-calendar .plan-month [data-jump]{min-width:0;max-width:100%;overflow-wrap:anywhere;line-height:1.2}
+@media(hover:none){
+  .hwb-calendar .plan-month [data-quick]{opacity:1}
+}
 .hwb-calendar [data-schedule] button[data-daily-note]{min-height:22px;width:22px;min-width:0;vertical-align:middle;display:inline-flex;align-items:center;justify-content:center;padding:1px;color:var(--hwb-link)}
 .hwb-calendar [data-daily-note] svg{width:15px;height:15px}
-.hwb-calendar .plan-month [data-daily-note]{float:right}
-.hwb-calendar .plan-month [data-daily-note]+[data-quick]{display:none}
-@container (max-width:450px){
-  .hwb-calendar [data-schedule] .plan-month button[data-daily-note]{width:15px}
-  .hwb-calendar .plan-month [data-daily-note] svg{width:13px;height:13px}
+@container (max-width:520px){
+  .hwb-calendar .plan-month [data-month-day]{grid-template-columns:minmax(0,1fr) 0 auto}
+  .hwb-calendar .plan-month [data-month-day] [data-jump]{padding-inline:1px;font-size:12px}
+  .hwb-calendar .plan-month [data-jump]:has(+[data-daily-note]){grid-column:1/-1}
+  .hwb-calendar [data-schedule] .plan-month button[data-daily-note]{width:100%;max-width:22px}
+  .hwb-calendar .plan-month [data-quick]{min-width:16px;font-size:15px}
+  .hwb-calendar .plan-month [data-list]{padding-inline:0;font-size:10px}
 }
 .hwb-calendar [data-list]{min-height:20px;padding:1px 4px;font-size:11px;color:var(--hwb-link)}
 .hwb-calendar .plan-hours{height:calc(24 * var(--plan-hour))}
@@ -111,25 +123,30 @@ ${dependencyCss('.hwb-calendar .plan-editor')}
 .hwb-calendar [data-event]:hover i:after{content:"";display:block;margin:1px auto;height:2px;width:min(24px,60%);border-radius:2px;background:currentColor;opacity:.5}
 .hwb-calendar .plan-tray [data-event]{width:auto;max-width:204px;min-height:26px}
 .hwb-calendar [data-month-day] [data-event],.hwb-calendar [data-allday] [data-event]{margin-top:2px}
+${barStyles('.hwb-calendar [data-schedule] :is(.plan-month,.plan-line) :is([data-month-day],[data-allday])','var(--plan-gap,9px)')}
+.hwb-calendar :is([data-allday],[data-month-day]):has([data-span],[data-tail]) :is([data-event],.plan-gap){height:23px;grid-column:1/-1}
+.hwb-calendar .plan-gap{display:block;margin-top:2px}
+.hwb-calendar .plan-month [data-month-day]:has([data-span],[data-tail]){grid-template-rows:24px}
+@container (max-width:520px){
+  .hwb-calendar .plan-month:has([data-daily-note]) [data-month-day]:has([data-span],[data-tail]){grid-template-rows:24px 22px}
+  .hwb-calendar .plan-month:has([data-daily-note]) [data-month-day]:has([data-span],[data-tail]) [data-jump]{grid-column:1/-1}
+}
 .hwb-calendar .plan-month{display:grid;min-height:100%;grid-template-columns:repeat(7,minmax(0,1fr));grid-template-rows:30px;grid-auto-rows:minmax(109px,1fr)}
 .hwb-calendar[data-inline] .plan-month{grid-auto-rows:auto;align-content:stretch}
 .hwb-calendar[data-inline] .plan-month [data-month-day]{min-height:62px}
-.hwb-calendar .plan-month>span{display:grid;place-items:center;position:sticky;top:0;background:var(--hwb-paper);z-index:1;font-size:12px;color:var(--hwb-label)}
+.hwb-calendar .plan-month>span{display:grid;place-items:center;position:sticky;top:0;background:var(--hwb-paper);z-index:2;font-size:12px;color:var(--hwb-label)}
 .hwb-calendar [data-month-day]{border-top:var(--plan-rule)}
 .hwb-calendar [data-month-day][data-other]{background:var(--hwb-wash);color:var(--hwb-label)}
 .hwb-calendar [data-month-day] [data-jump]{min-height:22px;min-width:22px;padding:2px 4px;font-size:13px}
 .hwb-calendar [data-month-day][data-selected] [data-jump]{box-shadow:inset 0 0 0 1px var(--hwb-accent);color:var(--hwb-link)}
 .hwb-calendar [data-dragging]{opacity:.6}
-.hwb-calendar [data-drop]{box-shadow:inset 0 0 0 1px var(--hwb-accent)}
-.hwb-calendar .plan-ghost{position:absolute;z-index:4;left:0;width:100%;min-height:20px;pointer-events:none;padding:2px;line-height:1.3;
-  background:color-mix(in srgb,var(--hwb-accent) 88%,var(--hwb-paper));color:var(--b3-theme-on-primary);
-  font-weight:550;font-size:12px;text-align:center;border-radius:5px}
+${dragLabelStyles('.hwb-calendar')}
 .hwb-calendar .plan-overlay{position:absolute;inset:0;z-index:10;display:grid;grid-template-rows:minmax(0,1fr);grid-template-columns:minmax(0,1fr);place-items:center;background:color-mix(in srgb,var(--hwb-ink) 14%,transparent)}
-.hwb-calendar .plan-editor{width:min(474px,calc(100% - 24px));max-height:calc(100% - 20px);overflow:auto;border-radius:16px;background:var(--hwb-paper);box-shadow:var(--b3-dialog-shadow,0 8px 54px #0002);padding:21px 23px;display:flex;flex-direction:column;gap:11px}
+.hwb-calendar .plan-editor{width:min(474px,calc(100% - 24px));max-height:calc(100% - 20px);overflow:auto;overscroll-behavior:contain;border-radius:16px;background:var(--hwb-paper);box-shadow:var(--b3-dialog-shadow,0 8px 54px #0002);padding:21px 23px;display:flex;flex-direction:column;gap:11px}
 .hwb-calendar[data-planning][data-quick-plan]{width:min(500px,calc(100vw - 24px));height:fit-content;overflow:auto}
 @media(min-width:800px){
  .hwb-calendar[data-planning][data-quick-plan][data-project-edit]{
-   inset:12px 12px 12px auto;margin:0;height:calc(100dvh - 24px);max-height:calc(100dvh - 24px);border-radius:16px
+   inset:calc(var(--cal-inset) + 12px) 12px 12px auto;margin:0;height:calc(var(--cal-height) - 24px);max-height:none;border-radius:16px
  }
 }
 .hwb-calendar[data-quick-plan] .plan-editor{width:100%;max-height:none;box-shadow:none}
@@ -187,8 +204,7 @@ ${dependencyCss('.hwb-calendar .plan-editor')}
  .hwb-calendar .plan-nav strong{font-size:14px}
  .hwb-calendar .plan-month{grid-auto-rows:minmax(92px,1fr)}
  .hwb-calendar .plan-month [data-event] time{display:none}
- .hwb-calendar .plan-month [data-month-day]{padding:2px}
- .hwb-calendar .plan-month [data-quick]{display:none}
+ .hwb-calendar .plan-month [data-month-day]{padding:2px;--plan-gap:5px}
  .hwb-calendar .plan-bottom{padding:5px 10px}
  .hwb-calendar .plan-month [data-event]{padding:3px 2px}
 }
@@ -216,4 +232,6 @@ ${dependencyCss('.hwb-calendar .plan-editor')}
  .hwb-calendar[data-inline] .plan-bottom{flex-wrap:wrap;gap:3px}
  .hwb-calendar[data-inline] .plan-bottom>span{flex:1 1 120px}
 }
+.hwb-calendar .plan-editor .plan-dates label:not(.plan-check){flex-basis:145px}
+${documentCss('.hwb-calendar .plan-editor')}
 `;

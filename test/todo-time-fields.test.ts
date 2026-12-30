@@ -10,7 +10,7 @@ function fixture(t:TestContext,calendar=false,m?:Parameters<typeof timeFields>[0
   const form=dom.window.document.querySelector('form')!;
   const reset=()=>{
     form.innerHTML=(calendar?'<input name="date" type="date"><input name="allDay" type="checkbox"><input name="start" type="time" value="09:00">':
-      '<input name="day" type="date"><input name="clock" type="time">')+timeFields(m);
+      '<input name="day" type="date"><input name="clock" type="time">')+'<input name="endDay" type="date">'+timeFields(m);
     bindTimeFields(form);
   };
   const get=(key:string)=>form.querySelector<HTMLInputElement>('[name="'+key+'"]')!;
@@ -103,6 +103,21 @@ test('任务及日历共用本机时间预览，跨日、全天和快捷改期�
     assert.equal(f.values().deadline,'2031-05-01T09:20');
     f.set('deadlineDay','');
     assert.throws(f.values,/截止时间/);
+  }
+});
+
+test('重复预览随结束日期更新，跨年保持区间天数，计划提醒仍以开始日期为准',t=>{
+  for(const calendar of [false,true]){
+    const f=fixture(t,calendar);
+    f.set(calendar?'date':'day','2030-12-24');
+    f.set('repeat','weekly');
+    f.set('reminder','plan');
+    f.set('endDay','2030-12-26');
+    assert.match(f.hint(),/12-24.*12-31 周二–.*01-02 周四/);
+    f.set('endDay','2030-12-23');
+    assert.match(f.hint(),/结束日期不能早于开始日期/);
+    f.set('endDay','');
+    assert.doesNotMatch(f.hint(),/周二–/);
   }
 });
 

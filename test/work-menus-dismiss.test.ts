@@ -114,3 +114,38 @@ test('keyboard opening another dialog releases the workspace picker and prevents
    assert.equal(doc.activeElement,clock);assert.equal(button.getAttribute('aria-expanded'),'false');
  }finally{view.dispose();dom.window.close();}
 });
+
+test('Escape 逐层关闭子菜单，其他弹窗的操作不会传回父菜单',async()=>{
+ const f=taskFixture(async()=>({kind:'found',value:[]}));
+ try{
+   f.openTasks();await tick();
+   const doc=f.dom.window.document,outer=f.root.querySelector<HTMLElement>('[data-dock-tools-menu]')!;
+   const inner=f.root.querySelector<HTMLElement>('[data-recent-task-menu]')!;
+   const esc=()=>doc.activeElement!.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+   const dialog=doc.createElement('section');dialog.setAttribute('aria-modal','true');dialog.setAttribute('role','dialog');
+   const accept=doc.createElement('button');dialog.append(accept);doc.body.append(dialog);
+   accept.focus();accept.click();assert.equal(esc(),true);assert.equal(doc.activeElement,accept);
+   assert.equal(inner.hidden,false);assert.equal(outer.hidden,false);
+   dialog.remove();inner.querySelector<HTMLInputElement>('input')!.focus();
+   assert.equal(esc(),false);
+   assert.equal(inner.hidden,true);assert.equal(outer.hidden,false);
+   assert.equal(doc.activeElement,f.root.querySelector('[data-work-action="recent-tasks"]'));
+   assert.equal(esc(),false);assert.equal(outer.hidden,true);
+   assert.equal(doc.activeElement,f.root.querySelector('[data-action="dock-tools"]'));
+ }finally{f.close();}
+});
+
+test('对话操作菜单键盘打开后先关闭子菜单，第二次 Esc 才退出外层',async t=>{
+ const {bindActionMenu}=await import('../src/work/action-menu.ts');
+ const {bindDismissibleMenu}=await import('../src/work/dismissible-menu.ts');
+ const dom=new JSDOM('<main><button>工具</button><section><details><summary>管理对话</summary><div><button disabled>禁用</button><button>归档</button></div></details></section></main>');
+ const doc=dom.window.document,outer=doc.querySelector('section')!,summary=doc.querySelector('summary')!,details=doc.querySelector('details')!;
+ const quit=bindDismissibleMenu(doc.querySelector('main'),outer,doc.querySelector('button'),()=>{outer.hidden=true;});
+ const stop=bindActionMenu(details);
+ t.after(()=>{stop();quit();dom.window.close();});
+ summary.focus();summary.click();await tick();
+ const esc=()=>doc.activeElement!.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+ assert.equal(doc.activeElement,details.querySelector('button:enabled'));
+ esc();assert.equal(outer.hidden,false);assert.equal(details.open,false);assert.equal(doc.activeElement,summary);
+ esc();assert.equal(outer.hidden,true);
+});

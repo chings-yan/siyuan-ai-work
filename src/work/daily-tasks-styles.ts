@@ -1,3 +1,4 @@
+import {documentCss} from '../todos/document-picker.ts';
 import {dependencyCss} from '../todos/dependency-picker.ts';
 import {timeFieldCss} from '../todos/time-fields.ts';
 
@@ -11,7 +12,7 @@ export const dailyTaskStyles=`
 .sac-daily-tasks button:disabled{opacity:.5;cursor:default}
 .sac-daily-tasks button:enabled:hover{background:var(--hwb-wash);color:var(--hwb-ink)}
 .sac-daily-tasks :is(button,input,select,textarea):focus-visible{outline:2px solid var(--hwb-accent);outline-offset:1px}
-.sac-daily-tasks [data-daily-action=add],.sac-daily-bar [aria-pressed=true]{background:var(--hwb-soft);color:var(--hwb-link);font-weight:550}
+.sac-daily-tasks :is([data-daily-action=add],[data-daily-action=relink]),.sac-daily-bar [aria-pressed=true]{background:var(--hwb-soft);color:var(--hwb-link);font-weight:550}
 .sac-daily-tasks [data-daily-hint],.sac-daily-tasks [data-daily-count],.sac-daily-pages,[data-daily-result]{font-size:12px;font-weight:400;color:var(--hwb-label)}
 .sac-daily-tasks [data-daily-hint]{display:block;margin:8px 0}
 .sac-daily-pages{justify-content:center}
@@ -33,6 +34,7 @@ export const dailyTaskStyles=`
 .sac-daily-dialog .plan-editor{display:flex;flex-direction:column;gap:10px;font-size:14px;min-width:0}
 .sac-daily-dialog .plan-pair,.sac-daily-dialog .plan-submit,.sac-daily-dialog .plan-extras{display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap}
 .sac-daily-dialog .plan-editor label{display:grid;min-width:0;flex:1;grid-template-columns:minmax(0,1fr);gap:4px;color:var(--hwb-label);font-size:13px}
+.sac-daily-dialog .plan-editor .plan-dates label:not(.plan-check){flex-basis:145px}
 .sac-daily-dialog .plan-editor .plan-check{display:flex;flex:none;min-height:34px;align-items:center}
 .sac-daily-dialog .plan-editor .plan-title,.sac-daily-dialog .plan-owner{flex:1;min-width:0;overflow-wrap:anywhere}
 .sac-daily-dialog .plan-title small{display:block;margin-block-end:4px}
@@ -51,4 +53,5 @@ export const dailyTaskStyles=`
 .sac-daily-dialog button[data-plan=save]{background:var(--hwb-accent);color:var(--b3-theme-on-primary)}
 ${timeFieldCss('.sac-daily-dialog .plan-editor')}
 ${dependencyCss('.sac-daily-dialog .plan-editor')}
+${documentCss('.sac-daily-dialog .plan-editor')}
 `;

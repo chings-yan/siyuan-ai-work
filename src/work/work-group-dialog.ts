@@ -1,3 +1,4 @@
+import {showProjectDialog} from './viewport.ts';
 import {trapDialogKey} from './dialog-focus.ts';
 import {groupName,groupSuggestions} from './work-group.ts';
 
@@ -81,6 +82,6 @@ export function chooseWorkGroup(trigger:HTMLButtonElement,title:string,value:str
   dialog.onkeydown=e=>{if(!e.isComposing)trapDialogKey(e,dialog,busy,close);};
   paint();
   trigger.closest('.sac-page-inner')!.append(dialog);
-  if(dialog.showModal)dialog.showModal();else dialog.open=true;
+  showProjectDialog(dialog);
   field.focus();field.select();
 }

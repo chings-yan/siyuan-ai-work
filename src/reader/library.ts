@@ -1,5 +1,5 @@
 import {notebookEntry,writeNotebook,INITIAL_TITLE,titleDigest} from './native-notebook.ts';
-import {notebookKind,NOTEBOOK_ATTR} from './note-selection.ts';
+import {duplicateNoteLocations,notebookKind,NOTEBOOK_ATTR} from './note-selection.ts';
 import {outlineLines,validatePlan,type NotebookPlan,type NotebookSummary} from './notebook.ts';
 import {NOTE_LEVEL,SOURCE_HEADING,ON_DEMAND,noteLevels,prepareTitleUpdates,type NoteStructurePlan,type NativeHeadingBlock} from './note-structure.ts';
 import { isValidDocumentRootId } from '../core.ts';
@@ -626,10 +626,32 @@ export class ReaderLibrary implements ReaderLibraryPort, WorkMapArchive {
     await this.supported();if(typeof query!=='string'||query.length>160||/[\u0000-\u001f]/.test(query))throw Error('资料搜索内容无效');
     const text=query.trim().replace(/'/g,"''"),like=text.replace(/[\\%_]/g,'\\$&');
     await this.kernel.call('/api/sqlite/flushTransaction');
-    const rows=await this.kernel.call('/api/query/sql',{stmt:`/* reader_source_candidates */ select b.id,b.root_id,b.type,b.content,b.hpath,(select value from attributes where block_id=b.id and name='${A.role}' limit 1) as reader_role from blocks b where b.type='d' and not exists (select 1 from attributes where block_id=b.id and (name='${A.role}' or name='${NOTEBOOK_ATTR}') and value!='') ${noteFilter} and (b.id='${text}' or b.content like '%${like}%' escape '\\') order by b.updated desc,b.id limit 26`});
+    const rows=await this.kernel.call('/api/query/sql',{stmt:`/* reader_source_candidates */ select b.id,b.root_id,b.type,b.content,b.hpath,${noteFilter?'b.box,':''}(select value from attributes where block_id=b.id and name='${A.role}' limit 1) as reader_role from blocks b where b.type='d' and not exists (select 1 from attributes where block_id=b.id and (name='${A.role}' or name='${NOTEBOOK_ATTR}') and value!='') ${noteFilter} and (b.id='${text}' or b.content like '%${like}%' escape '\\') order by b.updated desc,b.id limit 26`});
     if(!Array.isArray(rows)||rows.length>26||new Set(rows.map(r=>object(r)?r.id:null)).size!==rows.length||rows.some(r=>!object(r)||!isValidDocumentRootId(r.id)||r.root_id!==r.id||r.type!=='d'||typeof r.content!=='string'||r.content.length>512||typeof r.hpath!=='string'||r.hpath.length>4096||(r.reader_role!==null&&typeof r.reader_role!=='string')))throw Error('资料搜索结果身份或完整性不符');
     // Native identity is checked again on explicit selection; never use a search row as creation authority.
-    return {items:rows.filter(r=>!r.reader_role).slice(0,25).map(r=>({documentId:r.id,title:r.content.trim()||'未命名文档',path:r.hpath})),hasMore:rows.length>25};
+    const visible=rows.filter(r=>!r.reader_role).slice(0,25);
+    const items=visible.map(r=>({documentId:r.id,title:r.content.trim()||'未命名文档',path:r.hpath}));
+    if(noteFilter){
+      const duplicate=duplicateNoteLocations(items);
+      if(duplicate.size){
+        // One optional name lookup for the whole result, never one per row.
+        try{
+          const data=await this.kernel.call('/api/notebook/lsNotebooks');
+          if(object(data)&&Array.isArray(data.notebooks)){
+            const names=new Map<string,string>();
+            for(const book of data.notebooks){
+              if(object(book)&&book.closed!==true&&typeof book.id==='string'&&typeof book.name==='string'&&book.name.trim())
+                names.set(book.id,book.name.trim());
+            }
+            items.forEach((item,i)=>{
+              const name=names.get(visible[i].box);
+              if(name&&duplicate.has(item.documentId))item.path=name+' '+item.path;
+            });
+          }
+        }catch{/* The picker can still distinguish identical paths by document ID. */}
+      }
+    }
+    return {items,hasMore:rows.length>25};
   }
   private async remember(workspaceId:string):Promise<void>{const old=await this.storage.loadData('reader-v1-recent');if(old!==undefined&&old!==''&&(!object(old)||old.schemaVersion!==1||!Array.isArray(old.workspaceIds)||old.workspaceIds.some(v=>!isValidDocumentRootId(v))))throw Error('Reader 最近项目索引损坏');const ids=object(old)?old.workspaceIds as string[]:[];await this.save('reader-v1-recent',{schemaVersion:1,workspaceIds:[workspaceId,...ids.filter(x=>x!==workspaceId)].slice(0,100)});}
   async sourceOutline(sourceId:string):Promise<ReaderHeading[]>{

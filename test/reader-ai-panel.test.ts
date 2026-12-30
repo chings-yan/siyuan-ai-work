@@ -87,6 +87,7 @@ test('reading chat loads only its own session on expansion and verifies model an
   };
   type('保留这段草稿');await tick();assert.equal(calls.length,0);
   const details=f.root.querySelector<HTMLDetailsElement>('.reader-session-model')!;
+  assert.equal(details.querySelector('summary')!.textContent,'当前会话模型');
   assert.ok(!details.hidden);details.open=true;await tick();
   const model=details.querySelector<HTMLSelectElement>('[data-model-model]')!;
   const effort=details.querySelector<HTMLSelectElement>('[data-model-reasoning]')!;
@@ -100,4 +101,66 @@ test('reading chat loads only its own session on expansion and verifies model an
   details.open=false;await tick();
   assert.equal(details.querySelector('select'),null);
  }finally{globalThis.fetch=original;f.panel.dispose();f.ai.dispose();f.dom.window.close();}
+});
+
+test('阅读页管理对话保留归档和删除，Esc 或离开菜单不会执行命令',async()=>{
+ const f=await mounted();
+ try{
+  click(f.root,'[data-reader-ai-new]');await tick();
+  const menu=f.root.querySelector<HTMLDetailsElement>('.reader-ai-session details')!,summary=menu.querySelector('summary')!;
+  assert.equal(summary.textContent,'管理对话');
+  summary.click();await tick();assert.equal(menu.open,true);
+  menu.querySelector('button')!.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  assert.equal(menu.open,false);assert.equal(f.dom.window.document.activeElement,summary);
+  summary.click();await tick();f.root.click();assert.equal(menu.open,false);
+  assert.equal((await f.ai.state(W)).chats[0].lifecycle,'active');
+ }finally{f.panel.dispose();f.ai.dispose();f.dom.window.close();}
+});
+
+test('阅读问答未确认只检查回复，重复点击不会再次发送，收到答复后才能继续',async t=>{
+ const f=await fixture(),{id}=await f.ai.create(W,'serve-local');
+ const dom=new JSDOM('<main></main>',{pretendToBeVisual:true}),root=dom.window.document.querySelector('main')!;
+ const panel=new ReaderAiPanel({element:root,workId:W,service:f.ai,source:()=>({id:S,title:'合成资料'})});
+ t.after(()=>{panel.dispose();f.ai.dispose();dom.window.close();});await tick();
+ f.mode='unknown';
+ const input=root.querySelector('textarea')!,send=root.querySelector<HTMLButtonElement>('[data-reader-ai-send]')!;
+ input.value='只发一次';input.dispatchEvent(new dom.window.Event('input'));send.click();send.click();await tick();
+ const check=root.querySelector<HTMLButtonElement>('[data-reader-ai-recover]')!;
+ assert.equal(f.calls.length,1);assert.equal(check.textContent,'检查是否收到回复');
+ assert.equal(send.disabled,true);assert.match(root.querySelector('[data-reader-ai-notice]')!.textContent!,/不会自动重发/);
+ check.click();check.click();await tick();
+ assert.equal(input.value,'只发一次');assert.equal(f.calls.length,1);
+ f.mode='complete';f.messages.get(id)!.push({id:'2',role:'assistant',content:'已收到'});
+ check.click();await tick();
+ assert.equal(input.value,'');assert.equal(input.disabled,false);
+ assert.equal(f.calls.length,1);assert.equal(check.textContent,'刷新消息');
+});
+
+test('读取原文期间离开可见阅读页面，再返回时草稿仍在且未发出',async t=>{
+ const f=await fixture();await f.ai.create(W,'serve-local');
+ const dom=new JSDOM('<main></main>',{pretendToBeVisual:true}),root=dom.window.document.querySelector('main')!;
+ let visible=true,release!:()=>void;
+ const panel=new ReaderAiPanel({element:root,workId:W,service:f.ai,source:()=>({id:S,title:'合成资料'}),
+  isVisible:()=>visible,beforeCapture:()=>new Promise(r=>{release=r;})});
+ t.after(()=>{panel.dispose();f.ai.dispose();dom.window.close();});await tick();
+ const input=root.querySelector('textarea')!;input.value='这是未发出的提问';
+ input.dispatchEvent(new dom.window.Event('input'));click(root,'[data-reader-ai-send]');await tick();
+ visible=false;panel.visibilityChanged();release();await tick();visible=true;panel.visibilityChanged();await tick();
+ assert.equal(f.calls.length,0);assert.equal(input.value,'这是未发出的提问');
+});
+
+
+test('换资料再返回时，旧选段不能重新出现或随草稿发出',async()=>{
+ const f=await mounted();
+ try{
+  click(f.root,'[data-reader-ai-new]');await tick();
+  const draft=f.root.querySelector('textarea')!,send=f.root.querySelector<HTMLButtonElement>('[data-reader-ai-send]')!;
+  draft.value='解释这一段';draft.dispatchEvent(new f.dom.window.Event('input'));
+  const label=f.root.querySelector('[data-reader-ai-source]')!;
+  f.panel.useExcerpt({documentId:S,blockId:'20261130000000-block01',text:'潮位下降了两格。'});
+  assert.match(label.textContent!,/潮位下降/);assert.equal(send.disabled,false);
+  f.source=T;f.panel.updateShares();f.source=S;f.panel.updateShares();
+  assert.doesNotMatch(label.textContent!,/潮位下降/);assert.equal(send.disabled,true);
+  send.click();await tick();assert.equal(f.calls.length,0);assert.equal(draft.value,'解释这一段');
+ }finally{f.panel.dispose();f.ai.dispose();f.dom.window.close();}
 });

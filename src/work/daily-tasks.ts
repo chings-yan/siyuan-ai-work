@@ -1,3 +1,4 @@
+import {linkWarning} from '../todos/document-picker.ts';
 import {reviewSchedule} from './schedule-review.ts';
 import {categoryNames} from '../category.ts';
 import {isValidDocumentRootId as validId} from '../core.ts';
@@ -6,7 +7,7 @@ import {UnconfirmedAppend} from '../todos/inbox-id.ts';
 import {repeatReceipt,taskLabels} from '../todos/labels.ts';
 import {projectTodos} from '../todos/projection.ts';
 import type {TodoPlan,TodoMeta} from '../todos/service.ts';
-import {deadlineOf} from '../todos/timing.ts';
+import {deadlineOf,taskScheduleText} from '../todos/timing.ts';
 import type {NativeTodo} from '../todos/types.ts';
 import {PlanEditor} from './calendar-plan-editor.ts';
 import {safe} from './calendar-plan-view.ts';
@@ -42,8 +43,9 @@ const empty=():Page=>({offset:0,total:0,refs:[],rows:new Map()});
 function planFor(m:TodoMeta|undefined,v:NonNullable<ReturnType<PlanEditor['value']>>):TodoPlan{
   const plan:TodoPlan={...fieldsFor(v.unscheduled?undefined:v.slot),category:v.category,important:v.important,
     note:v.note,reminder:v.reminder,repeat:v.repeat,dependsOn:v.dependsOn};
+  if(m?.endDay&&!plan.endDay)plan.endDay=undefined;
   if((deadlineOf(m)??'')!==v.deadline)plan.deadline=v.deadline;
-  else if(m?.due!==plan.due||m?.endTime!==plan.endTime)Object.assign(plan,moveDeadline(m));
+  else if(m?.due!==plan.due||m?.endDay!==plan.endDay||m?.endTime!==plan.endTime)Object.assign(plan,moveDeadline(m));
   return plan;
 }
 
@@ -56,6 +58,7 @@ export class DailyTasks{
   private writing=false;
   private dirty=false;
   private undo?:Undo;
+  private retryLink?:{doc:string;ref:DailyRef;warning?:string};
   private editor?:PlanEditor;
   private dialog?:HTMLDialogElement;
   private invoker?:HTMLElement;
@@ -66,6 +69,7 @@ export class DailyTasks{
   private next?:string;
   private done=false;
   get busy(){return this.writing;}
+  get canRelink(){return !!this.retryLink;}
   get editing(){return !!this.dialog;}
 
   constructor(private host:HTMLElement,private options:DailyTaskOptions){
@@ -90,6 +94,7 @@ export class DailyTasks{
     const result=this.slot('[data-daily-result]');
     result.textContent=text;
     if(this.undo)result.insertAdjacentHTML('beforeend',button('undo','撤销'));
+    if(this.retryLink)result.insertAdjacentHTML('beforeend',button('relink','重新关联'));
   }
   refresh(){
     if(this.writing||this.dialog){this.dirty=true;return;}
@@ -101,7 +106,7 @@ export class DailyTasks{
     const version=++this.version,doc=this.options.document(),current=()=>this.live()&&this.version===version&&this.options.document()===doc;
     if(this.owner!==doc){
       this.owner=doc;
-      this.undo=this.visible=undefined;
+      this.undo=this.visible=this.retryLink=undefined;
       this.status('');
       this.slot('[data-daily-list]').replaceChildren();
       this.slot('[data-daily-count]').textContent='';
@@ -111,6 +116,12 @@ export class DailyTasks{
       const page=doc?await this.links.page(doc,start,current):empty();
       if(!current())return;
       this.visible=page;
+      const retry=this.retryLink?.ref,linked=retry&&page.rows.get(retry.id)?.task;
+      if(this.retryLink&&retry&&linked&&linked.rootId===retry.rootId&&linked.box===retry.box){
+        const warning=this.retryLink.warning;
+        this.retryLink=undefined;
+        this.status(warning||'已关联任务。');
+      }
       this.slot('[data-daily-count]').textContent=String(page.total);
       const names=page.refs.some(r=>page.rows.get(r.id)?.meta?.workId)?this.options.projectNames?.():undefined;
       this.slot('[data-daily-list]').innerHTML=page.refs.map(r=>this.line(r,page.rows.get(r.id),names)).join('')+
@@ -125,17 +136,17 @@ export class DailyTasks{
       this.slot('[data-daily-list]').innerHTML='暂时无法读取关联任务。'+button('refresh','重新读取');
     }finally{if(current())this.host.removeAttribute('aria-busy');}
   }
-  private detail(meta?:TodoMeta,names?:ReadonlyMap<string,string>){
-    const date=meta?.due?'计划 '+meta.due:meta?.deadline?'截止 '+meta.deadline:'';
+  private detail(meta:TodoMeta|undefined,names:ReadonlyMap<string,string>|undefined,done:boolean){
+    const date=taskScheduleText(meta,done);
     const project=meta?.workId?names?.get(meta.workId)||'项目':'收集箱';
     return '<span class="sac-daily-info">'+(meta?.workId?'<i'+projectStyle(meta.workId)+'></i>':'')+
-      safe(project)+(date?' · '+safe(date.replace('T',' ')):'')+'</span>';
+      safe(project)+(date?' · '+safe(date):'')+'</span>';
   }
   private line(ref:DailyRef,row?:ScheduleRow,names?:ReadonlyMap<string,string>){
     const task=row?.task;
     return '<div data-daily-item="'+ref.id+'">'+
       (task?button('toggle',task.done?'✓':'','role="checkbox" aria-checked="'+task.done+'" aria-label="'+name(task)+'"')+
-        button('edit','<span>'+name(task)+'</span>'+this.detail(row.meta,names),'title="编辑任务 · '+name(task)+'"'):
+        button('edit','<span>'+name(task)+'</span>'+this.detail(row.meta,names,task.done),'title="编辑任务 · '+name(task)+'"'):
         '<span>此任务已移出收集范围或暂不可用</span>')+
       button('unlink','解除关联','title="保留原任务"')+'</div>';
   }
@@ -175,6 +186,7 @@ export class DailyTasks{
       const editor=this.editor=new PlanEditor(dialog,this.options.service,slot,row,undefined,names,undefined,
         this.options.projects?this.works:undefined,false,undefined,false,true);
       const form=editor.form;
+      if(editor.documents)editor.documents.onOpened=()=>{if(!this.writing)this.close();};
       if(!row||row.meta?.due){
         const day=form.querySelector<HTMLInputElement>('[name=date]')!;
         day.value=slot.day;
@@ -193,7 +205,7 @@ export class DailyTasks{
   }
   private async document(){
     const doc=this.owner??await this.options.ensureDocument();
-    if(!doc||!validId(doc)||!this.here(doc))throw Error('请先创建日记，再关联任务。');
+    if(!doc||!validId(doc)||!this.here(doc))throw Error('暂时无法打开笔记，请核对保存位置后重试。');
     if(!this.owner)this.owner=doc;
     return doc;
   }
@@ -206,6 +218,7 @@ export class DailyTasks{
         await this.links.verify(doc,row.task,()=>this.here(doc));
         const saved=await api.reschedule(row.task,row.meta,planFor(row.meta,v),undefined,undefined,undefined,
           reviewSchedule(this.host,api.kernel,()=>this.here(doc)));
+        if(editor.documents?.dirty)try{await editor.documents.save();}catch{return linkWarning;}
         return '任务已更新'+scheduleNotice(saved);
       }
       if(v.workId&&!(await this.works(v.workId)).some(p=>!p.unavailable))throw Error('项目已变化，请重新选择。');
@@ -216,12 +229,22 @@ export class DailyTasks{
       const result=await api.add({title:v.title!,notebook:v.notebook,fields:{
         ...fieldsFor(v.unscheduled?undefined:v.slot),workId:v.workId||undefined,deadline:v.deadline,
         reminder:v.reminder,repeat:v.repeat,category:v.category,important:v.important,note:v.note}});
-      // The append has already succeeded. A second attempt must only attach
-      // this block, never replay the native operation.
-      try{await this.links.change(doc,result.task,true,()=>true);}
-      catch{return '已创建任务。未能确认关联，请用「关联已有任务」选择它，勿重复新建。';}
-      return result.warning||'已新建并关联任务。';
+      const {id,box,rootId}=result.task;
+      return this.attachCreated(doc,{id,box,rootId},result.warning);
     },true);
+  }
+  private async attachCreated(doc:string,ref:DailyRef,warning?:string,retry=false){
+    const current=()=>this.here(doc);
+    if(!current())return '';
+    if(retry)this.status('正在核对关联…');
+    const outcome=await this.links.attachCreated(doc,ref,current);
+    if(!current())return '';
+    if(outcome==='linked')return warning||(retry?'已关联原任务。':'已新建并关联任务。');
+    if(outcome==='missing'){
+      this.retryLink={doc,ref,warning};
+      return (warning||'任务已创建，')+'尚未关联到这篇笔记。';
+    }
+    return (warning||'任务已创建，')+'暂时无法核对关联。请用「关联已有任务」选择原任务，无需新建。';
   }
   private picker(){
     const dialog=this.modal('关联已有任务');
@@ -267,7 +290,7 @@ export class DailyTasks{
           const linked=used.has(task.id);
           if(!linked)this.candidates.set(task.id,task);
           return '<div data-daily-match="'+task.id+'">'+button('link','<span>'+name(task)+'</span>'+
-            this.detail(state.items[task.id],names)+'<span>'+(linked?'已关联':'关联')+'</span>',linked?'disabled':'')+'</div>';
+            this.detail(state.items[task.id],names,task.done)+'<span>'+(linked?'已关联':'关联')+'</span>',linked?'disabled':'')+'</div>';
         }).join('');
         list.innerHTML=(html||'<small>没有符合条件的任务。</small>')+
           (this.next||this.cursors.length>1?'<div class="sac-daily-pages">'+
@@ -289,7 +312,7 @@ export class DailyTasks{
   }
   private async write(action:()=>Promise<string>,first=false){
     if(this.writing||!this.live())return;
-    this.writing=true;this.undo=undefined;
+    this.writing=true;this.undo=this.retryLink=undefined;
     this.editor?.setSaving(true);
     if(this.dialog&&!this.editor)this.dialog.inert=true;
     try{
@@ -302,7 +325,11 @@ export class DailyTasks{
     }catch(err){
       if(!this.live())return;
       this.undo=undefined;
-      if(this.editor)this.editor.error(message(err),err instanceof UnconfirmedAppend);
+      if(this.editor){
+        const uncertain=err instanceof UnconfirmedAppend;
+        const prefix=!this.editor.row&&!uncertain?'任务未创建。':'';
+        this.editor.error(prefix+message(err),uncertain);
+      }
       else if(this.dialog)this.slot('[data-daily-error]').textContent=message(err);
       else {this.status(message(err));this.dirty=true;}
     }finally{
@@ -317,6 +344,11 @@ export class DailyTasks{
     if(this.host.hasAttribute('aria-busy'))return;
     const doc=this.owner,page=this.visible;
     if(act==='refresh'){this.refresh();return;}
+    if(act==='relink'&&doc&&this.here(doc)&&this.retryLink?.doc===doc){
+      const {ref,warning}=this.retryLink;
+      this.write(()=>this.attachCreated(doc,ref,warning,true),true);
+      return;
+    }
     if(!page)return;
     if(act==='add'){void this.edit();return;}
     if(act==='attach'){this.picker();return;}
@@ -357,7 +389,7 @@ export class DailyTasks{
     const row=this.editor?.row??(id?page.rows.get(id):undefined);
     if(!row)return;
     if(act==='edit'){void this.edit(row);return;}
-    if(plan&&this.editor?.form.hasAttribute('data-edited')&&plan!=='save'){
+    if(plan&&this.editor?.edited&&plan!=='save'){
       this.editor.error('请先保存修改或取消编辑。');return;
     }
     if(act==='toggle'||plan==='toggle'||plan==='skip-repeat')this.toggle(doc,row,false,plan==='skip-repeat');
@@ -368,7 +400,7 @@ export class DailyTasks{
   }
   dispose(){
     this.disposed=true;this.close();
-    this.visible=this.undo=undefined;
+    this.visible=this.undo=this.retryLink=undefined;
     this.host.onclick=null;
     this.host.replaceChildren();
   }

@@ -16,7 +16,19 @@ function ui(options:any={}){
  const click=(action:string)=>{const button=doc.querySelector<HTMLButtonElement>(`[data-settings-action="${action}"]`);assert.ok(button,`action ${action}`);button.click();};
  return {dom,doc,view,click,requests:()=>requests,writes:()=>writes,copied:()=>copied,close:()=>{view.dispose();dom.window.close();}};
 }
-test('single connection card allows Hermes without Work or EKKO; later returns focus and writes nothing',async()=>{
+test('连接按钮暂时失去焦点后，关闭设置时仍回到这个按钮',()=>{
+ const f=ui();
+ try{
+  const source=f.doc.querySelector<HTMLButtonElement>('#source')!;
+  f.view.close();
+  source.blur();source.disabled=true;
+  f.view.open(source,'hermes');
+  source.disabled=false;
+  f.click('close');
+  assert.equal(f.doc.activeElement,source);
+ }finally{f.close();}
+});
+test('single connection card allows Hermes without Work or EKKO; close returns focus and writes nothing',async()=>{
  const f=ui();try{
   assert.equal(f.doc.querySelectorAll('[data-connection-card]').length,1);
   assert.equal(f.doc.querySelectorAll('[data-connection-step]').length,1);
@@ -24,7 +36,7 @@ test('single connection card allows Hermes without Work or EKKO; later returns f
   assert.doesNotMatch(f.doc.querySelector('[data-settings-pane="hermes"]')!.textContent||'',/先整理 Work/);
   assert.match(f.doc.querySelector('[data-hermes-results-label]')!.textContent||'',/尚未检测/);
   await f.click('detect-bridge');await tick();assert.equal(pairing.open,false);pairing.open=true;assert.ok(f.doc.querySelector('[data-setting="bridgeToken"]'));
-  f.click('later');assert.equal(f.doc.querySelector('.sac-settings-overlay'),null);assert.equal(f.doc.activeElement?.id,'source');assert.equal(f.writes(),0);
+  assert.equal(f.doc.querySelector('[data-settings-action=later]'),null);f.click('close');assert.equal(f.doc.querySelector('.sac-settings-overlay'),null);assert.equal(f.doc.activeElement?.id,'source');assert.equal(f.writes(),0);
  }finally{f.close();}
 });
 // Removing an auxiliary fold, or moving a required control/status into it, must break this contract.
@@ -53,9 +65,9 @@ test('opening auxiliary help preserves candidates and evidence, and keyboard exi
   const helpers=[...f.doc.querySelectorAll<HTMLDetailsElement>('[data-settings-help]')];assert.equal(helpers.length,2);
   for(const help of helpers){help.querySelector<HTMLElement>('summary')!.click();assert.equal(help.open,true);help.querySelector<HTMLElement>('summary')!.click();assert.equal(help.open,false);}
   await tick();assert.equal(f.requests(),0);assert.equal(f.writes(),0);assert.equal(token.value,'fictional-unsaved-token');assert.equal(select.value,candidate);assert.equal(f.doc.querySelector('[data-hermes-results-label]')!.textContent,label);
-  const later=f.doc.querySelector<HTMLButtonElement>('[data-settings-action="later"]')!,close=f.doc.querySelector<HTMLButtonElement>('[data-settings-action="close"]')!;
-  later.focus();later.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true}));assert.equal(f.doc.activeElement,close);
-  close.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true,cancelable:true}));assert.equal(f.doc.activeElement,later);
+  const last=f.doc.querySelector<HTMLElement>('[data-settings-help=diagnostics] summary')!,close=f.doc.querySelector<HTMLButtonElement>('[data-settings-action="close"]')!;
+  last.focus();last.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true}));assert.equal(f.doc.activeElement,close);
+  close.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true,cancelable:true}));assert.equal(f.doc.activeElement,last);
  }finally{f.close();}
 });
 test('failed inspections and unknown saves remain outside auxiliary help',async()=>{

@@ -2,11 +2,12 @@ import {reviewSchedule} from './schedule-review.ts';
 import {getScheduleUndo,scheduleNotice,type ScheduleUndo} from '../todos/dependencies.ts';
 import {taskLabels} from '../todos/labels.ts';
 import type {VerifyGroupWork,WorkGroupScope} from '../todos/types.ts';
-import type {TodoMeta,TodoService} from '../todos/service.ts';
+import type {TodoMeta,TodoPlan,TodoService} from '../todos/service.ts';
 import {markDailyNotes,type DailyNoteLinks} from './daily-notes.ts';
+import {monthBars,barAttrs,barStyle,edges,gap} from './calendar-bars.ts';
 import {CalendarDrag} from './calendar-drag.ts';
-import {eventDetails,safe} from './calendar-plan-view.ts';
-import {clockRange,dayKeys,defaultCalendarView,fieldsFor,fromMeta,moveDeadline,type PlanView,type Scheduled,type ScheduleRow,type Slot} from './calendar-schedule.ts';
+import {eventDetails,moreLabel,safe} from './calendar-plan-view.ts';
+import {clockRange,slotLabel,visibleSlot,dayKeys,defaultCalendarView,fieldsFor,fromMeta,moveDeadline,type PlanView,type Scheduled,type ScheduleRow,type Slot} from './calendar-schedule.ts';
 import {readAgenda,type AgendaDay} from './home-agenda-data.ts';
 import {projectStyle} from './project-color.ts';
 import {monthOverview} from './calendar-overview.ts';
@@ -29,18 +30,20 @@ interface AgendaPort extends AgendaHost {
 type Undo={scheduleUndo?:ScheduleUndo;row:ScheduleRow;previous?:TodoMeta};
 const weekdays='一二三四五六日';
 const label=(day:string)=>Number(day.slice(5,7))+'月'+Number(day.slice(8))+'日';
-const card=(row:Scheduled,names?:ReadonlyMap<string,string>,daily=false)=>{
+const card=(row:Scheduled,day:string,names?:ReadonlyMap<string,string>,daily=false,span?:number)=>{
   const {task,slot,meta}=row;
-  const time=clockRange(slot);
+  const part=visibleSlot(slot,day);
+  const range=!!slot.endDay&&part.start===undefined;
+  const time=range?slot.day.slice(5).replace('-','/')+'–'+slot.endDay!.slice(5).replace('-','/'):clockRange(part);
   const projectName=meta?.workId?names?.get(meta.workId):undefined;
   const {label:detail,progress,limit}=eventDetails({task,meta,projectName});
   const name=safe(task.title);
   const category=meta?.category?safe(meta.category):'';
-  const title=label(slot.day)+' '+time+' · '+name+(category?' · '+category:'')+detail;
+  const title='计划 '+(slot.endDay?slotLabel(slot):label(slot.day)+' '+time)+' · '+name+(category?' · '+category:'')+detail;
   const project=daily?(projectName?safe(projectName):meta?.workId?'':'未分配'):'';
   const notes=[limit,project,category===project?'':category].filter(Boolean).join(' · ');
-  return `<button type="button" data-event="${safe(task.id)}"${projectStyle(meta?.workId)}${meta?.important?' data-important':''}${task.done?' data-finished':''}
-    title="${title}" aria-label="${taskLabels.edit} · ${title}" aria-haspopup="dialog"><time>${time.slice(0,5)}${time.length>5?'<span>'+time.slice(5)+'</span>':''}</time><b>${progress}${name}</b>${notes?'<small>'+notes+'</small>':''}</button>`;
+  return `<button type="button" data-event="${safe(task.id)}"${projectStyle(meta?.workId,barStyle(span??1))}${barAttrs(span??1)}${meta?.important?' data-important':''}${task.done?' data-finished':''}
+    title="${title}" aria-label="${taskLabels.edit} · ${title}" aria-haspopup="dialog">${span===undefined?'':edges(row,day)}<time${range?' data-range':''}>${time.slice(0,5)}${time.length>5?'<span>'+time.slice(5)+'</span>':''}</time><b>${progress}${name}</b>${notes?'<small>'+notes+'</small>':''}</button>`;
 };
 
 // Only the visible period and the latest reversible move are retained. The
@@ -68,8 +71,8 @@ export class HomeAgenda {
       if(this.saving||this.loading||!this.port.visible())return;
       if(source.dataset.agendaSource)return this.port.preview(id);
       return this.row(source);
-    },(slot,row)=>{
-      if(row&&this.dates.includes(slot.day))void this.move(row,slot);
+    },(slot,row,date)=>{
+      if(row&&this.dates.includes(date))void this.move(row,slot,undefined,date);
     });
     port.root.addEventListener('keydown',this.key);
   }
@@ -123,8 +126,12 @@ export class HomeAgenda {
     const offset=month||daily?(new Date(this.dates[0]+'T12:00').getDay()+6)%7:0;
     const axis=month?'<div class="hc-weekdays" aria-hidden="true">'+[...weekdays].map(w=>'<span>周'+w+'</span>').join('')+'</div>':'';
     const names=this.days.size?this.group?.works??this.port.projectNames?.():undefined;
+    const bars=month?monthBars(this.dates,d=>this.days.get(d)?.rows):undefined;
     const cells=this.dates.map((day,index)=>{
       const group=this.days.get(day),total=group?.total??0,rows=group?.rows??[];
+      const lanes=bars?.[index];
+      const cards=lanes?(lanes.length&&!lanes[0]?gap:'')+lanes.map(({row,span})=>card(row,day,names,false,span)).join(''):
+        rows.map(row=>card(row,day,names,daily)).join('');
       const current=day===today,selected=day===this.selected;
       const count=total?' · '+total+' 项日程，已完成 '+group!.done+' 项':'';
       const more=total-rows.length;
@@ -135,9 +142,9 @@ export class HomeAgenda {
         <button type="button" data-agenda-date="${day}" ${daily?'title="查看当天完整日程"':'aria-pressed="'+selected+'"'}${current?' aria-current="date"':''}
           aria-label="${label(day)} 周${weekday}${count}"${total?' data-occupied':''}>
           ${dateText}</button>
-        <div class="ha-slots">${rows.map(row=>card(row,names,daily)).join('')}
-          ${more?`<button type="button" data-agenda-action="day" aria-label="查看${label(day)}全部 ${total} 项日程">${month?(more>99?'99+':'+'+more):'另 '+more+' 项'}</button>`:
-            rows.length||this.group?.works.size===0?'':`<button type="button" data-agenda-action="add" aria-label="${label(day)} ${taskLabels.create}" title="${label(day)} ${taskLabels.create}">+</button>`}
+        <div class="ha-slots">${cards}
+          ${more?`<button type="button" data-agenda-action="day" aria-label="${moreLabel(more)}，查看${label(day)}全部 ${total} 项日程">${moreLabel(more)}</button>`:''}
+          ${(!month&&rows.length)||this.group?.works.size===0?'':`<button type="button" data-agenda-action="add" aria-label="${label(day)} ${taskLabels.create}" title="${label(day)} ${taskLabels.create}">+</button>`}
         </div></div>`;
     });
     const period=month?'本月':daily?'当天':'本周';
@@ -195,15 +202,16 @@ export class HomeAgenda {
     else if(cmd==='new'||cmd==='add'||(day&&!button))this.port.open(this.selected,true,{kind:'new'});
     else if(button?.dataset.event&&!this.loading){
       const row=this.row(button);
-      if(row)this.port.open(row.slot.day,true,{kind:'edit',id:row.task.id});
+      if(row)this.port.open(day??row.slot.day,true,{kind:'edit',id:row.task.id});
     }
   }
-  private async move(row:ScheduleRow,slot?:Slot,restore?:TodoMeta|null){
+  private async move(row:ScheduleRow,slot?:Slot,restore?:TodoMeta|null,date?:string){
     const undo=restore!==undefined;
     const pin=undo?(restore?.deadline===undefined?{deadline:undefined}:{}):moveDeadline(row.meta);
-    const fields={...fieldsFor(slot),...pin};
+    const fields:TodoPlan={...fieldsFor(slot),...pin};
+    if(row.meta?.endDay&&!slot?.endDay)fields.endDay=undefined;
     if(this.saving||this.disposed||this.loading||!this.port.visible()||
-       (fields.due===row.meta?.due&&fields.endTime===row.meta?.endTime))return;
+       (fields.due===row.meta?.due&&fields.endDay===row.meta?.endDay&&fields.endTime===row.meta?.endTime))return;
     const version=this.version;
     this.saving=true;
     this.el.setAttribute('aria-busy','true');
@@ -217,11 +225,12 @@ export class HomeAgenda {
         undo?undefined:reviewSchedule(this.el,this.api.kernel,()=>!this.disposed&&this.version===version&&this.port.visible()));
       if(this.disposed||this.version!==version)return;
       const meta=state.items[row.task.id];
-      const moved=meta?.due!==row.meta?.due||meta?.endTime!==row.meta?.endTime||meta?.deadline!==row.meta?.deadline;
+      const moved=meta?.due!==row.meta?.due||meta?.endDay!==row.meta?.endDay||meta?.endTime!==row.meta?.endTime||meta?.deadline!==row.meta?.deadline;
       this.undo=undo||!moved?undefined:{row:{task:row.task,meta},previous:row.meta,scheduleUndo:getScheduleUndo(state)};
       const actual=meta?.due?fromMeta(meta):slot;
-      this.message=undo?'已撤销改期':'已安排到 '+label(actual!.day)+' · '+clockRange(actual!)+scheduleNotice(state);
-      if(actual&&this.dates.includes(actual.day))this.select(actual.day);
+      this.message=undo?'已撤销改期':'已安排到 '+(actual!.endDay?slotLabel(actual!):label(actual!.day)+' · '+clockRange(actual!))+scheduleNotice(state);
+      if(date&&actual?.endDay&&actual.day<=date&&date<=actual.endDay)this.select(date);
+      else if(actual&&this.dates.includes(actual.day))this.select(actual.day);
     }catch(error){
       if(this.disposed||this.version!==version)return;
       this.undo=undefined;

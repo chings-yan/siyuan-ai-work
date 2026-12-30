@@ -1,3 +1,5 @@
+import {taskScheduleText} from '../todos/timing.ts';
+import {shiftLabel} from '../todos/dependencies.ts';
 import type {RelationOp,RelationPreview,TodoMeta,TodoService} from '../todos/service.ts';
 import type {NativeTodo} from '../todos/types.ts';
 import {safe} from './calendar-plan-view.ts';
@@ -15,15 +17,14 @@ const paging=(name:string,start:number,total:number,count:number)=>total<=count?
   action(name+'-prev','上一页',start?'':'disabled')+(1+Math.floor(start/count))+' / '+Math.ceil(total/count)+
   action(name+'-next','下一页',start+count<total?'':'disabled')+'</span>';
 const nameOf=(row:End)=>row.title||'未命名任务';
-const when=(value:string)=>safe(value.replace('T',' '));
 
 function card(t:NativeTodo,page:GraphPage){
   const name=safe(nameOf(t)),meta=page.meta.get(t.id);
-  const date=meta?.due?'计划 '+when(meta.due):meta?.deadline?'截止 '+when(meta.deadline):'待安排';
+  const date=safe(taskScheduleText(meta,t.done)||'待安排');
   return '<div data-graph-node="'+t.id+'">'+
     action('toggle',t.done?'✓':'','role="checkbox" aria-checked="'+t.done+'" aria-label="'+name+'"')+
-    action('edit','<strong>'+name+'</strong><span>'+(t.done?'已完成 · ':'')+date+(meta?.repeat?' · 重复':'')+'</span>','title="编辑任务 · '+name+'"')+
-    action('pin','','data-graph-pin aria-pressed="false" aria-label="连接任务 · '+name+'" title="拖动或点击连线"')+'</div>';
+    action('edit','<strong>'+name+'</strong><span>'+(t.done?'已完成 · ':'')+date+(meta?.repeat?' · 重复':'')+'</span>','title="编辑任务 · '+name+' · '+date+'"')+
+    action('pin','','data-graph-pin aria-pressed="false" aria-label="连接任务 · '+name+'" title="拖动或点击圆点，选择普通关联或前置依赖"')+'</div>';
 }
 
 // This controller is scoped to the visible project tab. Only the selected
@@ -132,7 +133,7 @@ export class ProjectGraph{
       this.undo.relation.op.remove?'撤销上次连接':'撤销上次解除':'撤销任务状态变更');
     status.innerHTML=this.first?'已选「'+safe(nameOf(this.first))+'」，请点另一项任务的圆点。'+action('cancel','取消'):
       this.notice?safe(this.notice)+(label?action('undo',label):''):
-      this.page?.tasks.length?'拖动圆点连线，或依次点两个圆点。':'';
+      this.page?.tasks.length?'拖动圆点或依次点两个圆点，再选择普通关联或前置依赖。':'';
     for(const pin of this.host.querySelectorAll<HTMLElement>('[data-graph-pin]'))
       pin.setAttribute('aria-pressed',String(!!this.first&&pin.parentElement!.dataset.graphNode===this.first.id));
   }
@@ -213,7 +214,7 @@ export class ProjectGraph{
     dialog.innerHTML='<h3>'+(remove?'解除前置依赖':'确认前置依赖')+'</h3><p>'+title(from)+' → '+title(to)+'</p>'+
       (changes.length?'<strong>以下 '+changes.length+' 项任务将顺延</strong>'+
       (p.late?'<p class="sac-graph-late">其中 '+p.late+' 项将超过截止时间</p>':'')+
-      rows.map(c=>'<div class="sac-graph-date">'+title(c.id)+'<span>'+when(c.before)+' → '+when(c.after)+
+      rows.map(c=>'<div class="sac-graph-date">'+title(c.id)+'<span>'+safe(shiftLabel(c.before,c.beforeEnd))+' → '+safe(shiftLabel(c.after,c.afterEnd))+
         (c.late?' · 超过截止时间':'')+'</span></div>').join('')+paging('changes',start,changes.length,batch):
       '<p>'+(remove?'保留两项任务和当前排期。':'两项任务将按此顺序安排，当前日期无需调整。')+'</p>')+
       '<footer>'+action('cancel','取消')+action('confirm',remove?'确认解除':changes.length?'确认并顺延':'确认连接')+'</footer>';

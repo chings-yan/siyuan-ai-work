@@ -140,7 +140,10 @@ test('a Work without a Goal remains enterable and offers a later Goal action in 
   await page.refresh();assert.doesNotMatch(root.querySelector('[data-work-card]')?.textContent||'',/未设置目标/);
   const entry=root.querySelector<HTMLButtonElement>('[data-work-card] [data-page-action="detail"]');assert.ok(entry);
   entry.click();assert.ok(root.querySelector('[data-linked-tasks]'));
-  const native=root.querySelector('[data-page-action="enter"]');assert.ok(native?.closest('details'));
+  assert.equal(root.querySelector('.sac-work-more,[data-page-action="enter"],[data-page-action="document"]'),null);
+  root.querySelector<HTMLButtonElement>('[data-section="documents"]')!.click();
+  assert.equal(root.querySelector<HTMLElement>('[data-page-action="document"]')?.dataset.documentId,A);
+  assert.equal(root.querySelector('[data-page-action="enter"]'),null);
   root.querySelector<HTMLButtonElement>('[data-page-action="work-settings"]')!.click();
   root.querySelector<HTMLButtonElement>('[data-page-action="add-goal"]')!.click();await tick();assert.equal(added,A);
   page.dispose();dom.window.close();
@@ -201,9 +204,9 @@ test('home filtering/back and details never mutate composer or use Resume for a 
   click('[data-page-action="back"]');
   assert.equal(root.querySelector<HTMLInputElement>('[data-work-search]')!.value,'交付');
   click('[data-page-action="detail"]');
-  const native=root.querySelector<HTMLButtonElement>('[data-page-action="enter"]')!;
-  const more=native.closest('details');assert.ok(more);more.open=true;native.click();await tick();
-  assert.deepEqual(calls,[`doc:${A}`,`enter:${A}`]);
+  click('[data-section="documents"]');
+  click(`[data-page-action="document"][data-document-id="${DOC}"]`);await tick();
+  assert.deepEqual(calls,[`doc:${A}`,`doc:${DOC}`]);
   assert.equal(dom.window.document.querySelector('textarea')!.value,'原始草稿');
   click('[data-page-action="back"]');
   const searchAgain=root.querySelector<HTMLInputElement>('[data-work-search]')!;searchAgain.value='不存在';searchAgain.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
@@ -266,10 +269,12 @@ for (const surface of ['link list','workspace materials'] as const) test(`captur
   const {WorkCatalog,WorkPage}=await modules(),f=fixture();
   await f.store.registerWork(A);await f.store.registerWork(B);
   const dom=new JSDOM('<main></main>'),root=dom.window.document.querySelector('main')!;
+  let release!:()=>void;
+  const pending=new Promise<void>(resolve=>{release=resolve;});
   const links:string[][]=[];let entries=0;
   const page=new WorkPage(root,{catalog:new WorkCatalog(f as any),context:{documentId:DOC,title:'参考文档',focusBlockId:null},actions:{
     enter:async()=>{entries++;},resume:async()=>{},openDocument:async()=>{},task:async()=>{},create:async()=>{},
-    linkDocument:async(id,context,current)=>{assert.equal(current?.(),true);links.push([id,context.documentId]);},
+    linkDocument:async(id,context,current)=>{assert.equal(current?.(),true);links.push([id,context.documentId]);await pending;assert.equal(current?.(),true);},
   }});
   try {
     await page.refresh();
@@ -282,7 +287,10 @@ for (const surface of ['link list','workspace materials'] as const) test(`captur
     }
     assert.deepEqual(links,[]);
     const link=root.querySelector<HTMLButtonElement>(`[data-page-action="link"][data-work-id="${B}"]`);assert.ok(link);
-    link.click();await tick();
+    link.click();link.click();await tick();
+    assert.deepEqual(links,[[B,DOC]]);
+    assert.doesNotMatch(root.textContent||'',/当前文档已关联/);
+    release();await tick();
     assert.deepEqual(links,[[B,DOC]]);assert.equal(entries,0);
     if(surface==='link list') {
       assert.match(root.querySelector('h2')?.textContent||'',/关联.*项目/);
@@ -461,17 +469,26 @@ test('Resume path read failure stays visible with retry and never overwrites sav
   assert.equal(failed.works[0].resume.value,undefined,'read failure cannot become a null Resume');
   assert.equal(failed.continueWorks.length,0);
   const dom=new JSDOM('<main></main>'),root=dom.window.document.querySelector('main')!;
-  const page=new WorkPage(root,{catalog,context:null,actions:{enter:async()=>{},resume:async()=>{},openDocument:async()=>{},task:async()=>{},create:async()=>{},linkDocument:async()=>{}}});
+  const resumed:string[]=[];
+  const page=new WorkPage(root,{catalog,context:null,actions:{enter:async()=>{},resume:async id=>{resumed.push(id);},openDocument:async()=>{},task:async()=>{},create:async()=>{},linkDocument:async()=>{}}});
   try {
     await page.refresh();
     root.querySelector<HTMLButtonElement>('[data-work-card] [data-page-action="detail"]')!.click();
-    const more=root.querySelector('[data-page-action="enter"]')?.closest('details');assert.ok(more);more.open=true;
-    assert.match(more.textContent||'',/文档路径.*读取.*格式/);
-    const retry=more.querySelector<HTMLButtonElement>('[data-page-action="refresh"]');assert.ok(retry);
+    assert.doesNotMatch(root.textContent||'',/文档路径.*读取.*格式|更多项目操作/);
+    root.querySelector<HTMLButtonElement>('[data-section="documents"]')!.click();
+    const error=root.querySelector('[data-workspace-screen] [role="alert"]');assert.ok(error);
+    assert.match(error.textContent||'',/文档路径.*读取.*格式/);
+    const retry=error.querySelector<HTMLButtonElement>('[data-page-action="refresh"]');assert.ok(retry);
+    assert.equal(retry.closest('details'),null);
     response=[{path:`/${DOC}.sy`}];retry.click();
     for(let i=0;i<30&&!root.querySelector('[data-page-action="resume"]');i++)await tick();
     assert.doesNotMatch(root.textContent||'',/文档路径.*读取.*格式/);
-    assert.ok(root.querySelector('[data-page-action="resume"]'),'successful retry restores Continue inside the workspace');
+    const resume=root.querySelector<HTMLButtonElement>('[data-workspace-screen] [data-page-action="resume"]');
+    assert.ok(resume,'successful retry restores Continue inside the workspace');
+    assert.equal(resume.closest('details'),null);
+    resume.click();await tick();assert.deepEqual(resumed,[A]);
+    root.querySelector<HTMLButtonElement>('[data-section="tasks"]')!.click();
+    assert.equal(root.querySelector('[data-page-action="resume"]'),null);
     response=[];const missing=await catalog.load();
     assert.deepEqual(missing.works[0].resume,{value:null},'a genuinely missing document is distinct from the failed read');
     assert.equal(missing.continueWorks.length,0);

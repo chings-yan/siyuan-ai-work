@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import {TodoService,type TodoState,type TodoMeta} from '../src/todos/service.ts';
 import type {NativeTodo,TodoKernel} from '../src/todos/types.ts';
-import {ProjectTasks} from '../src/work/project-tasks.ts';
+import {ProjectTasks,type ProjectTaskDraft} from '../src/work/project-tasks.ts';
 import {taskCards,taskTree} from '../src/work/project-tasks-data.ts';
 import {UnconfirmedAppend} from '../src/todos/inbox-id.ts';
 
@@ -52,7 +52,7 @@ function tab(t:TestContext,f:ReturnType<typeof fake>,detail=true){
     '<article data-work-card="'+k+'"><div data-work-id="'+k+'" data-project-summary></div></article>').join('');
   const dom=new JSDOM('<main class="sac-page-inner">'+markup+'</main>',{pretendToBeVisual:true});
   const doc=dom.window.document,root=doc.querySelector('main')!;
-  const edits:string[][]=[],drafts=new Map<string,string>();
+  const edits:string[][]=[],drafts=new Map<string,ProjectTaskDraft>();
   const mount=()=>new ProjectTasks(root,f.service,detail?work:undefined,'2026-12-30',current,(...args)=>edits.push(args),drafts);
   let ui=mount();
   const remount=()=>{ui.dispose();ui=mount();};
@@ -61,8 +61,13 @@ function tab(t:TestContext,f:ReturnType<typeof fake>,detail=true){
   const item=(n:number)=>'[data-project-task="'+id(n)+'"]';
   const button=(key:string,n?:number)=>one((n?item(n)+' ':'')+'[data-pt="'+key+'"]');
   const click=async(key:string,n?:number)=>{button(key,n).click();await tick();};
-  const type=(value:string)=>{
-    const input=root.querySelector<HTMLInputElement>('[name=title]')!;
+  const field=(name:string)=>{
+    const input=root.querySelector<HTMLInputElement>('[data-project-compose] input[name="'+name+'"]');
+    assert.ok(input&&!input.closest('[hidden]'),'添加任务时应直接显示 '+name);
+    return input;
+  };
+  const type=(value:string,name='title')=>{
+    const input=field(name);
     input.value=value;
     input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
   };
@@ -73,7 +78,7 @@ function tab(t:TestContext,f:ReturnType<typeof fake>,detail=true){
     const target=one(item(b)+(child?' [data-pt-child]':''));
     target.dispatchEvent(event('dragover'));target.dispatchEvent(event('drop'));
   };
-  return {ui,root,one,item,click,button,shown,type,edits,remount,drag,drafts};
+  return {ui,root,one,item,click,button,shown,field,type,edits,remount,drag,drafts};
 }
 
 test('项目卡片批量加载，每项只获取三条任务名称；只查询所选项目',async()=>{
@@ -160,6 +165,126 @@ test('行内添加保留草稿，解析时间，添加在独立收集箱，新�
   assert.equal(f.state.items[id(4001)].workId,other);
   assert.equal(f.state.items[id(4001)].due,'2026-12-31T15:00');
   assert.equal(v.drafts.size,0);assert.ok(v.shown().includes(id(4001)));
+});
+test('项目卡片新建时可直接修改识别的时段，草稿恢复后一次写入名称和排期',async t=>{
+  const f=fake(),v=tab(t,f,false);
+  v.ui.compose(other);await tick();
+  v.type('明天下午3点回访');
+  assert.equal(v.field('day').value,'2026-12-31');
+  assert.equal(v.field('clock').value,'15:00');
+  v.type('2027-01-02','day');v.type('16:30','clock');v.type('17:00','endTime');
+  v.type('明天下午3点回访客户');
+  v.remount();await new Promise(r=>setTimeout(r,95));
+  assert.equal(v.field('day').value,'2027-01-02');
+  assert.equal(v.field('clock').value,'16:30');
+  assert.equal(v.field('endTime').value,'17:00');
+  assert.equal(f.stats.creates.length,0);
+  const create=f.kernel.create;
+  f.kernel.create=async()=>{throw Error('收集箱只读');};
+  v.one('[type=submit]').click();await tick();
+  assert.match(v.root.textContent!,/收集箱只读/);
+  assert.equal(v.field('endTime').value,'17:00');
+  f.kernel.create=create;
+  v.one('[type=submit]').click();await tick();
+  assert.deepEqual(f.stats.creates,[rootId]);
+  assert.equal(f.rows.get(id(4001))?.title,'回访客户');
+  const meta=f.state.items[id(4001)];
+  assert.equal(meta.workId,other);
+  assert.equal(meta.due,'2027-01-02T16:30');
+  assert.equal(meta.endTime,'17:00');
+  assert.equal(meta.deadline,'','仅填写计划时间不应同时设置截止时间');
+  assert.equal(v.drafts.size,0);
+});
+test('项目内直接创建跨年任务，保留草稿的结束日期，次日结束时刻可以更早',async t=>{
+  const f=fake(),v=tab(t,f);await tick();
+  v.ui.compose(work);await tick();
+  v.type('明天下午3点整理讲义');
+  assert.equal(v.field('endDay').min,'2026-12-31');
+  v.type('2026-12-30','endDay');
+  v.one('[type=submit]').click();await tick();
+  assert.equal(f.stats.creates.length,0);
+  v.type('2027-01-01','endDay');v.type('10:15','endTime');
+  v.remount();await tick();
+  assert.equal(v.field('endDay').value,'2027-01-01');
+  assert.equal(v.field('endTime').value,'10:15');
+  v.one('[type=submit]').click();await tick();
+  const plan=f.state.items[id(4001)];
+  assert.equal(plan.due,'2026-12-31T15:00');
+  assert.equal(plan.endDay,'2027-01-01');
+  assert.equal(plan.endTime,'10:15');
+  assert.match(v.button('date',4001).textContent!,/2026-12-31 15:00–2027-01-01 10:15/);
+  assert.equal(v.drafts.size,0);
+});
+
+test('项目任务逾期时仍能看到跨日计划和独立截止日期',async t=>{
+  const f=fake();f.make(1,{due:'2026-12-28',endDay:'2026-12-31',deadline:'2026-12-29'});
+  const v=tab(t,f);await tick();
+  const date=v.button('date',1);
+  assert.match(date.textContent!,/2026-12-28–2026-12-31/);
+  assert.match(date.textContent!,/逾期 2026-12-29/);
+  assert.equal(date.hasAttribute('data-pt-late'),true);
+});
+
+test('项目详情新建允许全天和待安排，下一条不沿用上条日期',async t=>{
+  const f=fake(),v=tab(t,f);await tick();
+  v.ui.compose(work);await tick();
+  v.type('查阅资料');v.type('2027-01-01','day');
+  v.one('[type=submit]').click();await tick();
+  assert.equal(f.state.items[id(4001)].due,'2027-01-01');
+  v.ui.compose(work);await tick();
+  assert.equal(v.field('day').value,'');
+  v.type('整理资料');
+  v.one('[type=submit]').click();await tick();
+  assert.equal(f.state.items[id(4002)].due,undefined);
+});
+test('明确清空自动识别的开始时间后，重新输入标题和恢复草稿仍保持全天',async t=>{
+  const f=fake(),v=tab(t,f);await tick();
+  v.ui.compose(work);await tick();
+  v.type('明天下午3点回访');
+  v.type('','clock');
+  v.type('');
+  v.type('明天下午4点复查');
+  assert.equal(v.field('clock').value,'');
+  v.remount();await tick();
+  assert.equal(v.field('clock').value,'');
+  v.one('[type=submit]').click();await tick();
+  assert.equal(f.state.items[id(4001)].due,'2026-12-31');
+});
+test('旧页面迟到的保存结果不会清除新页面刚修改的排期草稿',async t=>{
+  const f=fake(),v=tab(t,f);await tick();
+  v.ui.compose(work);await tick();
+  v.type('例会');v.type('2027-01-02','day');v.type('10:00','clock');
+  const add=f.service.add.bind(f.service);
+  let release!:()=>void;
+  const pending=new Promise<void>(resolve=>{release=resolve;});
+  f.service.add=async input=>{await pending;return add(input);};
+  v.one('[type=submit]').click();
+  v.remount();await tick();
+  v.type('11:30','clock');
+  release();await tick();
+  assert.equal(f.state.items[id(4001)].due,'2027-01-02T10:00');
+  v.remount();await tick();
+  assert.equal(v.field('clock').value,'11:30');
+  assert.equal(f.stats.creates.length,1);
+});
+test('日期缺失或时段倒序不创建，修正后保留时间并支持当天午夜结束',async t=>{
+  const f=fake(),v=tab(t,f);await tick();
+  v.ui.compose(work);await tick();
+  v.type('复盘');v.type('20:00','clock');
+  v.one('[type=submit]').click();await tick();
+  assert.equal(f.stats.creates.length,0);
+  assert.match(v.root.textContent!,/日期/);
+  v.type('2026-12-31','day');v.type('19:00','endTime');
+  v.one('[type=submit]').click();await tick();
+  assert.equal(f.stats.creates.length,0);
+  assert.match(v.root.textContent!,/结束/);
+  assert.equal(v.field('title').value,'复盘');
+  assert.equal(v.field('clock').value,'20:00');
+  v.type('00:00','endTime');
+  v.one('[type=submit]').click();await tick();
+  assert.deepEqual(f.stats.creates,[rootId]);
+  assert.equal(f.state.items[id(4001)].due,'2026-12-31T20:00');
+  assert.equal(f.state.items[id(4001)].endTime,'24:00');
 });
 test('首次添加选择笔记本，结果未确认时不重发',async t=>{
   const f=fake();
@@ -263,4 +388,113 @@ test('读取中改为展开另一个项目，只查询仍然展开的任务并�
   assert.deepEqual(v.shown(),[id(2)]);
   assert.equal(host(work).childElementCount,0);
   assert.ok(host(other).querySelector('[data-project-compose]'));
+});
+
+test('项目进度统计全部任务与子任务，折叠项目只计数，不读取预览标题',async()=>{
+  const f=fake();
+  for(let i=1;i<=210;i++)f.make(i,{workId:i<=205?work:other},i===2?1:undefined,i!==1);
+  const pages=await taskCards(f.service,new Set([work,other]),current,undefined,new Set([work]));
+  assert.equal(f.stats.reads,1);
+  assert.deepEqual(f.stats.links,[128,82]);
+  assert.deepEqual(f.stats.titles,[1]);
+  assert.equal(pages.get(work)?.done,204);
+  assert.equal(pages.get(work)?.open,1);
+  assert.equal(pages.get(other)?.done,5);
+  assert.deepEqual(pages.get(other)?.rows,[]);
+});
+
+test('折叠后重载仍显示百分比，未全部完成不显示100%，空项目与读取失败不标作零',async t=>{
+  const f=fake();
+  for(let i=1;i<=201;i++)f.make(i,{},undefined,i!==1);
+  const dom=new JSDOM('<main>'+[work,other].map(k=>
+    '<article data-work-card="'+k+'"><span data-project-progress></span><div data-work-id="'+k+'" data-project-summary hidden></div></article>').join('')+'</main>');
+  const root=dom.window.document.querySelector('main')!;
+  const view=()=>new ProjectTasks(root,f.service,undefined,'2026-12-30',current,()=>{});
+  const wait=()=>new Promise(r=>setTimeout(r,100));
+  const progress=root.querySelector<HTMLElement>('[data-project-progress]')!;
+  const host=root.querySelector<HTMLElement>('[data-project-summary]')!;
+  let ui=view();
+  t.after(()=>{ui.dispose();dom.window.close();});
+  await wait();
+  assert.equal(progress.textContent,'99%');
+  assert.match(progress.title,/200 \/ 201/);
+  assert.equal(root.querySelectorAll('[data-project-progress]')[1].textContent,'—');
+  assert.deepEqual(f.stats.titles,[]);
+  assert.equal(host.childElementCount,0);
+  for(let n=0;n<2;n++){
+    assert.ok(ui.setExpanded(work,host,true));host.hidden=false;
+    await tick();
+    host.querySelector<HTMLButtonElement>('[data-pt=toggle]')!.click();await tick();
+    assert.equal(progress.textContent,n?'99%':'100%');
+    assert.ok(ui.setExpanded(work,host,false));host.hidden=true;
+    assert.equal(host.childElementCount,0);
+    assert.equal(progress.textContent,n?'99%':'100%');
+  }
+  assert.equal(f.stats.changes,2);
+  ui.dispose();
+  f.service.read=async()=>{throw Error('offline');};
+  ui=view();await wait();
+  assert.equal(progress.textContent,'—');
+  assert.match(progress.title,/无法读取/);
+  assert.equal(progress.style.getPropertyValue('--pt-percent'),'');
+});
+
+test('项目详情在折叠和切换完成筛选时保留父子任务的总进度，空项目有占位',async t=>{
+  const f=fake();
+  const v=tab(t,f);await tick();
+  const progress=()=>v.one('[data-project-progress]').textContent;
+  assert.equal(progress(),'—');
+  f.make(1);f.make(2,{},1);f.make(3,{},1,true);
+  v.remount();await tick();
+  assert.equal(progress(),'33%');
+  assert.match(v.button('drag',1).title,/同级.*子任务/);
+  await v.click('fold',1);
+  assert.equal(progress(),'33%');
+  await v.click('done');
+  assert.equal(progress(),'33%');
+  await v.click('toggle',3);
+  assert.equal(progress(),'0%');
+  await v.click('undo');
+  assert.equal(progress(),'33%');
+});
+
+test('关联已有任务只接收收集箱的未分配任务，保留时间、来源和原任务，连续点击只写一次',async t=>{
+  const f=fake();
+  const original={workId:undefined,deadline:'2026-12-31',due:'2026-12-30T11:00',important:true};
+  f.make(1,original);f.make(2);f.make(3,{workId:other});
+  const list=f.kernel.list;
+  f.kernel.list=async q=>q.scopes?[...f.rows.values()]:list(q);
+  const v=tab(t,f);await tick();
+  await v.click('attach');
+  assert.equal(v.root.querySelectorAll('[data-pt-candidate]').length,1);
+  assert.equal(v.root.querySelector('img'),null);
+  const candidate=v.one('[data-pt-candidate]');
+  assert.match(candidate.textContent!,/11:00/);
+  assert.match(candidate.textContent!,/2026-12-31/);
+  candidate.click();candidate.click();await tick();
+  assert.deepEqual(v.shown(),[id(1),id(2)]);
+  assert.equal(f.stats.writes,1);
+  assert.equal(f.stats.creates.length,0);
+  assert.deepEqual(f.state.items[id(1)],{box,rootId,...original,workId:work});
+  assert.equal(f.state.items[id(3)].workId,other);
+  assert.equal(v.root.querySelector('dialog'),null);
+});
+test('项目卡片关联时并发变更归属则拒绝覆盖，关闭选择框后丢弃延迟返回的结果',async t=>{
+  const f=fake();f.make(1,{workId:undefined});
+  const list=f.kernel.list;
+  f.kernel.list=async q=>q.scopes?[...f.rows.values()]:list(q);
+  const v=tab(t,f,false);await new Promise(r=>setTimeout(r,100));
+  await v.click('attach');
+  f.state.items[id(1)].workId=other;
+  v.one('[data-pt-candidate]').click();await tick();
+  assert.equal(f.state.items[id(1)].workId,other);
+  assert.equal(f.stats.writes,0);
+  assert.match(v.root.textContent!,/已变化/);
+  let resolve!:(rows:NativeTodo[])=>void;
+  f.kernel.list=()=>new Promise(r=>{resolve=r;});
+  await v.click('attach');
+  await v.click('dismiss');
+  resolve([...f.rows.values()]);await tick();
+  assert.equal(v.root.querySelector('dialog'),null);
+  assert.equal(f.stats.writes,0);
 });

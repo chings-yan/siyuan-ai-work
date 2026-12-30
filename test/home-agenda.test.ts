@@ -417,3 +417,41 @@ test('首页日历日记标记与每日任务和日期跳转互不干扰',async 
   await f.click('[data-agenda-view=week]');await f.click('[data-daily-note]');
   assert.deepEqual(opened,[today,today]);
 });
+
+test('首页月格五项仅画两项，另三项查看当天，日记和新增入口可同时使用',async t=>{
+  const f=fixture(t,false,{dates:async()=>new Set([next]),openExisting:async()=>true});
+  for(let n=0;n<5;n++){
+    const id='busy'+n;f.data.items[id]={...f.data.items.b,due:next};
+    f.tasks.push({...f.tasks[0],id});
+  }
+  await f.show();
+  const cell=f.column(next);
+  assert.equal(f.root.querySelectorAll(cell+' [data-event]').length,2);
+  assert.equal(f.el(cell+' [data-agenda-action=day]').textContent,'另 3 项');
+  await f.click(cell+' [data-agenda-action=day]');
+  await f.click(cell+' [data-agenda-action=add]');
+  assert.deepEqual(f.opens,[[next,true,{kind:'day',view:'month'}],[next,true,{kind:'new'}]]);
+  assert.equal(f.writes.length,0);
+  assert.equal(f.counts.journal,1);
+});
+
+test('首页跨月色条延续到当月，拖动中间日期保持偏移，按日期可打开原任务，月度统计去重',async t=>{
+  const f=fixture(t);
+  const deadline='2028-03-12';
+  Object.assign(f.data.items.b,{endDay:'2028-03-06',deadline});
+  await f.show();
+  const span=f.el(f.column(today)+' [data-event=b][data-span]');
+  assert.equal(span.style.getPropertyValue('--span'),'5');
+  assert.match(f.el('[data-month-overview]').textContent!,/3 月共 3 项/);
+  await f.click(f.column(next)+' [data-tail]');
+  assert.deepEqual(f.opens,[[next,true,{kind:'edit',id:'b'}]]);
+  await f.drag(f.column(next)+' [data-event=b]',today);
+  assert.deepEqual(f.writes[0],{due:'2028-02-28',endDay:'2028-03-05',endTime:undefined});
+  assert.equal(f.data.items.b.deadline,deadline);
+  await f.click('[data-agenda-action=undo]');
+  assert.equal(f.data.items.b.due,leap);
+  assert.equal(f.data.items.b.endDay,'2028-03-06');
+  await f.drag('[data-trim-end]',next);
+  assert.equal(f.data.items.b.endDay,next);
+  assert.equal(f.data.items.b.deadline,deadline);
+});

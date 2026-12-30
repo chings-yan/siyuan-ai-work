@@ -130,3 +130,18 @@ test('侧栏按组名找工作区只筛选已读结果，原身份和跳转不�
   root.querySelector<HTMLButtonElement>('[data-quick-action=enter]')!.click();await tick();
   assert.deepEqual(entered,[id(2)]);assert.equal(loads,1);
 });
+
+test('分组弹窗避开标题栏，滚动遮罩不影响项目列表，关闭后释放',async t=>{
+  const f=await setup(t,[work(1)]),win=f.dom.window;
+  const bar=win.document.createElement('div');bar.id='toolbar';win.document.body.prepend(bar);
+  let height=60;
+  bar.getBoundingClientRect=()=>new win.DOMRect(0,0,810,height);
+  f.click(move(1));const dialog=f.find('dialog');
+  const top=()=>dialog.style.getPropertyValue('--sac-safe-top');
+  assert.equal(top(),'60px');
+  height=75;win.dispatchEvent(new win.Event('resize'));assert.equal(top(),'75px');
+  const wheel=new win.WheelEvent('wheel',{clientY:-1,bubbles:true,cancelable:true});
+  dialog.dispatchEvent(wheel);assert.equal(wheel.defaultPrevented,true);
+  f.click('[data-cancel]');await tick();
+  height=48;win.dispatchEvent(new win.Event('resize'));assert.equal(top(),'75px');
+});

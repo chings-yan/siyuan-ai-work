@@ -1,3 +1,6 @@
+import {guardPopup} from './dismissible-menu.ts';
+import {watchToolbar} from './viewport.ts';
+
 // Editable categories and project groups use the same field. Keep the text
 // input as the only form control. Native datalists cannot inherit the theme.
 type Kind='分类'|'分组';
@@ -9,35 +12,57 @@ export function choiceInput(kind:Kind,name:string,value?:string){
     '" placeholder="选择或输入'+kind+'" maxlength="24" value="'+escape(value??'')+'"></span>';
 }
 
-export function positionMenu(field:HTMLInputElement,list:HTMLElement,minimum=154,height=270){
-  const win=field.ownerDocument.defaultView!,box=field.getBoundingClientRect();
-  const above=box.top,below=win.innerHeight-box.bottom;
-  const width=Math.min(Math.max(box.width,minimum),win.innerWidth-16);
-  list.style.width=width+'px';
-  list.style.maxHeight=Math.max(32,Math.min(height,Math.max(above,below)-12))+'px';
-  // A native top-layer popover stays inside its parent dialog and escapes
-  // the scrolling task list. CSS anchors follow the field during scroll.
-  if((box.left+width<=win.innerWidth-4||box.right>=width+4)&&win.CSS?.supports?.('position-anchor','--sac-field')&&win.CSS.supports('position-try-fallbacks','flip-block')){
-    const anchor='--'+list.id;
-    field.style.setProperty('anchor-name',anchor);
-    list.style.setProperty('position-anchor',anchor);
-    return;
-  }
+// Native popovers stay in the owning dialog. CSS anchor flipping alone
+// considers the draggable title bar usable, so choose the side explicitly.
+export function positionMenu(field:HTMLElement,list:HTMLElement,close:()=>void,minimum=154,height=270){
+  const doc=field.ownerDocument,win=doc.defaultView!;
   list.style.inset='auto';
   list.style.margin='0';
-  list.style.left=Math.max(8,Math.min(box.left,win.innerWidth-width-8))+'px';
-  if(below>=Math.min(height+12,above))list.style.top=box.bottom+4+'px';
-  else list.style.bottom=win.innerHeight-box.top+4+'px';
+  let inset=0;
+  const place=(scroller?:Element)=>{
+    const box=field.getBoundingClientRect();
+    const clip=scroller?.getBoundingClientRect();
+    if(clip?.height&&(box.bottom<=Math.max(inset,clip.top)||box.top>=Math.min(win.innerHeight,clip.bottom))){
+      close();return;
+    }
+    const width=Math.max(0,Math.min(Math.max(box.width,minimum),win.innerWidth-16));
+    const top=inset+8,bottom=win.innerHeight-8;
+    const start=Math.max(top,box.bottom+4),end=Math.min(bottom,box.top-4);
+    const above=end-top,below=bottom-start;
+    const up=below<height&&above>below;
+    // In very short windows even a single row may need to overlap the field.
+    const overlap=Math.max(above,below)<32;
+    list.style.width=width+'px';
+    list.style.left=Math.max(8,Math.min(box.left,win.innerWidth-width-8))+'px';
+    list.style.maxHeight=Math.max(0,Math.min(height,overlap?bottom-top:up?above:below))+'px';
+    list.style.top=overlap?top+'px':up?'auto':start+'px';
+    list.style.bottom=up&&!overlap?win.innerHeight-end+'px':'auto';
+  };
+  const unguard=guardPopup(field,list,close);
+  const release=watchToolbar(doc,top=>{inset=top;place();});
+  const scroll=(event:Event)=>{
+    const target=event.target;
+    if(target===doc)place();
+    else if(target instanceof win.Element&&target.contains(field))place(target);
+  };
+  doc.addEventListener('scroll',scroll,true);
+  // Replacing a form doesn't reliably fire blur. Watch only the direct
+  // children along its parent chain, not the entire editor subtree.
+  const removed=new win.MutationObserver(()=>{
+    if(!field.isConnected||!list.isConnected||field.closest('[hidden],[inert]'))close();
+  });
+  for(let node:HTMLElement|null=field;node;node=node.parentElement)
+    removed.observe(node,{childList:node!==field,attributes:true,attributeFilter:['hidden','inert']});
+  return ()=>{removed.disconnect();unguard();release();doc.removeEventListener('scroll',scroll,true);};
 }
 
-// Bound to the field itself, never to the document. Removing the form also
-// releases the menu and its callbacks, including during an async rerender.
 export function bindChoices(field:HTMLInputElement,names:readonly string[],defaults:readonly string[]){
   const doc=field.ownerDocument,kind=field.getAttribute('aria-label')!;
   let list:HTMLElement|undefined,active=-1,filtering=false,selecting=false;
+  let release:(()=>void)|undefined;
   function close(){
+    release?.();release=undefined;
     list?.remove();list=undefined;
-    field.style.removeProperty('anchor-name');
     field.setAttribute('aria-expanded','false');
     field.removeAttribute('aria-controls');
     field.removeAttribute('aria-activedescendant');
@@ -88,7 +113,7 @@ export function bindChoices(field:HTMLInputElement,names:readonly string[],defau
       }
       field.setAttribute('aria-controls',list.id);
       field.setAttribute('aria-expanded','true');
-      positionMenu(field,list);
+      release=positionMenu(field,list,close);
     }
     const text=field.value.trim(),query=filter?text.toLocaleLowerCase():'';
     const options=new Set<string>();

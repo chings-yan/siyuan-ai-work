@@ -11,7 +11,7 @@ import type {StoragePort} from './store.ts';
 export type DailyRef=Pick<NativeTodo,'id'|'box'|'rootId'>;
 export const dailyPageSize=10;
 type Data={schema:1;tasks:DailyRef[]};
-type Source=Pick<ScheduleService,'read'|'kernel'>;
+type Source=Pick<ScheduleService,'read'|'kernel'|'documents'>;
 
 const key=(doc:string)=>{
   if(!validId(doc))throw Error('请先打开日记。');
@@ -19,13 +19,14 @@ const key=(doc:string)=>{
 };
 const valid=(r:DailyRef)=>r&&validId(r.id)&&validId(r.box)&&validId(r.rootId);
 const same=(a:DailyRef,b:DailyRef)=>a.id===b.id&&a.rootId===b.rootId&&a.box===b.box;
-const stale=()=>Error('任务或收集范围已变化，请刷新后重试。');
+class StaleLink extends Error{}
+const stale=()=>new StaleLink('任务或收集范围已变化，请刷新后重试。');
 function decode(raw:unknown,doc:string):Data{
   if(raw===undefined||raw==='')return {schema:1,tasks:[]};
   const data=raw as Data;
   if(data?.schema!==1||!Array.isArray(data.tasks)||
      !data.tasks.every(t=>valid(t)&&t.rootId!==doc&&t.id!==doc)||new Set(data.tasks.map(t=>t.id)).size!==data.tasks.length)
-    throw Error('无法核对日记的任务关联，已保留原数据。');
+    throw Error('无法核对文档的任务关联，已保留原数据。');
   return data;
 }
 
@@ -48,6 +49,7 @@ export class DailyLinks{
     const total=tasks.length;
     const offset=start>=total?0:Math.max(0,start);
     const refs=tasks.slice(offset,offset+dailyPageSize);
+    if(current())this.service.documents?.viewed(doc,refs);
     const rows=new Map<string,ScheduleRow>();
     const page={refs,rows,total,offset};
     if(!refs.length||!current())return page;
@@ -73,13 +75,40 @@ export class DailyLinks{
       const previous=tasks.find(t=>t.id===id);
       if(previous&&!same(previous,ref))throw stale();
       if(!add)return !previous?raw:{schema:1,tasks:tasks.filter(t=>t.id!==id)};
-      if(previous)return raw;
       const state=await this.service.read();
       if(!current()||!collected(doc,state)(ref))throw stale();
       const task=await this.service.kernel.get(id);
       if(!current()||!task||!same(ref,task))throw stale();
+      // Write the discovery key first. Readers always check this document's
+      // record, even if a subsequent write fails or its receipt is lost.
+      await this.service.documents?.index(doc,id,true);
+      if(!current())throw stale();
+      if(previous)return raw;
       return {schema:1,tasks:[{id,box,rootId},...tasks]};
     });
+    if(!add&&this.service.documents){
+      // Recheck after the successful unlink, so a concurrent re-attach wins.
+      await changeLocal(this.storage,key(doc),async raw=>{
+        if(!decode(raw,doc).tasks.some(t=>t.id===id))await this.service.documents!.index(doc,id,false);
+        return raw;
+      }).catch(()=>{}); // An obsolete lookup cannot make a removed link visible.
+    }
+  }
+  // change() checks the latest links under the document lock, including
+  // when another view completed a previous attempt. A lost acknowledgement
+  // can also follow a successful save, so read back before offering a retry.
+  async attachCreated(doc:string,ref:DailyRef,current:()=>boolean){
+    try{
+      await this.change(doc,ref,true,current);
+      return 'linked';
+    }catch(error){
+      if(!current()||error instanceof StaleLink)return 'unknown';
+      try{
+        const existing=(await this.read(doc)).find(t=>t.id===ref.id);
+        if(!existing)return 'missing';
+        return same(ref,existing)?'linked':'unknown';
+      }catch{return 'unknown';}
+    }
   }
   async verify(doc:string,ref:DailyRef,current:()=>boolean){
     const refs=await this.read(doc);

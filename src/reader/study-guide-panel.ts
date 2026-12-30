@@ -342,7 +342,8 @@ export class ReaderStudyGuidePanel {
    const focus=this.selected&&value.jobId&&!value.complete?{chapterId:this.selected}:
      {chapterTitle:this.options.chapterTitle,page:this.options.page};
    this.q('status').textContent='正在核对原文和阅读模型…';
-   await prepareGuide(this.options.analysis,this.options.document,value,focus,()=>!this.disposed,change);
+   const updated=await prepareGuide(this.options.analysis,this.options.document,value,focus,()=>!this.disposed,this.q('prepare'),change);
+   if(updated===false&&!this.disposed)this.q('status').textContent='已保留原有导读和题卡。';
   }catch(e){
     if(!this.disposed){
       if(this.options.analysis.activity(this.options.document)?.state==='paused')return;

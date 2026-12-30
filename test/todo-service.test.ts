@@ -578,7 +578,7 @@ test('计划、截止与逾期共用同一个投影，双日期只列一次，�
   assert.deepEqual(await ids('later'),[1,7].map(id));
   assert.deepEqual(await ids('later',dayOffset(2)),[id(7)]);
   assert.deepEqual(await ids('unscheduled'),[id(4)]);
-  assert.equal(rowTime(dates[1],'all',today)?.prefix,'待改期 ');
+  assert.equal(rowTime(dates[1],'all',today)?.prefix,'原计划 ');
   assert.equal(deadlineOf(dates[1]),undefined);
   assert.equal(deadlineOf(dates[5]),yesterday);
 });
@@ -802,4 +802,46 @@ test('只有提醒任务成功完成或跳过才取消本次稍后提醒，失�
   const skipped=await service.toggle(a,undefined,undefined,true);
   await service.toggle(skipped);
   assert.deepEqual(cancellations,[a.id+' plan-60',a.id+' deadline-1440']);
+});
+
+test('跨日计划只保存一条，今天与指定日期均能查看，旧单日计划可扩展和还原',async()=>{
+  const row=task(1),{service,disk}=fixture([row]);
+  await service.setScope(scope,true);
+  const start=dayOffset(-2)+'T22:30',endDay=dayOffset(2);
+  const initial=(await service.update(row,{due:start,endDay,endTime:'06:30'})).items[row.id];
+  assert.equal(deadlineOf(initial),undefined);
+  const state=await service.read();
+  assert.deepEqual(Object.keys(state.items),[row.id]);
+  const list=async(view:'today'|'all'|'later',day?:string)=>(await service.page(state,view,undefined,undefined,undefined,{day})).rows;
+  assert.deepEqual(await list('today'),[row]);
+  assert.deepEqual(await list('all',dayOffset(-1)),[row]);
+  assert.deepEqual(await list('later',dayOffset(1)),[row]);
+  assert.deepEqual(await list('later',endDay),[row]);
+  assert.deepEqual(await list('later',dayOffset(3)),[]);
+  const moved=(await service.reschedule(row,initial,{due:todayKey()+'T22:30'})).items[row.id];
+  assert.equal(moved.endDay,dayOffset(4));assert.equal(moved.endTime,'06:30');
+  const original=(await service.update(row,{due:start})).items[row.id];
+  const extended=(await service.reschedule(row,original,{due:start,endDay})).items[row.id];
+  assert.equal(extended.deadline,original.due);
+  const undone=(await service.reschedule(row,extended,{due:start,deadline:undefined},undefined,original)).items[row.id];
+  assert.deepEqual(undone,original);
+  const before=disk.saves;
+  await assert.rejects(service.reschedule(row,undone,{endDay}),/开始日期/);
+  await assert.rejects(service.reschedule(row,undone,{due:start,endDay:dayOffset(-3)}),/不能早于/);
+  await assert.rejects(service.reschedule(row,undone,{due:start,endDay:start.slice(0,10),endTime:'06:30'}),/晚于/);
+  assert.equal(disk.saves,before);
+});
+
+test('月末重复的跨夜任务按相同天数平移，可撤销且旧窗口不能覆盖新排期',async()=>{
+  const row=task(1),{service}=fixture([row]);
+  await service.setScope(scope,true);
+  const base=(await service.update(row,{due:'2028-01-31T23:45',endDay:'2028-02-02',endTime:'01:00',deadline:'2028-02-04',reminder:'plan-15',repeat:'monthly'})).items[row.id];
+  const completed=await service.toggle(row,undefined,base);
+  const next=(await service.read()).items[row.id];
+  assert.deepEqual([next.due,next.endDay,next.endTime,next.deadline],['2028-02-29T23:45','2028-03-02','01:00','2028-03-04']);
+  assert.equal(advance(next,false).endDay,'2028-04-02');
+  await service.toggle(completed);
+  assert.deepEqual((await service.read()).items[row.id],base);
+  await service.reschedule(row,base,{due:base.due,endDay:'2028-02-03',endTime:base.endTime});
+  await assert.rejects(service.toggle(row,undefined,base),/变化/);
 });

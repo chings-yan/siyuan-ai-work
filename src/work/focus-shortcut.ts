@@ -1,5 +1,7 @@
 import {isValidDocumentRootId} from '../core.ts';
 import {markPluginRoot} from '../plugin-identity.ts';
+import {guardPopup,inOtherModal,menuEscape} from './dismissible-menu.ts';
+import {toolbarBottom,watchToolbar} from './viewport.ts';
 import {focusDetail,WorkFocusPanel} from './focus-panel.ts';
 import {UNASSIGNED_CLOCK,focusWorksInProgress,projectFocus,type FocusPort,type FocusSnapshot} from './focus-timer.ts';
 
@@ -20,6 +22,7 @@ export class WorkFocusShortcut {
   private reads=0;
   private disposed=false;
   private popup?:HTMLElement;
+  private stopPosition?:()=>void;
   private panel?:WorkFocusPanel;
   private context:string|null=null;
   private selected='';
@@ -106,15 +109,15 @@ export class WorkFocusShortcut {
       try{popup.showPopover();}catch{popup.removeAttribute('popover');}
     }
     this.launcher.setAttribute('aria-expanded','true');
-    this.position();
+    const unwatch=watchToolbar(this.doc,this.position);
+    const unguard=guardPopup(this.launcher,popup,()=>this.close(false));
+    this.stopPosition=()=>{unguard();unwatch();};
     popup.querySelector<HTMLButtonElement>('[data-focus-close]')!.addEventListener('click',()=>this.close(true));
     popup.querySelector<HTMLButtonElement>('[data-focus-picker-retry]')!.addEventListener('click',()=>void this.load(popup));
     popup.querySelector<HTMLButtonElement>('[data-focus-close]')!.focus({preventScroll:true});
-    this.doc.addEventListener('pointerdown',this.outside,true);
     this.doc.addEventListener('click',this.outside,true);
     this.doc.addEventListener('focusin',this.outside,true);
     this.doc.addEventListener('keydown',this.keydown,true);
-    this.doc.defaultView?.addEventListener('resize',this.position);
     void this.load(popup);
   }
 
@@ -168,30 +171,31 @@ export class WorkFocusShortcut {
       status.hidden=false;status.textContent='暂时无法读取项目或计时记录。';retry.hidden=false;
     }
   }
-  private readonly position=():void=>{
+  private readonly position=(toolbar=toolbarBottom(this.doc)):void=>{
     if(!this.popup)return;
     const rect=this.launcher.getBoundingClientRect();
     const view=this.doc.defaultView;
     const width=this.popup.getBoundingClientRect().width||Math.min(352,(view?.innerWidth??368)-16);
     this.popup.style.left=Math.max(8,Math.min(rect.right-width,(view?.innerWidth??width+16)-width-8))+'px';
-    this.popup.style.top=Math.max(8,rect.bottom+6)+'px';
+    const top=Math.max(8,toolbar+6,Math.ceil(rect.bottom)+6);
+    this.popup.style.top=top+'px';
+    if(view)this.popup.style.maxHeight=Math.max(0,view.innerHeight-top-8)+'px';
   };
   private readonly outside=(event:Event):void=>{
     const target=event.target as Node|null;
-    if(this.popup&&target&&!this.popup.contains(target)&&!this.launcher.contains(target))this.close(false);
+    if(this.popup&&target&&!this.popup.contains(target)&&!this.launcher.contains(target)&&!inOtherModal(event,this.popup))this.close(false);
   };
   private readonly keydown=(event:KeyboardEvent):void=>{
-    if(event.key==='Escape'&&this.popup){event.preventDefault();event.stopPropagation();this.close(true);}
+    if(this.popup&&menuEscape(event,this.popup))this.close(true);
   };
   private close(restoreFocus:boolean){
     const popup=this.popup;if(!popup)return;
     this.popup=undefined;this.selected='';this.context=null;
     this.panel?.dispose();this.panel=undefined;
-    this.doc.removeEventListener('pointerdown',this.outside,true);
     this.doc.removeEventListener('click',this.outside,true);
     this.doc.removeEventListener('focusin',this.outside,true);
     this.doc.removeEventListener('keydown',this.keydown,true);
-    this.doc.defaultView?.removeEventListener('resize',this.position);
+    this.stopPosition?.();this.stopPosition=undefined;
     popup.remove();
     this.launcher.setAttribute('aria-expanded','false');
     if(restoreFocus&&this.launcher.isConnected)this.launcher.focus({preventScroll:true});
@@ -211,7 +215,7 @@ export const FOCUS_SHORTCUT_CSS=`
 .sac-focus-launcher.sac-focus-counting{display:inline-flex;align-items:center;gap:4px;width:auto;padding-inline:5px}
 .sac-focus-launcher [data-focus-badge]{font:600 11px/1.2 var(--b3-font-family);font-variant-numeric:tabular-nums;white-space:nowrap}
 .sac-focus-launcher [data-focus-badge][hidden],.sac-focus-popover [hidden]{display:none}
-.sac-focus-popover{position:fixed;inset:auto;margin:0;z-index:var(--b3-dialog-z-index,1200);box-sizing:border-box;width:min(352px,calc(100vw - 16px));max-height:calc(100vh - 60px);overflow:auto;padding:14px;border:1px solid var(--b3-border-color);border-radius:10px;box-shadow:var(--b3-dialog-shadow,0 8px 28px color-mix(in srgb,currentColor 13%,transparent));background:var(--b3-theme-surface);color:var(--b3-theme-on-background)}
+.sac-focus-popover{position:fixed;inset:auto;margin:0;z-index:var(--b3-dialog-z-index,1200);box-sizing:border-box;width:min(352px,calc(100vw - 16px));overflow:auto;overscroll-behavior:contain;padding:14px;border:1px solid var(--b3-border-color);border-radius:10px;box-shadow:var(--b3-dialog-shadow,0 8px 28px color-mix(in srgb,currentColor 13%,transparent));background:var(--b3-theme-surface);color:var(--b3-theme-on-background)}
 .sac-focus-popover header,.sac-focus-choose{display:flex;gap:12px;align-items:center;justify-content:space-between}
 .sac-focus-popover header{margin-bottom:12px}.sac-focus-popover header strong{font-size:15px}.sac-focus-choose{font-size:13px}
 .sac-focus-choose select{flex:1;min-width:0}.sac-focus-popover select,.sac-focus-popover button{font:inherit;color:inherit;background:var(--b3-theme-background);border:1px solid var(--b3-border-color);border-radius:5px;padding:4px 7px}

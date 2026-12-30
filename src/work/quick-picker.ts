@@ -119,7 +119,8 @@ export class WorkQuickPicker {
     };
     const heading = intent === 'read' ? '选择项目阅读资料' : intent === 'tasks' ? '选择项目查看任务' : selectProjectLabel;
     this.menu.setAttribute('aria-label', heading);
-    this.menu.innerHTML = `<div class="sac-quick-heading"><h2>${heading}</h2><button type="button" data-quick-action="close" aria-label="关闭项目列表">×</button></div>
+    const create=intent?'':`<button type="button" data-quick-action="create">${createProjectLabel}</button>`;
+    this.menu.innerHTML = `<div class="sac-quick-heading"><h2>${heading}</h2>${create}<button type="button" data-quick-action="close" aria-label="关闭项目列表">×</button></div>
       <div data-quick-body><p role="status">正在读取项目…</p></div>`;
     const body = this.menu.querySelector<HTMLElement>('[data-quick-body]')!;
     try {
@@ -160,7 +161,7 @@ export class WorkQuickPicker {
     body.innerHTML = `<label>查找项目<input data-quick-search aria-label="查找项目" placeholder="搜索名称、分组或目标"></label>
       ${documentContext}<div class="sac-quick-results">${this.results('')}</div>
       <p data-quick-status role="alert" hidden></p>
-      ${this.intent ? '' : `<div class="sac-quick-footer">${settings}<button type="button" data-quick-action="create">${createProjectLabel}</button><button type="button" data-quick-action="browse">${workListLabel}</button></div>`}`;
+      ${this.intent ? '' : `<div class="sac-quick-footer">${settings}<button type="button" data-quick-action="browse">${workListLabel}</button></div>`}`;
   }
 
   private results(query: string): string {

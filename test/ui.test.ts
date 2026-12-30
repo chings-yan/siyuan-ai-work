@@ -113,10 +113,12 @@ test('empty references do not render a basket and messages are safely escaped', 
   assert.match(html, /sac-message-content/);
 });
 
-test('empty state is compact, document-led, and exposes three capabilities', () => {
+test('empty conversation explains document scope without fake controls', () => {
   const dom = new JSDOM(renderEmptyStateMarkup());
   assert.match(dom.window.document.body.textContent || '', /一起处理当前文档/);
-  assert.equal(dom.window.document.querySelectorAll('.sac-empty-capability').length, 3);
+  assert.doesNotMatch(dom.window.document.body.textContent!,/有界|延续|刷新|管理群聊/);
+  assert.match(dom.window.document.body.textContent!,/引用选区/);
+  assert.equal(dom.window.document.querySelector('.sac-empty-capability'),null);
   assert.equal(dom.window.document.querySelector('img'), null);
 });
 
@@ -230,16 +232,20 @@ test('Studio picker stays inside the chat panel and constrains a long list to it
   assert.equal(dom.window.getComputedStyle(options).overflowY, 'auto');
 });
 
-test('chat actions open from a local menu with new and existing conversation choices', () => {
+test('session list exposes one-click create, associate and group controls', () => {
   const dom = new JSDOM('<!doctype html><html><body><div id="dock"></div></body></html>');
   const dock = dom.window.document.querySelector<HTMLElement>('#dock')!;
   dock.innerHTML = createChatShell();
-  const menu = dock.querySelector<HTMLElement>('[data-chat-menu]')!;
+  const menu = dock.querySelector<HTMLElement>('[data-chat-menu-anchor]')!;
   assert.ok(menu);
-  assert.equal(menu.hidden, true);
-  assert.equal(dock.querySelector('[data-action="chat-actions-menu"]')?.getAttribute('aria-expanded'), 'false');
+  assert.equal(menu.hidden,false);
+  assert.equal(dock.querySelector('[data-action="chat-actions-menu"],[data-chat-menu]'),null);
+  assert.equal(menu.querySelectorAll('button').length,3);
+  assert.match(dock.querySelector('[data-action=agent-settings]')!.textContent!,/对话设置/);
+  assert.match(menu.querySelector('[data-action=associate-hermes-room]')!.textContent!,/管理群聊/);
+  assert.match(dock.querySelector('[data-action=snapshot]')!.textContent!,/更新引用内容/);
   assert.match(menu.querySelector('[data-action="chat-menu-new"]')?.textContent || '', /新建.*对话/);
-  assert.match(menu.querySelector('[data-action="associate-studio"]')?.textContent || '', /关联.*Hermes.*对话/);
+  assert.match(menu.querySelector('[data-action="associate-studio"]')?.textContent || '', /关联.*对话/);
   assert.equal(dock.querySelector('[data-current-session-kind]')?.textContent, 'AI 对话');
   dom.window.close();
 });

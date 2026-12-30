@@ -108,7 +108,7 @@ test('new Chat creates local ID, writes Bridge pending, and persists fixed v2 re
   assert.equal(saved[0].chatId,calls[0].body.chat_id);assert.equal(saved[0].connectionId,'serve-local');assert.equal(saved[0].adapter,'serve');assert.equal(saved[0].state,'pending');assert.equal(saved[0].installId,'install-1');
 });
 
-test('conversation menu opens beside its button and new choice creates one Chat', async()=>{
+test('one direct create action opens one chat', async()=>{
   const {plugin,root}=pluginHarness();let creates=0;
   plugin.connectionViews=[{id:'serve-local',kind:'serve',displayName:'Hermes 服务',state:'ready',profile:'default',installId:'install-1'}];
   plugin.workStore={getPins:async()=>[],linkChat:async()=>undefined};
@@ -116,16 +116,12 @@ test('conversation menu opens beside its button and new choice creates one Chat'
   globalThis.fetch=async(_url:any,init:any)=>{creates++;const body=JSON.parse(init.body);return Response.json({chat:{chatId:body.chat_id,connectionId:'serve-local',kind:'serve',profile:'default',documentRootId:ROOT,title:'新对话',state:'pending',storedSessionId:null,installId:'install-1'}});};
   try{
     plugin.bind(root);
-    const trigger=root.querySelector<HTMLButtonElement>('[data-action="chat-actions-menu"]')!;
-    trigger.click();
-    assert.equal(trigger.getAttribute('aria-expanded'),'true');
-    assert.equal(root.querySelector<HTMLElement>('[data-chat-menu]')!.hidden,false);
+    assert.equal(root.querySelector('[data-chat-menu]'),null);
     root.querySelector<HTMLButtonElement>('[data-action="chat-menu-new"]')!.click();
     await tick();await tick();
   }finally{globalThis.fetch=originalFetch;}
   assert.equal(creates,1);
-  assert.equal(root.querySelector<HTMLElement>('[data-chat-menu]')!.hidden,true);
-  assert.equal(root.querySelector('[data-action="chat-actions-menu"]')?.getAttribute('aria-expanded'),'false');
+  assert.ok(!root.querySelector<HTMLButtonElement>('[data-action="chat-menu-new"]')!.disabled);
 });
 
 test('two concurrent new-chat clicks send exactly one create request', async()=>{
@@ -201,7 +197,7 @@ test('associating an existing Chat keeps the current Chat and draft until the us
   const originalFetch=globalThis.fetch;
   globalThis.fetch=async(url:any,init:any)=>{const path=String(url);if(path.endsWith('/sessions'))return Response.json({data:[{id:'external-1',title:'已有对话'}]});if(path.endsWith('/chats/bind')){const body=JSON.parse(init.body);return Response.json({chat:{chatId:body.chat_id,connectionId:'studio-default',kind:'studio',profile:'default',documentRootId:ROOT,title:'已有对话',state:'ready',storedSessionId:'external-1',installId:null}});}if(path.includes('/messages'))return Response.json({data:[]});throw new Error('unexpected route');};
   try{
-    plugin.activateDraft();draft.value='尚未发送的草稿';plugin.saveDraft(root);plugin.bind(root);root.querySelector<HTMLButtonElement>('[data-action="chat-actions-menu"]')!.click();
+    plugin.activateDraft();draft.value='尚未发送的草稿';plugin.saveDraft(root);plugin.bind(root);
     root.querySelector<HTMLButtonElement>('[data-action="associate-studio"]')!.click();
     await tick();await tick();
     const picker=root.querySelector<HTMLElement>('.sac-studio-picker')!;

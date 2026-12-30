@@ -22,8 +22,8 @@ const links:[WorkArea,PageIcon,string][]=[
   ['home','home','首页'],['shelf','book','书架'],['calendar','planned','日历'],
   ['works','layers',projectLabel],['tasks','checklist',taskLabels.tasks],['inbox','todos',taskLabels.inbox]
 ];
-export function navigation(area:WorkArea,tools:string,filter:boolean,shelf=false,todayNote=false,writing=false){
-  const today=todayNote?`<button type="button" data-page-action="today-note" title="在工作台写今天的日记" ${writing?'aria-current="page"':''}>${pageIcon('document')}<span>今日笔记</span></button>`:'';
+export function navigation(area:WorkArea,tools:string,filter:boolean,shelf=false,todayNote=false,writing:boolean|'history'=false){
+  const today=todayNote?`<button type="button" data-page-action="today-note" title="${writing==='history'?'回到今天的笔记':'在工作台写今天的日记'}" ${writing===true?'aria-current="page"':''}>${pageIcon('document')}<span>今日笔记</span></button>`:'';
   const entries=links.filter(([id])=>shelf||id!=='shelf').map(([id,icon,name])=>(id==='calendar'?today:'')+
     `<button type="button" data-page-action="navigate" data-area="${id}" ${!writing&&area===id?'aria-current="page"':''}>${pageIcon(icon)}<span>${name}</span></button>`).join('');
   return `<nav class="sac-work-nav" aria-label="工作台主导航">

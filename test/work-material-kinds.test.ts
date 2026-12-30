@@ -81,7 +81,7 @@ test('stale origin, stale category, detached action and an invalid classificatio
   assert.deepEqual(f.disk.get(key),corrupt);assert.equal(f.writes.length,1);
 });
 
-test('material page classifies a referenced native document by explicit click and retains its existing reading action',async()=>{
+test('material page classifies a referenced native document on one committed selection and retains its existing reading action',async()=>{
   const f=fixture(),dom=new JSDOM('<main></main>',{pretendToBeVisual:true});
   const root=dom.window.document.querySelector('main')!,effects:string[]=[];
   const page=new WorkPage(root,{context:null,catalog:f.catalog,actions:{enter:async()=>{},resume:async()=>{},task:async()=>{},create:async()=>{},linkDocument:async()=>{},
@@ -94,14 +94,55 @@ test('material page classifies a referenced native document by explicit click an
     assert.ok(row());assert.match(row().textContent!,/引用/);
     assert.equal(root.querySelector('[data-material-id="'+managed+'"]'),null);
     const input=row().querySelector<HTMLSelectElement>('select[data-material-class]')!;
-    input.value='appendix';input.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
-    assert.equal(f.writes.length,0);
-    row().querySelector<HTMLButtonElement>('[data-page-action="classify-material"]')!.click();
+    assert.equal(input.closest('details'),null);
+    assert.equal(row().querySelector('button[data-page-action=classify-material]'),null);
+    assert.equal(root.querySelector('[data-material-id="'+A+'"] [data-material-class]'),null);
+    assert.match(input.getAttribute('aria-label')!,/阅读笔记.*分类/);
+    assert.equal(input.value,'document');
+    input.focus();input.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+    input.value='appendix';input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+    await tick();assert.equal(f.writes.length,0);
+    input.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+    input.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
     await tick();await tick();
     assert.equal(row().closest<HTMLElement>('[data-material-category]')?.dataset.materialCategory,'appendix');
     assert.ok(row().querySelector('[data-page-action="read-material"]'));
     assert.deepEqual(effects,[]);assert.equal(f.writes.length,1);
     assert.match(root.querySelector('[data-material-category="appendix"]')!.textContent!,/思源文档|PDF/);
+  } finally {page.dispose();dom.window.close();}
+});
+
+test('分类保存失败恢复原值，切换项目或刷新后旧的请求不能写入或抢走焦点',async()=>{
+  const f=fixture(),dom=new JSDOM('<main></main>',{pretendToBeVisual:true});
+  const root=dom.window.document.querySelector('main')!;
+  let resume!:()=>void, attempts=0;
+  const page=new WorkPage(root,{context:null,catalog:f.catalog,actions:{
+    enter:async()=>{},resume:async()=>{},create:async()=>{},linkDocument:async()=>{},openDocument:async()=>{},
+    classifyMaterial:async(work,row,next,current)=>{
+      attempts++;
+      await new Promise<void>(resolve=>{resume=resolve;});
+      if(attempts===1)throw Error('分类未保存，请重试');
+      await f.materials.classify(work,row,next,current);
+    }}});
+  const field=()=>root.querySelector<HTMLSelectElement>('[data-material-class]')!;
+  const move=()=>{
+    const input=field();input.value='note';
+    input.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+    assert.equal(input.disabled,true);
+  };
+  try {
+    page.show({kind:'detail',workId:A,section:'documents'});await page.refresh();
+    move();resume();await tick();
+    assert.equal(field().value,'document');
+    assert.equal(field().disabled,false);
+    assert.match(root.textContent!,/分类未保存/);
+    move();await page.refresh();resume();await tick();
+    assert.equal(field().value,'document');assert.equal(f.writes.length,0);
+    move();page.show({kind:'detail',workId:B,section:'documents'});await page.refresh();
+    field().focus();resume();await tick();
+    assert.equal(field().value,'document');assert.equal(f.writes.length,0);
+    assert.equal(field().disabled,false);
+    assert.equal(root.querySelector('[data-workspace-screen]')?.getAttribute('data-workspace-screen'),B);
   } finally {page.dispose();dom.window.close();}
 });
 
@@ -457,4 +498,18 @@ test('EPUB has a separate native picker and retry entry, and switching Work inva
     await v.show(B);assert.equal(current(),false);v.choose(input,file);assert.deepEqual(seen,[A,A]);release();await tick();
     assert.doesNotMatch(v.root.textContent!,/电子书已添加/);
   }finally{release();v.close();}
+});
+
+test('阅读返回项目资料时，PDF 附件与原文使用不同的选中行',async t=>{
+  const f=fixture();
+  f.pdfs.set(DOC,pdfBinding(DOC));
+  let rowId:string|undefined;
+  const v=pdfPage(f,{openPdfMaterial:async(_work,_source,current,selected)=>{if(current())rowId=selected;}});
+  t.after(v.close);
+  await v.show(A);
+  v.button('read-pdf')!.click();await tick();
+  assert.equal(rowId,pdfId);
+  const origin=v.page.readerOrigin(rowId,undefined,A);
+  v.page.show(origin.route);await tick();
+  assert.equal(v.root.querySelector('[aria-current="true"][data-material-id]')?.getAttribute('data-material-id'),pdfId);
 });

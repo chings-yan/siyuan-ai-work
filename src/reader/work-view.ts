@@ -42,10 +42,10 @@ export class ReaderWorkView {
   return {openWorkChat,openWorkDetail,openWorkTodos,openWorkTasks:context.taskIntegration===false?undefined:openWorkTasks};
  }
  private get busy(){return !!this.selection;}
- resume(explicit=false):void{
+ resume(explicit=false,origin?:ReaderReturnAction):void{
   if(this.disposed)return;
-  if(explicit&&this.entry){
-   this.entry=undefined;this.returnAction=undefined;this.view?.setReturnAction();
+  if(explicit&&(this.entry||origin||this.returnAction)){
+   this.entry=undefined;this.returnAction=origin;this.view?.setReturnAction(origin);
    if(this.selection?.explicit)this.cancelSelection();
    if(!this.view){
     const root=this.options.custom.element;
@@ -198,9 +198,13 @@ export class ReaderWorkView {
     onTitle:()=>{if(published)this.options.onTitle?.(scope.work.title+' · 阅读');}});
    stage.style.position='absolute';this.staged=candidate;
    await candidate.ready;if(!current())return;
+   const check=this.view?.guardEdits();
    await this.view?.prepareNavigation();if(!current())return;
+   // activate() checks this callback before and after saving its selection,
+   // restoring the previous reading record if the visible editor changed.
+   const confirm=async()=>{await validate();check?.();};
    const firstTaskId=this.options.context.taskIntegration!==false&&this.state?.activeSourceId===null?this.state.activeTaskId:undefined;
-   const selected=await this.options.reading.activate(this.options.workId,sourceId,workspace.workspaceId,current,firstTaskId,validate,{workspace,operationId:state.bindings[sourceId].operationId});if(!current())return;
+   const selected=await this.options.reading.activate(this.options.workId,sourceId,workspace.workspaceId,current,firstTaskId,confirm,{workspace,operationId:state.bindings[sourceId].operationId});if(!current())return;
    this.view?.dispose();this.view=candidate;this.staged=undefined;this.scope=scope;this.state=selected;
    // Keep the ready native editors connected: detaching and reinserting resets browser scroll.
    for(const child of Array.from(root.childNodes))if(child!==stage)child.remove();stage.style.position='relative';stage.style.visibility='';stage.style.pointerEvents='';

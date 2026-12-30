@@ -87,3 +87,23 @@ test('主题下拉菜单同时设置控件和弹层，保留高对比度及原�
   assert.deepEqual([...dom.window.document.querySelectorAll(dropdown)],[dom.window.document.querySelector('select')]);
   dom.window.close();
 });
+
+test('只限制本插件普通下拉列表的高度，跟随窗口，卸载后不再处理',async()=>{
+  const {bindPickerBounds}=await import('../src/work/picker-bounds.ts');
+  const dom=new JSDOM('<div id="toolbar"></div><div data-hermes-plugin="demo"><select><option>A</option></select><select size="5"></select><div class="protyle"><select></select></div></div><select></select>');
+  const win=dom.window,doc=win.document,top=doc.getElementById('toolbar')!;
+  const fields=doc.querySelectorAll('select');
+  Object.defineProperty(win,'innerHeight',{value:450,configurable:true});
+  top.getBoundingClientRect=()=>new win.DOMRect(0,0,800,80);
+  for(const f of fields)f.getBoundingClientRect=()=>new win.DOMRect(0,380,120,30);
+  const stop=bindPickerBounds(doc,'demo');
+  const space=(n:number)=>fields[n].style.getPropertyValue('--sac-picker-space');
+  fields[0].focus();assert.equal(space(0),'288px');
+  Object.defineProperty(win,'innerHeight',{value:900});
+  win.dispatchEvent(new win.Event('resize'));assert.equal(space(0),'360px');
+  for(const n of [1,2,3]){fields[n].focus();assert.equal(space(n),'');}
+  stop();
+  fields[0].style.removeProperty('--sac-picker-space');
+  fields[0].focus();assert.equal(space(0),'');
+  win.close();
+});

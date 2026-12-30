@@ -1,7 +1,10 @@
+import {monthBars} from '../src/work/calendar-bars.ts';
+import {monthOverview} from '../src/work/calendar-overview.ts';
+import {dueDays} from '../src/work/calendar-due.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  checkDay,clockRange,dayKeys,fieldsFor,fromMeta,minutes,moveTo,placeRows,rangeFor,
+  checkDay,clockRange,dayKeys,visibleSlot,fieldsFor,fromMeta,minutes,moveTo,placeRows,rangeFor,
   readSchedule,readUnscheduled,selectTime,stretch,timeString,type Scheduled,type ScheduleService,
 } from '../src/work/calendar-schedule.ts';
 import type {TodoState} from '../src/todos/service.ts';
@@ -170,4 +173,44 @@ test('未设置收集范围不扫描文档，关掉待排期列表时忽略未�
   assert.equal(Number(queries.length),1);
   assert.deepEqual(queries[0].ids,['manual']);
   assert.deepEqual(queries[0].scopes,[]);
+});
+
+test('跨年任务只核实一次，按可见窗口截取，跨周分段，跨月汇总各计一项',async()=>{
+  const {api,state,queries}=fixture(q=>q.ids!.map(task));
+  state.items={
+    long:{...origin,due:'1001-01-01',endDay:'9998-12-31'},
+    other:{...origin,due:'2027-12-31',endDay:'2028-01-30'},
+    outside:{...origin,due:'2028-03-02',endDay:'2028-03-15'},
+  };
+  const groups=await readSchedule(api,'2028-02-01',next,current);
+  assert.deepEqual(queries,[{ids:['long'],limit:1}]);
+  assert.equal(groups.size,30);
+  assert.equal(groups.get(day)![0],groups.get(next)![0]);
+  assert.match(monthOverview(day,groups),/2 月共 1 项/);
+  assert.match(monthOverview(next,groups),/3 月共 1 项/);
+  const bars=monthBars([...groups.keys()],date=>groups.get(date));
+  assert.deepEqual(bars.flatMap(lanes=>lanes.map(c=>c.span).filter(Boolean)),[6,7,7,7,3]);
+  assert.deepEqual([...await dueDays(api,day,next,current)],[day,next]);
+});
+
+test('跨日任务首尾时段各自裁剪，途中全天，横移保留准确分钟，纵移保持时长',()=>{
+  const fields={due:day+'T23:17',endDay:'2028-03-02',endTime:'01:21'};
+  const slot=fromMeta({...origin,...fields});
+  assert.deepEqual(fieldsFor(slot),fields);
+  assert.deepEqual(visibleSlot(slot,day),{day,start:1397,end:1440});
+  assert.deepEqual(visibleSlot(slot,next),{day:next});
+  assert.deepEqual(visibleSlot(slot,fields.endDay),{day:fields.endDay,start:0,end:81});
+  assert.deepEqual(visibleSlot({...slot,end:undefined},fields.endDay),{day:fields.endDay});
+  assert.deepEqual(moveTo(slot,next,1412),{day:next,endDay:'2028-03-03',start:1412,end:96});
+  assert.deepEqual(moveTo(slot,next,1397),{...slot,day:next,endDay:'2028-03-03'});
+  assert.deepEqual(stretch(slot,32),{...slot,end:30});
+});
+
+test('跨夜拖动可越过零点，正好抵达午夜按前一日 24:00 保存，重开不多一天',()=>{
+  const slot={day,start:1380,endDay:next,end:60};
+  assert.deepEqual(moveTo(slot,day,1320),{day,start:1320,end:1440});
+  assert.deepEqual(moveTo(slot,day,1440),{day:next,start:0,end:120});
+  assert.deepEqual(stretch(slot,0),{day,start:1380,end:1440});
+  assert.deepEqual(stretch({...slot,endDay:'2028-03-02'},0),{day,start:1380,endDay:next,end:1440});
+  assert.deepEqual(fieldsFor(moveTo(slot,day,1320)),{due:day+'T22:00',endTime:'24:00'});
 });

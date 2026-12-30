@@ -307,7 +307,7 @@ export class ReaderFeature {
   }
   open():Promise<void>{if(this.disposed||this.unloading)return Promise.resolve();for(const custom of this.pickers){const ticket=this.pending.get(custom);if(ticket)void this.renderPicker(custom,ticket);}return this.openTab(null,this.options.workContext?'Reader · 选择阅读项目':'Reader · 阅读首页');}
   openWorkspace(workspaceId:string):Promise<void>{if(!/^\d{14}-[a-z0-9]{7}$/.test(workspaceId))return Promise.reject(new Error('阅读记录 ID 无效'));return this.openTab(workspaceId,'Reader');}
-  openWork(workId:string):Promise<void>{return this.enterWork(workId);}
+  openWork(workId:string,origin?:ReaderReturnAction):Promise<void>{return this.enterWork(workId,undefined,origin);}
   workIdForPanel(panel:HTMLElement):string|null{
     if(this.disposed||this.unloading||!isReaderViewVisible(panel))return null;
     for(const [custom,view] of this.views){
@@ -333,7 +333,7 @@ export class ReaderFeature {
     if(!isValidDocumentRootId(sourceId))return Promise.reject(Error('阅读资料标识无效，请重新选择资料'));
     return this.enterWork(workId,{sourceId,returnAction,validateSource,material});
   }
-  private async enterWork(workId:string,source?:WorkSourceEntry):Promise<void>{
+  private async enterWork(workId:string,source?:WorkSourceEntry,origin?:ReaderReturnAction):Promise<void>{
     if(!isValidDocumentRootId(workId))throw Error('项目标识无效');
     if(!this.options.workContext)throw Error('项目阅读入口尚不可用');
     if(this.disposed||this.unloading)return;
@@ -373,7 +373,7 @@ export class ReaderFeature {
           expectedReading:source.expectedReading,
           isRequested:source.history?current:()=>!this.disposed&&!this.unloading&&this.workEntries.get(workId)?.sourceId===source.sourceId,
         });
-      }else view.resume(true);
+      }else view.resume(true,origin);
     }finally{if(this.workEntries.get(workId)===entry)this.workEntries.delete(workId);}
   }
   async hasReadingProgress(workId:string):Promise<boolean>{
@@ -405,17 +405,17 @@ export class ReaderFeature {
     await this.reopenExistingReading(entry,current,entry.material);
   }
   savedShelfPosition(workspaceId:string){return this.store.savedWorkspace(workspaceId);}
-  async reopenShelfReading(entry:ReadingBinding,current:()=>boolean):Promise<void>{
+  async reopenShelfReading(entry:ReadingBinding,current:()=>boolean,returnAction?:ReaderReturnAction):Promise<void>{
     if(this.disposed||this.unloading||!current())return;
     const request=this.shelfRequest={};
     const requested=()=>this.shelfRequest===request&&current();
-    try{await this.reopenExistingReading(entry,requested,'saved');}
+    try{await this.reopenExistingReading(entry,requested,'saved',returnAction);}
     catch(error){if(!this.disposed&&!this.unloading&&requested())throw error;}
     finally{if(this.shelfRequest===request)this.shelfRequest=undefined;}
   }
   /** Only the confirmed binding can be reopened. A shelf item follows its saved
    * material, while a calendar event can request a particular past material. */
-  private async reopenExistingReading(entry:ReadingBinding,current:()=>boolean,mode?:'saved'|'document'|'pdf'):Promise<void>{
+  private async reopenExistingReading(entry:ReadingBinding,current:()=>boolean,mode?:'saved'|'document'|'pdf',returnAction?:ReaderReturnAction):Promise<void>{
     const live=()=>!this.disposed&&!this.unloading&&current();
     if(!live())return;
     const stale=()=>Error('原阅读记录或资料关联已变化，请在项目重新选择。');
@@ -461,7 +461,7 @@ export class ReaderFeature {
         const latest=(await reading.read(workId)).bindings[sourceId];
         if(!live()||latest?.workspaceId!==workspaceId||latest.operationId!==binding.operationId)throw stale();
       };
-      await this.enterWork(workId,{sourceId,material,history:{workspace,opening,state,pdf,current:live,fromShelf:mode==='saved'},validateSource});
+      await this.enterWork(workId,{sourceId,material,returnAction,history:{workspace,opening,state,pdf,current:live,fromShelf:mode==='saved'},validateSource});
       return;
     }
     const ticket={shelfPdf:mode==='saved'?pdf:undefined};
@@ -479,11 +479,12 @@ export class ReaderFeature {
       await view.reopenMaterial(workspace,requested,material,pdf);
       if(requested()){
         this.articleEntries.delete(workspaceId);
+        view.setReturnAction(returnAction);
         view.reportReading(true,true);
       }
     }finally{if(this.articleEntries.get(workspaceId)===ticket)this.articleEntries.delete(workspaceId);}
   }
-  async resumeReading(workId:string,expected:RecentWorkReading,isCurrent:()=>boolean):Promise<void>{
+  async resumeReading(workId:string,expected:RecentWorkReading,isCurrent:()=>boolean,returnAction?:ReaderReturnAction):Promise<void>{
     const context=this.options.workContext;
     if(this.disposed||this.unloading||!isCurrent())return;
     if(!context||expected.workId!==workId)throw Error('阅读记录的项目已变化，请刷新首页。');
@@ -502,11 +503,15 @@ export class ReaderFeature {
     if(this.disposed||this.unloading||!isCurrent())return;
     await validate();
     if(this.disposed||this.unloading||!isCurrent())return;
-    await this.enterWork(workId,{sourceId:expected.sourceId,expectedReading:expected,validateSource:validate,material:expected.pdf?'pdf':'document'});
+    await this.enterWork(workId,{sourceId:expected.sourceId,returnAction,expectedReading:expected,validateSource:validate,material:expected.pdf?'pdf':'document'});
   }
   private async openTab(workspaceId:string|null,title:string):Promise<void>{
     this.shelfRequest=undefined;
-    await this.focusTab(workspaceId,title);
+    const tab=await this.focusTab(workspaceId,title);
+    if(workspaceId&&tab&&!this.articleEntries.has(workspaceId)){
+      for(const [custom,view] of this.views)if((custom===tab||custom.tab===tab)&&view instanceof ReaderWorkspaceView)
+        view.setReturnAction();
+    }
   }
   private focusTab(workspaceId:string|null,title:string,workId?:string):Promise<unknown>{
     if(this.disposed||this.unloading)return Promise.resolve();

@@ -1,4 +1,5 @@
 import {maxPredecessors} from './dependencies.ts';
+import {planLabel} from './timing.ts';
 import {projectTodos,scopesOf,within} from './projection.ts';
 import type {TodoMeta,TodoService} from './service.ts';
 import type {NativeTodo} from './types.ts';
@@ -62,7 +63,7 @@ export function bindDependencies(form:HTMLFormElement,api:Source,task:NativeTodo
       label.append(check,name);
       if(row){
         const when=doc.createElement('small');
-        when.textContent=row.done?'已完成':m?.due?.slice(0,10)??'待安排';
+        when.textContent=row.done?'已完成':m?.endDay?planLabel(m):m?.due?.slice(0,10)??'待安排';
         label.append(when);
       }
       list.append(label);
@@ -104,7 +105,7 @@ export function bindDependencies(form:HTMLFormElement,api:Source,task:NativeTodo
       prev.disabled=cursors.length===1;more.disabled=!next;
       status.textContent=repeat.value?'设置重复前，请先移除前置任务。':task.done?'已完成任务仅可移除依赖。':
         !list.childElementCount?next?'本页没有可选任务，可继续翻页。':search?'未找到匹配的任务。':'暂无其他可选的未完成任务。':
-        '前置任务改期时，冲突的计划顺延到次日，截止日不变。';
+        '排期冲突时，后续任务顺延到前置任务结束的次日，截止日不变。';
     }catch{
       if(!current())return;
       list.replaceChildren();

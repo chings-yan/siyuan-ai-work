@@ -192,7 +192,9 @@ test('默认只显示加入书架的来源，从最近阅读加入或移出，�
   assert.match(f.find('[data-shelf-open]').textContent!,/周报/);
   assert.equal(f.host.querySelectorAll('[data-shelf-book]').length,1);
   assert.match(f.find('[data-shelf-mark]').textContent!,/移出书架/);
+  assert.match(f.find('[data-shelf-mark]').title,/保留原文、笔记和阅读进度/);
   f.click('[data-shelf-mark]');await tick();
+  assert.match(f.host.textContent!,/原文、笔记和阅读进度已保留/);
   assert.equal(f.host.querySelector('[data-shelf-open]'),null);
   assert.ok(f.host.contains(f.doc.activeElement));
   f.click('[data-shelf-mode="recent"]');
@@ -239,6 +241,8 @@ test('书架读取失败时保留最近阅读，禁用改动并能重试',t=>{
 test('还没有阅读记录时，可直接从我的书架选择资料，无需先进入空的最近阅读',t=>{
   const f=fixture(t,false,undefined,async()=>assert.fail());
   f.show([]);
+  assert.match(f.host.textContent!,/资料标题旁.*加入书架/);
+  assert.doesNotMatch(f.host.textContent!,/更多操作/);
   assert.equal(f.host.querySelector('[data-shelf-pick]'),null);
   f.click('[data-shelf-works]');
   assert.deepEqual(f.actions,['works']);
@@ -255,4 +259,14 @@ test('我的书架只提示加载未读出的书，不把更早的未标记文�
   assert.equal(f.find('[data-shelf-open]').dataset.shelfOpen,'source2');
   f.click('[data-shelf-mode="recent"]');
   assert.equal(f.find('[data-shelf-more]').textContent,'加载更早的记录');
+});
+
+test('阅读返回时按实际工作区定位到重排后的页和同名资料，之后翻页不被重置',t=>{
+  const f=fixture(t,false,{query:'书',page:1,mode:'recent'});
+  const books=[book(entry(1),entry(1,{workspaceId:'second',workId:'other'})),...Array.from({length:21},(_,i)=>book(entry(i+2)))];
+  f.view.update({books,loading:false,more:false},{sourceId:'source1',workspaceId:'second'});
+  assert.equal(f.view.snapshot().page,0);
+  assert.ok(f.find('[data-shelf-context="second"]'));
+  f.click('[data-shelf-next]');
+  assert.equal(f.view.snapshot().page,1);
 });

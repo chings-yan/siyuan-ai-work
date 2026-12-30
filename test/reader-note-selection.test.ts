@@ -179,9 +179,9 @@ test('searching for notes excludes the article and control roots before applying
   assert.equal(typeof library.searchNotes,'function','notes can be searched without reading candidate bodies');
   const db=new DatabaseSync(':memory:');
   try{
-    db.exec('create table blocks(id text,root_id text,type text,content text,hpath text,updated int); create table attributes(block_id text,name text,value text)');
-    const insert=db.prepare('insert into blocks values(?,?,?,?,?,?)'),attr=db.prepare('insert into attributes values(?,?,?)');
-    const add=(id:string,updated=1)=>insert.run(id,id,'d',"手写_'+%",'/合成',updated);
+    db.exec('create table blocks(id text,root_id text,type text,content text,hpath text,updated int,box text); create table attributes(block_id text,name text,value text)');
+    const insert=db.prepare('insert into blocks values(?,?,?,?,?,?,?)'),attr=db.prepare('insert into attributes values(?,?,?)');
+    const add=(id:string,updated=1)=>insert.run(id,id,'d',"手写_'+%",'/合成',updated,notebook);
     add(external); add(source); add(workspace.notesDocumentId);
     for(let i=0;i<30;i++){
       const id='20261201000000-task'+String(i).padStart(3,'0');
@@ -219,4 +219,31 @@ test('loading the article captures the note choice after the original and worksp
     return get(id);
   };
   assert.equal((await library.loadWorkspace(workspace.workspaceId)).linkedNotesDocumentId,external);
+});
+
+test('仅笔记同名同路径时补上可见笔记本名称，只读取一次列表，失败时保留原路径',async()=>{
+  const {f,library,workspace}=await article(),call=f.options.kernel.call;
+  const other='20261201000000-book002';
+  const rows=[external,second].map((id,i)=>({id,root_id:id,box:i?other:notebook,type:'d',content:'摘录',hpath:'/课程/摘录',reader_role:null}));
+  let reads=0,fail=false;
+  f.options.kernel.call=async(path,body)=>{
+    if(path==='/api/query/sql'){
+      assert.match(String(body?.stmt),/b\.box/);
+      return rows;
+    }
+    if(path==='/api/notebook/lsNotebooks'){
+      reads++;
+      if(fail)throw Error('offline');
+      return {notebooks:[{id:notebook,name:'工作'},{id:other,name:'生活'}]};
+    }
+    return call(path,body);
+  };
+  const search=async()=>(await library.searchNotes(workspace,'摘录')).items.map(item=>item.path);
+  assert.deepEqual(await search(),['工作 /课程/摘录','生活 /课程/摘录']);
+  assert.equal(reads,1);
+  fail=true;
+  assert.deepEqual(await search(),['/课程/摘录','/课程/摘录']);
+  rows[1].hpath='/其他/摘录';
+  assert.deepEqual(await search(),['/课程/摘录','/其他/摘录']);
+  assert.equal(reads,2);
 });

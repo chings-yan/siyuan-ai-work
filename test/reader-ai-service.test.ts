@@ -74,3 +74,43 @@ test('私有连接更换监听端口后沿用原会话身份，仍拒绝不同�
  await assert.rejects(f.ai.send(W,chat.id,S,'document'),/配对/);
  assert.equal(f.calls.length,1);
 });
+
+for(const result of ['interrupted','failed'])test('确认中断或失败只解除锁定，保留原始草稿 '+result,async t=>{
+ const f=await fixture();t.after(()=>f.ai.dispose());
+ const {id}=await f.ai.create(W,'serve-local'),draft='  尚未收到回答  ';
+ f.mode=result;
+ await f.ai.draft(W,id,draft);
+ await f.ai.send(W,id,S,'document');
+ const chat=(await f.ai.state(W)).chats[0];
+ assert.equal(chat.run,null);
+ assert.equal(chat.draft,draft);
+ assert.equal(f.calls.length,1);
+ assert.match(f.ai.view(id).notice,/草稿.*不会自动重发/);
+ assert.equal((await f.make().state(W)).chats[0].draft,draft);
+});
+
+test('重复点停止只提交一次，迟到的停止结果不覆盖后续提问',async t=>{
+ const {ReaderAiService}=await import('../src/reader/ai-service.ts');
+ const f=await fixture(),{id}=await f.ai.create(W,'serve-local');
+ let started!:()=>void,release!:()=>void,finishStop!:()=>void,stops=0;
+ const firstRunning=new Promise<void>(r=>{started=r;});
+ const firstGate=new Promise<void>(r=>{release=r;});
+ const stopGate=new Promise<void>(r=>{finishStop=r;});
+ f.gate=()=>{started();return firstGate;};
+ const ai=new ReaderAiService({...f.serviceOptions,store:f.store,client:(config,root)=>({
+  ...f.serviceOptions.client(config,root),
+  async stopChat(){
+   stops++;await stopGate;return {state:'interrupted' as const};
+  }
+ })});
+ t.after(()=>{finishStop();release();ai.dispose();f.ai.dispose();});
+ await ai.draft(W,id,'第一问');
+ const sending=ai.send(W,id,S,'document');await firstRunning;
+ const stopping=Promise.all([ai.stop(W,id),ai.stop(W,id)]);
+ await new Promise(r=>setImmediate(r));release();await sending;
+ await ai.draft(W,id,'第二问');await ai.send(W,id,S,'document');
+ const previous=ai.view(id).notice;finishStop();await stopping;
+ assert.equal(stops,1);
+ assert.equal(ai.view(id).notice,previous);
+ assert.equal(f.calls.length,2);
+});

@@ -6,7 +6,7 @@ import type {TodoService,TodoState} from './service.ts';
 import type {TodoKernel} from './types.ts';
 
 export type RelationOp=Readonly<{workId:string;from:string;to:string;kind:'link'|'dependency';remove:boolean}>;
-type DateChange=Readonly<{id:string;before:string;after:string;late:boolean}>;
+type DateChange=Readonly<import('./dependencies.ts').DateChange>;
 export interface RelationPreview {
   readonly op:RelationOp;
   readonly changes:readonly DateChange[];
@@ -105,7 +105,8 @@ export async function commitRelation(owner:TodoService,before:TodoState,preview:
   if(token.reverse)return {next};
   const actual=scheduleShifts(next);
   if(actual.length!==changes.length||actual.some((row,i)=>row.id!==changes[i].id||
-    row.after!==changes[i].after||row.before!==changes[i].before||row.late!==changes[i].late))throw stale();
+    row.after!==changes[i].after||row.before!==changes[i].before||row.late!==changes[i].late||
+    row.beforeEnd!==changes[i].beforeEnd||row.afterEnd!==changes[i].afterEnd))throw stale();
   const undo=canUndo?receipt(owner,next,{...op,remove:!op.remove},[],true,getScheduleUndo(next)):undefined;
   return {next,undo};
 }

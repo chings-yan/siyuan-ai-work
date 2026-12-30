@@ -96,8 +96,7 @@ test('workspace entry · legacy overview links open the task-first workspace and
     const tasks = f.root.querySelector('[data-linked-tasks]');
     assert.ok(tasks);
     assert.equal(f.root.querySelector('[data-section="tasks"]')?.getAttribute('aria-current'), 'page');
-    const material = f.root.querySelector('[data-page-action="document"]');
-    if (material) assert.ok(tasks.compareDocumentPosition(material) & f.dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
+    assert.equal(f.root.querySelector('[data-page-action="document"],[data-page-action="enter"]'), null);
     f.button('[data-section="documents"]').click();
     assert.match(f.root.textContent!, /手稿/);
     const settings = f.button('[data-page-action="work-settings"]');
@@ -426,12 +425,15 @@ test('状态已写入且正在回读时，启用的全局连接设置按钮仍�
   } finally { release?.(); dialog.dispose(); page.dispose(); dom.window.close(); }
 });
 
-test('进入工作区留在任务页；仅更多操作里的主文档和恢复位置会触发对应原生操作', async () => {
-  const row = work(A, '示例工作区'), opened: string[] = [];
+for (const hasRoot of [true, false]) test(`进入项目留在任务页，资料页直接打开主文档和恢复协作（${hasRoot?'主文档行':'备用入口'}）`, async () => {
+  const row = work(A, '示例项目'), opened: string[] = [];
+  if (!hasRoot) row.documents.value = [];
+  row.documents.value!.push({id:DOC,title:{value:'手稿'},kind:'child'});
   row.tasks.value!.push(nativeLink(A, 't1', DOC));
   row.resume.value = { workId: A, documentId: DOC, focusBlockId: null, chatId: null, taskId: null, updatedAt: '2026-11-25' };
   const f = fixture([row], {
     enter: async id => { opened.push('root:' + id); },
+    openDocument: async (id,doc) => { opened.push('document:' + id + '/' + doc); },
     resume: async id => { opened.push('resume:' + id); },
   });
   try {
@@ -440,11 +442,23 @@ test('进入工作区留在任务页；仅更多操作里的主文档和恢复�
     assert.equal(f.root.querySelector('[data-section="tasks"]')?.getAttribute('aria-current'), 'page');
     assert.match(f.root.querySelector('[data-linked-tasks]')?.textContent ?? '', /待办 t1/);
     assert.deepEqual(opened, []);
-    const native = f.button('[data-page-action="enter"]'), resume = f.button('[data-page-action="resume"]');
-    const more = native.closest('details'); assert.ok(more); assert.equal(more.open, false);
-    assert.equal(resume.closest('details'), more);
-    more.open = true; native.click(); await tick(); resume.click(); await tick();
-    assert.deepEqual(opened, ['root:' + A, 'resume:' + A]);
+    const rootDoc = `[data-page-action="document"][data-document-id="${A}"]`;
+    const fallback = '[data-page-action="enter"]', resume = '[data-page-action="resume"]';
+    const actions = [rootDoc, fallback, resume, '.sac-work-more'].join(',');
+    assert.equal(f.root.querySelector(actions), null);
+    f.button('[data-section="documents"]').click();
+    assert.equal(f.root.querySelectorAll(rootDoc + ',' + fallback).length, 1);
+    assert.equal(f.root.querySelectorAll(resume).length, 1);
+    const native = f.button(hasRoot ? '[data-work-materials] ' + rootDoc : fallback);
+    assert.match((native.closest('[data-material-id]') ?? native).textContent ?? '', /主文档/);
+    assert.match(f.button(resume).textContent ?? '', /继续上次协作/);
+    assert.equal(native.closest('details'), null);
+    assert.equal(f.button(resume).closest('details'), null);
+    assert.deepEqual(opened, []);
+    native.click(); await tick(); f.button(resume).click(); await tick();
+    assert.deepEqual(opened, [hasRoot ? 'document:' + A + '/' + A : 'root:' + A, 'resume:' + A]);
+    f.button('[data-section="sessions"]').click();
+    assert.equal(f.root.querySelector(actions), null);
   } finally { f.close(); }
 });
 
@@ -1044,14 +1058,21 @@ test('保存后暂时切走标签页，已确认的日期会更新且不会抢�
   }finally{f.close();}
 });
 
-test('单一资料不重复展示目录和空分类，EPUB 修复操作收在更多操作里',async()=>{
+test('单一资料不重复展示目录和空分类，修复 EPUB 目录与导入并列且仅在资料页可用',async()=>{
   const f=fixture([work(A,'阅读')],{addEpubMaterial:async()=>{}});
   try{
-    await f.page.refresh();f.openMaterials(A);
+    await f.page.refresh();f.enter(A).click();
+    assert.equal(f.root.querySelector('[data-page-action=reimport-epub]'),null);
+    f.button('[data-section=documents]').click();
     assert.equal(f.root.querySelector('[data-material-index]'),null);
     assert.equal(f.root.querySelectorAll('[data-material-category]').length,1);
-    assert.equal(f.root.querySelector('.sac-material-tools [data-page-action=reimport-epub]'),null);
-    assert.ok(f.root.querySelector('.sac-work-more [data-page-action=reimport-epub]'));
-    assert.ok(f.root.querySelector('.sac-material-tools [data-page-action=add-epub]'));
+    assert.equal(f.root.querySelectorAll('[data-page-action=reimport-epub]').length,1);
+    const repair=f.button('.sac-material-tools [data-page-action=reimport-epub]');
+    assert.equal(repair.closest('details'),null);
+    assert.match(repair.textContent||'',/修复 EPUB 目录/);
+    const picker=f.root.querySelector<HTMLInputElement>('[data-work-epub-file]')!;
+    repair.click();assert.equal(picker.dataset.navigationCopy,'true');
+    f.button('.sac-material-tools [data-page-action=add-epub]').click();
+    assert.equal(picker.dataset.navigationCopy,'false');
   }finally{f.close();}
 });

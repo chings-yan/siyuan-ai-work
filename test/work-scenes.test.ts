@@ -109,6 +109,28 @@ test('首页只预览三项，工作区列表保留搜索和状态，详情返�
   f.go('works');assert.equal(f.root.querySelectorAll('[data-work-card]').length,1);
 });
 
+test('项目页分组选择与侧栏共用范围，不依赖展开状态，关键字只过滤项目',async t=>{
+  const f=await mount(t);
+  f.go('works');
+  const select='select[data-project-group-filter]';
+  const reads=f.info.reads;
+  assert.equal(f.find(select).value,'*');
+  f.click('[data-page-action=toggle-group][data-group="阅读"]');
+  f.change(select,'阅读');
+  assert.equal(f.find('.sac-nav-groups [aria-pressed=true]').value,'阅读');
+  assert.equal(f.root.querySelectorAll('[data-work-card]').length,2);
+  f.change('[data-work-search]','书目 2','input');
+  assert.equal(f.root.querySelectorAll('[data-work-card]').length,1);
+  f.go('tasks');
+  assert.deepEqual([...f.tasks.at(-1)!.group!.works.keys()],[id(1),id(2)]);
+  f.go('calendar');assert.equal(f.calendars.at(-1)?.group?.name,'阅读');
+  f.go('works');f.group('项目');
+  assert.equal(f.find(select).value,'项目');
+  f.change(select,'*');f.go('tasks');
+  assert.equal(f.tasks.at(-1)?.group,undefined);
+  assert.equal(f.info.reads,reads);
+});
+
 test('日历任务联动分组和分类，收集箱保留独立筛选，跨页无额外目录或热力读取',async t=>{
   const f=await mount(t);
   f.group('阅读');f.go('calendar');
@@ -369,8 +391,11 @@ test('最近项目原地展开任务，按项目读取、添加和完成，项�
   }
   for(let i=10;i<14;i++)add(i,id(4),'阅读 '+i);
   add(20,id(2),'交流');
+  const unexpected=async()=>{throw Error('unexpected kernel operation');};
   const service:ProjectTaskService={
-    kernel:{list:async({ids})=>{calls.push([...ids!]);return ids!.map(i=>rows.get(i)!);}} as TodoKernel,
+    kernel:{notebooks:unexpected,document:unexpected,createInbox:unexpected,create:unexpected,toggle:unexpected,
+      get:async key=>rows.get(key)??null,links:async ids=>ids.map(i=>rows.get(i)!),
+      list:async({ids})=>{calls.push([...ids!]);return ids!.map(i=>rows.get(i)!);}},
     reorder:async()=>{throw Error('unexpected reorder');},reparent:async()=>{throw Error('unexpected reparent');},
     read:async()=>state,
     toggle:async task=>{const updated={...task,done:!task.done};rows.set(task.id,updated);return updated;},
@@ -385,10 +410,12 @@ test('最近项目原地展开任务，按项目读取、添加和完成，项�
   const shown=(n:number)=>f.root.querySelectorAll(card(n)+'[data-project-task]').length;
   await wait();
   assert.deepEqual(calls,[]);
+  const percent=()=>f.find(card(4)+'[data-project-progress]').textContent;
+  assert.equal(percent(),'0%');
   const docs=card(4)+'[data-page-action=project-docs]';
   assert.equal(f.find(arrow(4)).textContent,'任务');
   assert.equal(f.find(arrow(4)).title,'展开任务');
-  assert.equal(f.find(card(4)+'[data-page-action=add-todo]').textContent,'添加任务');
+  assert.equal(f.find(card(4)+'[data-page-action=add-todo]').textContent,'新建任务');
   assert.equal(f.find(docs).textContent,'文档');
   f.click(docs);await tick();
   assert.equal(f.find('[data-section][aria-current]').dataset.section,'documents');
@@ -418,8 +445,10 @@ test('最近项目原地展开任务，按项目读取、添加和完成，项�
   assert.equal(f.added.length,0);
   f.click('[data-project-task="'+id(21)+'"] [data-pt=toggle]');await tick();
   assert.equal(rows.get(id(21))?.done,true);
+  assert.equal(percent(),'20%');
   f.click(arrow(2));f.click(card(4)+'[data-pt=undo]');await tick();
   assert.equal(rows.get(id(21))?.done,false);
+  assert.equal(percent(),'0%');
   f.click(card(4)+'[data-page-action=detail]');await tick();
   assert.equal(f.find('[data-section][aria-current]').dataset.section,'tasks');
   f.click('[data-page-action=back]');await wait();
@@ -435,4 +464,57 @@ test('最近项目原地展开任务，按项目读取、添加和完成，项�
   f.go('home');await wait();
   assert.equal(shown(4),3);
   assert.equal(shown(2),0);
+});
+
+test('项目筛选与批量操作紧邻任务，锁定当前项目，不出现在其他栏目',async t=>{
+  const service:ProjectTaskService={
+    kernel:{list:async()=>[]} as unknown as TodoKernel,
+    read:async()=>({schema:1,scopes:[],items:{}}),
+    toggle:async task=>task,
+    add:async()=>{throw Error('unexpected add');},
+    reorder:async()=>{throw Error('unexpected reorder');},
+    reparent:async()=>{throw Error('unexpected reparent');}
+  };
+  const f=await mount(t,undefined,false,undefined,service);
+  const action='[data-page-action=todos]';
+  f.page.show({kind:'detail',workId:id(4),section:'tasks'});
+  await tick();
+  const tools=f.find('.sac-pt-top '+action);
+  assert.equal(tools.textContent,'筛选与批量操作');
+  assert.equal(tools.getAttribute('aria-haspopup'),'dialog');
+  assert.equal(f.root.querySelectorAll(action).length,1);
+  tools.click();
+  assert.deepEqual(f.projectTasks,[id(4)]);
+  for(const section of ['documents','sessions','timeline']){
+    f.click('[data-section='+section+']');await tick();
+    assert.equal(f.root.querySelector(action+',.sac-work-more'),null);
+  }
+});
+
+test('阅读返回按真实入口恢复，保留书架筛选、选中条目和滚动位置',async t=>{
+  const s=shelfFixture();
+  s.port.setOnShelf=async()=>{};
+  const f=await mount(t,s.port);
+  const home=f.page.readerOrigin(id(24),id(54));
+  assert.equal(home.label,'返回首页');
+  f.go('shelf');await tick();
+  f.click('[data-shelf-mode=recent]');
+  f.change('[data-shelf-search]','文章 4','input');
+  f.find('.sac-work-page').scrollTop=231;
+  const shelf=f.page.readerOrigin(id(24),id(54));
+  assert.equal(shelf.label,'返回书架');
+  f.go('works');await tick();
+  f.page.show(shelf.route);await tick();
+  assert.equal(f.active(),'shelf');
+  assert.equal(f.find('[data-shelf-search]').value,'文章 4');
+  assert.equal(f.find('[data-shelf-mode=recent]').getAttribute('aria-pressed'),'true');
+  assert.equal(f.find('.sac-work-page').scrollTop,231);
+  assert.equal(f.root.ownerDocument.activeElement,f.find('[data-shelf-open="'+id(24)+'"]'));
+  f.page.show(home.route);await tick();
+  assert.equal(f.active(),'home');
+  f.page.show({kind:'detail',section:'documents',workId:id(4)});await tick();
+  const docs=f.page.readerOrigin(id(24));
+  assert.equal(docs.label,'返回项目资料');
+  assert.equal(docs.route.kind,'detail');
+  assert.ok(docs.route.kind==='detail'&&docs.route.workId===id(4)&&docs.route.documentId===id(24));
 });

@@ -1,4 +1,4 @@
-import {rowTime,sameOccurrence} from '../todos/timing.ts';
+import {rowTime,rowTimeText,sameOccurrence} from '../todos/timing.ts';
 import {repeatReceipt,scheduleRules,taskLabels} from '../todos/labels.ts';
 import {todayKey} from '../todos/date.ts';
 import {projectTodos,scopesOf,within} from '../todos/projection.ts';
@@ -118,7 +118,7 @@ export class HomeTodos {
       const title=escape(task.title),name=workId&&this.name(workId),date=due?.slice(0,10);
       const day=date===today?'今天':date?.startsWith(today.slice(0,4))?date.slice(5):date;
       const rules=escape(scheduleRules(meta));
-      const when=due&&clock?`<time datetime="${escape(due)}" ${rules?'title="'+rules+'"':''} ${clock.late?'data-overdue':''}>${clock.prefix}${escape(day!)}${due.length>10?' '+escape(due.slice(11))+escape(clock.end):''}</time>`:'';
+      const when=due&&clock?`<time datetime="${escape(due)}" ${rules?'title="'+rules+'"':''} ${clock.late?'data-overdue':''}>${escape(rowTimeText(clock,today,day!))}</time>`:'';
       const owner=name?`<button type="button" data-page-action="work-todos"${projectStyle(workId)} data-work-id="${escape(workId!)}" aria-haspopup="dialog" title="查看项目任务 · ${escape(name)}">${pageIcon('layers')}<span>${escape(name)}</span></button>`
         :workId?'<span>项目暂不可用</span>':'<span>收集箱</span>';
       return `<div data-home-todo="${escape(task.id)}">

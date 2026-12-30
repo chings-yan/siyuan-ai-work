@@ -203,3 +203,43 @@ test('无关联改期直接保存，不增加确认步骤',async()=>{
   });
   assert.equal(f.writes,1);
 });
+
+test('拉长结束日按最晚结束日顺延整段，保留截止、预览及整组撤销',async()=>{
+  const f=setup(meta('2026-12-28',[],{endDay:'2026-12-29'}),
+    meta('2026-12-30T14:30',[0],{endDay:'2026-12-31',endTime:'09:15',deadline:'2027-01-03',reminder:'deadline-15'}),
+    meta('2027-01-01',[1]));
+  const old=f.item(0),initial=structuredClone(f.data);
+  let asked=0;
+  const result=await f.api.reschedule(f.task(0),old,{due:old.due,endDay:'2027-01-02'},undefined,undefined,undefined,{
+    current:()=>true,confirm:async rows=>{
+      assert.equal(f.writes,0);
+      assert.deepEqual(rows.map(r=>r.after),['2027-01-03T14:30','2027-01-05']);
+      assert.equal(rows[0].late,true);
+      asked++;return true;
+    }
+  });
+  assert.equal(asked,1);assert.equal(f.writes,1);
+  assert.equal(f.item(1).endDay,'2027-01-04');assert.equal(f.item(1).endTime,'09:15');
+  assert.equal(f.item(1).deadline,'2027-01-03');assert.equal(f.item(2).due,'2027-01-05');
+  await f.undo(0,result,old);assert.deepEqual(f.data,initial);
+});
+
+test('仅调整结束日也要检查并发，取消顺延时不写入',async()=>{
+  const f=setup(meta('2027-01-01'),meta('2027-01-03',[0]));
+  const old=f.item(0);
+  await assert.rejects(f.api.reschedule(f.task(0),old,{due:old.due,endDay:'2027-01-04'},undefined,undefined,undefined,{
+    current:()=>true,confirm:async()=>false
+  }),/取消/);
+  assert.equal(f.writes,0);
+  await f.edit(0,{endDay:'2027-01-02'});
+  await assert.rejects(f.api.reschedule(f.task(0),old,{due:old.due,endDay:'2027-01-07'}),/修改/);
+  assert.equal(f.item(0).endDay,'2027-01-02');assert.equal(f.writes,1);
+});
+
+test('跨年整段批量移动保留时长和时刻，清除计划保留原有截止日',async()=>{
+  const f=setup(meta('2026-12-28T23:00',[],{endDay:'2026-12-30',endTime:'01:00',deadline:'2027-01-10'}));
+  await f.api.batch([f.task(0)],f.data,{kind:'date',day:'2026-12-31',clock:'09:00'});
+  assert.equal(f.item(0).endDay,'2027-01-01');assert.equal(f.item(0).endTime,'11:00');
+  await f.api.reschedule(f.task(0),f.item(0),{});
+  assert.equal(f.item(0).endDay,undefined);assert.equal(f.item(0).deadline,'2027-01-10');
+});

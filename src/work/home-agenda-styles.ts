@@ -1,7 +1,10 @@
+import {barStyles} from './calendar-bars.ts';
 import {taskLabels} from '../todos/labels.ts';
+import {dragLabelStyles} from './calendar-drag.ts';
 import {overviewStyles} from './calendar-overview.ts';
 export const agendaStyles=`
 ${overviewStyles('[data-home-calendar]')}
+${dragLabelStyles('[data-home-calendar]')}
 [data-home-calendar] [data-month-overview]{margin-top:10px}
 @container work-list (max-width:420px){
   [data-home-calendar] [data-month-overview] i{display:none}
@@ -45,8 +48,6 @@ ${overviewStyles('[data-home-calendar]')}
 [data-home-calendar] .ha-slots [data-event]:enabled:hover{background:color-mix(in srgb,var(--marker) 16%,var(--hwb-paper))}
 [data-home-calendar] [data-agenda-action=add]{opacity:0;font-size:17px;line-height:1.25;flex:1}
 [data-home-calendar] [data-month-day]:hover [data-agenda-action=add],[data-home-calendar] [data-agenda-action=add]:focus-visible{opacity:1}
-[data-home-calendar] [data-drop]{background:var(--hwb-soft);border-radius:10px;outline:1px solid var(--hwb-link)}
-[data-home-calendar] .plan-ghost{position:absolute;inset-inline:0;display:grid;place-content:center;text-align:center;background:color-mix(in srgb,var(--hwb-paper) 89%,transparent);border-radius:10px;font-weight:600;font-size:12px;color:var(--hwb-link);pointer-events:none;z-index:1}
 .sac-home-main [data-dragging]{opacity:.38;cursor:grabbing}
 .sac-home-main:has([data-agenda-body]) [data-agenda-source]{cursor:grab;touch-action:none}
 [data-home-calendar] .ha-note{display:flex;align-items:center;justify-content:center;gap:6px;color:var(--hwb-label);font-size:12px}
@@ -55,6 +56,7 @@ ${overviewStyles('[data-home-calendar]')}
 [data-home-calendar] .hc-head .hc-views button{min-width:36px;padding-inline:10px}
 [data-home-calendar] [data-agenda-body] .hc-weekdays{margin:13px 0 6px;gap:0}
 [data-home-calendar] .ha-month{margin:0}
+[data-home-calendar] .plan-gap{display:none}
 [data-home-calendar] .ha-month>[data-month-day]{border-top:1px solid var(--hwb-line);min-height:65px;padding:3px 4px 4px;gap:2px}
 [data-home-calendar] .ha-month>[data-month-day]:first-child{grid-column-start:var(--first)}
 [data-home-calendar] .ha-month>[data-month-day]+[data-month-day]{border-inline-start:none}
@@ -62,11 +64,15 @@ ${overviewStyles('[data-home-calendar]')}
 [data-home-calendar] .ha-month [data-agenda-date] b{font-size:13px;min-width:24px;height:24px}
 [data-home-calendar] .ha-month .ha-slots{padding:0;gap:2px;min-height:25px}
 @container work-list (min-width:745.01px){
+  ${barStyles('[data-home-calendar] .ha-month .ha-slots','8px')}
+  [data-home-calendar] .ha-month .ha-slots .plan-gap{display:block;height:24px}
   [data-home-calendar] .ha-month .ha-slots [data-event]{grid-template-columns:auto minmax(0,1fr);gap:4px;align-items:center;padding:2px 4px 2px 8px}
   [data-home-calendar] .ha-month [data-event] b{font-size:12px}
-  [data-home-calendar] .ha-month [data-event] :is(small,time span){display:none}
-  [data-home-calendar] .ha-month [data-month-day]:has([data-agenda-action=day]) [data-agenda-date]{align-self:center;width:32px}
-  [data-home-calendar] .ha-month [data-agenda-action=day]{position:absolute;top:4px;inset-inline-end:3px;width:30px;padding:0;font-size:11px;color:var(--hwb-link)}
+  [data-home-calendar] .ha-month .ha-slots:has([data-span],[data-tail]) [data-event]{height:24px}
+  [data-home-calendar] .ha-month [data-event] :is(small,time span,time[data-range]){display:none}
+  [data-home-calendar] .ha-month [data-event] time[data-range]+b{grid-column:1/-1}
+  [data-home-calendar] .ha-month .ha-slots [data-agenda-action=add]{position:absolute;top:4px;inset-inline-end:4px;width:24px;padding:0;font-size:17px;color:var(--hwb-link)}
+  [data-home-calendar] .ha-month [data-agenda-action=day]{width:fit-content;max-width:100%;overflow-wrap:anywhere;font-size:11px;color:var(--hwb-link)}
 }
 @container work-list (max-width:915px){
   [data-home-calendar] .hc-head{gap:6px}
@@ -76,14 +82,18 @@ ${overviewStyles('[data-home-calendar]')}
 }
 @container work-list (max-width:745px){
   [data-home-calendar] .ha-days [data-month-day]{display:contents}
+  [data-home-calendar] [data-event] :is([data-trim-start],[data-trim-end]){display:none}
   [data-home-calendar] .ha-days [data-agenda-date]{position:relative;flex-direction:column;grid-row:1;gap:0;padding:3px 0 9px;margin:1px;font-size:11px}
   [data-home-calendar] [data-agenda-date][data-occupied]:after{content:'';position:absolute;bottom:4px;width:4px;height:4px;background:var(--hwb-link);border-radius:50%}
   [data-home-calendar] .ha-slots{grid-row:2;grid-column:1/-1;min-height:38px}
-  [data-home-calendar] [data-month-day]:not([data-selected]) .ha-slots,[data-home-calendar] .plan-ghost{display:none}
+  [data-home-calendar] [data-month-day]:not([data-selected]) .ha-slots{display:none}
+  [data-home-calendar] .ha-days{position:relative}
+  [data-home-calendar] .ha-days .plan-ghost{top:100%!important;height:0!important}
+  [data-home-calendar] .ha-days .plan-ghost span{inset:auto auto 0 0}
   [data-home-calendar] [data-drop] [data-agenda-date]{background:var(--hwb-soft);outline:2px solid var(--hwb-link)}
   [data-home-calendar] .ha-slots [data-event]{grid-template-columns:85px minmax(0,1fr);align-items:center;gap:6px;padding:7px 6px 7px 12px}
   [data-home-calendar] .ha-slots [data-event]:has(small){grid-template-columns:85px minmax(0,1fr) fit-content(26%)}
-  [data-home-calendar] .ha-slots [data-agenda-action=add]:only-child{opacity:1;background:var(--hwb-wash)}
+  [data-home-calendar] .ha-slots [data-agenda-action=add]{opacity:1;background:var(--hwb-wash)}
   [data-home-calendar] [data-agenda-action=add]:after{content:" ${taskLabels.create}"}
 }
 @container work-list (max-width:745px){
@@ -134,7 +144,9 @@ ${overviewStyles('[data-home-calendar]')}
 @container work-list (max-width:745px){
   [data-home-calendar] [data-agenda-date][data-has-note]::before{content:'';position:absolute;top:3px;right:2px;width:6px;height:8px;border:1px solid var(--hwb-link);border-radius:2px}
   [data-home-calendar] .ha-slots button[data-daily-note]::after{content:'打开当天笔记'}
-  [data-home-calendar] .ha-slots [data-daily-note]+[data-agenda-action=add]{opacity:1;background:var(--hwb-wash)}
+}
+@media(hover:none){
+  [data-home-calendar] .ha-slots [data-agenda-action=add]{opacity:1}
 }
 @media(forced-colors:active){
   [data-home-calendar] [data-event]{border:1px solid ButtonText}

@@ -13,9 +13,10 @@ const key=(n:number)=>'20280229080000-'+String(n).padStart(7,'0');
 const box=key(20),rootId=key(21),id=key(1),workId=key(22);
 type Options=ConstructorParameters<typeof CalendarPanel>[0];
 function fixture(t:TestContext,plan=true,first=false,intent?:PlanIntent,initialDay?:string,works?:Options['works'],
-    focus:Pick<Options,'taskFocus'|'verifyGroupWork'|'dailyNotes'>={},initialState?:TodoState){
+    {setup,...focus}:Pick<Options,'taskFocus'|'verifyGroupWork'|'dailyNotes'>&{setup?:(doc:Document)=>void}={},initialState?:TodoState){
   const dom=new JSDOM('<!doctype html><button id="home">日历</button>',{pretendToBeVisual:true});
   const doc=dom.window.document;
+  setup?.(doc);
   const get=<T extends HTMLElement=HTMLElement>(s:string)=>doc.querySelector<T>(s)!;
   get('#home').focus();
   const stats={reads:0,writes:0,creates:0,refresh:0,history:0,closed:0,opened:'',source:''};
@@ -59,6 +60,36 @@ function fixture(t:TestContext,plan=true,first=false,intent?:PlanIntent,initialD
   const escape=()=>get('dialog').dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
   return {dom,doc,stats,get,click,act,change,input,escape,api,kernel,rows,queries,panel,disk};
 }
+
+test('项目编辑与日历新建避开思源标题栏，随缩放和工具栏显隐更新，关闭后释放监听',async t=>{
+  for(const intent of [{kind:'edit',id,timelineWorkId:workId},{kind:'new'}] as const){
+    let bottom=47.5,reads=0;
+    const f=fixture(t,true,false,intent,day,undefined,{setup(doc){
+      const bar=doc.createElement('div');
+      bar.id='toolbar';
+      bar.getBoundingClientRect=()=>{
+        reads++;
+        return new doc.defaultView!.DOMRect(0,0,800,bottom);
+      };
+      doc.body.prepend(bar);
+    }});
+    await tick();
+    const dialog=f.get('dialog[open][data-quick-plan]');
+    assert.equal(dialog.hasAttribute('data-project-edit'),intent.kind==='edit');
+    const top=()=>dialog.style.getPropertyValue('--cal-safe-top');
+    const resize=()=>f.dom.window.dispatchEvent(new f.dom.window.Event('resize'));
+    assert.equal(top(),'48px');
+    bottom=62;resize();assert.equal(top(),'62px');
+    f.get('#toolbar').style.visibility='hidden';resize();assert.equal(top(),'0px');
+    f.get('#toolbar').style.visibility='visible';resize();assert.equal(top(),'62px');
+    const wheel=new f.dom.window.WheelEvent('wheel',{clientX:-1,clientY:-1,bubbles:true,cancelable:true});
+    dialog.dispatchEvent(wheel);
+    assert.ok(wheel.defaultPrevented);
+    f.escape();
+    assert.equal(f.stats.closed,1);assert.equal(f.doc.activeElement?.id,'home');
+    const last=reads;resize();assert.equal(reads,last);
+  }
+});
 
 test('直接进入周视图不读活动，切回记录同步日期和时间段，关闭合并通知并恢复焦点',async t=>{
   const f=fixture(t,true,false,{kind:'browse',view:'week'});await tick();
@@ -863,4 +894,181 @@ test('日历的月、周、日视图提供独立日记入口，打开后不创�
   await f.click('[data-plan-view=week]');assert.ok(f.get('[data-daily-note]'));
   await f.click('[data-plan-view=day]');await f.click('[data-daily-note]');
   assert.deepEqual(opened,[day]);assert.equal(f.stats.creates,0);assert.equal(f.stats.closed,1);
+});
+
+test('月历另三项只展开当天，保留独立的笔记和当天新建入口',async t=>{
+  const f=fixture(t,true,false,undefined,day,undefined,{dailyNotes:{
+    dates:async()=>new Set([tomorrow]),openExisting:async()=>true
+  }});
+  await tick();
+  for(let n=3;n<=7;n++){
+    f.rows.push({...f.rows[0],id:key(n)});
+    f.disk.state.items[key(n)]={box,rootId,due:tomorrow};
+  }
+  await f.act('refresh');
+  const cell='[data-month-day="'+tomorrow+'"] ';
+  assert.equal(f.doc.querySelectorAll(cell+'[data-event]').length,2);
+  assert.equal(f.get(cell+'[data-list]').textContent,'另 3 项');
+  assert.ok(f.get(cell+'[data-daily-note]'));
+  const reads=f.stats.reads;
+  await f.click(cell+'[data-list]');
+  assert.equal(f.doc.querySelectorAll('.plan-list [data-event]').length,5);
+  assert.equal(f.stats.reads,reads);
+  assert.equal(f.input('title'),null);
+  await f.act('cancel');await f.click(cell+'[data-quick]');
+  assert.equal(f.input('date').value,tomorrow);
+  assert.ok(f.input('allDay').checked);
+  assert.equal(f.stats.writes,0);
+});
+
+test('月末拖到次月、日视图调整开始时间，预览与保存一致，截止和提醒不随排期移动，撤销还原',async t=>{
+  const f=fixture(t);
+  await tick();
+  const original={box,rootId,due:day+'T09:17',endTime:'10:59',deadline:tomorrow+'T19:20',reminder:'deadline-15' as const};
+  f.disk.state.items[id]=original;
+  await f.act('refresh');
+  async function drag(start:HTMLElement,end:HTMLElement,begin:number,finish:number,expected:string){
+    f.doc.elementFromPoint=()=>end;
+    function send(kind:string,y:number){
+      const e=new f.dom.window.MouseEvent('pointer'+kind,{button:0,clientY:y,bubbles:true,cancelable:true});
+      Object.defineProperty(e,'pointerId',{value:1});start.dispatchEvent(e);
+    }
+    const writes=f.stats.writes;
+    send('down',begin);send('move',finish);
+    assert.equal(f.stats.writes,writes);
+    const preview=f.get('.plan-ghost').textContent!;
+    assert.ok(preview.includes(expected),preview);
+    assert.match(preview,/截止 .*19:20/);
+    send('up',finish);await tick();
+    assert.equal(f.stats.writes,writes+1);
+  }
+  await drag(f.get('[data-event]'),f.get('[data-month-day="'+tomorrow+'"]'),10,30,'计划 03/01 · 09:17–10:59');
+  assert.deepEqual(f.disk.state.items[id],{...original,due:tomorrow+'T09:17'});
+  await f.act('undo');
+  assert.deepEqual(f.disk.state.items[id],original);
+  await f.click('[data-plan-view=day]');
+  const slot=f.get('[data-slot]');
+  slot.getBoundingClientRect=()=>({top:0,height:1440} as DOMRect);
+  await drag(f.get('[data-resize-start]'),slot,557,582,'计划 02/29 · 09:45–10:59');
+  assert.deepEqual(f.disk.state.items[id],{...original,due:day+'T09:45'});
+  await f.act('undo');
+  assert.deepEqual(f.disk.state.items[id],original);
+});
+
+test('待安排中更改仅有截止的任务备注不会擅自排到今天，主动安排与撤销保留截止提醒',async t=>{
+  const f=fixture(t);
+  const task=key(2),item={box,rootId,deadline:day+'T20:00',reminder:'deadline-15' as const};
+  f.disk.state.items[task]=item;
+  await tick();await f.act('backlog');
+  const entry='.plan-tray [data-event="'+task+'"]';
+  assert.match(f.get(entry).textContent!,/截止 2028-02-29 20:00/);
+  await f.click(entry);
+  assert.equal(f.input('date').value,'');
+  f.change('note','先核对截止时间');await f.act('save');
+  const edited={...item,note:'先核对截止时间'};
+  assert.deepEqual(f.disk.state.items[task],edited);
+  await f.click(entry);f.change('date',tomorrow);await f.act('save');
+  assert.deepEqual(f.disk.state.items[task],{...edited,due:tomorrow});
+  await f.act('undo');assert.deepEqual(f.disk.state.items[task],edited);
+});
+
+test('拖长日程时预览跟随结束手柄，取消不改变原排期',async t=>{
+  const f=fixture(t,true,false,{kind:'browse',view:'day'});
+  await tick();
+  const slot=f.get('[data-slot]'),handle=f.get('[data-resize]');
+  slot.getBoundingClientRect=()=>({top:0,height:1440} as DOMRect);
+  f.doc.elementFromPoint=()=>slot;
+  const send=(type:string,y:number)=>{
+    const e=new f.dom.window.MouseEvent('pointer'+type,{button:0,clientY:y,bubbles:true,cancelable:true});
+    Object.defineProperty(e,'pointerId',{value:4});handle.dispatchEvent(e);
+  };
+  send('down',660);send('move',1390);
+  assert.match(f.get('.plan-ghost').textContent!,/10:00–23:15/);
+  assert.ok(f.get('.plan-ghost[data-bottom]'));
+  f.escape();send('up',1390);await tick();
+  assert.equal(f.stats.writes,0);
+  assert.equal(f.get('.plan-ghost'),null);
+});
+
+test('任务侧栏忽略输入法和下拉已处理的 Esc，关闭后回入口',async t=>{
+  const f=fixture(t,true,false,{kind:'edit',id,timelineWorkId:workId});await tick();
+  const input=f.input('note');input.focus();
+  const key=(composing=false)=>new f.dom.window.KeyboardEvent('keydown',{key:'Escape',isComposing:composing,bubbles:true,cancelable:true});
+  input.dispatchEvent(key(true));assert.ok(f.get('.plan-editor'));
+  const handled=key();handled.preventDefault();input.dispatchEvent(handled);assert.ok(f.get('.plan-editor'));
+  const picker=f.get('select');const matches=picker.matches.bind(picker);
+  picker.matches=s=>s===':open'||matches(s);
+  picker.dispatchEvent(key());assert.ok(f.get('.plan-editor'));
+  input.dispatchEvent(key());assert.equal(f.get('.plan-editor'),null);assert.equal(f.doc.activeElement?.id,'home');
+});
+
+test('月视图跨年色条从中段拖动及首尾拉伸，缩回一天和撤销都只改计划',async t=>{
+  const f=fixture(t,true,false,undefined,'2027-12-31');await tick();
+  const original={box,rootId,due:'2027-12-30',endDay:'2028-01-02',deadline:'2028-01-10',workId};
+  f.disk.state.items[id]=original;
+  await f.act('refresh');
+  const cell=(date:string)=>'[data-month-day="'+date+'"]';
+  const bar=f.get(cell(original.due)+' [data-span]');
+  assert.equal(bar.style.getPropertyValue('--span'),'4');
+  assert.equal(bar.dataset.projectColor,workId);
+  assert.equal(f.get('[data-month-overview] span').textContent,'12 月共 1 项');
+  const drag=async(selector:string,date:string)=>{
+    const start=f.get(selector),end=f.get(cell(date));
+    f.doc.elementFromPoint=()=>end;
+    for(const [kind,x] of [['down',0],['move',30],['up',30]] as const){
+      const e=new f.dom.window.MouseEvent('pointer'+kind,{button:0,clientX:x,bubbles:true,cancelable:true});
+      Object.defineProperty(e,'pointerId',{value:1});start.dispatchEvent(e);
+    }
+    await tick();
+  };
+  await drag(cell('2027-12-31')+' [data-tail]','2028-01-01');
+  assert.deepEqual(f.disk.state.items[id],{...original,due:'2027-12-31',endDay:'2028-01-03'});
+  await f.act('undo');
+  assert.deepEqual(f.disk.state.items[id],original);
+  await drag('[data-trim-start]','2027-12-31');
+  assert.deepEqual(f.disk.state.items[id],{...original,due:'2027-12-31'});
+  await drag('[data-trim-end]','2027-12-31');
+  assert.deepEqual(f.disk.state.items[id],{box,rootId,due:'2027-12-31',workId,deadline:original.deadline});
+  await f.act('undo');
+  assert.deepEqual(f.disk.state.items[id],{...original,due:'2027-12-31'});
+});
+
+test('周视图仅真实起止处允许拉伸，从中间全天条进入编辑可清除结束日期',async t=>{
+  const f=fixture(t,true,false,{kind:'browse',view:'week'});await tick();
+  const original={box,rootId,due:day+'T23:10',endDay:'2028-03-02',endTime:'04:00',deadline:'2028-03-08'};
+  f.disk.state.items[id]=original;
+  await f.act('refresh');
+  assert.ok(f.get('[data-slot="'+day+'"] [data-resize-start]'));
+  assert.ok(f.get('[data-slot="'+original.endDay+'"] [data-resize]'));
+  assert.equal(f.doc.querySelectorAll('[data-resize-start],[data-resize]').length,2);
+  await f.click('[data-allday="'+tomorrow+'"] [data-event]');
+  assert.equal(f.input('date').value,day);
+  assert.equal(f.input('endDay').value,original.endDay);
+  f.change('start','01:00');f.change('endDay','');
+  await f.act('save');
+  assert.equal(f.disk.state.items[id].endDay,undefined);
+  assert.equal(f.disk.state.items[id].deadline,original.deadline);
+  await f.act('undo');
+  assert.deepEqual(f.disk.state.items[id],original);
+});
+
+test('周视图拉伸至午夜保存为上一日 24:00，再打开编辑器与撤销均不多一天',async t=>{
+  const f=fixture(t,true,false,{kind:'browse',view:'week'});await tick();
+  const original={box,rootId,due:day+'T23:00',endDay:tomorrow,endTime:'01:00',deadline:'2028-03-08'};
+  f.disk.state.items[id]=original;
+  await f.act('refresh');
+  const end=f.get('[data-slot="'+tomorrow+'"]'),start=f.get('[data-resize]');
+  end.getBoundingClientRect=()=>({top:0,height:1440} as DOMRect);
+  f.doc.elementFromPoint=()=>end;
+  for(const [kind,y] of [['down',60],['move',0],['up',0]] as const){
+    const e=new f.dom.window.MouseEvent('pointer'+kind,{button:0,clientY:y,bubbles:true,cancelable:true});
+    Object.defineProperty(e,'pointerId',{value:1});start.dispatchEvent(e);
+  }
+  await tick();
+  assert.deepEqual(f.disk.state.items[id],{box,rootId,due:day+'T23:00',endTime:'24:00',deadline:original.deadline});
+  await f.click('[data-event]');
+  assert.equal(f.input('date').value,day);
+  assert.equal(f.input('endDay').value,'');
+  await f.act('cancel');await f.act('undo');
+  assert.deepEqual(f.disk.state.items[id],original);
 });

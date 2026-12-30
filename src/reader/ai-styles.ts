@@ -15,6 +15,7 @@ export const READER_AI_CSS=String.raw`
 .hermes-reader .reader-ai-session>select { flex:1; }
 .hermes-reader .reader-ai-session details { position:relative; }
 .hermes-reader .reader-ai-session summary { cursor:pointer;padding:5px 10px;list-style:none;border-radius:7px;background:var(--b3-theme-surface); }
+.hermes-reader .reader-ai-session details>div[popover] {position:fixed;box-sizing:border-box;min-width:0;overflow:auto;overscroll-behavior:contain;color:inherit;-webkit-app-region:no-drag}
 .hermes-reader .reader-ai-session details>div { position:absolute;z-index:10;right:0;width:150px;border:1px solid var(--b3-border-color);background:var(--b3-theme-background);border-radius:8px;padding:6px;box-shadow:0 6px 20px color-mix(in srgb,var(--b3-theme-on-background) 13%,transparent); }
 .hermes-reader .reader-ai-session details button { display:block;width:100%;padding:8px;text-align:left;border:0;background:transparent;color:inherit;cursor:pointer; }
 .hermes-reader .reader-ai-session details button[hidden] { display:none; }

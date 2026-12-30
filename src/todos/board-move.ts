@@ -1,5 +1,5 @@
 import {dayOffset,todayKey} from './date.ts';
-import {deadlineOf,sameOccurrence} from './timing.ts';
+import {deadlineOf,planLabel,sameOccurrence,shiftEndDay} from './timing.ts';
 import {getScheduleUndo,scheduleNotice,type ScheduleUndo} from './dependencies.ts';
 import {LANES,taskLane,type Lane} from './lanes.ts';
 import {taskLabels} from './labels.ts';
@@ -94,15 +94,15 @@ export async function movePlan(api:TodoService,host:HTMLElement,current:()=>bool
     if(!current()||!sameOccurrence(meta,latest)||meta?.workId!==latest?.workId)
       throw Error('任务已变化，请刷新后核对。');
   }
+  const plan={due,endTime:due?meta?.endTime:undefined,...meta?.endDay&&{endDay:day?shiftEndDay(meta,day):undefined},...moveDeadline(meta)};
   const row=task.done?await api.toggle(task,group,meta??null):task;
-  const plan={due,endTime:due?meta?.endTime:undefined,...moveDeadline(meta)};
   const review=reviewSchedule(host,api.kernel,current);
   try{
     if(!review.current())throw Error('已取消改期。');
     const result=meta?.due===due?undefined:await api.reschedule(row,meta,plan,group,undefined,undefined,review);
     const after=result?result.items[row.id]:meta;
     const undo:BoardUndo={task:row,before:meta,after,reopened:task.done,receipt:result&&getScheduleUndo(result)};
-    const message=(task.done?'已重新打开，':'')+(after?.due?'计划 '+after.due.replace('T',' '):'已移到待安排')+
+    const message=(task.done?'已重新打开，':'')+(after?.due?'计划 '+planLabel(after):'已移到待安排')+
       (result?scheduleNotice(result):'');
     return {message,undo};
   }catch(error){
@@ -119,7 +119,7 @@ export async function undoPlan(api:TodoService,undo:BoardUndo,group:WorkGroupSco
   const state=await api.read(),latest=state.items[task.id];
   if(!current()||!sameOccurrence(latest,after)||latest?.workId!==after?.workId)throw Error('任务已变化，请刷新后核对。');
   if(!sameOccurrence(before,after)){
-    const plan={due:before?.due,endTime:before?.endTime,deadline:before?.deadline,reminder:before?.reminder,repeat:before?.repeat};
+    const plan={due:before?.due,endDay:before?.endDay,endTime:before?.endTime,deadline:before?.deadline,reminder:before?.reminder,repeat:before?.repeat};
     // A newly added successor must not be moved by undoing an older edit.
     await api.reschedule(task,after,plan,group,before??null,receipt,{
       current,confirm:async()=>{throw Error('任务依赖已变化，无法直接撤销。请刷新后核对。');}

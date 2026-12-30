@@ -116,7 +116,7 @@ export class WorkController {
   }
   get contextChoice(): ContextChoice { return { mode: this.contextMode, documentIds: [...this.selectedDocuments] }; }
   restoreContext(choice: ContextChoice): void { this.contextMode=choice.mode; this.selectedDocuments=new Set(choice.documentIds); void this.renderAll(); }
-  updateReferenceSummary(count:number):void {this.referenceCount=count;for(const root of this.roots){const value=root.querySelector('[data-context-references]');if(value)value.textContent='引用 '+count+' 项';const mode=root.querySelector('[data-context-mode-label]');if(mode&&this.contextMode==='none')mode.textContent=this.selectedDocuments.size||count?'不附当前文档':'仅对话';}}
+  updateReferenceSummary(count:number):void {this.referenceCount=count;for(const root of this.roots){const value=root.querySelector<HTMLElement>('[data-context-references]');if(value){value.hidden=!count;value.textContent=' · 引用 '+count+' 项';}const mode=root.querySelector('[data-context-mode-label]');if(mode&&this.contextMode==='none')mode.textContent=this.selectedDocuments.size||count?'不附当前文档':'仅对话';}}
   clearOnceContext(): void { this.selectedDocuments.clear(); this.options.onContextChanged?.(this.contextChoice); this.renderAll(); }
 
   attach(root: HTMLElement): void {
@@ -872,13 +872,16 @@ export class WorkController {
         picker?.setAttribute('aria-label',work?`当前项目 ${work.title}，切换项目`:selectProjectLabel);
         const open=panel.querySelector<HTMLDetailsElement>('[data-context-details]')?.open||false;
         const mode=this.contextMode==='document'?'当前文档全文':this.contextMode==='selection'?'当前选区':this.selectedDocuments.size||this.referenceCount?'不附当前文档':'仅对话';
-        const documentTitle=this.documentId?await this.options.host.getDocumentTitle(this.documentId).catch(()=>this.documentId):'未选择文档';
+        const needsDoc=this.contextMode!=='none';
+        const documentTitle=needsDoc&&this.documentId?await this.options.host.getDocumentTitle(this.documentId).catch(()=>this.documentId):'';
+        const description=needsDoc&&!documentTitle?'请先打开文档':mode;
+        const titleSuffix=documentTitle?' · '+esc(documentTitle):'';
         if(sequence!==this.renderSequence)return;
-        panel.innerHTML=`<details data-context-details ${open?'open':''}><summary>本轮资料：<span data-context-mode-label>${esc(mode)}</span>${this.contextMode==='none'?'':` · ${esc(documentTitle)}`} · 已选 ${this.selectedDocuments.size} 篇 · <span data-context-references>引用 ${this.referenceCount} 项</span></summary>
+        panel.innerHTML=`<details data-context-details ${open?'open':''}><summary>本轮资料：<span data-context-mode-label>${esc(description)}</span>${titleSuffix}${this.selectedDocuments.size?` · 已选 ${this.selectedDocuments.size} 篇`:''}<span data-context-references ${this.referenceCount?'':'hidden'}> · 引用 ${this.referenceCount} 项</span></summary>
           ${this.resolveMessage?`<small role="status">${esc(this.resolveMessage)}</small>`:''}
           ${choices.length?`<div class="sac-work-actions">${choices.map(choice=>`<button type="button" data-work-action="choose-owner" data-work-id="${esc(choice.id)}">${esc(choice.title)}</button>`).join('')}</div>`:''}
           <div class="sac-work-context">${(['document','selection','none'] as const).map(value=>`<label><input type="radio" data-context-mode name="work-context-${esc(root.id||'dock')}" value="${value}" ${this.contextMode===value?'checked':''}>${value==='document'?'当前文档全文':value==='selection'?'当前选区':'仅对话'}</label>`).join('')}</div>
-          <small>本轮发送：${esc(this.contextMode==='none'?'不附当前文档':mode)}${this.contextMode==='none'?'':' · '+esc(documentTitle)}${this.selectedDocuments.size?'；文档：'+esc([...this.selectedDocuments].map(id=>titles.find(t=>t[0]===id)?.[1]||id).join('、')):''}。引用见下方。发送前会重新读取原文，最多 12 万字符。模型可接收的字数可能更少。</small>
+          <small>本轮发送：${esc(needsDoc?description:'不附当前文档')}${titleSuffix}${this.selectedDocuments.size?'；文档：'+esc([...this.selectedDocuments].map(id=>titles.find(t=>t[0]===id)?.[1]||id).join('、')):''}。引用见下方。发送前会重新读取原文，最多 12 万字符。模型可接收的字数可能更少。</small>
           ${titles.map(([id,title])=>`<label><input type="checkbox" data-work-doc value="${esc(id)}" ${this.selectedDocuments.has(id)?'checked':''}>${esc(title)}</label>`).join('')}
           ${docs.length?'<button type="button" data-work-action="pin">固定到当前对话</button>':''}
           <details><summary>当前对话已固定的资料 (${pins.length}) · 不会自动发送</summary>${pins.map(x=>`<div>${esc(titles.find(t=>t[0]===x.documentId)?.[1]||x.documentId)} <button type="button" data-work-action="unpin" data-document-id="${esc(x.documentId)}">移除</button></div>`).join('')}<small>移除不会清除已发送的历史内容。</small></details></details>`;

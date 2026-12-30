@@ -106,8 +106,8 @@ test('a Bridge pairing denial and a legacy-only catalog have distinct recovery i
   return {data:[{...studio,id:'legacy',kind:'legacy-api' as const}]};
  }})});
  const ui=mount(t,ai);await until(()=>!!ui.root.querySelector('[data-reader-ai-connection-status]')?.textContent,'pairing rejection received');
- const status=ui.root.querySelector('[data-reader-ai-connection-status]');assert.match(status?.textContent??'',/Bridge.*配对/);
- assert.doesNotMatch(status!.textContent!,/synthetic/);paired=true;
+ const status=ui.root.querySelector('[data-reader-ai-connection-status]');assert.match(status?.textContent??'',/本机配对未通过/);
+ assert.doesNotMatch(status!.textContent!,/synthetic|HTTP|Bridge/);paired=true;
  ui.dom.window.dispatchEvent(new ui.dom.window.Event('focus'));await until(()=>status!.textContent!.includes('旧会话'),'legacy service reported');
  assert.equal(ui.newChat.disabled,true);assert.deepEqual(f.creates,[]);
 });
@@ -209,4 +209,32 @@ test('explicit authorization failure waits for user action or foreground instead
  allowed=true;ui.dom.window.dispatchEvent(new ui.dom.window.Event('focus'));
  await until(()=>ui.select.value===studio.id,'rechecked in foreground');
  assert.equal(timers,0);
+});
+
+test('阅读对话仅显示当前可处理的问题，不堆叠旧服务授权或暴露错误详情',async t=>{
+ const f=await fixture();t.after(()=>f.ai.dispose());
+ let attempts=0,opened=0;
+ const ai=new ReaderAiService({...f.serviceOptions,store:f.store,client:(config,root)=>({...f.serviceOptions.client(config,root),listConnections:async()=>{
+   attempts++;
+   if(attempts===1)throw new BridgeError('HTTP 401 http://127.0.0.1:8782/secret',401,'bridge_pairing_rejected');
+   if(attempts===2)return {data:[{...serve,state:'auth_missing'},{...serve,id:'hermes-local',state:'offline',localIssue:'gateway_offline'},{...studio,state:'auth_failed'}]};
+   return {data:[]};
+ }})});
+ const ui=mount(t,ai,()=>{opened++;});
+ const status=()=>ui.root.querySelector('[data-reader-ai-connection-status]')!.textContent!;
+ await until(()=>!!status(),'配对结果');
+ assert.match(status(),/配对/);
+ assert.doesNotMatch(status(),/HTTP|Bridge|127[.]|secret/);
+ ui.root.querySelector<HTMLButtonElement>('[data-reader-ai-settings]')!.click();
+ assert.equal(opened,1);
+ const refresh=ui.root.querySelector<HTMLButtonElement>('[data-reader-ai-refresh]')!;
+ refresh.click();
+ await until(()=>attempts===2&&!refresh.disabled,'读取本机启动情况');
+ assert.match(status(),/打开 Hermes/);
+ assert.doesNotMatch(status(),/Studio|授权凭证|Bridge/);
+ refresh.click();
+ await until(()=>attempts===3&&!refresh.disabled,'目录为空');
+ assert.match(status(),/未找到|没有/);
+ assert.doesNotMatch(status(),/Bridge/);
+ assert.equal(ui.newChat.disabled,true);assert.deepEqual(f.creates,[]);assert.deepEqual(f.calls,[]);
 });

@@ -8,7 +8,8 @@ export const dailyStyles=`
   display:inline-flex;align-items:center;gap:6px;min-height:30px;padding:4px 7px;margin-inline:-6px;
   border:0;border-radius:8px;color:var(--hwb-label);background:transparent;cursor:pointer;font:inherit;font-size:13px
 }
-[data-diary-page] [data-diary]:hover{background:var(--hwb-wash);color:var(--hwb-ink)}
+[data-diary-page] [data-diary]:disabled{opacity:.6;cursor:default}
+[data-diary-page] [data-diary]:enabled:hover{background:var(--hwb-wash);color:var(--hwb-ink)}
 [data-diary-page] [data-diary]:focus-visible{outline:2px solid var(--hwb-accent);outline-offset:1px}
 .sac-diary-heading{padding:16px 0;border-bottom:1px solid var(--hwb-line)}
 .sac-diary-heading h2{margin:0;font-size:clamp(20px,3cqw,26px);font-weight:650;line-height:1.4}

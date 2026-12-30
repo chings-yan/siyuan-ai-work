@@ -1,3 +1,4 @@
+import {showProjectDialog} from './viewport.ts';
 import {bindDates} from './date-menu.ts';
 import {trapDialogKey} from './dialog-focus.ts';
 import {normalizePeriod,type WorkPeriod} from './work-period.ts';
@@ -66,7 +67,7 @@ export function editPeriod(trigger:HTMLButtonElement,title:string,period:WorkPer
   dialog.oncancel=e=>{e.preventDefault();if(!busy)close();};
   dialog.onkeydown=e=>{if(!e.isComposing)trapDialogKey(e,dialog,busy,close);};
   trigger.closest('.sac-page-inner')!.append(dialog);
-  if(dialog.showModal)dialog.showModal();else dialog.open=true;
+  showProjectDialog(dialog);
   field(form,'Start').focus();
 }
 

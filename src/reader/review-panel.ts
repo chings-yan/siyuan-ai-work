@@ -662,9 +662,7 @@ export class ReaderReviewPanel {
         });
       }));
     }
-    const more = this.element('details','more');
-    more.append(this.element('summary','more-label','更多操作'),this.replaceButton(run));
-    footer.append(more);
+    footer.append(this.replaceButton(run));
     nodes.push(footer);
     this.closeButton.textContent = this.journal ? '稍后继续' : '返回原文';
     const focus = focusField && nodes.map(node => node.matches('[data-reader-review-' + focusField + ']') ? node :

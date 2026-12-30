@@ -1,3 +1,4 @@
+import {askDecision} from '../decision.ts';
 import type {ReaderTreeNode, ReaderWorkspace, ReaderMapScope} from './contracts.ts';
 import {WorkMapEvidence, type MapLocation, type MapNodeLocation} from './work-map-evidence.ts';
 export type {MapLocation,MapNodeLocation} from './work-map-evidence.ts';
@@ -518,7 +519,12 @@ export class ReaderWorkMapsPanel {
     const inputsCurrent = () => !this.disposed && this.inputRevision === revision && this.model?.identity === agent?.identity &&
       JSON.stringify(this.sourceScope())===JSON.stringify(scope) && (this.options.isCurrentSource?.() ?? true);
     if (generating && (!agent || !scope || !inputsCurrent())) return;
-    if (kind === 'regenerate' && (draft?.state !== 'rejected' || !this.sameOrigin(draft))) return;
+    if (kind === 'regenerate') {
+      if (draft?.state !== 'rejected' || !this.sameOrigin(draft)) return;
+      const accepted=await askDecision(this.field('regenerate'),{title:'重新生成导图？',accept:'确认重新生成',
+        message:this.field('scope').textContent+'。将再次调用'+generationTarget(agent!)+'，可能产生费用。已保存的导图会保留。'});
+      if(!accepted||!active()||this.busy||!this.draftReady||this.draft!==draft||!inputsCurrent())return;
+    }
     if (kind === 'inspect' && draft?.state !== 'pending') return;
     if (kind === 'save' && ((!draft?.preview && !draft?.savePending) || !prepareNew&&this.field('save').hidden)) return;
     const choice = this.choiceRevision;

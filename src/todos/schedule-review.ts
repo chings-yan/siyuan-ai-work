@@ -18,8 +18,8 @@ export function checkSchedule(next:TodoState,check:ScheduleCheck){
   });
   if(!shifts.length&&!check.approved)return;
   const signature=JSON.stringify(shifts.map(row=>{
-    const {workId,endTime,dependsOn}=next.items[row.id];
-    return [row,workId,endTime,dependsOn];
+    const {workId,endDay,endTime,dependsOn}=next.items[row.id];
+    return [row,workId,endDay,endTime,dependsOn];
   }));
   if(!check.approved)throw new PendingSchedule(shifts,signature);
   if(check.approved!==signature)throw changed();

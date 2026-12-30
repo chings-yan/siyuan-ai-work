@@ -127,8 +127,8 @@ test('菜单按键仅留给本插件的单选项，保留浏览器默认操作�
 test('chat broadcasts, global selectors, styles and floating panels belong to the originating installation', t => {
   const {doc, dom, load} = host(t);
   const first = load(name), other = load(localTest);
-  const ownMenu = first.dockElement.querySelector('[data-action="chat-actions-menu"]');
-  const otherMenu = other.dockElement.querySelector('[data-action="chat-actions-menu"]');
+  const ownMenu = first.dockElement.querySelector('[data-action="associate-studio"]');
+  const otherMenu = other.dockElement.querySelector('[data-action="associate-studio"]');
   first.setAssociationOpen(first.dockElement, true);
   assert.equal(ownMenu.disabled, true);
   assert.equal(otherMenu.disabled, false);

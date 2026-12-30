@@ -16,7 +16,8 @@ export const boardGrip='<button type="button" data-to="move-card" data-grip aria
 
 export const boardSwitch='<div data-layout-switch role="group" aria-label="任务视图">'+
   '<button type="button" data-to="layout" data-layout="board">分区</button>'+
-  '<button type="button" data-to="layout" data-layout="list">列表</button></div>';
+  '<button type="button" data-to="layout" data-layout="list">列表</button></div>'+
+  '<small data-board-basis hidden title="没有计划日期的任务在待安排，错过计划日的任务留在今天">按计划日</small>';
 
 export function isLane(value?:string):value is Lane{return LANES.some(l=>l===value);}
 

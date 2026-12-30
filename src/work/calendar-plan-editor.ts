@@ -1,6 +1,8 @@
+import {DocumentPicker,documentField} from '../todos/document-picker.ts';
 import {bindDependencies,dependencyChanges} from '../todos/dependency-picker.ts';
 import {taskDestination,taskLabels} from '../todos/labels.ts';
 import {bindTimeFields,focusTimeError,timeFields,timeFieldValues} from '../todos/time-fields.ts';
+import {endDayInput,readEndDay} from '../todos/schedule-inputs.ts';
 import {timingError} from '../todos/timing.ts';
 import {categoryInput,categoryName,categoryNames,bindCategory} from '../category.ts';
 import {isValidDocumentRootId as validId} from '../core.ts';
@@ -19,6 +21,8 @@ function workspace(group:WorkGroupScope,row?:ScheduleRow){
 
 export type PlanWorks=(id?:string)=>Promise<{id:string;title:string;unavailable?:boolean}[]>;
 export class PlanEditor {
+  readonly documents?:DocumentPicker;
+  get edited(){return this.form.hasAttribute('data-edited')||!!this.documents?.dirty;}
   readonly form:HTMLFormElement;
   private ready:boolean;
   private loadingWorks=false;
@@ -44,16 +48,18 @@ export class PlanEditor {
       (row?'<div class="plan-title"><small>'+taskLabels.name+(row.task.marker==='/'?' · 进行中':'')+'</small>'+safe(row.task.title)+'</div>':
         '<label>'+taskLabels.name+'<input name="title" maxlength="500" placeholder="要做什么？" autocomplete="off" required></label>')+
       '<label class="plan-check plan-star"><input name="important" type="checkbox" '+(row?.meta?.important?'checked':'')+'>重要</label></div>'+
-      '<div class="plan-pair"><label>计划日期<input type="date" name="date" value="'+(optionalPlan?'':slot.day)+'"'+(optionalPlan?'':' required')+'></label>'+
+      '<div class="plan-pair plan-dates"><label>开始日期<input type="date" name="date" value="'+(optionalPlan?'':slot.day)+'"'+(optionalPlan?'':' required')+'></label>'+
+      endDayInput(slot.day,slot.endDay)+
       '<label class="plan-check"><input name="allDay" type="checkbox" '+(slot.start===undefined?'checked':'')+'>全天</label></div>'+
-      '<div class="plan-times"><div class="plan-pair"><label>开始<input name="start" type="time" value="'+start+'"></label>'+
-      '<label>结束（可选）<input name="end" type="time" value="'+end+'"></label></div>'+
-      '<label class="plan-check"><input name="midnight" type="checkbox" '+(slot.end===1440?'checked':'')+'>至当日 24:00</label></div>'+
+      '<div class="plan-times"><div class="plan-pair"><label>开始时间<input name="start" type="time" value="'+start+'"></label>'+
+      '<label>结束时间（可选）<input name="end" type="time" value="'+end+'"></label></div>'+
+      '<label class="plan-check"><input name="midnight" type="checkbox" '+(slot.end===1440?'checked':'')+'>至结束日 24:00</label></div>'+
       timeFields(row?.meta)+
       '<div class="plan-pair">'+(group?workspace(group,row):row?
         '<small class="plan-owner" data-plan-owner>归属 · '+(row.meta?.workId?'项目':'收集箱')+'</small>':works?
         '<label>归属'+action('assign',taskLabels.unassigned,'选择项目')+'</label>':'')+
       '<label>分类'+categoryInput('category',row?row.meta?.category:category)+'</label></div>'+
+      (row&&api.documents?documentField:'')+
       '<label>备注<textarea name="note" maxlength="500" rows="2" placeholder="选填，仅显示在工作台">'+safe(row?.meta?.note||'')+'</textarea></label>'+
       (editing?'':'<div class="plan-book">正在读取收集箱…</div>')+
       (row?'<div class="plan-extras">'+(canOpenTimeline?action('timeline','查看项目时间线'):'')+
@@ -65,6 +71,7 @@ export class PlanEditor {
       '<div class="plan-submit"><div class="plan-error" role="alert"></div>'+
       action('cancel','取消')+'<button type="submit" data-plan="save">'+(editing?'保存':'添加')+'</button></div>';
     host.append(form);
+    if(row&&api.documents)this.documents=new DocumentPicker(form,api.documents,row.task);
     const updateSuggestions=bindCategory(this.field('category'),names);
     bindTimeFields(form);
     if(row)bindDependencies(form,api,row.task,row.meta);
@@ -85,7 +92,8 @@ export class PlanEditor {
       }
       if(key==='start'&&this.field('start').value){
         const begin=minutes(this.field('start').value),finish=this.end();
-        if(finish!==undefined&&this.previousStart!==undefined&&finish>this.previousStart){
+        const spansDays=this.field('endDay').value>this.field('date').value;
+        if(!spansDays&&finish!==undefined&&this.previousStart!==undefined&&finish>this.previousStart){
           const next=Math.min(1440,begin+finish-this.previousStart);
           this.field('midnight').checked=next===1440;
           this.field('end').value=next===1440?'':timeString(next);
@@ -102,7 +110,7 @@ export class PlanEditor {
   focusResult(message:string){
     this.form.querySelector<HTMLElement>('[data-plan-focus-status]')!.textContent=message;
   }
-  dispose(){this.unwatchFocus?.();this.unwatchFocus=undefined;}
+  dispose(){this.documents?.dispose();this.unwatchFocus?.();this.unwatchFocus=undefined;}
   private async showOwner(id:string,works:PlanWorks){
     const label=this.form.querySelector<HTMLElement>('[data-plan-owner]')!;
     // Only resolve the selected task's owner. Keep editing available if it is offline.
@@ -122,6 +130,8 @@ export class PlanEditor {
   }
   private sync(){
     const unscheduled=this.optionalPlan&&!this.field('date').value;
+    this.field('endDay').min=this.field('date').value;
+    this.field('endDay').disabled=unscheduled;
     this.field('allDay').disabled=unscheduled;
     this.form.querySelector<HTMLElement>('.plan-times')!.hidden=unscheduled||this.field('allDay').checked;
     this.field('end').disabled=this.field('midnight').checked;
@@ -199,12 +209,20 @@ export class PlanEditor {
     const unscheduled=this.optionalPlan&&!day&&!this.field('date').validity.badInput;
     if(!unscheduled&&!checkDay(day)){this.error('请填写有效日期。');return;}
     const slot:Slot={day};
+    if(!unscheduled){
+      try{slot.endDay=readEndDay(this.form,day);}
+      catch(err){
+        this.error(err instanceof Error?err.message:'请检查结束日期。');
+        this.field('endDay').focus();
+        return;
+      }
+    }
     if(!unscheduled&&!this.field('allDay').checked){
       const value=this.field('start').value;
       if(!value){this.error('请选择开始时间，或改为全天。');return;}
       slot.start=minutes(value);slot.end=this.end();
       if(!this.field('midnight').checked&&this.field('end').validity.badInput){this.error('请检查结束时间。');return;}
-      if(slot.end!==undefined&&slot.end<=slot.start){this.error('结束时间应晚于开始时间。跨天任务请分段安排。');return;}
+      if(!slot.endDay&&slot.end!==undefined&&slot.end<=slot.start){this.error('结束时间应晚于开始时间。跨天请选结束日期。');return;}
     }
     let timing:ReturnType<typeof timeFieldValues>;
     try{

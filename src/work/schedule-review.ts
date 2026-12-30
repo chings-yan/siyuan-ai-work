@@ -1,4 +1,5 @@
 import type {ScheduleReview,Shift} from '../todos/schedule-review.ts';
+import {shiftLabel} from '../todos/dependencies.ts';
 import type {TodoKernel} from '../todos/types.ts';
 import {trapDialogKey} from './dialog-focus.ts';
 
@@ -36,7 +37,7 @@ function confirmChanges(host:HTMLElement,kernel:TodoKernel,current:()=>boolean,c
         if(!row||row.done)throw Error();
         const item=doc.createElement('div'),date=doc.createElement('small');
         item.textContent=row.title;
-        date.textContent=r.before.replace('T',' ')+' → '+r.after.replace('T',' ')+(r.late?' · 超过截止时间':'');
+        date.textContent=shiftLabel(r.before,r.beforeEnd)+' → '+shiftLabel(r.after,r.afterEnd)+(r.late?' · 超过截止时间':'');
         date.toggleAttribute('data-late',r.late);
         item.append(date);items.append(item);
       }

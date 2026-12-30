@@ -54,11 +54,12 @@ test('marketplace manifests identify the complete Windows desktop upgrade', asyn
   const [plugin, pkg, lock] = await Promise.all(['plugin.json', 'package.json', 'package-lock.json'].map(load));
   for (const item of [plugin, pkg, lock, lock.packages['']]) {
     assert.equal(item.name, 'siyuan-ai-collab');
-    assert.equal(item.version, '0.4.71');
+    assert.equal(item.version, '0.4.80');
   }
   assert.equal(plugin.author, 'chings-yan');
   assert.deepEqual(plugin.displayName, {default: '读 · 行', 'zh-CN': '读 · 行 阅读与任务'});
   assert.ok(plugin.keywords.includes('读行'));
+  assert.equal(plugin.preview, 'preview.png');
   const readme = await readFile(join(project, 'README.md'), 'utf8');
   assert.equal(readme, await readFile(join(project, 'RELEASE.md'), 'utf8'));
   // Keep the approved listing and detail opening fixed. Add release notes below them.
@@ -67,8 +68,8 @@ test('marketplace manifests identify the complete Windows desktop upgrade', asyn
   assert.equal(plugin.description['zh-CN'], card);
   assert.ok(readme.startsWith('# ' + plugin.displayName.default + '\n\n'));
   assert.ok(readme.startsWith(opening + '\n\n## 试着安排一次阅读\n'));
-  assert.ok(readme.indexOf('\n## 版本更新\n\n### 0.4.71 ') > readme.indexOf('## 试着安排一次阅读'));
-  assert.ok(readme.endsWith("[完整使用指南](https://github.com/chings-yan/siyuan-ai-work/blob/v0.4.71/docs/WORKBENCH-GUIDE.md) · [链滴反馈帖](https://ld246.com/article/1794189009556)\n"));
+  assert.ok(readme.indexOf('\n## 版本更新\n\n### 0.4.80 ') > readme.indexOf('## 试着安排一次阅读'));
+  assert.ok(readme.endsWith("[完整使用指南](https://github.com/chings-yan/siyuan-ai-work/blob/v0.4.80/docs/WORKBENCH-GUIDE.md) · [链滴反馈帖](https://ld246.com/article/1794189009556)\n"));
   assert.ok(!readme.includes(card));
   assert.equal(plugin.url, 'https://github.com/chings-yan/siyuan-ai-work');
   assert.doesNotMatch(Object.values(plugin.displayName).join(' '), /local test|本地测试/i);
@@ -99,10 +100,10 @@ async function assertCompanionIdentity(root: string, plugin: JSZip, companion: J
   assert.ok(publicFile, 'Companion must identify its plugin version and release track inside the ZIP');
   const identity = JSON.parse(await publicFile.async('string'));
   assert.deepEqual(identity, { schemaVersion: 1, pluginName: pluginInfo.name, pluginVersion: pluginInfo.version, track });
-  const guideName = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71'].includes(pluginInfo.version) ? 'BRIDGE-SETUP.md' : 'README.md';
+  const guideName = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80'].includes(pluginInfo.version) ? 'BRIDGE-SETUP.md' : 'README.md';
   const guideFile = companion.file(guideName);
   assert.ok(guideFile, 'Companion must preserve its complete setup guide');
-  if (['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71'].includes(pluginInfo.version)) {
+  if (['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80'].includes(pluginInfo.version)) {
     const readme = await readFile(join(root, 'README.md'));
     assert.deepEqual(await companion.file('README.md')!.async('nodebuffer'), readme);
     assert.deepEqual(await plugin.file('README.md')!.async('nodebuffer'), readme);
@@ -202,6 +203,27 @@ test('distribution contains standard front-end ZIP and runnable companion, witho
   } finally { await cleanup(root); }
 });
 
+test('marketplace preview preserves the approved screenshot and rejects unapproved paths, format and size', async () => {
+  const root = await fixture();
+  try {
+    const manifest = {name: 'siyuan-ai-collab', version: '0.2.17', preview: 'preview.png'};
+    const png = await readFile(join(project, manifest.preview));
+    const pack = () => execute(process.execPath, [join(root, 'scripts/package.mjs')], {cwd: root, timeout: 20000});
+    assert.equal(createHash('sha256').update(png).digest('hex'), 'd9e37f9ea0895c3a0390d1cc1b1bd8c0d68489bdacc98f0f4706bbb474194489');
+    await writeFile(join(root, 'plugin.json'), JSON.stringify(manifest));
+    await writeFile(join(root, manifest.preview), png);
+    await pack();
+    const zip = await JSZip.loadAsync(await readFile(join(root, 'dist/package.zip')), {checkCRC32: true});
+    assert.deepEqual(await zip.file(manifest.preview)!.async('nodebuffer'), png);
+    for (const data of [Buffer.alloc(80), Buffer.concat([png, Buffer.alloc(512 * 1024)])]) {
+      await writeFile(join(root, manifest.preview), data);
+      await assert.rejects(pack(), /marketplace preview must be a PNG/);
+    }
+    await writeFile(join(root, 'plugin.json'), JSON.stringify({...manifest, preview: '../preview.png'}));
+    await assert.rejects(pack(), /marketplace preview must be declared/);
+  } finally { await cleanup(root); }
+});
+
 test('distribution includes the declared marketplace icon with the original bytes', async () => {
   const root = await fixture();
   try {
@@ -264,7 +286,7 @@ test('EPUB distribution carries the JSZip runtime and the licenses of its embedd
 test('extracted actual companion imports without side effects and serves controlled health/auth checks without installed dependencies', async () => {
   const root = await fixture();
   try {
-    for (const name of ['package.json', 'plugin.json', 'icon.png']) await copyFile(join(project, name), join(root, name));
+    for (const name of ['package.json', 'plugin.json', 'icon.png', 'preview.png']) await copyFile(join(project, name), join(root, name));
     await copyFile(join(project, 'package-lock.json'), join(root, 'package-lock.json'));
     // Include every browser runtime declared by the actual package manifest.
     await mkdir(join(root,'src'));await mkdir(join(root,'licenses'));

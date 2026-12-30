@@ -95,21 +95,32 @@ test('从工作区进入多对话列表，只在明确选择时切换到所选�
     f.button('[data-section="sessions"]').click();
     const group=f.root.querySelector<HTMLElement>('[data-session-kind="hermes"]');assert.ok(group);
     assert.match(group.textContent||'',/侧栏顶部.*会话/);
+    assert.equal(group.querySelector('.sac-session-row details'),null);
+    assert.match(group.querySelector('.sac-session-row small')!.textContent!,/项目主文档.*季度复盘/);
+    assert.doesNotMatch(group.textContent!,/test-connection|test-chat-two/);
     const choices=group.querySelectorAll<HTMLButtonElement>('[data-page-action="session"]');assert.equal(choices.length,2);
     assert.deepEqual(opened,[]);
     choices[1].click();await tick();assert.deepEqual(opened,[[W,'test-chat-two']]);
   }finally{f.close();}
 });
 
-test('打开工作区原生主文档尚未完成时，资料分类仍可浏览',async()=>{
+test('从资料行打开项目主文档尚未完成时，仍可切换分类并返回资料',async()=>{
   const f=fixture();try{
     let finish!:()=>void;
-    f.actions.enter=()=>new Promise<void>(resolve=>{finish=resolve;});
+    f.actions.openDocument=(workId:string,docId:string)=>new Promise<void>(resolve=>{
+      assert.deepEqual([workId,docId],[W,W]);finish=resolve;
+    });
+    f.actions.addEpubMaterial=async()=>{};
     await f.page.refresh();f.page.show({kind:'list'});
     f.button('[data-work-card] [data-page-action="detail"]').click();
-    const enter=f.button('[data-page-action="enter"]'),more=enter.closest('details');assert.ok(more);
-    more.open=true;enter.click();
+    assert.equal(f.root.querySelector('[data-page-action="enter"],[data-page-action="document"],[data-page-action="reimport-epub"]'),null);
+    f.button('[data-section="documents"]').click();
+    assert.equal(f.root.querySelector('[data-page-action="enter"]'),null);
+    assert.equal(f.button('[data-page-action="reimport-epub"]').closest('details'),null);
+    f.button('[data-work-materials] [data-page-action="document"]').click();
     assert.equal(typeof finish,'function');
+    f.button('[data-section="sessions"]').click();
+    assert.equal(f.button('[data-section="sessions"]').getAttribute('aria-current'),'page');
     f.button('[data-section="documents"]').click();
     assert.equal(f.button('[data-section="documents"]').getAttribute('aria-current'),'page');
     assert.equal(f.button('[data-page-action="document"]').dataset.documentId,W);
@@ -117,14 +128,18 @@ test('打开工作区原生主文档尚未完成时，资料分类仍可浏览',
   }finally{f.close();}
 });
 
-for(const section of ['documents','sessions'] as const)test(`原生主文档打开失败后 ${section} 分类仍保留键盘焦点`,async()=>{
+for(const section of ['documents','sessions'] as const)test(`主文档缺少资料行时可直接打开，失败后 ${section} 分类仍保留键盘焦点`,async()=>{
   const f=fixture();try{
     let fail!:()=>void;
-    f.actions.enter=()=>new Promise<void>((_resolve,reject)=>{fail=()=>reject(Error('虚构打开失败'));});
+    f.row.documents.value=[];
+    f.actions.enter=(id:string)=>new Promise<void>((_resolve,reject)=>{assert.equal(id,W);fail=()=>reject(Error('虚构打开失败'));});
     await f.page.refresh();f.page.show({kind:'list'});
     f.button('[data-work-card] [data-page-action="detail"]').click();
-    const enter=f.button('[data-page-action="enter"]'),more=enter.closest('details');assert.ok(more);
-    more.open=true;enter.click();
+    assert.equal(f.root.querySelector('[data-page-action="enter"]'),null);
+    f.button('[data-section="documents"]').click();
+    const enter=f.button('[data-page-action="enter"]');
+    assert.equal(enter.closest('details'),null);
+    enter.click();assert.equal(typeof fail,'function');
     f.button(`[data-section="${section}"]`).click();
     assert.equal(f.dom.window.document.activeElement,f.button(`[data-section="${section}"]`));
     fail();await tick();
@@ -170,14 +185,17 @@ test('工作区直接变更状态，可撤销；任务完成不自动结束工�
   }finally{f.close();}
 });
 
-test('会话管理分组只显示当前会话，忽略历史房间数据，默认收起身份明细并保留正确的打开目标',async()=>{
+test('会话管理分组只显示当前会话，忽略历史房间数据，文档名和身份提示对应正确的打开目标',async()=>{
   const f=fixture();try{
     let opened:any;f.actions.openChat=async(id:string,link:any)=>{opened={id,link};};
     await f.page.refresh();f.page.show({kind:'detail',workId:W,section:'sessions'});
     const chats=f.root.querySelector('[aria-label="AI 对话"]');const rooms=f.root.querySelector('[aria-label="Ekko 房间"]');
     assert.ok(chats);assert.equal(rooms,null);assert.match(chats.textContent||'',/复盘对话/);assert.doesNotMatch(f.root.textContent||'',/复盘讨论室/);
     assert.doesNotMatch(chats.textContent||'',/复盘讨论室/);
-    const metadata=chats.querySelector('details');assert.ok(metadata);assert.equal(metadata.open,false);
+    const context=chats.querySelector<HTMLElement>('.sac-session-row small')!;
+    assert.match(context.textContent!,/项目主文档.*季度复盘/);
+    assert.match(context.title,/test-chat.*test-connection/);
+    assert.equal(chats.querySelector('details'),null);
     chats.querySelector<HTMLButtonElement>('[data-page-action="session"]')!.click();await tick();
     assert.equal(opened.id,W);assert.equal(opened.link.chatId,'test-chat');
   }finally{f.close();}

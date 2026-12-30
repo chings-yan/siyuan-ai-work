@@ -280,7 +280,10 @@ export class ReaderAiService {
   const c:ReaderAiChat={id:crypto.randomUUID(),title:'Reader 阅读问答',origin:config.pairingOrigin??config.bridgeUrl,pairingNamespace,connection,storedSessionId:null,bindingState:'creating',lifecycle:'active',draft:'',lastScope:null,run:null};
   await this.mutate(workId,s=>{this.current(config);if(s.chats.some(c=>c.bindingState==='creating'&&c.lifecycle!=='deleted-local'))throw fault('已有新建会话待核对，请恢复原请求');s.chats.push(c);s.activeChatId=c.id;});
   try{const {chat}=await this.request(workId,config,b=>b.createChat(c.id,connection.id,c.title));return await this.synchronize(workId,c,chat,config);}
-  catch{this.activity(c.id).notice='创建结果待核对；点击「核对历史 / 恢复」，沿用原聊天 ID。';this.emit(workId);throw fault('聊天创建结果待核对，原 ID 已保留，请恢复原请求');}
+  catch{
+   const text='还不能确认对话是否已创建。请点「恢复原对话」，无需再次新建。';
+   this.activity(c.id).notice=text;this.emit(workId);throw fault(text);
+  }
  }
  private snapshotIdentity(workId:string,c:ReaderAiChat,s:HermesHistorySnapshot){
   const identity={chatId:c.id,documentRootId:workId,connectionId:c.connection.id,kind:c.connection.kind,profile:c.connection.profile,storedSessionId:c.storedSessionId,installId:c.connection.installId};
@@ -329,7 +332,7 @@ export class ReaderAiService {
   c=await this.synchronize(workId,c,remote,config);
   if(c.bindingState==='pending'){
    if(c.run&&!a.busy)this.options.aiTasks?.question(workId,id,c.run,'pending');
-   a.notice='会话已建立；首次发送后产生 Hermes 持久会话。';this.emit(workId);return;}
+   a.notice=c.run?'尚未确认上次提问是否送达。草稿已保留，不会自动重发。':'对话已就绪，可以提问。';this.emit(workId);return;}
   const messages=await this.history(workId,id),published=a.history,status=await this.request(workId,config,b=>b.statusForChat(id));
   if(!status||status.chatId!==id||status.state!=='ready'||!(status.lastRunState===null||typeof status.lastRunState==='string')||Object.hasOwn(status,'run')&&(!status.run||typeof status.run!=='object'||!['intent','streaming','queued','unknown'].includes(status.run.state)||typeof status.run.isOwner!=='boolean'))throw fault('远端运行状态不可核验');
   if(c.run){
@@ -353,7 +356,9 @@ export class ReaderAiService {
      proof={turnId:c.run.attemptId,documentId:c.run.scope.documentId,userId:users[0].id,userDigest:await adoptionDigest(users[0].content),
       messageId:final.id,answerDigest:await adoptionDigest(final.content)};
     }
-    await this.clearRun(workId,c,c.run,true,proof);
+    // A receipt for the question alone is not a successful answer. Keep
+    // the original text for editing after a confirmed stop or failure.
+    await this.clearRun(workId,c,c.run,complete,proof);
     this.options.aiTasks?.question(workId,id,c.run,complete?'done':'error');
     if(proof&&published&&a.history===published){
      // A terminal reply may be the first proof when the initial receipt was lost.
@@ -361,9 +366,10 @@ export class ReaderAiService {
       await displayHistory(messages,new Set(published.materialUserRows).add(proof.userId),c.connection.kind==='serve');
      if(a.history===published){a.history=next;a.answerSources[proof.messageId]=proof.documentId;}
     }
-    a.partial='';a.notice='已按同一 Hermes 会话的显示历史核对；可以继续提问。';
-   }else a.notice='本轮仍未确认；历史已读取，未自动重发。请继续核对或在 Hermes 中处理。';
-  }else a.notice='已读取同一 Hermes 会话的显示历史。';this.emit(workId);
+    a.partial='';
+    a.notice=complete?'已收到回复。':(status.lastRunState==='interrupted'?'上次回答已中断。':'上次回答失败。')+'草稿已保留，可继续编辑，不会自动重发。';
+   }else a.notice='还没有确认上次回复。草稿已保留，不会自动重发。';
+  }else a.notice='已更新消息。';this.emit(workId);
  }
  private async clearRun(workId:string,c:ReaderAiChat,run:ReaderAiRun,consumeDraft=true,proof?:ReaderAnswerSource){
   const expected=readerPendingRun(workId,c.id,run),pending=(await this.options.pending.listPending()).find(p=>p.id===expected.id);
@@ -403,8 +409,9 @@ export class ReaderAiService {
    const client=(this.options.client??createBridgeClient)({...config,signal:controller.signal},workId);submitted=true;this.options.aiTasks?.question(workId,id,run,'running');a.notice='已提交，等待 Hermes 回复…';this.emit(workId);
    let receipt:Promise<unknown>=Promise.resolve(),receiptError:unknown;
    const result=await client.streamChatForChat(id,wire.input,{systemMessage:wire.instructions},event=>{
+    if(a.controller!==controller||controller.signal.aborted)return;
     try{this.current(config!);}catch{controller.abort();return;}
-    if(event.event==='run.started'&&event.runId){a.runId=event.runId;a.canStop=true;}
+    if(event.event==='run.started'&&event.runId&&!a.runId){a.runId=event.runId;a.canStop=true;}
     const rowId=(event.raw as {userRowId?:unknown}|undefined)?.userRowId;
     if(event.event==='run.started'&&event.runId&&typeof rowId==='number'&&Number.isSafeInteger(rowId)&&rowId>0){receipt=receipt.then(()=>this.mutate(workId,s=>{const r=s.chats.find(x=>x.id===id)?.run;if(r?.attemptId!==run!.attemptId)throw fault('本轮接收回执身份已变化');r.acceptedUserId=String(rowId);})).catch(e=>{receiptError=e;});}
     if(event.delta)a.partial+=event.delta;
@@ -419,7 +426,7 @@ export class ReaderAiService {
     if(outcome!=='complete')r.state=outcome;
     if(terminalReply)r.terminalReplyDigest=terminalReply;
    });
-   a.notice=outcome==='complete'?'回复已收到，正在核对权威历史…':'本轮结果待核对；不会自动重发。';
+   a.notice=outcome==='complete'?'正在检查回复是否已保存…':'上次回复未确认，不会自动重发。';
    await this.reconcile(workId,id);
   }catch(e){
    if(submitted&&run&&e instanceof BridgeRunRejectedError)this.options.aiTasks?.question(workId,id,run,'error');
@@ -428,13 +435,29 @@ export class ReaderAiService {
     // Keep the exact draft; clear only this attempt's own durable blocker.
     try{const current=(await this.state(workId)).chats.find(x=>x.id===id);if(current?.run?.attemptId===run.attemptId)await this.clearRun(workId,current,run,false);}catch{a.notice='未决记录暂不能清除，请核对原请求。';}
    }
-   a.notice=submitted&&!(e instanceof BridgeRunRejectedError)?'本轮结果未确认；请核对历史，勿重复发送。':e instanceof BridgeRunRejectedError?'Hermes 未接受本轮，草稿保留；请先核对远端运行。':e instanceof Error?e.message:'发送前检查失败，草稿保留';throw e;
+   a.notice=submitted&&!(e instanceof BridgeRunRejectedError)?'上次回复未确认。草稿已保留，不会自动重发。':e instanceof BridgeRunRejectedError?'Hermes 未接受上次提问。草稿已保留，请稍后再试。':e instanceof Error?e.message:'提问未发出，草稿已保留。';throw e;
   }finally{
    if(submitted&&run)this.options.aiTasks?.question(workId,id,run,'waiting');
    clearTimeout(timer);a.busy=false;a.canStop=false;a.controller=undefined;a.runId=undefined;a.config=undefined;this.emit(workId);}
  }
- async stop(workId:string,id:string){await this.chat(workId,id);const a=this.activity(id);if(!a.busy||!a.runId||!a.config)throw fault('没有本次运行的停止凭证；请核对历史');
-  const response=await this.request(workId,a.config,b=>b.stopChat(id,a.runId));a.notice=response.state==='interrupted'?'Hermes 已确认停止，请核对历史后继续。':'停止结果未确认，请核对历史。';this.emit(workId);
+ async stop(workId:string,id:string){
+  const a=this.activities.get(id);
+  if(!a?.busy||!a.runId||!a.config||!a.controller)throw fault('本次提问已结束或还不能停止，请检查回复。');
+  // The next attempt may reuse the chat and even the remote run ID.
+  const {runId,config,controller}=a;
+  const current=()=>!this.disposed&&a.controller===controller&&a.runId===runId;
+  await this.chat(workId,id);
+  if(!current()||!a.canStop)return;
+  a.canStop=false;this.emit(workId);
+  try{
+   const response=await this.request(workId,config,b=>b.stopChat(id,runId));
+   if(!current())return;
+   a.notice=response.state==='interrupted'?'Hermes 已确认停止，正在检查回复。':'还不能确认是否已停止，请稍后检查回复。';
+   this.emit(workId);
+  }catch(error){
+   if(!current())return;
+   a.canStop=true;this.emit(workId);throw error;
+  }
  }
  dispose(){this.disposed=true;for(const a of this.activities.values())a.controller?.abort();this.activities.clear();this.catalogs.clear();this.publications.clear();this.listeners.clear();}
 }

@@ -306,6 +306,8 @@ test('Codex displays only returned levels, binds an explicit choice and changes 
   assert.equal(f.field('read-level').getAttribute('aria-label'),'刷新思考强度');
   assert.ok(f.field('read-level').querySelector('svg'));
   const active=f.field('current-level').querySelector('select')!;
+  assert.match(f.field('source').textContent!,/当前会话/);
+  assert.match(f.field('pinned-hint').textContent!,/新建对话/);
   assert.equal(active.value,'low');
   choose(active,'high');f.field('save-level').click();
   await until(()=>f.field('source').textContent!.includes('思考强度 高')&&!f.field<HTMLButtonElement>('send').disabled);
@@ -322,16 +324,99 @@ test('Codex displays only returned levels, binds an explicit choice and changes 
 test('opening the model panel with a saved API default does not contact the provider or guess a missing model',async t=>{
   const f=view(),requests:string[]=[];
   const service=localService(t,async kind=>({choices:[api]}));
-  service.reasoning=async target=>{requests.push(target.identity);return {efforts:['low','high']};};
+  service.reasoning=async target=>{requests.push(target.identity);return requests.length===1?{efforts:['low','high']}:undefined;};
   let identity=api.identity;
   const panel=new ModelChatPanel({element:f.root,scope,service,defaultTarget:()=>({kind:'api',identity,reasoningEffort:'high'})});
   t.after(()=>{panel.dispose();f.dom.window.close();});
   await panel.open();assert.deepEqual(requests,[]);
   const select=f.field('effort').querySelector('select')!;
-  assert.equal(select.value,'high');
+  assert.ok(select.closest('label')!.hidden);
+  assert.equal(select.options.length,0);
+  assert.match(f.field('effort').textContent!,/上次.*高/);
   f.field('effort').querySelector('button')!.click();await tick();
   assert.deepEqual(requests,[identity]);assert.equal(select.options.length,3);
+  assert.equal(select.value,'high');assert.ok(!select.closest('label')!.hidden);
+  f.field('effort').querySelector('button')!.click();await tick();
+  assert.ok(select.closest('label')!.hidden);
+  assert.ok(f.field<HTMLButtonElement>('create').disabled);
+  f.field('effort').querySelector<HTMLButtonElement>('[data-effort-reset]')!.click();
+  assert.equal(f.field<HTMLButtonElement>('create').disabled,false);
   identity=second.identity;panel.preferencesChanged();await tick();
+  assert.ok(f.field('effort').hidden);
   assert.ok(f.field<HTMLButtonElement>('create').disabled);
   assert.equal(f.field<HTMLSelectElement>('model').value,'');
+});
+
+test('管理对话使用独立菜单，Esc 回到入口，点击其他区域和卸载均关闭',async t=>{
+  const {dom,root,field}=view();
+  const panel=new ModelChatPanel({element:root,scope,service:localService(t,async()=>({choices:[api]}))});
+  try{
+    const menu=field<HTMLDetailsElement>('menu'),summary=menu.querySelector('summary')!;
+    assert.equal(summary.textContent,'管理对话');
+    summary.click();await tick();assert.equal(menu.open,true);
+    field('archived').focus();
+    field('archived').dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+    assert.equal(menu.open,false);assert.equal(dom.window.document.activeElement,summary);
+    summary.click();await tick();root.click();assert.equal(menu.open,false);
+    summary.click();await tick();panel.dispose();assert.equal(menu.open,false);
+  }finally{panel.dispose();dom.window.close();}
+});
+
+test('超时后继续编辑不提交，重发前提示可能已送达，双击和连续回车只发一次',async t=>{
+  const f=await fixture(t,async()=>{throw new DOMException('timeout','TimeoutError');});
+  const {field}=f;
+  field<HTMLButtonElement>('create').click();await until(()=>!!field('source').textContent);
+  const draft=f.type('先核对这条消息');
+  const send=field<HTMLButtonElement>('send');
+  send.click();send.click();
+  for(let i=0;i<2;i++)draft.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{ctrlKey:true,key:'Enter'}));
+  const recover=field<HTMLButtonElement>('recover');
+  await until(()=>!recover.hidden);
+  assert.equal(f.bridgeCalls.length,1);
+  assert.equal(recover.textContent,'继续编辑草稿');
+  assert.match(field('status').textContent!,/可能已.*不会自动重发/);
+  recover.click();recover.click();await until(()=>!draft.readOnly);
+  await f.panel.refresh();
+  assert.equal(draft.value,'先核对这条消息');
+  assert.equal(f.bridgeCalls.length,1);
+  assert.match(field('status').textContent!,/未确认.*重复/);
+  assert.equal(send.textContent,'重新发送');
+  f.type('修改问题');assert.equal(send.textContent,'发送');
+  assert.doesNotMatch(field('status').textContent!,/重复/);
+});
+
+test('目录认证失败只给连接操作，已连接但空目录引导添加服务商',async t=>{
+ const {BridgeError}=await import('../src/bridge.ts');
+ const ui=view();let empty=false,checks=0;
+ const service=localService(t,async()=>{
+  if(!empty)throw new BridgeError('Bridge 请求失败（HTTP 401）http://127.0.0.1:8782',401,'unauthorized');
+  return {choices:[]};
+ });
+ const panel=new ModelChatPanel({element:ui.root,scope,service,manageProviders:async()=>{},openConnectionSettings:()=>{checks++;}});
+ t.after(()=>{panel.dispose();ui.dom.window.close();});
+ await panel.open();
+ const status=ui.field('catalog-status');
+ assert.doesNotMatch(status.textContent!,/Bridge|401|8782|127\.0/);
+ assert.match(status.textContent!,/连接|配对/);
+ const check=ui.field<HTMLButtonElement>('connection');
+ assert.equal(check.hidden,false);check.click();assert.equal(checks,1);
+ empty=true;await panel.refresh();assert.match(status.textContent!,/管理服务商/);
+ assert.equal(check.hidden,true);
+ assert.equal(ui.field<HTMLButtonElement>('create').disabled,true);
+});
+
+test('首次使用模型对话缺少本机配对时，直接提供连接入口，不误报服务商认证失败',async t=>{
+ const ui=view();
+ const store=new ModelChatStore({loadData:async()=>undefined,saveData:async()=>assert.fail('未配对时不应写入')},'unpaired');
+ const service=new ModelChatService({store,config:()=>({bridgeUrl:'http://127.0.0.1:8782',capabilityToken:''}),
+  client:()=>assert.fail('尚未配对不能读取目录')});
+ let opened=0;
+ const panel=new ModelChatPanel({element:ui.root,scope,service,openConnectionSettings:()=>{opened++;}});
+ t.after(()=>{panel.dispose();service.dispose();ui.dom.window.close();});
+ await panel.open();
+ const status=ui.field('catalog-status').textContent!;
+ assert.match(status,/还没有完成配对/);
+ assert.doesNotMatch(status,/认证失败|拒绝|Bridge|HTTP/);
+ const button=ui.field<HTMLButtonElement>('connection');
+ assert.equal(button.hidden,false);button.click();assert.equal(opened,1);
 });

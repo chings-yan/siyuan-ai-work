@@ -128,6 +128,8 @@ test('Reader model sharing captures one checked article or native source selecti
   throw Error('unexpected native call');
  }} as unknown as ReaderKernelPort;
  const h=fixture(ai.serviceOptions,{openModelChat});t.after(h.dispose);
+ const heading='20261119000000-head001';
+ h.library.sourceOutline=async()=>[{id:heading,text:'第一章 潮位',parentId:null,level:1}];
  const native=new ReaderAiContext(h.context,kernel,h.dom.window.document);
  Object.assign(ai.serviceOptions.context,{capture:native.capture.bind(native),revalidate:native.revalidate.bind(native)});
  const reader=await h.openReading(W,A),root=reader.element,doc=root.ownerDocument;
@@ -138,7 +140,7 @@ test('Reader model sharing captures one checked article or native source selecti
  assert.equal(kernelReads.length,0);
  function select(side:'source'|'notes',text:string){
   const editor=root.querySelector('[data-reader-'+side+'-editor] .protyle-content')!;
-  editor.innerHTML='<div class="protyle-wysiwyg">'+markup(text)+'</div>';
+  editor.innerHTML='<div class="protyle-wysiwyg"><div data-type="NodeHeading" data-node-id="'+heading+'"></div>'+markup(text)+'</div>';
   const range=doc.createRange();range.selectNodeContents(editor.querySelector('[contenteditable]')!);
   const selection=doc.getSelection()!;selection.removeAllRanges();selection.addRange(range);
   doc.dispatchEvent(new h.dom.window.Event('selectionchange'));
@@ -148,10 +150,14 @@ test('Reader model sharing captures one checked article or native source selecti
  select('source',raw.get(A)!);
  h.click(root,'[data-reader-use-selection]');await tick();
  assert.equal(view.share,'selection');
+ const selection=view.context.shares.find(s=>s.id==='selection')!;
+ assert.match(selection.label,/只读合成文章甲.*第一章 潮位/);
  const excerpt=await view.context.prepare('selection');
  assert.equal(excerpt.text,'只读合成文章甲。');assert.equal(excerpt.sourceDocumentId,A);
  await excerpt.revalidate!();
  select('notes','另一段笔记。');
+ assert.doesNotMatch(selection.label,/合成文章甲/);
+ assert.equal(selection.available!(),false);
  await assert.rejects(excerpt.revalidate!());await assert.rejects(view.context.prepare('selection'));
  const article=await view.context.prepare('document');
  assert.equal(article.text,'只读合成文章甲。');assert.equal(article.sourceDocumentId,A);
@@ -167,6 +173,12 @@ test('Reader model sharing captures one checked article or native source selecti
  assert.deepEqual(reader.editors,editors);
  assert.ok(root.querySelector('[data-reader-ai-connection]'));
  assert.ok(root.querySelector('[data-reader-ai-scope]'));
+ select('source',raw.get(A)!);h.click(root,'[data-reader-use-selection]');await tick();
+ const label=root.querySelector('[data-reader-ai-source]')!;
+ assert.match(label.textContent!,/第一章 潮位.*已编辑的文章/);
+ select('notes','不要发送笔记');
+ assert.doesNotMatch(label.textContent!,/已编辑的文章|不要发送笔记/);
+ assert.match(label.textContent!,/选中一段/);
 });
 
 test('Reader previews a locally confirmed model answer from this article and verifies the same session at adoption',async t=>{
@@ -1564,12 +1576,17 @@ async function journey(t:TestContext,ambiguous=false,models?:ReaderFeatureOption
 
 test('reading route crosses chapter boundaries, aligns bound notes by ID, and respects independent pins',async t=>{
  const {headings,step,jump,select,outline,note,click,q}=await journey(t);
+ const pin=q('[data-reading-pin=notes]');
+ assert.equal(pin.textContent,'跟随原文');
+ assert.match(q('[data-reader-note-kind]').textContent!,/项目共用/);
  await jump(1);
  assert.match(note(),/我的笔记 1/);
  assert.match(outline(),/设备改造/);
  await click('[data-reading-pin=notes]');await step('next');
+ assert.equal(pin.textContent,'已固定');assert.equal(pin.getAttribute('aria-pressed'),'true');
  assert.equal(select.value,headings[2].id);assert.match(outline(),/成本下降/);assert.match(note(),/我的笔记 1/);
  await click('[data-reading-pin=guide]');await click('[data-reading-pin=notes]');
+ assert.equal(pin.textContent,'跟随原文');assert.equal(pin.getAttribute('aria-pressed'),'false');
  assert.match(note(),/我的笔记 2/);
  await step('next-chapter');assert.equal(select.value,headings[3].id);
  assert.match(note(),/我的笔记 3/);assert.match(outline(),/成本下降/);
@@ -2600,7 +2617,7 @@ test('resume stays on the saved paragraph when a restored EPUB tab becomes visib
   assert.equal(restoreReadingAnchor({...view,querySelector:()=>null} as unknown as HTMLElement,saved),undefined);
 });
 
-test('阅读页只在用户打开更多操作时查询书架，加入、移出沿用当前阅读绑定，不重建编辑器',async t=>{
+test('资料标题旁直接加入或移出书架，普通阅读不自动加入，交互不反复读书架',async t=>{
  const events:ShelfReading[]=[],changed:ShelfReading[]=[],checks:string[]=[];
  let on=false;
  const h=fixture(undefined,{onShelfReading:entry=>{events.push(entry);},bookShelf:{
@@ -2609,21 +2626,178 @@ test('阅读页只在用户打开更多操作时查询书架，加入、移出�
  }});t.after(h.dispose);
  const reader=await h.openReading(W,A);
  const editors=[...reader.editors],root=reader.element;
- assert.deepEqual(checks,[]);
- const menu=root.querySelector<HTMLDetailsElement>('.reader-toolbar-more')!;
- const mark=menu.querySelector<HTMLButtonElement>('[data-reader-shelf-mark]')!;
- const show=async()=>{
-   menu.open=true;menu.dispatchEvent(new h.dom.window.Event('toggle'));await tick();
-   assert.equal(mark.disabled,false);
- };
- await show();assert.equal(mark.textContent,'加入书架');
- mark.click();await tick();
- assert.equal(menu.open,false);assert.equal(on,true);
- assert.deepEqual(changed,[events[0]]);
- await show();assert.equal(mark.textContent,'移出书架');
+ const mark=root.querySelector<HTMLButtonElement>('.reader-source .reader-column-header [data-reader-shelf-mark]')!;
+ assert.ok(mark);
+ assert.equal(root.querySelectorAll('[data-reader-shelf-mark]').length,1);
+ assert.equal(root.querySelector('.reader-toolbar-more [data-reader-shelf-mark]'),null);
+ assert.equal(mark.textContent,'加入书架');
+ assert.equal(mark.disabled,false);
+ for(let i=0;i<8;i++)root.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{bubbles:true,key:'ArrowDown'}));
+ await tick();
+ assert.deepEqual(checks,[A]);assert.equal(changed.length,0);
+ mark.click();mark.click();await tick();
+ assert.equal(on,true);assert.deepEqual(changed,[events[0]]);
+ assert.equal(mark.textContent,'移出书架');
+ assert.match(mark.title,/保留原文、笔记和阅读进度/);
  mark.click();await tick();
  assert.equal(on,false);assert.equal(changed.length,2);
+ assert.equal(mark.textContent,'加入书架');
  assert.deepEqual(reader.editors,editors);
- assert.deepEqual([...new Set(checks)],[A]);
- assert.match(root.querySelector('[data-reader-status]')!.textContent!,/进度已保留/);
+ assert.match(root.querySelector('[data-reader-status]')!.textContent!,/原文、笔记和阅读进度已保留/);
+});
+
+test('书架读取失败原地重试，不误加入，切到 PDF 后使用实际资料和标题',async t=>{
+ const writes:[ShelfReading,boolean][]=[];
+ let reads=0;
+ const h=fixture(undefined,{bookShelf:{
+  isOnShelf:async()=>{if(++reads===1)throw Error('暂时不可用');return false;},
+  setOnShelf:async(entry,on)=>{writes.push([entry,on]);}
+ }});t.after(h.dispose);
+ h.library.readPdfAttachment=async id=>id===A?{sourceDocumentId:A,attachmentDocumentId:'20261201000000-attach1',fileName:'课程.pdf',assetPath:'assets/course.pdf'}:null;
+ const reader=await h.openReading(W,A);
+ const mark=reader.element.querySelector<HTMLButtonElement>('[data-reader-shelf-mark]')!;
+ assert.match(mark.textContent!,/重试/);
+ mark.click();await tick();
+ assert.equal(writes.length,0);assert.equal(mark.textContent,'加入书架');
+ await h.feature.openWorkSource(W,A,undefined,undefined,'pdf');await tick();
+ mark.click();await tick();
+ assert.equal(writes.length,1);
+ assert.equal(writes[0][0].material,'pdf');assert.equal(writes[0][0].title,'课程.pdf');
+ assert.equal(writes[0][0].sourceId,A);assert.equal(writes[0][1],true);
+ h.library.readPdfAttachment=async()=>null;
+ reader.element.querySelector<HTMLButtonElement>('[data-reader-pdf-action]')!.click();await tick();
+ assert.equal(mark.hidden,true);
+ await h.feature.openWorkSource(W,A,undefined,undefined,'document');await tick();
+ assert.equal(mark.hidden,false);
+});
+
+test('更换资料时旧书架查询结果不触碰新资料，写入失败核对实际状态',async t=>{
+ let resolve!:(on:boolean)=>void;
+ const writes:string[]=[];
+ const h=fixture(undefined,{bookShelf:{
+  isOnShelf:async source=>source===A?new Promise<boolean>(r=>{resolve=r;}):false,
+  setOnShelf:async entry=>{writes.push(entry.sourceId);throw Error('保存失败');}
+ }});t.after(h.dispose);
+ const reader=await h.openReading(W,A);
+ const mark=()=>reader.element.querySelector<HTMLButtonElement>('[data-reader-shelf-mark]')!;
+ const old=mark();
+ await h.feature.openWorkSource(W,B);await tick();
+ resolve(true);await tick();
+ assert.ok(!old.isConnected);
+ assert.equal(mark().textContent,'加入书架');
+ old.click();mark().click();await tick();
+ assert.deepEqual(writes,[B]);
+ assert.equal(mark().textContent,'加入书架');
+ assert.match(reader.element.querySelector('[data-reader-status]')!.textContent!,/书架.*重试/);
+});
+
+test('切回项目要等待中文输入与附件上传结束，保存途中继续输入也应留在阅读页',async()=>{
+ const opened:string[]=[];
+ const h=fixture(undefined,{openWorkDetail:async id=>{opened.push(id);}});
+ try{
+  const reader=await h.openReading(W),notes=reader.editors[1],body=notes.protyle.contentElement!;
+  const back=()=>h.click(reader.element,'[data-reader-open-work-detail]');
+  const status=()=>reader.element.querySelector('[data-reader-status]')!.textContent!;
+  const send=(type:string)=>body.dispatchEvent(new h.dom.window.Event(type,{bubbles:true}));
+  send('compositionstart');back();await tick();
+  assert.deepEqual(opened,[]);assert.match(status(),/中文输入/);
+  send('compositionend');notes.isUploading=()=>true;back();await tick();
+  assert.deepEqual(opened,[]);assert.match(status(),/上传/);
+  notes.isUploading=()=>false;
+  let commit!:()=>void;
+  notes.flushPendingTransactions=()=>new Promise<void>(resolve=>{commit=resolve;});
+  back();await tick();send('input');commit();await tick();
+  assert.deepEqual(opened,[]);assert.match(status(),/新输入/);
+  assert.equal(reader.editors[1],notes);
+  notes.flushPendingTransactions=async()=>{};back();await tick();
+  assert.deepEqual(opened,[W]);
+ }finally{h.dispose();}
+});
+
+test('切换资料确认中新增笔记内容时保留原编辑器和上次阅读记录',async()=>{
+ const h=fixture();
+ try{
+  const reader=await h.openReading(W),old=[...reader.editors];
+  const save=h.storage.saveData;
+  let caught=false;
+  h.storage.saveData=async(key,data)=>{
+   await save(key,data);
+   if(key==='reader-work-v1-'+W&&(data as any).activeSourceId===B&&!caught){
+    caught=true;
+    old[1].protyle.contentElement!.dispatchEvent(new h.dom.window.Event('input',{bubbles:true}));
+   }
+  };
+  h.click(reader.element,'[data-reader-select-source]');await tick();
+  h.click(reader.element,'[data-reader-work-material="'+B+'"]');await tick();
+  assert.ok(caught);
+  assert.equal((h.data.get('reader-work-v1-'+W) as any).activeSourceId,W);
+  assert.equal(reader.editors[1],old[1]);assert.match(reader.element.textContent!,/新输入/);
+ }finally{h.dispose();}
+});
+
+test('阅读返回随复用的项目和独立阅读标签刷新，保存失败时不跳转',async t=>{
+ const calls:string[]=[],events:ShelfReading[]=[];
+ const h=fixture(undefined,{onShelfReading:r=>{events.push(r);},openShelf:async()=>{calls.push('默认书架');}});t.after(h.dispose);
+ const reader=await h.openReading(W,A),entry=events[0];
+ const origin=(label:string)=>({label,open:async(current:()=>boolean)=>{if(current())calls.push(label);}});
+ const back=(root:HTMLElement)=>root.querySelector<HTMLButtonElement>('.reader-toolbar > [data-reader-return],.reader-toolbar > [data-reader-picker]')!;
+ await h.feature.reopenShelfReading(entry,()=>true,origin('返回首页'));await tick();
+ assert.equal(back(reader.element).textContent,'返回首页');
+ await h.feature.openWork(W,origin('返回项目资料'));await tick();
+ assert.equal(back(reader.element).textContent,'返回项目资料');
+ back(reader.element).click();await tick();assert.deepEqual(calls,['返回项目资料']);
+ await h.feature.reopenShelfReading(entry,()=>true,origin('返回书架'));await tick();
+ assert.equal(back(reader.element).textContent,'返回书架');
+ const {workspaceId}=await h.library.createWorkspace(A,'独立阅读',crypto.randomUUID());
+ const single={workspaceId,sourceId:A};
+ const tab=h.restore({workspaceId});await tick();
+ await h.feature.reopenShelfReading(single,()=>true,origin('返回首页'));await tick();
+ assert.equal(back(tab.element).textContent,'返回首页');
+ tab.editors[1].flushPendingTransactions=async()=>{throw Error('保存失败');};
+ back(tab.element).click();await tick();assert.deepEqual(calls,['返回项目资料']);
+ tab.editors[1].flushPendingTransactions=async()=>{};
+ back(tab.element).click();await tick();assert.deepEqual(calls,['返回项目资料','返回首页']);
+ await h.feature.reopenShelfReading(single,()=>true,origin('返回书架'));await tick();
+ back(tab.element).click();await tick();assert.deepEqual(calls,['返回项目资料','返回首页','返回书架']);
+});
+
+test('原文翻章及解除固定时，上传附件的笔记保持原编辑器和位置',async t=>{
+ const {step,jump,note,reader,q,select,headings,click}=await journey(t);
+ await jump(1);
+ const editor=reader.editors.find(e=>e.protyle.element===q('[data-reader-notes-editor] > [data-reader-native]'))!;
+ let uploading=true;
+ editor.isUploading=()=>uploading;
+ await step('next');
+ assert.equal(select.value,headings[2].id);assert.match(note(),/我的笔记 1/);
+ assert.ok(reader.editors.includes(editor));
+ await click('[data-reading-pin=notes]');await step('next');
+ await click('[data-reading-pin=notes]');
+ assert.match(note(),/我的笔记 1/);
+ assert.ok(reader.editors.includes(editor));
+ uploading=false;
+ await click('[data-reading-pin=notes]');await click('[data-reading-pin=notes]');
+ assert.match(note(),/我的笔记 3/);
+});
+
+
+test('PDF 页码调整后，模型对话与 Hermes 同步撤下旧页码，重新读取后才允许使用',async t=>{
+ const {views,openModelChat}=modelMounts(),ai=await aiFixture();
+ const h=fixture(ai.serviceOptions,{openModelChat});t.after(h.dispose);
+ const info={workId:W,sourceDocumentId:A,attachmentDocumentId:'20261201000000-attach1',fileName:'合成手册.pdf',assetPath:'assets/synthetic-manual.pdf',sha256:'a'.repeat(64),pageCount:40};
+ h.library.readPdfAttachment=async()=>({...info,primary:true});
+ Object.assign(h.feature,{pdfText:{dispose(){},inspect:async()=>info,capture:async(_w:string,_s:string,range:{fromPage:number,toPage:number})=>({
+   ...info,...range,text:'甲乙',pages:Array.from({length:range.toPage-range.fromPage+1},(_,i)=>({page:range.fromPage+i,text:'甲',start:i,end:i+1}))
+ })}});
+ await h.feature.openWorkSource(W,A,undefined,undefined,'pdf');await tick();
+ const root=h.active(W).element;
+ h.click(root,'[data-reader-chat-mode="model"]');await tick();
+ const pages=views.at(-1)!.context.shares.find(s=>s.id==='pdf-pages')!;
+ const label=root.querySelector('[data-reader-ai-source]')!;
+ assert.equal(pages.label,'PDF 第 1 页');assert.equal(pages.label,label.textContent);
+ const end=root.querySelector<HTMLInputElement>('[data-reader-pdf-ai-to]')!;
+ end.value='2';end.dispatchEvent(new h.dom.window.Event('input'));
+ assert.equal(pages.available!(),false);assert.doesNotMatch(pages.label,/第 1 页/);assert.equal(pages.label,label.textContent);
+ h.click(root,'[data-reader-pdf-ai-read]');await tick();
+ assert.equal(pages.label,'PDF 第 1—2 页');assert.equal(pages.label,label.textContent);
+ assert.equal(pages.available!(),true);assert.equal(ai.calls.length,0);
 });

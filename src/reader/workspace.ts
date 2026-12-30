@@ -1,4 +1,4 @@
-import {shelfActionLabel,shelfResultLabel} from '../work/destinations.ts';
+import {shelfActionHint,shelfActionLabel,shelfResultLabel} from '../work/destinations.ts';
 import {aiTasksLabel} from './ai-task-labels.ts';
 import {taskLabels} from '../todos/labels.ts';
 import type {ReaderTaskTarget} from './ai-tasks.ts';
@@ -93,6 +93,7 @@ interface NavigationState {status:'loading'|'ready'|'error';error:string;generat
 interface EditorSlot {
   editor?:ReaderEditor;scroller?:HTMLElement;ready:boolean;removeScroll?:()=>void;generation:object;
   resumeAnchor?:ReaderWorkspaceUi['sourcePosition'];
+  inputRevision?:number;composing?:boolean;
   edited?:boolean;unmeasured?:boolean;parked?:boolean;restoring?:boolean;restorePending?:boolean;
 }
 const READER_INACTIVE_MS=12_000;
@@ -207,7 +208,7 @@ export class ReaderWorkspaceView {
   private note?:ReaderNoteSelection;
   private noteChanging=false;
   private noteRevision=0;
-  private composingNote=false;
+  private get composingNote(){return !!this.slots.notes.composing;}
   private pinNotes=false;
   private notePin!:HTMLButtonElement;
   private followRevision=0;
@@ -232,6 +233,7 @@ export class ReaderWorkspaceView {
   private reviewPanel?:ReaderReviewPanel;
   private focusPanel?:WorkFocusPanel;
   private workButtons:HTMLButtonElement[]=[];
+  private articleReturn?:ReaderReturnAction;
   private compact=false;
   private compactToolsOpen=false;
   private singleSide?:NavigationSide;
@@ -311,6 +313,8 @@ export class ReaderWorkspaceView {
     this.query('[data-reader-title]').textContent=workspace.title;this.query('[data-reader-source-title]').textContent=workspace.sourceTitle;this.query('[data-reader-material-title]').textContent=workspace.sourceTitle;
     this.menus=new ReaderChapterMenus(this.element,(side,id)=>void this.selectChapter(side,id));
     this.notePin=readingPin(this.query('[data-reader-template]'),'notes',value=>{
+      // Resolve pending scroll while still pinned, then follow the actual chapter.
+      if(!value&&this.pendingScroll.has('source'))this.readScroll('source');
       this.pinNotes=value;++this.followRevision;
       if(!value&&this.ui?.sourceChapterId)void this.alignNote(this.ui.sourceChapterId);
     });
@@ -388,7 +392,9 @@ export class ReaderWorkspaceView {
     if(!note)return;
     this.query('[data-reader-notes-editor]').dataset.readerManagedNotes=String(!this.externalNote);
     const title=this.query('[data-reader-note-title]');title.textContent=title.title=note.title;
-    this.query('[data-reader-note-kind]').textContent=note.notebookKind?'本篇共享 · '+notebookLabels[note.notebookKind]:note.linked?'阅读笔记 · 已选思源笔记':'本篇共享 · 默认笔记';
+    const kind=this.query('[data-reader-note-kind]');
+    kind.textContent='项目共用 · '+(note.notebookKind?notebookLabels[note.notebookKind]:note.linked?'关联笔记':'默认笔记');
+    kind.title='引用同一篇资料的项目共用这篇笔记，阅读位置各自保留。';
     const picker=this.query<HTMLButtonElement>('[data-reader-note-picker]');
     this.query('[data-reader-notebook-new]').hidden=!this.options.library.createNotebook||!this.options.library.setNoteSelection;
     this.query<HTMLButtonElement>('[data-reader-note-compact]').disabled=!!note.unavailable;
@@ -484,8 +490,11 @@ export class ReaderWorkspaceView {
       if(note.documentId!==readerNoteId(latest)||note.linked!==!!latest.linkedNotesDocumentId)throw Error('本篇笔记选择已变化，请重新打开。');
       if(!current())return;
       if(this.note?.documentId!==note.documentId||Boolean(this.note?.unavailable)!==Boolean(note.unavailable)){
+        const check=this.guardEdits('notes');
+        check();
         await this.slots.notes.editor?.flushPendingTransactions?.();
         if(!current())return;
+        check();
       }
       this.applyNoteSelection(latest,note);
       await this.resumeEditor('notes');
@@ -499,16 +508,21 @@ export class ReaderWorkspaceView {
     resolve:()=>Promise<string|null>,focusNew=false){
     const doc=this.element.ownerDocument,library=this.options.library;
     if(!current()||this.noteChanging||this.composingNote)throw Error('阅读资料已切换或仍在输入，请稍后重试。');
+    const check=this.guardEdits('notes');
+    check();
     this.noteChanging=true;++this.noteRevision;
     try{
       await this.slots.notes.editor?.flushPendingTransactions?.();
-      if(!current()||this.composingNote)throw Error('笔记选择已失效。');
+      check();
+      if(!current())throw Error('笔记选择已失效。');
       const targetId=await resolve();
-      if(!current()||this.composingNote)throw Error('笔记选择已失效。');
-      const saved=await library.setNoteSelection!(workspace,targetId,current);
+      check();
+      if(!current())throw Error('笔记选择已失效。');
+      const saved=await library.setNoteSelection!(workspace,targetId,()=>{check();return current();});
       if(saved.workspaceId!==workspace.workspaceId||saved.sourceDocumentId!==workspace.sourceDocumentId||saved.notesDocumentId!==workspace.notesDocumentId||
          readerNoteId(saved)!==(targetId??workspace.notesDocumentId))throw Error('未能核对所选笔记，请重新打开资料。');
       const selected=await this.readNoteSelection(saved);
+      check();
       if(current()){
         this.closeDialog();this.applyNoteSelection(saved,selected,focusNew);
         this.status(selected.unavailable??('正在使用《'+selected.title+'》'),!!selected.unavailable);
@@ -638,6 +652,8 @@ export class ReaderWorkspaceView {
     this.query('[data-reader-document-navigation]').hidden=!document;
     const reviews=this.element.querySelector<HTMLElement>('.reader-source-actions');if(reviews)reviews.hidden=mode==='loading';
     this.query('[data-reader-source-kind]').textContent=document?'思源文档':mode==='pdf'?'PDF 原页':this.pdf?.primaryOnly?'PDF':'当前资料';
+    const shelfMark=this.element.querySelector<HTMLElement>('[data-reader-shelf-mark]');
+    if(shelfMark)shelfMark.hidden=!document&&mode!=='pdf';
     const currentWorkRow=this.query<HTMLElement>('[data-reader-current-work-source]');if(currentWorkRow)currentWorkRow.hidden=!!this.pdf?.primaryOnly;
     this.query('[data-reader-source-title]').textContent=mode==='pdf'?this.pdf?.fileName??'PDF':this.workspace.sourceTitle;
     this.query('[data-reader-verify]').textContent=document?'检查保存状态':'检查笔记保存状态';
@@ -656,7 +672,7 @@ export class ReaderWorkspaceView {
       this.pdfChat?.dispose();this.pdfChat=undefined;this.pdfQuestions?.remove();this.pdfQuestions=undefined;
     }
     if(mode==='pdf'&&!this.pdfAiActive)this.addPdfQuestions();
-    if(!document)this.sourceExcerpt=null;
+    if(!document)this.setSourceExcerpt(null);
     if(document){
       if(previous!=='document')this.restore('source');
       this.ensureAi();
@@ -971,7 +987,7 @@ export class ReaderWorkspaceView {
     }
     const focus=chapterId&&snapshot.chapters.some(c=>c.id===chapterId)&&!snapshot.complete?{chapterId}:
       pdf?{page:this.ui?.pdfPosition?.page}:{chapterTitle:this.headingById.get(this.ui?.sourceChapterId??'')?.text};
-    try{await prepareGuide(analysis,document,snapshot,focus,current);}
+    try{await prepareGuide(analysis,document,snapshot,focus,current,this.query('[data-notes-guide-open]'));}
     catch(e){if(current())throw e;}
   }
   private guideGraph?:GuideGraphPanel;
@@ -1609,7 +1625,15 @@ export class ReaderWorkspaceView {
   }
   setReturnAction(returnAction?:ReaderReturnAction):void{
     const context=this.options.workContext;
-    if(this.disposed||!context)return;
+    if(this.disposed)return;
+    if(!context){
+      if(!this.articleReturn&&!returnAction)return;
+      this.articleReturn=returnAction;
+      const picker=this.query<HTMLButtonElement>('[data-reader-picker]');
+      const label=returnAction?.label??(this.options.openShelf?'返回书架':'阅读首页');
+      picker.title=picker.textContent=label;
+      return;
+    }
     this.workButtons.forEach(button=>button.remove());
     this.workButtons=readerWorkActionButtons(this.element,context,{
       returnAction,isCurrent:()=>!this.disposed&&(context.isCurrentSource?.()??true),
@@ -1619,6 +1643,7 @@ export class ReaderWorkspaceView {
     const back=this.workButtons.find(button=>button.hasAttribute('data-reader-return'))
       ??(this.options.openShelf?picker:this.workButtons.find(button=>button.hasAttribute('data-reader-open-work-detail')))??picker;
     picker.classList.remove('reader-back');
+    picker.hidden=!!returnAction&&returnAction.label===picker.textContent;
     back.classList.add('reader-back');
     this.query('.reader-toolbar').prepend(back);
     const todos=context.openWorkTodos&&this.workButtons.find(button=>button.hasAttribute('data-reader-open-work-tasks'));
@@ -1661,16 +1686,21 @@ export class ReaderWorkspaceView {
       picker.title=picker.textContent=openShelf?'返回书架':'选择阅读项目';
       picker.classList.remove('reader-home-link');
     }
-    picker.onclick=openShelf?async()=>{
-      const current=()=>!this.disposed&&this.visible()&&workContext?.isCurrentSource?.()!==false;
+    picker.onclick=async()=>{
+      const origin=this.articleReturn;
+      if(!openShelf&&!origin){this.options.openPicker();return;}
+      const current=()=>!this.disposed&&this.articleReturn===origin&&this.visible()&&workContext?.isCurrentSource?.()!==false;
       if(picker.disabled||!current())return;
       picker.disabled=true;
       try{
         await waitForReaderSaves([this.prepareNavigation(),workContext?.flushWorkState?.()]);
-        if(current())await openShelf();
+        if(current()){
+          if(origin)await origin.open(current);
+          else await openShelf?.();
+        }
       }catch(error){if(current())this.status(reason(error),true);}
       finally{picker.disabled=false;}
-    }:this.options.openPicker;
+    };
     this.query('[data-reader-select-source]').onclick=()=>this.selectOriginal();
     this.query('[data-reader-switch-workspace]').onclick=()=>this.selectWorkspace();
     this.query('[data-reader-verify]').onclick=()=>void this.verify();
@@ -1730,7 +1760,7 @@ export class ReaderWorkspaceView {
       };
     }
     const more=this.query<HTMLDetailsElement>('.reader-toolbar-more'),summary=more.querySelector('summary')!;
-    if(this.options.bookShelf)this.bindShelfButton(more,this.options.bookShelf);
+    if(this.options.bookShelf)this.bindShelfButton(this.options.bookShelf);
     const arrangement=this.query('[data-reader-arrange]'),columns=this.query('[data-reader-columns]');
     // Keep the native caret/selection when the menu is opened with the mouse.
     more.onmousedown=event=>{
@@ -2000,11 +2030,15 @@ export class ReaderWorkspaceView {
     if(matches.length!==1)return;
     const id=matches[0].id;
     const node=()=>slot.scroller?.querySelector<HTMLElement>('[data-node-id="'+id+'"]');
+    const check=this.guardEdits('notes');
     try{
+      check();
       if(node()?.getAttribute(SOURCE_HEADING)!==anchor){
         await editor.flushPendingTransactions?.();if(!safe())return;
+        check();
         const fresh=await this.options.library.notesOutline(workspace);
         if(!safe())return;
+        check();
         const exact=fresh.filter(h=>h.sourceHeadingId===anchor);
         if(exact.length!==1||exact[0].id!==id)return;
         this.notesHeadings=fresh;
@@ -2025,8 +2059,11 @@ export class ReaderWorkspaceView {
   }
   private async selectChapter(side:NavigationSide,id:string,sourceId?:string){
     ++this.followRevision;
+    const check=this.guardEdits(side);
+    try{check();}catch(error){this.status(reason(error),true);return;}
     const reading=this.refreshNavigation(side),generation=this.chapterGeneration[side];
     if(!await reading||this.disposed||generation!==this.chapterGeneration[side])return;
+    try{check();}catch(error){this.status(reason(error),true);return;}
     const anchor=sourceId&&this.noteAnchor(sourceId)?.id;
     if(sourceId&&(!anchor||!this.documentActive||this.externalNote||this.ui?.sourceChapterId!==sourceId||
       this.navigation.source.status!=='ready'||!this.headingById.has(sourceId)||
@@ -2036,11 +2073,17 @@ export class ReaderWorkspaceView {
     }
     const headings=side==='source'?this.sourceHeadings:this.notesHeadings;
     if(!headings.some(h=>h.id===id)){this.status('该章节已不存在或不再属于当前文档，未跳到同名章节。',true);return;}
-    if(side==='notes')this.followedNote=undefined;
-    this.persist(side==='source'?{sourceChapterId:id}:{notesChapterId:id});this.renderOutlines();if(side==='source')this.focusReading(this.sourceHeadings.find(h=>h.id===id)?.text);if(side==='notes')this.layout({notesOutlineCollapsed:true});
-    if(side==='source')void this.alignNote(id);
-    try{await this.visitBlock(side,id,()=>generation===this.chapterGeneration[side]);}
-    catch(error){if(!this.disposed&&generation===this.chapterGeneration[side])this.status(reason(error),true);}
+    const current=()=>!this.disposed&&generation===this.chapterGeneration[side];
+    // A paged-out chapter needs one more native save. Keep the old position
+    // and the chapter list available until the jump actually succeeds.
+    try{if(!await this.visitBlock(side,id,current)||!current())return;}
+    catch(error){if(current())this.status(reason(error),true);return;}
+    if(side==='notes')this.followedNote=undefined;else this.setSourceExcerpt(null);
+    this.persist(side==='source'?{sourceChapterId:id}:{notesChapterId:id});this.renderOutlines();
+    if(side==='source'){
+      this.focusReading(this.sourceHeadings.find(h=>h.id===id)?.text);
+      void this.alignNote(id);
+    }else this.layout({notesOutlineCollapsed:true});
   }
   private async visitBlock(side:NavigationSide,id:string,current:()=>boolean,savePosition=false){
     const slot=this.slots[side],generation=slot.generation;
@@ -2052,12 +2095,16 @@ export class ReaderWorkspaceView {
       if(savePosition)this.scheduleScroll();
       return true;
     };
-    if(scroll())return;
+    const check=this.guardEdits(side);
+    check();
+    if(scroll())return true;
     await slot.editor?.flushPendingTransactions?.();
     if(this.disposed||this.slots[side]!==slot||slot.generation!==generation||!current())return;
+    check();
     // Native pagination can fill the missing block while edits are saving.
     // Reuse that editor and its selection/undo history whenever possible.
     if(!scroll())this.mountEditor(side,id);
+    return true;
   }
   private mountEditor(side:'source'|'notes',blockId?:string,afterReady?:()=>void,resume=false){if(this.disposed||!this.workspace||!this.ui)return;const slot=this.slots[side],generation={};slot.generation=generation;slot.removeScroll?.();if(slot.editor)this.destroyEditor(slot.editor);slot.editor=undefined;slot.ready=false;slot.scroller=undefined;
     slot.resumeAnchor=undefined;
@@ -2377,41 +2424,53 @@ export class ReaderWorkspaceView {
     this.resize();
   }
   private visible(){return isReaderViewVisible(this.element);}
-  private bindShelfButton(menu:HTMLDetailsElement,books:BookShelfActions){
-    const button=this.element.ownerDocument.createElement('button');
+  private refreshShelfMark?:()=>void;
+  private bindShelfButton(books:BookShelfActions){
+    const doc=this.element.ownerDocument,kind=this.query('[data-reader-source-kind]');
+    const bar=doc.createElement('span'),button=doc.createElement('button');
+    bar.className='reader-source-meta';kind.before(bar);bar.append(kind,button);
     button.type='button';button.className='reader-button';button.dataset.readerShelfMark='';
-    this.query('[data-reader-verify]').before(button);
-    let generation=0,writing=false;
-    const current=(sourceId:string)=>!this.disposed&&this.workspace?.sourceDocumentId===sourceId&&
-      this.options.workContext?.isCurrentSource?.()!==false&&this.visible();
-    const update=async()=>{
-      const ticket=++generation,sourceId=this.workspace?.sourceDocumentId;
-      button.disabled=true;button.textContent=writing?'正在更新书架…':'正在读取书架…';
-      button.onclick=null;button.title='';
-      if(!menu.open||writing||!sourceId||!current(sourceId))return;
-      const active=()=>generation===ticket&&menu.open&&current(sourceId);
+    button.disabled=true;button.textContent='读取书架…';
+    const sourceId=this.workspace!.sourceDocumentId;
+    const live=()=>!this.disposed&&this.workspace?.sourceDocumentId===sourceId;
+    const current=()=>live()&&this.options.workContext?.isCurrentSource?.()!==false&&this.visible();
+    let writing=false,revision=0,onShelf:boolean|undefined;
+    const paint=(on?:boolean)=>{
+      onShelf=on;button.disabled=false;
+      button.textContent=on===undefined?'重试书架':shelfActionLabel(on);
+      button.title=on===undefined?'暂时无法读取书架，点击重试':shelfActionHint(on);
+      button.setAttribute('aria-description',button.title);
+    };
+    const refresh=async()=>{
+      if(writing||!live())return;
+      const request=++revision;
+      button.disabled=true;
       try{
         const on=await books.isOnShelf(sourceId);
-        if(!active())return;
-        button.textContent=shelfActionLabel(on);button.disabled=false;
-        button.onclick=async()=>{
-          // The toolbar closes the menu in the capture phase of this click.
-          const material=this.pdf?.mode,workspace=this.workspace,work=this.options.workContext;
-          if(ticket!==generation||writing||!current(sourceId)||!workspace||(material!=='pdf'&&material!=='document'))return;
-          const entry=this.readingSource(workspace,material);
-          writing=true;button.disabled=true;
-          try{
-            await books.setOnShelf({...entry,operationId:work?.operationId},!on);
-            if(current(sourceId))this.status(shelfResultLabel(!on));
-          }catch{if(current(sourceId))this.status('未能更新书架，请重试。',true);}
-          finally{writing=false;if(menu.open&&current(sourceId))void update();}
-        };
-      }catch{
-        if(active()){button.textContent='书架暂时无法读取';button.title='请重新打开更多操作后再试';}
-      }
+        if(request===revision&&live())paint(on);
+      }catch{if(request===revision&&live())paint();}
     };
-    menu.addEventListener('toggle',update);
-    this.cleanup.push(()=>{++generation;button.onclick=null;menu.removeEventListener('toggle',update);});
+    button.onclick=async event=>{
+      if(event.detail>1||button.disabled||writing||!current())return;
+      if(onShelf===undefined)return refresh();
+      const material=this.pdf?.mode,workspace=this.workspace;
+      if(!workspace||(material!=='pdf'&&material!=='document')){
+        this.status('请等待资料打开后再试。');return;
+      }
+      const target=!onShelf;
+      writing=true;button.disabled=true;
+      try{
+        await books.setOnShelf({...this.readingSource(workspace,material),operationId:this.options.workContext?.operationId},target);
+        if(live())paint(target);
+        if(current())this.status(shelfResultLabel(target));
+      }catch{
+        if(current())this.status('未能更新书架，请重试。',true);
+        writing=false;
+        await refresh();
+      }finally{writing=false;}
+    };
+    this.refreshShelfMark=()=>void refresh();
+    this.cleanup.push(()=>{++revision;button.onclick=null;this.refreshShelfMark=undefined;});
   }
   private readingSource(workspace:ReaderWorkspace,material:'document'|'pdf'):Omit<ReadingActivity,'kind'>{
     const work=this.options.workContext;
@@ -2427,8 +2486,11 @@ export class ReaderWorkspaceView {
     const workspace=this.workspace,material=this.pdf?.mode;
     if(this.disposed||!workspace||(material!=='document'&&material!=='pdf'))return;
     const report=this.recordedMaterial!==material||interaction&&Date.now()>=this.nextReadingDay?this.options.onReadingActivity:undefined;
-    const shelf=activated||this.shelfMaterial!==material?this.options.onShelfReading:undefined;
-    if(!report&&!shelf)return;
+    // Reuse the activation gate, never read the shelf on each resize or edit.
+    const shelfChanged=activated||this.shelfMaterial!==material;
+    const shelf=shelfChanged?this.options.onShelfReading:undefined;
+    const mark=shelfChanged?this.refreshShelfMark:undefined;
+    if(!report&&!shelf&&!mark)return;
     const work=this.options.workContext;
     if(!this.slots.source.ready||!(this.slots.notes.ready||this.slots.notes.parked||this.note?.unavailable)||
        this.element.ownerDocument.hidden||!this.visible()||this.element.closest('[inert]')||
@@ -2436,8 +2498,9 @@ export class ReaderWorkspaceView {
     for(let node:HTMLElement|null=this.element;node;node=node.parentElement)if(node.style.visibility==='hidden')return;
     if(this.element.checkVisibility&&!this.element.checkVisibility({visibilityProperty:true}))return;
     const entry=this.readingSource(workspace,material);
+    if(mark||shelf)this.shelfMaterial=material;
+    mark?.();
     if(shelf){
-      this.shelfMaterial=material;
       try{
         void Promise.resolve(shelf({...entry,...(work?.operationId?{operationId:work.operationId}:{})})).catch(()=>{});
       }catch{/* Shelf history is optional and independent of the calendar. */}
@@ -2486,7 +2549,7 @@ export class ReaderWorkspaceView {
   private canPark(side:NavigationSide,slot:EditorSlot){
     const doc=this.element.ownerDocument,body=slot.scroller;
     const hiddenPane=side==='notes'&&this.hiddenNotebook&&!this.reviewPanel&&!this.guidePanel;
-    if(this.disposed||!this.element.isConnected||this.visible()&&!hiddenPane||this.element.style.visibility==='hidden'||
+    if(slot.composing||this.disposed||!this.element.isConnected||this.visible()&&!hiddenPane||this.element.style.visibility==='hidden'||
       !slot.ready||!slot.editor||!body||slot.unmeasured||slot.edited||this.dialog||this.noteChanging||
       this.composingNote||this.templateOpening||this.sectionOpening||this.options.workContext?.isCurrentSource?.()===false)return false;
     if(side==='source'&&!this.documentActive)return false;
@@ -2544,24 +2607,34 @@ export class ReaderWorkspaceView {
     const notesChanged=(event:Event)=>{
       if(event.target!==this.element&&(event as CustomEvent).detail===this.workspace?.sourceDocumentId)void this.refreshNoteSelection();
     };
-    const editor=this.query('[data-reader-notes-editor]');
     for(const side of ['source','notes'] as const){
       const shell=this.query(`[data-reader-${side}-editor]`);
-      const changed=()=>{this.slots[side].resumeAnchor=undefined;this.slots[side].edited=true;this.reportReading(true);};
+      const changed=(event:Event)=>{
+        const slot=this.slots[side];
+        slot.inputRevision=(slot.inputRevision??0)+1;
+        slot.resumeAnchor=undefined;slot.edited=true;this.reportReading(true);
+        if(side==='notes'&&(event.type==='input'||event.type==='compositionstart'))++this.followRevision;
+        if(event.type==='compositionstart'){
+          slot.composing=true;
+          if(side==='notes')this.pdf?.refreshCitation();
+        }
+      };
+      const end=()=>{
+        this.slots[side].composing=false;
+        if(side!=='notes')return;
+        this.pdf?.refreshCitation();
+        if(this.noteRefreshDeferred){this.noteRefreshDeferred=false;void this.refreshNoteSelection();}
+      };
+      shell.addEventListener('compositionend',end,true);
+      this.cleanup.push(()=>shell.removeEventListener('compositionend',end,true));
       // Keep editor-local undo, IME and selection for the life of an edit.
       for(const type of ['beforeinput','input','compositionstart','paste','cut','drop']){
         shell.addEventListener(type,changed,true);
         this.cleanup.push(()=>shell.removeEventListener(type,changed,true));
       }
     }
-    const noteInput=()=>{++this.followRevision;};
-    editor.addEventListener('input',noteInput,true);
-    this.cleanup.push(()=>editor.removeEventListener('input',noteInput,true));
-    const start=()=>{noteInput();this.composingNote=true;this.pdf?.refreshCitation();};
-    const end=()=>{this.composingNote=false;this.pdf?.refreshCitation();if(this.noteRefreshDeferred){this.noteRefreshDeferred=false;void this.refreshNoteSelection();}};
-    editor.addEventListener('compositionstart',start);editor.addEventListener('compositionend',end);
     doc.addEventListener(this.noteChangedEvent,notesChanged);win?.addEventListener('focus',refreshNotes);
-    this.cleanup.push(()=>{doc.removeEventListener(this.noteChangedEvent,notesChanged);win?.removeEventListener('focus',refreshNotes);editor.removeEventListener('compositionstart',start);editor.removeEventListener('compositionend',end);});
+    this.cleanup.push(()=>{doc.removeEventListener(this.noteChangedEvent,notesChanged);win?.removeEventListener('focus',refreshNotes);});
     const visibilityChanged=()=>this.resize();
     doc.addEventListener('visibilitychange',visibilityChanged);
     this.cleanup.push(()=>doc.removeEventListener('visibilitychange',visibilityChanged));
@@ -2679,6 +2752,7 @@ export class ReaderWorkspaceView {
         capture:this.desk?text=>this.desk?.open({...this.place(),kind:'问答',topic:caption(text,80),thought:'',quote:sample(text,3200),question:''}):undefined,
         element,workId:work.workId,workTitle:work.title,pluginName:this.options.pluginName,service:ai,openConnectionSettings:this.options.openConnectionSettings,
         isVisible:()=>active()&&visible(),isCurrentSource:()=>active()&&current(),
+        sourceExcerpt:()=>this.sourceExcerpt,excerptChapter:()=>this.excerptChapter,
         source:()=>({id:workspace.sourceDocumentId,title:workspace.sourceTitle}),beforeCapture:()=>pdfMode?this.options.workContext?.verifyPdfScope?.()??Promise.resolve():this.flushSource(),
         pdf:pdfMode?{scope:()=>this.pdfQuestionScope(),label:()=>this.pdfRange?.label()??'请先读取 PDF 页码范围',openPage:(evidence,page,isCurrent)=>this.openPdfEvidence(evidence,page,isCurrent)}:undefined,
         adoptAnswer:this.options.library.saveAnswerToChapter?(answer,verify,live)=>this.previewAnswer(this.workspace!,answer,verify,live):undefined,
@@ -2741,11 +2815,17 @@ export class ReaderWorkspaceView {
       const answer=await verified();
       await this.previewAnswer(this.workspace!,answer,async()=>{await verified();},active);
     }:undefined;
+    const selection=()=>this.sourceExcerpt?.documentId===sourceId?this.sourceExcerpt:null;
+    const selectionLabel=()=>{
+      const picked=selection();
+      return picked?['原文选区',caption(picked.text,36),caption(this.excerptChapter,28)].filter(Boolean).join(' · '):'原文选区';
+    };
+    const pages=()=>this.pdfRange?.label()??'请先读取 PDF 页码范围';
     return {scope,current,prepare,sourceDocumentId:()=>current()?sourceId:null,
       ...(pdfMode?{initialShare:'pdf-pages',openPdfPage:(evidence:ReaderPdfQuestionEvidence,page:number,isCurrent?:()=>boolean)=>this.openPdfEvidence(evidence,page,isCurrent)}:{}),
-      shares:pdfMode?[{id:'pdf-pages',label:'PDF 当前分析资料',available:()=>!!this.pdfQuestionScope()}]:[
-      {id:'document',label:'当前资料全文'},
-      {id:'selection',label:'原文选区',available:()=>this.sourceExcerpt?.documentId===sourceId},
+      shares:pdfMode?[{id:'pdf-pages',get label(){return pages();},available:()=>!!this.pdfQuestionScope()}]:[
+      {id:'document',label:'全文 · '+caption(workspace.sourceTitle,36)},
+      {id:'selection',get label(){return selectionLabel();},available:()=>!!selection()},
     ],adopt};
   }
   private async previewAnswer(workspace:ReaderWorkspace,answer:ReaderNoteAnswer,verify:()=>Promise<void>,active:()=>boolean){
@@ -2780,23 +2860,34 @@ export class ReaderWorkspaceView {
     });
     this.dialog=dialog;this.element.append(dialog);dialog.querySelector('select')?.focus();
   }
+  private excerptChapter='';
+  private setSourceExcerpt(excerpt:ReaderExcerpt|null){
+    if(this.sourceExcerpt?.documentId===excerpt?.documentId&&this.sourceExcerpt?.blockId===excerpt?.blockId&&this.sourceExcerpt?.text===excerpt?.text)return;
+    const previous=this.sourceExcerpt;
+    this.sourceExcerpt=excerpt;
+    if(!excerpt)this.excerptChapter='';
+    else if(previous?.blockId!==excerpt.blockId||previous.documentId!==excerpt.documentId){
+      // Use only a heading preceding the selected block in this mounted page.
+      const start=this.element.ownerDocument.getSelection()?.getRangeAt(0).startContainer;
+      const element=start?.nodeType===1?start as Element:start?.parentElement;
+      let block=element?.closest('.protyle-wysiwyg > [data-node-id]');
+      for(let i=0;block&&i<128&&!block.matches('[data-type="NodeHeading"]');i++)block=block.previousElementSibling;
+      this.excerptChapter=this.headingById.get(block?.getAttribute('data-node-id')??'')?.text??'';
+    }
+    if(this.excerptButton)this.excerptButton.hidden=!excerpt;
+    this.aiPanel?.updateShares();
+    this.map?.sourceScopeChanged();
+  }
   private watchSourceSelection(){
     const source=this.query('[data-reader-source-editor]'),notes=this.query('[data-reader-notes-editor]'),doc=source.ownerDocument;
-    const update=(excerpt:ReaderExcerpt|null)=>{
-      if(this.sourceExcerpt?.blockId===excerpt?.blockId&&this.sourceExcerpt?.text===excerpt?.text)return;
-      this.sourceExcerpt=excerpt;
-      if(this.excerptButton)this.excerptButton.hidden=!excerpt;
-      this.aiPanel?.updateShares();
-      this.map?.sourceScopeChanged();
-    };
-    const clear=()=>update(null);
+    const clear=()=>this.setSourceExcerpt(null);
     const read=()=>{
       if(!this.documentActive||!this.visible()||!this.workspace||this.options.workContext?.isCurrentSource?.()===false){clear();return;}
       const selection=doc.getSelection();
       // Focusing a map control can collapse a legitimate range. Keep it until the reader selects or edits material.
       if(selection?.isCollapsed&&(doc.activeElement===this.excerptButton||this.query('[data-reader-right]').contains(doc.activeElement)||
           !source.contains(selection.anchorNode)&&!notes.contains(selection.anchorNode)))return;
-      try{update(readReaderExcerpt(source,this.workspace.sourceDocumentId));}catch{clear();}
+      try{this.setSourceExcerpt(readReaderExcerpt(source,this.workspace.sourceDocumentId));}catch{clear();}
     };
     doc.addEventListener('selectionchange',read);
     source.addEventListener('pointerup',read);source.addEventListener('keyup',read);source.addEventListener('input',clear);
@@ -2830,8 +2921,9 @@ export class ReaderWorkspaceView {
     if(ref.kind==='block'&&ref.blockId){try{
       await this.options.library.verifySourceBlock(this.workspace.sourceDocumentId,ref.blockId);
       if(this.disposed||generation!==this.chapterGeneration.source||!isCurrent())return;
+      const current=()=>!this.disposed&&generation===this.chapterGeneration.source&&isCurrent();
+      if(!await this.visitBlock('source',ref.blockId,current,true)||!current())return;
       if(this.sourceHeadings.some(h=>h.id===ref.blockId)){this.persist({sourceChapterId:ref.blockId});this.renderOutlines();}
-      await this.visitBlock('source',ref.blockId,()=>generation===this.chapterGeneration.source&&isCurrent(),true);
     }catch(error){if(generation===this.chapterGeneration.source&&isCurrent())this.status(reason(error),true);}}
     else if(ref.kind==='document'){this.slots.source.scroller?.scrollTo?.({top:0});}
   }
@@ -2849,7 +2941,27 @@ export class ReaderWorkspaceView {
     if(info.attachmentDocumentId!==evidence.attachmentDocumentId||info.sha256!==evidence.sha256||info.pageCount!==evidence.pageCount||evidence.assetPath!==undefined&&info.assetPath!==evidence.assetPath||!Number.isSafeInteger(page)||page<1||page>info.pageCount)throw Error('PDF 文件或来源页码已变化，无法定位。');
     await this.pdf.showPdf({attachmentDocumentId:info.attachmentDocumentId,assetPath:info.assetPath,page},()=>!this.disposed&&current()&&location===this.pdfLocationRevision&&this.pdf?.mode===sourceMode);
   }
-  private async verify(){if(!this.workspace)return;const button=this.query<HTMLButtonElement>('[data-reader-verify]');button.disabled=true;this.status('正在核对原生已保存内容…');try{const result=await this.options.library.verifySaved(this.workspace);if(!this.disposed)this.status(this.documentActive?`原文和共享笔记均已原生读回（${result.source.length} / ${result.notes.length} 字符）。编辑器待提交输入仍由思源自动保存。`:`已从思源读回共享笔记（${result.notes.length} 字符）。`);}catch(error){this.status('原生读回未通过：'+reason(error),true);}finally{if(!this.disposed)button.disabled=false;}}
+  private async verify(){
+    const workspace=this.workspace,button=this.query<HTMLButtonElement>('[data-reader-verify]');
+    if(!workspace||button.disabled||this.disposed)return;
+    const check=this.guardEdits(),note=readerNoteId(workspace),article=this.documentActive;
+    const current=()=>!this.disposed&&this.workspace?.workspaceId===workspace.workspaceId&&
+      readerNoteId(this.workspace)===note&&this.documentActive===article;
+    button.disabled=true;
+    try{
+      check();
+      this.status('正在核对思源中的内容…');
+      await this.flushEditors();
+      if(!current())return;
+      check();
+      const result=await this.options.library.verifySaved(workspace);
+      if(!current())return;
+      check();
+      this.status(article?'已核对思源中的原文和笔记（'+result.source.length+' / '+result.notes.length+' 字）。':
+        '已核对思源中的笔记（'+result.notes.length+' 字）。');
+    }catch(error){if(current())this.status('未能确认保存，请保留当前页面。'+reason(error),true);}
+    finally{if(!this.disposed)button.disabled=false;}
+  }
   private organizeNote(){
     const workspace=this.workspace,note=this.note,library=this.options.library,doc=this.element.ownerDocument;
     if(!workspace||!note||note.linked||note.unavailable||this.dialog||!library.previewNoteStructure||!library.applyNoteStructure)return;
@@ -2907,12 +3019,33 @@ export class ReaderWorkspaceView {
     else {this.refreshReviewModel?.();this.reviewPanel?.generationPreferenceChanged();}
   }
   updateWorkTools(rightTab:ReaderRightTab,mapMode:'outline'|'ai'){if(this.disposed||!this.ui)return;const changed=this.ui.mapMode!==mapMode||(rightTab==='maps'&&this.ui.rightTab!=='maps');this.ui.rightTab=rightTab;this.ui.mapMode=mapMode;this.applyLayout();if(changed&&!this.notesView)this.map?.refresh();}
+  // A native flush only covers input already queued at its start. Guard the
+  // same edit revision through readback and any subsequent source activation.
+  guardEdits(side?:NavigationSide){
+    const watched=(side?[side]:['source','notes'] as const).map(key=>({key,revision:this.slots[key].inputRevision}));
+    return ()=>{
+      for(const {key,revision} of watched){
+        const slot=this.slots[key];
+        if(slot.composing)throw Error('请先完成当前中文输入，再试一次。');
+        if(slot.editor?.isUploading?.()||slot.editor?.protyle.upload?.isUploading)throw Error('附件正在上传，请上传完成后再试。');
+        if(slot.inputRevision!==revision)throw Error('检测到新输入，请完成编辑后再试。');
+      }
+    };
+  }
+  private flushEditors(){
+    return waitForReaderSaves(Object.values(this.slots).map(async slot=>slot.editor?.flushPendingTransactions?.()));
+  }
   async prepareNavigation():Promise<void>{
     if(this.disposed)return;
+    const check=this.guardEdits();
+    check();
     await waitForReaderSaves([this.guideGraph?.flush(),this.map?.flushAnnotations(),this.aiPanel?.flushDraft(),this.pdfChat?.flushDraft?.(),
-      ...Object.values(this.slots).map(async slot=>slot.editor?.flushPendingTransactions?.())]);
-    if(this.disposed)return;this.readScroll('source');this.readScroll('notes');
+      this.flushEditors()]);
+    if(this.disposed)return;
+    check();
+    this.readScroll('source');this.readScroll('notes');
     if(this.ui&&this.workspace)await this.options.store.updateWorkspace(this.workspace.workspaceId,this.scrollState());
+    if(!this.disposed)check();
   }
   dispose(){
     if(this.disposed)return;

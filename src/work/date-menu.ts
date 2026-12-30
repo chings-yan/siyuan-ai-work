@@ -1,3 +1,4 @@
+import {canDismiss} from './dismissible-menu.ts';
 import {todayKey,dayOffset} from '../todos/date.ts';
 import {checkDay} from './calendar-schedule.ts';
 import {positionMenu} from './choice-input.ts';
@@ -41,15 +42,15 @@ function open(field:HTMLInputElement){
   try{popup.showPopover();}catch{popup.remove();return;}
   field.setAttribute('aria-controls',popup.id);
   field.setAttribute('aria-expanded','true');
-  positionMenu(field,popup,266,320);
   const close=(back=false)=>{
+    release();
     popup.removeEventListener('focusout',blur);
     popup.remove();
-    field.style.removeProperty('anchor-name');
     field.setAttribute('aria-expanded','false');
     field.removeAttribute('aria-controls');
     if(back)field.focus({preventScroll:true});
   };
+  const release=positionMenu(field,popup,close,266,320);
   const choose=(value:string)=>{
     close(true);
     if(field.value===value||field.readOnly||field.matches(':disabled')||field.closest('[inert]'))return;
@@ -101,7 +102,7 @@ function open(field:HTMLInputElement){
     else if(action.dataset.dayKey!==undefined)choose(action.dataset.dayKey);
   };
   popup.onkeydown=e=>{
-    if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close(true);return;}
+    if(e.key==='Escape'){if(!canDismiss(e))return;e.preventDefault();e.stopPropagation();close(true);return;}
     const steps:Record<string,number>={ArrowLeft:-1,ArrowRight:1,ArrowUp:-7,ArrowDown:7};
     if(!Object.hasOwn(steps,e.key)&&e.key!=='PageUp'&&e.key!=='PageDown')return;
     e.preventDefault();e.stopPropagation();

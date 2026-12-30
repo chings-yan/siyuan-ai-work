@@ -56,6 +56,7 @@ test('关系图仅加载所在项目，编辑沿用原计划日，勾选、撤�
   const f=fixture(t);await tick();
   assert.equal(f.host.querySelectorAll('[data-graph-node]').length,3);
   assert.equal(f.host.querySelector('b'),null);
+  assert.match(f.one('[role=status]').textContent!,/普通关联或前置依赖/);
   assert.equal(f.reads,1);
   f.inCard(1,'edit');
   assert.deepEqual(f.edits,[[id(1),'2026-12-12']]);

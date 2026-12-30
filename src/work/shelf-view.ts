@@ -1,9 +1,10 @@
-import {readingWorkLabel,shelfActionLabel,shelfResultLabel} from './destinations.ts';
+import {readingWorkLabel,shelfActionHint,shelfActionLabel,shelfResultLabel} from './destinations.ts';
 import {safe} from './calendar-plan-view.ts';
 import {pageIcon} from './page-icons.ts';
 import type {ShelfBook,ShelfEntry,ShelfState} from './shelf.ts';
 
 type Mode='books'|'recent';
+type ShelfPosition={sourceId?:string;workspaceId?:string};
 export type ShelfCursor={query:string;page:number;expanded?:string;mode?:Mode};
 interface ShelfActions {
   setOnShelf?:(entry:ShelfEntry,onShelf:boolean)=>Promise<void>;
@@ -72,11 +73,11 @@ export class ShelfView {
   snapshot():ShelfCursor{
     return {query:this.search?.value??'',page:this.page,expanded:this.expanded,mode:this.mode};
   }
-  update(state:ShelfState){
+  update(state:ShelfState,position?:ShelfPosition){
     if(this.disposed)return;
     this.failed=undefined;
     this.state=state;
-    this.paint();
+    this.paint(position);
   }
   loading(){this.update({...this.state,loading:true});}
   private readonly filter=()=>{
@@ -125,13 +126,13 @@ export class ShelfView {
     const mark=this.home||!this.actions.setOnShelf||this.state.shelfUnavailable?'':`
       <button type="button" data-shelf-mark="${onShelf?'remove':'add'}" aria-label="${markLabel} · ${title}"
         ${!onShelf&&entries.every(e=>e.unavailable)?'disabled':''} ${this.saving||this.state.loading?'aria-disabled="true"':''}
-        title="${onShelf?'移出书架，保留原文、笔记和阅读进度':'将这篇资料标记为书'}">${this.saving===sourceId?'保存中…':markLabel}</button>`;
+        title="${shelfActionHint(onShelf)}">${this.saving===sourceId?'保存中…':markLabel}</button>`;
     // The latest position already has a button. In a tie every choice is explicit.
     return `<article data-shelf-book="${id}" aria-label="${title}">
       <div data-shelf-entry="${ambiguous?id:safe(identity(first))}">${main}${mark}</div>
       ${expanded?this.choices(entries,ambiguous?0:1):''}</article>`;
   }
-  private paint(){
+  private paint(position?:ShelfPosition){
     const {loading,warning,shelfUnavailable}=this.state;
     const library=this.mode==='books';
     const books=this.state.books.filter(b=>library?b.onShelf:!b.shelfOnly);
@@ -142,6 +143,18 @@ export class ShelfView {
     // A workspace search must never send the reader to another workspace's position.
     const matches=query?books.map(book=>({...book,entries:book.entries.filter(e=>
       e.title.toLowerCase().includes(query)||e.workTitle.toLowerCase().includes(query))})).filter(b=>b.entries.length):books;
+    // Reading can move an entry to the start of the recent list. Restore
+    // against the filtered books once, never reset a subsequent user page.
+    if(position?.sourceId){
+      const index=matches.findIndex(book=>book.sourceId===position.sourceId);
+      if(index>=0){
+        const book=matches[index];
+        if(!this.home)this.page=Math.floor(index/pageSize);
+        const offset=book.entries.findIndex(entry=>entry.workspaceId===position.workspaceId);
+        const skip=book.ambiguous&&book.entries.length>1?0:1;
+        if(offset>=skip){this.expanded=book.sourceId;this.choicePage=Math.floor((offset-skip)/pageSize);}
+      }
+    }
     if(!loading||matches.length)this.page=clampPage(this.page,matches.length);
     const start=this.page*pageSize,end=this.home?3:start+pageSize;
     const visible=matches.slice(start,end);
@@ -153,7 +166,7 @@ export class ShelfView {
       !library?'开始阅读后，就能从这里接着读。'+choose:
       this.state.books.some(b=>!b.shelfOnly)||this.state.more?
         '书架只显示你加入的书。<button type="button" data-shelf-pick>从最近阅读选书</button>':
-        '阅读时，点「更多操作」里的「加入书架」。'+choose;
+        '阅读时，点资料标题旁的「加入书架」。'+choose;
     const note=loading?(visible.length?'':'正在读取书架…'):problem?safe(problem)+' <button type="button" data-shelf-refresh>重试</button>':
       visible.length?'':empty;
     this.results.innerHTML=`<div class="sac-shelf-list">${visible.map(b=>this.book(b)).join('')}</div>

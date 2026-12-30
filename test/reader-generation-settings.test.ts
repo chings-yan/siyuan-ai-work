@@ -48,7 +48,10 @@ test('reading model effort is selected once for Work and survives settings reope
  try{
   for(let i=0;i<8;i++)await tick();
   assert.equal(f.select('model').value,first.identity);
-  f.change('effort','high');f.button('save').click();for(let i=0;i<8;i++)await tick();
+  assert.match(f.doc.querySelector('.reader-generation-summary')!.textContent!,/使用此模型.*本项目.*导读.*导图.*题卡.*对话/);
+  assert.ok(!f.visible(f.control('apply-hint')));
+  f.change('effort','high');assert.equal(chosen.identity,first.identity);
+  assert.ok(f.visible(f.control('apply-hint')));f.button('save').click();for(let i=0;i<8;i++)await tick();
   assert.equal(chosen.identity,high.identity);assert.equal(f.select('effort').value,'high');
   assert.equal(f.select('model').value,first.identity);assert.equal(f.select('model').options.length,3);
   f.change('effort','');f.button('save').click();for(let i=0;i<8;i++)await tick();assert.equal(chosen.identity,first.identity);
@@ -655,8 +658,9 @@ test('no local details are invented for older Bridges, unrelated models or untru
   assert.equal(readReadingModelCatalog({...localCatalog(),localAgentIdentity:alpha.identity,localModel:{route:'auto',configured:null}}).localModel,undefined);
   const f=fixture({workId:A,workTitle:'工作甲',models:{agents:async()=>[localReader],modelCatalog:async()=>localCatalog()}});
   try{
-    await tick();f.button('effort-info').click();
-    assert.match(f.control('effort-details').textContent!,/未报告|未返回/);assert.ok(f.button('save').disabled);
+    await tick();
+    assert.ok(!f.visible(f.button('effort-info'))&&!f.visible(f.select('effort')));
+    assert.ok(f.button('save').disabled);
     assert.equal(f.select('agent').value,localReader.identity);
   }finally{f.dispose();}
 });
@@ -792,5 +796,17 @@ test('阅读模型直接连接 ChatGPT，完成后只刷新当前工作区，切
   ready=false;hold=true;f.button('refresh').click();await tick();
   button()!.click();await tick();f.sourceType('hermes').click();await tick();
   assert.ok(stopped);assert.equal(calls.length,3);assert.ok(!ready);
+ }finally{f.dispose();}
+});
+
+test('阅读模型明确不支持推理时不显示选择器和只读强度入口',async()=>{
+ const f=fixture({workId:A,workTitle:'读书',models:{agents:async()=>[localReader],modelCatalog:async()=>({
+   ...localCatalog(),localModel:{route:'pinned',model:'study',unsupported:true}
+ })}});
+ try{
+  await tick();
+  assert.equal(f.visible(f.button('effort-info')),false);
+  assert.equal(f.visible(f.select('effort')),false);
+  assert.equal(f.select('agent').value,localReader.identity);
  }finally{f.dispose();}
 });

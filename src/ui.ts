@@ -183,11 +183,11 @@ export function chatShellContents(taskIntegration:boolean):string {
       <div data-dock-tools-anchor>
         <button type="button" data-action="dock-tools" aria-label="侧栏工具" aria-expanded="false">工具</button>
         <div class="sac-dock-tools-menu" data-dock-tools-menu role="group" aria-label="侧栏工具" hidden>
-          <button type="button" data-dock-tab="associations" aria-label="文档关联">文档关联</button>
-          <button type="button" data-action="shortcut-center" aria-label="快捷操作" aria-haspopup="dialog">快捷操作</button>
-          <button type="button" data-action="ai-task-center" aria-label="AI 任务" aria-haspopup="dialog">AI 任务</button>
+          <button type="button" data-dock-tab="associations" aria-label="文档关联" title="查看当前文档关联的项目与任务">文档关联</button>
+          <button type="button" data-action="shortcut-center" aria-label="快捷操作" title="按名称查找并执行操作" aria-haspopup="dialog">快捷操作</button>
+          <button type="button" data-action="ai-task-center" aria-label="AI 任务" title="查看生成进度与结果" aria-haspopup="dialog">AI 任务</button>
           <button type="button" data-action="todo-inbox" aria-label="${taskLabels.inbox}" aria-haspopup="dialog">${taskLabels.inbox}</button>
-          <button type="button" data-dock-tab="knowledge" aria-label="知识检索">知识检索</button>
+          <button type="button" data-dock-tab="knowledge" aria-label="知识检索" title="查找相关资料">知识检索</button>
           ${taskIntegration?`<div class="sac-task-menu-anchor" data-recent-task-anchor>
             <button type="button" data-work-action="recent-tasks" aria-label="全局最近任务" aria-expanded="false">全局最近任务</button>
             <div class="sac-task-menu" data-recent-task-menu hidden></div>
@@ -204,9 +204,16 @@ export function chatShellContents(taskIntegration:boolean):string {
     <div class="sac-header-secondary"><div class="sac-chat-routes" role="group" aria-label="对话接入方式">
       <button type="button" data-model-route="hermes" data-action="hermes-chat" aria-label="使用 Hermes 对话" aria-pressed="true">Hermes</button>
       <button type="button" data-model-route="model" data-action="model-chat" aria-label="模型对话，选择服务商与模型" aria-pressed="false">模型对话</button>
-      <button type="button" data-action="agent-settings" title="对话设置" aria-label="对话设置">⚙</button>
+      <button type="button" data-action="agent-settings" title="对话设置" aria-label="对话设置" aria-haspopup="dialog"><span>对话</span>设置</button>
     </div>
-    <label class="sac-current-chat"><span class="sac-session-kind" data-current-session-kind data-kind="hermes">AI 对话</span><select data-thread-selector aria-label="当前会话"></select></label><span class="sac-connection" data-connection title="Bridge 未配对"><span data-connection-label>未配对</span><button type="button" data-action="reconnect-hermes" aria-label="重新连接 Hermes" title="重新连接 Hermes" hidden>↻</button></span><div class="sac-chat-menu-anchor" data-chat-menu-anchor><button type="button" class="sac-icon-button" data-action="chat-actions-menu" aria-label="新增或关联会话" aria-expanded="false">＋</button><div class="sac-chat-menu" data-chat-menu hidden><button type="button" data-action="chat-menu-new" aria-label="新建并打开 Hermes 对话">新建 Hermes 对话</button><button type="button" data-action="associate-studio" aria-label="关联已有 Hermes 对话或群聊">关联 Hermes 对话或群聊</button><button type="button" data-action="associate-hermes-room" aria-label="管理 Hermes 群聊">管理 Hermes 群聊</button></div></div></div>
+    <div class="sac-chat-menu-anchor" data-chat-menu-anchor>
+      <div class="sac-session-actions" role="group" aria-label="会话操作">
+        <button type="button" data-action="chat-menu-new" aria-label="新建 Hermes 对话" title="新建 Hermes 对话">新建<span>对话</span></button>
+        <button type="button" data-action="associate-studio" aria-label="关联已有 Hermes 对话或群聊" title="关联已有 Hermes 对话或群聊" aria-haspopup="dialog">关联<span>对话</span></button>
+        <button type="button" data-action="associate-hermes-room" aria-label="管理 Hermes 群聊" title="管理 Hermes 群聊" aria-haspopup="dialog"><span>管理</span>群聊</button>
+      </div>
+    </div>
+    <div class="sac-session-line"><label class="sac-current-chat"><span class="sac-session-kind" data-current-session-kind data-kind="hermes">AI 对话</span><select data-thread-selector aria-label="当前会话"></select></label><span class="sac-connection" data-connection title="Bridge 未配对"><span data-connection-label>未配对</span><button type="button" data-action="reconnect-hermes" aria-label="重新连接 Hermes" title="重新连接 Hermes" hidden>↻</button></span></div></div>
   </header>
   ${taskIntegration?'<button type="button" class="sac-task-reader-link" data-action="read-task-document" aria-label="用 Reader 阅读这篇文档" hidden>用 Reader 阅读这篇文档</button>':''}
   <div class="sac-status-alert" data-status-alert role="status" aria-live="polite" hidden><span data-status></span><span data-pending-chats hidden></span><button type="button" data-action="review-send" aria-label="只读核对原 Hermes 会话" hidden>读取原会话核对</button><button type="button" data-action="confirm-send-reviewed" aria-label="确认已核对此轮结果" hidden>我已核对此轮</button><button type="button" data-action="retry-connection" aria-label="重新连接 Hermes" hidden>重连</button><button type="button" data-action="open-associated-chat" aria-label="打开刚关联的对话" hidden>打开对话</button><button type="button" data-action="dismiss-status" aria-label="关闭状态提示">×</button></div>
@@ -215,13 +222,15 @@ export function chatShellContents(taskIntegration:boolean):string {
   <main data-messages data-chat-only class="sac-main" aria-live="polite"></main>
   <div data-references data-chat-only class="sac-reference-chips" hidden aria-label="引用篮子"></div>
   <section class="sac-model-settings" data-model-settings data-chat-only aria-label="会话模型与思考设置" hidden></section>
-  <form class="sac-composer" data-chat-only data-composer><div class="sac-composer-resize" data-composer-resize role="separator" aria-orientation="horizontal" aria-label="调整消息输入框高度" aria-valuemin="38" aria-valuemax="240" aria-valuenow="38" tabindex="0" title="上下拖动调整输入框高度"></div><div class="sac-mention-wrap"><textarea placeholder="输入消息…" aria-label="消息" rows="1"></textarea><div data-mention-list class="sac-mention-list" hidden role="listbox" aria-label="可用引用"></div></div><div class="sac-toolbar"><div class="sac-tools"><button type="button" class="sac-tool" data-action="add-reference" aria-label="引用当前选区"><span>引用选区</span></button><button type="button" class="sac-tool" data-action="mention-reference" aria-label="选择已捕获引用" aria-haspopup="listbox"><span>@ 引用</span></button><button type="button" class="sac-tool" data-action="snapshot" aria-label="刷新当前文档上下文"><span aria-hidden="true">↻</span><span>上下文</span></button>${selectionTask}</div><button type="button" class="sac-send-stop" data-action="send-stop" aria-label="发送"><span data-send-icon aria-hidden="true">↑</span><span data-generating-indicator class="sac-thinking-indicator" hidden aria-live="polite"><i></i><i></i><i></i></span></button></div></form>
+  <form class="sac-composer" data-chat-only data-composer><div class="sac-composer-resize" data-composer-resize role="separator" aria-orientation="horizontal" aria-label="调整消息输入框高度" aria-valuemin="38" aria-valuemax="240" aria-valuenow="38" tabindex="0" title="上下拖动调整输入框高度"></div><div class="sac-mention-wrap"><textarea placeholder="输入消息…" aria-label="消息" rows="1"></textarea><div data-mention-list class="sac-mention-list" hidden role="listbox" aria-label="可用引用"></div></div><div class="sac-toolbar"><div class="sac-tools"><button type="button" class="sac-tool" data-action="add-reference" aria-label="引用当前选区"><span>引用选区</span></button><button type="button" class="sac-tool" data-action="mention-reference" aria-label="选择已有引用" aria-haspopup="listbox"><span>@ 引用</span></button><button type="button" class="sac-tool" data-action="snapshot" aria-label="更新引用内容" title="重新读取当前文档，不改动已选的引用。发送时也会自动读取。"><span>更新引用内容</span></button>${selectionTask}</div><button type="button" class="sac-send-stop" data-action="send-stop" aria-label="发送"><span data-send-icon aria-hidden="true">↑</span><span data-generating-indicator class="sac-thinking-indicator" hidden aria-live="polite"><i></i><i></i><i></i></span></button></div></form>
   <section data-dock-model-chat aria-label="模型对话" hidden></section>
 `; }
 
 function esc(value:string):string { return value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!)); }
 
-export function renderEmptyStateMarkup():string { return `<div class="sac-empty">${hermesMark('sac-empty-icon')}<h2>一起处理当前文档</h2><p>围绕正在编辑的内容，随时开始协作。</p><div class="sac-empty-capabilities"><span class="sac-empty-capability"><i aria-hidden="true">＠</i>引用选区聚焦重点</span><span class="sac-empty-capability"><i aria-hidden="true">↻</i>刷新当前有界上下文</span><span class="sac-empty-capability"><i aria-hidden="true">↗</i>延续 Hermes 对话</span><button type="button" class="sac-empty-room" data-action="bind-hermes-room"><i aria-hidden="true"><svg viewBox="0 0 20 20" width="16" height="16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"><circle cx="7" cy="7" r="3"/><path d="M1.5 16c0-5.5 11-5.5 11 0M13 4a3 3 0 0 1 0 6m2 2q3.5 1 3.5 4"/></svg></i>管理 Hermes 群聊</button></div></div>`; }
+export function renderEmptyStateMarkup():string {
+  return `<div class="sac-empty">${hermesMark('sac-empty-icon')}<h2>一起处理当前文档</h2><p>直接输入问题，或在文档里选中文字，点「引用选区」提问。</p></div>`;
+}
 
 export function renderReferenceBasketMarkup(references:Reference[]):string {
   if(!references.length)return '';

@@ -13,7 +13,7 @@ type Options = Parameters<typeof readerNotePicker>[0];
 type Results = { items: ReaderSourceCandidate[]; hasMore: boolean };
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 
-function mount(t: TestContext, overrides: Partial<Pick<Options, 'selection' | 'search' | 'change'>> = {}) {
+function mount(t: TestContext, overrides: Partial<Pick<Options, 'selection' | 'search' | 'change' | 'listNotebooks'>> = {}) {
   const dom = new JSDOM('<button id="trigger" data-reader-note-picker>切换笔记</button>', { pretendToBeVisual: true });
   t.after(() => dom.window.close());
   const doc = dom.window.document;
@@ -197,4 +197,26 @@ test('a pending change accepts one confirmation, keeps focus, and unlocks recove
   h.restore.click();
   h.confirm.click();
   assert.deepEqual(writes, [second.documentId, null]);
+});
+
+test('同路径同名笔记在列表、使用中和确认处能区分，切换前说明其他项目也会切换',async t=>{
+ const h=mount(t,{
+   selection:{...defaultSelection,linked:true,documentId:first.documentId,title:first.title},
+   search:async()=>({items:[first,{...second,path:first.path}],hasMore:false})
+ });
+ await settle();
+ const location=(id:string)=>h.result(id).querySelector('small')!.textContent;
+ assert.notEqual(location(first.documentId),location(second.documentId));
+ assert.equal(h.overlay.querySelector('[data-reader-note-current-path]')!.textContent,location(first.documentId));
+ h.result(second.documentId).click();
+ assert.equal(h.overlay.querySelector('[data-reader-note-target-path]')!.textContent,location(second.documentId));
+ assert.match(h.overlay.querySelector('[data-reader-note-scope]')!.textContent!,/其他项目.*切换/);
+ h.confirm.click();await settle();assert.deepEqual(h.changes,[second.documentId]);
+});
+
+test('同一资料里的同名同类笔记可区分，未展开关联文档时不发起搜索',async t=>{
+ const h=mount(t,{listNotebooks:async()=>[first,second].map(({title,documentId})=>({title,documentId,kind:'blank'}))});
+ await settle();
+ assert.notEqual(h.result(first.documentId).textContent,h.result(second.documentId).textContent);
+ assert.deepEqual(h.searches,[]);
 });

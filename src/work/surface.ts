@@ -33,18 +33,11 @@ input[data-date-picker]::-webkit-calendar-picker-indicator{pointer-events:none;o
 }
 .sac-choice:has([aria-expanded=true])::after{top:calc(50% - 2px);transform:rotate(225deg)}
 .sac-choice-list{
-  display:block;position:fixed;box-sizing:border-box;inset:auto;z-index:3;margin:0;
+  display:block;position:fixed;box-sizing:border-box;inset:auto;z-index:3;margin:0;-webkit-app-region:no-drag;
   padding:4px;overflow:auto;overscroll-behavior:contain;scroll-padding-block:4px;
   background:var(--b3-theme-background);color:var(--b3-theme-on-background);font:inherit;font-size:13px;
   white-space:normal;text-align:start;line-height:1.5;border:1px solid color-mix(in srgb,currentColor 14%,transparent);border-radius:12px;
   box-shadow:0 6px 20px color-mix(in srgb,var(--b3-mask-background) 38%,transparent),0 2px 5px color-mix(in srgb,currentColor 7%,transparent)
-}
-@supports (position-anchor:--sac-field) and (position-try-fallbacks:flip-block){
-  .sac-choice-list{
-    inset:auto auto auto anchor(left);top:anchor(bottom);margin-block:4px;
-    position-try-fallbacks:flip-block,flip-inline,flip-block flip-inline;
-    position-visibility:anchors-visible
-  }
 }
 .sac-choice-list [role=option]{
   display:flex;align-items:center;gap:10px;box-sizing:border-box;min-height:32px;cursor:pointer;
@@ -85,7 +78,7 @@ input[data-date-picker]::-webkit-calendar-picker-indicator{pointer-events:none;o
     }
     ${dropdown}::picker(select){
       box-sizing:border-box;min-inline-size:min(max(138px,anchor-size(width)),calc(100vi - 16px));
-      max-inline-size:min(max(380px,anchor-size(width)),calc(100vi - 16px));max-block-size:min(360px,calc(100vb - 16px));
+      max-inline-size:min(max(380px,anchor-size(width)),calc(100vi - 16px));max-block-size:min(var(--sac-picker-space,360px),calc(100vb - 16px));
       margin-block:4px;padding:4px;overflow:auto;overscroll-behavior:contain;scroll-padding-block:4px;
       background:var(--b3-theme-background);color:var(--b3-theme-on-background);
       border:1px solid color-mix(in srgb,currentColor 14%,transparent);border-radius:12px;

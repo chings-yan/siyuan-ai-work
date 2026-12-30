@@ -735,8 +735,13 @@ test('a rejected run retries only on request, using exactly the rejected operati
 test('replacing a usable set requires confirmation; cancel preserves saved progress', async t => {
   const h = fixture(t, deck({ratings: ['known', null]}));
   await tick();
-  h.button('regenerate').click(); assert.equal(h.requests.length, 0);
+  const regenerate=h.button('regenerate');
+  assert.equal(regenerate.closest('details'),null);
+  assert.equal(regenerate.parentElement,h.q('footer'));
+  assert.match(regenerate.textContent!,/重新出题/);
+  regenerate.click(); assert.equal(h.requests.length, 0);
   h.button('cancel-replace').click();
+  assert.equal(h.doc.activeElement,regenerate);
   assert.equal(h.q('question')?.textContent, cards[1].question);
   h.button('regenerate').click(); h.button('confirm-replace').click(); await tick();
   assert.deepEqual(h.requests.map(r => r.replaces), [firstOp]);

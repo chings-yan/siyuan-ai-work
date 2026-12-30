@@ -1,6 +1,5 @@
 import {setChoices} from '../select-options.ts';
-import {connectionFailureMessage} from '../status.ts';
-import {interruptedRead} from '../transport.ts';
+import {connectionHint} from '../connection-hint.ts';
 import {BridgeError} from '../bridge.ts';
 import {connectionAdvice,connectionLabel} from '../work/connection-settings.ts';
 import type {ReaderAiConnectionCatalog,ReaderAiConnectionChoice,ReaderAiService} from './ai-service.ts';
@@ -25,13 +24,7 @@ function serviceAdvice(row:ReaderAiConnectionCatalog['unavailable'][number]):str
  return connectionLabel(row)+' · '+connectionAdvice(row);
 }
 function readError(error:unknown) {
- if(error instanceof BridgeError){
-  if(error.code==='origin_denied')return 'Bridge 拒绝了当前思源来源。请在「全局设置 → Hermes 连接」中核对。';
-  if(error.status===401||error.status===403)return 'Bridge 配对凭证未通过。请在「全局设置 → Hermes 连接」中核对现有配对。';
- }
- if(interruptedRead(error))return connectionFailureMessage(error);
- if(error instanceof TypeError)return '未能连接本机 Bridge。请检查原 Bridge 是否正在运行。';
- return error instanceof Error?error.message:'未能读取本机 Bridge 连接列表。';
+ return connectionHint(error)??'暂时无法读取 Hermes 连接，请稍后刷新。';
 }
 
 /** Rechecks only the authenticated catalog. Signing grants and retrying chat writes are separate operations. */
@@ -113,7 +106,11 @@ export class ReaderChatConnections {
   const supported=catalog.unavailable.filter(row=>row.kind!=='legacy-api');
   if(previous&&!matching.length){this.notice('未找到原连接的身份或配对，请核对后选择新会话连接。');return;}
   const rows=matching.length?matching:supported.length?supported:catalog.unavailable;
-  this.notice(rows.map(serviceAdvice).join('\n')||'Bridge 已响应，尚未列出可新建聊天的 Hermes 服务。');
+  // A pinned choice takes priority. Otherwise prefer the local app over
+  // unconfigured optional services. Keep all diagnoses in connection settings.
+  const problem=rows.find(row=>row.id==='hermes-local'&&row.kind==='serve')??
+    rows.find(row=>row.state!=='auth_missing')??rows[0];
+  this.notice(problem?serviceAdvice(problem):'已完成配对，未找到可用的 Hermes 服务。请打开 Hermes 后刷新。');
  }
  private refreshLabel='刷新连接';
  showDirectory(show:boolean){

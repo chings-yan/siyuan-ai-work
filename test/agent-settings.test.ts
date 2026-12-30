@@ -29,6 +29,7 @@ test('global entry keeps Hermes and Agent choices reachable, resolves the real m
   for(const id of ['hermes','agents','model-providers'])assert.ok(button(id));
   button('hermes').click();assert.equal(doc.querySelector<HTMLElement>('[data-settings-pane=hermes]')!.hidden,false);
   button('agents').click();await next();assert.equal(probes,0);
+  assert.match(doc.querySelector('[data-agent-mode]')!.closest('label')!.parentElement!.textContent!,/默认助手[\s\S]*保存[\s\S]*新对话/);
   choose('[data-agent-mode]','codex');await next();
   assert.equal(doc.querySelector<HTMLSelectElement>('[data-agent-model]')!.value,model.identity);
   const effort=doc.querySelector<HTMLSelectElement>('[data-agent-effort] select')!;

@@ -59,7 +59,7 @@ test('日历和待办只有一个筛选入口，共用一次日志读取，未�
   const f=await setup(t);
   assert.equal(f.root.querySelector('em'),null);
   assert.deepEqual(f.events(),['a','b']);
-  assert.equal(f.find('[data-agenda-action=day]').textContent,'+2');
+  assert.equal(f.find('[data-agenda-action=day]').textContent,'另 2 项');
   assert.deepEqual(f.counters,{catalog:1,journal:1,history:0});
   f.requests.length=0;await f.filter('阅读');
   assert.deepEqual(f.events(),['a']);assert.deepEqual(f.rows(),['e','a']);

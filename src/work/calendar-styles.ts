@@ -5,12 +5,15 @@ export const calendarStyles=`
   ${surfaceTokens}
   --cal-green:var(--b3-card-success-color,#249568);
   --cal-orange:var(--b3-card-warning-color,#c37a25);
-  position:fixed;inset:0;width:min(790px,calc(100vw - 24px));max-width:none;max-height:calc(100dvh - 32px);
+  --cal-inset:max(var(--cal-safe-top,0px),env(titlebar-area-height,0px),env(safe-area-inset-top,0px));
+  --cal-height:calc(100dvh - var(--cal-inset));
+  position:fixed;inset:var(--cal-inset) 0 0;width:min(790px,calc(100vw - 24px));max-width:none;max-height:calc(var(--cal-height) - 32px);
   border:1px solid var(--hwb-line);border-radius:20px;padding:0;margin:auto;box-sizing:border-box;overflow:auto;
   box-shadow:var(--b3-dialog-shadow,0 22px 72px color-mix(in srgb,var(--hwb-ink) 22%,transparent));
   font-variant-numeric:tabular-nums;overscroll-behavior:contain;container-type:inline-size;
 }
-.hwb-calendar::backdrop{background:var(--b3-mask-background,color-mix(in srgb,var(--hwb-ink) 16%,transparent))}
+dialog.hwb-calendar{-webkit-app-region:no-drag}
+.hwb-calendar::backdrop{top:var(--cal-inset,0px);touch-action:none;background:var(--b3-mask-background,color-mix(in srgb,var(--hwb-ink) 16%,transparent))}
 .hwb-calendar[data-inline]{
   position:relative;isolation:isolate;inset:auto;width:100%;height:100%;min-width:0;min-height:0;max-height:none;
   margin:0;border:0;border-radius:0;box-shadow:none

@@ -1,7 +1,7 @@
 import {bindDates} from '../work/date-menu.ts';
 import type {TodoPlan} from './service.ts';
 import {todayKey} from './date.ts';
-import {alarmTime,deadlineOf,nextRepeatDay,reminderNames,repeatLabel,repeatNames,timingError,validDate} from './timing.ts';
+import {alarmTime,deadlineOf,nextRepeatDay,reminderNames,repeatLabel,repeatNames,shiftEndDay,timingError,validDate} from './timing.ts';
 
 type Timing=Pick<TodoPlan,'deadline'|'repeat'|'reminder'>;
 const repeatChoices={
@@ -121,7 +121,11 @@ function previewLabel(plan:TodoPlan,details:HTMLElement){
     const anchor=(plan.due||plan.deadline)?.slice(0,10);
     const repeatDay=anchor===details.dataset.repeatAnchor?Number(details.dataset.repeatDay):undefined;
     const next=nextRepeatDay({...plan,repeatDay},false,now);
-    if(next)parts.push((plan.repeat.startsWith('after-')?'若今天完成，下次 ':'下次 ')+date(next)+' 周'+'日一二三四五六'[new Date(next+'T12:00').getDay()]);
+    if(next){
+      const end=shiftEndDay(plan,next);
+      const label=(day:string)=>date(day)+' 周'+'日一二三四五六'[new Date(day+'T12:00').getDay()];
+      parts.push((plan.repeat.startsWith('after-')?'若今天完成，下次 ':'下次 ')+label(next)+(end?'–'+label(end):''));
+    }
   }
   return parts.join(' · ');
 }
@@ -136,14 +140,15 @@ export function refreshTimeFields(form:HTMLFormElement){
   try{
     const timing=timeFieldValues(form);
     label=timeLabel(timing.deadline||'',timing.reminder,timing.repeat);
-    preview=previewLabel({...timing,due:currentDue(form)},details);
+    const due=currentDue(form),end=input(form,'endDay')?.value;
+    preview=previewLabel({...timing,due,endDay:due&&end&&end!==due.slice(0,10)?end:undefined},details);
   }catch(error){preview=error instanceof Error?error.message:'请检查日期和重复设置。';}
   if(summary.textContent!==label)summary.textContent=label;
   if(status.textContent!==preview)status.textContent=preview;
 }
 function changed(e:Event){
   const field=e.target as HTMLInputElement;
-  if(field.form && /^(?:day|clock|date|allDay|start|deadlineDay|deadlineClock|reminder|repeat|repeatWeekday|repeatInterval)$/.test(field.name))
+  if(field.form && /^(?:day|endDay|clock|date|allDay|start|deadlineDay|deadlineClock|reminder|repeat|repeatWeekday|repeatInterval)$/.test(field.name))
     refreshTimeFields(field.form);
 }
 export function bindTimeFields(form:HTMLFormElement){
