@@ -17,6 +17,7 @@ env:
   EXPECTED_SHA: ${{ github.sha }}
   REVIEWED_COPY_SHA256: 41e7666d676f61e61a21dd061998086c2db6334a23e0047d0bf0d7060e2d7eb0
   REVIEWED_COPY_BYTES: '3734'
+  REVIEWED_SUMMARY_SHA256: 7dde937107a60b0e5ff05fe4e283309874249779cb8153a5c6af0b784860feff
 
 jobs:
   verify:
@@ -46,12 +47,12 @@ jobs:
           [[ "$GITHUB_WORKFLOW_REF" == "chings-yan/siyuan-ai-work/$workflow@refs/heads/main" ]]
           [[ "$GITHUB_WORKFLOW_SHA" == "$EXPECTED_SHA" && "$(git rev-parse HEAD)" == "$EXPECTED_SHA" ]]
           parents=$(git show --no-patch --format=%P HEAD)
-          [[ "$parents" == '5025f47bbafe106c86421368e6bb13f8b00f4fa4' ]] || { echo 'Expected one parent at the reviewed 0.4.86 release commit.' >&2; exit 1; }
+          [[ "$parents" == '189c61226cfd62b478b3340486e8b1672f9bb008' ]] || { echo 'Expected one parent at the reviewed, unpublished 0.4.87 candidate.' >&2; exit 1; }
           checkout_status=$(git -c core.filemode=true status --porcelain=v1 --untracked-files=all --ignored)
           [[ -z "$checkout_status" ]] || { echo 'Checkout files or executable modes differ from the commit.' >&2; exit 1; }
           changed=$(git diff --name-only HEAD^1 HEAD -- "$workflow")
           [[ "$changed" == "$workflow" ]] || { echo 'This main commit did not change the release workflow.' >&2; exit 1; }
-          git diff --quiet HEAD^1 HEAD -- .github/workflows ':(exclude).github/workflows/publish-0.4.87.yml' || { echo 'A historical release workflow changed.' >&2; exit 1; }
+          git diff --quiet HEAD^1 HEAD -- . ':(exclude).github/workflows/publish-0.4.87.yml' || { echo 'The workflow-only correction changed previously reviewed files.' >&2; exit 1; }
           tree=$(git rev-parse 'HEAD^{tree}')
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
       - name: Prepare Node.js 24
@@ -95,6 +96,8 @@ jobs:
           new TextDecoder('utf-8', { fatal: true }).decode(readme);
           assert.deepEqual(readme, readFileSync('RELEASE.md'));
           assert.equal(createHash('sha256').update(readme).digest('hex'), process.env.REVIEWED_COPY_SHA256);
+          const body = readme.toString('utf8').split('\n### 0.4.87 ')[1].split('\n### ')[0].split('\n').slice(1).join('\n').trim();
+          assert.equal(createHash('sha256').update(body).digest('hex'), process.env.REVIEWED_SUMMARY_SHA256);
           VERIFY_IDENTITY
       - name: Install locked dependencies
         run: npm ci --no-audit --no-fund
@@ -259,7 +262,7 @@ jobs:
           const sha = bytes => createHash('sha256').update(bytes).digest('hex');
           assert.equal(sha(full), process.env.REVIEWED_COPY_SHA256);
           const body = full.toString('utf8').split('\n### 0.4.87 ')[1].split('\n### ')[0].split('\n').slice(1).join('\n').trim();
-          assert.equal(sha(body), 'd72133e36b61836d94eb267f64f2c63d00772e6dc8db2dc8645850c02a124ca7');
+          assert.equal(sha(body), process.env.REVIEWED_SUMMARY_SHA256);
           writeFileSync('release/updates.md', body, { flag: 'wx' });
           VERIFY_SUMMARY
       - name: Verify the draft assets and publish once at the exact main commit
