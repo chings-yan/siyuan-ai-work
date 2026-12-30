@@ -1076,3 +1076,48 @@ test('单一资料不重复展示目录和空分类，修复 EPUB 目录与导�
     assert.equal(picker.dataset.navigationCopy,'false');
   }finally{f.close();}
 });
+
+test('从项目标题直接更改计划周期、多个标签和分组，保留当前面板，标签能检索和移除',async()=>{
+  const calls:string[]=[];
+  const f=fixture([work(A,'招聘配置'),work(B,'读书会')],{
+    setPeriod:async(id,next,previous,current)=>{assert.ok(current());calls.push(id+next?.end);},
+    setTags:async(id,next,previous,current)=>{assert.ok(current());calls.push(id+next.join('、'));},
+    setGroup:async(id,next,previous,current)=>{assert.ok(current());calls.push(id+next);},
+  });
+  const edit=(action:string)=>f.button('[data-work-meta] [data-page-action='+action+']');
+  const input=(selector:string)=>f.root.querySelector<HTMLInputElement>(selector)!;
+  try{
+    await f.page.refresh();f.enter(A).click();
+    const pane=f.root.querySelector('[data-workspace-screen]')!;
+    edit('edit-period').click();
+    input('[name=periodEnd]').value='2027-01-02';
+    f.button('[data-page-action=save-period]').click();await tick();
+    assert.equal(f.dom.window.document.activeElement,edit('edit-period'));
+    assert.match(edit('edit-period').textContent!,/2027\/1\/2/);
+    edit('work-tags').click();
+    f.button('[data-project-tag="工作"]').click();
+    const field=input('[data-tag-search]');
+    field.value='春招';field.dispatchEvent(new f.dom.window.Event('input'));
+    field.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'Enter'}));
+    f.button('dialog [type=submit]').click();await tick();
+    assert.match(edit('work-tags').textContent!,/工作.*春招/);
+    edit('work-tags').click();f.button('[data-chosen] [data-project-tag="工作"]').click();
+    f.button('dialog [type=submit]').click();await tick();
+    edit('work-group').click();
+    input('[data-work-group-input]').value='人事';
+    f.button('dialog [type=submit]').click();await tick();
+    assert.equal(edit('work-group').textContent,'人事');
+    assert.equal(pane,f.root.querySelector('[data-workspace-screen]'));
+    assert.deepEqual(calls,[A+'2027-01-02',A+'工作、春招',A+'春招',A+'人事']);
+    f.button('[data-section=documents]').click();edit('work-tags').click();
+    f.button('[data-project-tag="生活"]').click();f.button('dialog [data-cancel]').click();
+    assert.equal(edit('work-tags').textContent,'春招');
+    f.button('[data-page-action=work-settings]').click();
+    assert.equal(f.root.querySelectorAll('[data-page-action=work-tags]').length,1);
+    assert.match(f.root.querySelector('[data-workspace-settings]')!.textContent!,/春招/);
+    f.page.show({kind:'home'});
+    const search=input('[data-work-search]');search.value='春招';
+    search.dispatchEvent(new f.dom.window.Event('input',{bubbles:true}));
+    assert.equal(f.root.querySelectorAll('[data-work-card]').length,1);assert.ok(f.enter(A));
+  }finally{f.close();}
+});

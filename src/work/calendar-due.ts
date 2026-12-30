@@ -89,5 +89,5 @@ export async function dueItems(service:Source,month:string,current:()=>boolean,g
     ...m.endDay&&{endDay:m.endDay},...m.workId&&{workId:m.workId},...m.endTime&&{endTime:m.endTime},...m.category&&{category:m.category},
     ...t.marker==='/'&&{inProgress:true},deadline:deadlineOf(m),...m.source&&{source:m.source}
   }),undefined,category,undefined,group);
-  return items.sort((x,y)=>Number(x.done)-Number(y.done)||(x.time||'~').localeCompare(y.time||'~'));
+  return items; // Sort after expansion, since a span can have a different time each day.
 }

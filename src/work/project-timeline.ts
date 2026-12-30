@@ -1,3 +1,4 @@
+import {taskStyle} from './task-tint.ts';
 import {bindDates} from './date-menu.ts';
 import {inPlan,planEndDay,planLabel} from '../todos/timing.ts';
 import {dayOffset} from '../todos/date.ts';
@@ -208,7 +209,7 @@ export class ProjectTimeline {
     const lane=drag('plan')?draw('plan'):'';
     const status='<i aria-hidden="true">'+(done?'✓':t.started?'–':'')+'</i>';
     const arrow=linked?'<svg aria-hidden="true" class="sac-time-dep" viewBox="0 0 16 16"><path d="M2 2v5q0 3 3 3h8m-4-4 4 4-4 4"/></svg>':'';
-    return '<div class="sac-time-row" data-time-id="'+t.id+'" '+(done?'data-done':'')+'>'+
+    return '<div class="sac-time-row" data-time-id="'+t.id+'"'+taskStyle(t.meta)+' '+(done?'data-done':'')+'>'+
       '<div class="sac-time-name">'+edit(status+arrow+'<span>'+safe(title)+'</span>')+'</div>'+
       '<div class="sac-time-track"'+lane+'>'+(marks||edit(safe(hint),'class="sac-time-out"',!plan&&!deadline?'plan':undefined))+'</div></div>';
   }

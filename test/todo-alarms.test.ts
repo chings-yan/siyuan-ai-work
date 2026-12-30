@@ -27,7 +27,7 @@ function fixture(){
   };
   const alarms:TodoAlarms[]=[];
   const make=(listen?:(fn:(event:CustomEvent)=>void)=>()=>void)=>{
-    const a=new TodoAlarms({key:'test',storage,api,listen,now:()=>new Date(now),openBlock:async id=>{opened.push(id);}});
+    const a=new TodoAlarms({key:'test',storage,api,listen,now:()=>new Date(now),editTask:async id=>{opened.push(id);}});
     alarms.push(a);
     a.start(win);
     return a;

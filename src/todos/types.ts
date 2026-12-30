@@ -27,8 +27,9 @@ export interface TodoKernel {
   links?(ids:readonly string[]):Promise<TodoLink[]>;
   get(id:string):Promise<NativeTodo|null>;
   create(parentId:string,title:string,box?:string,expectedRoot?:string):Promise<NativeTodo>;
+  prepareRename?(task:NativeTodo,title:string,doc:Document):Promise<()=>Promise<void>>;
   reparent?(task:NativeTodo,parent:NativeTodo|null,checkChild?:(id:string)=>void):Promise<NativeTodo>;
-  toggle(task:NativeTodo,done:boolean,strict?:boolean,restoreMarker?:'/'):Promise<NativeTodo>;
+  toggle(task:NativeTodo,done:boolean,strict?:boolean,restoreMarker?:'/'|' '):Promise<NativeTodo>;
 }
 // A snapshot of verified members of one selected workspace group. An empty
 // map means no matches, never "all". No metadata is copied into task records.

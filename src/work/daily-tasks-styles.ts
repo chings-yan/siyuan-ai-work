@@ -24,13 +24,15 @@ export const dailyTaskStyles=`
 .sac-daily-tasks :is([data-daily-action=edit],[data-daily-action=link]){text-align:left;min-width:0;flex:1;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 14px;color:var(--hwb-ink);font-size:14px;overflow-wrap:anywhere}
 .sac-daily-info,.sac-daily-tasks [data-daily-action=unlink]{font-size:12px;color:var(--hwb-label)}
 .sac-daily-tasks [data-daily-action=unlink]{flex:none;margin-inline-start:auto}
-.sac-daily-info i{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--hwb-project);margin-inline-end:5px}
+.sac-daily-info i{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--hwb-task,var(--hwb-label));margin-inline-end:5px}
 .sac-daily-tasks .sac-daily-dialog{box-sizing:border-box;width:min(450px,94vw);max-height:86vh;overflow:auto;padding:18px;
  background:var(--hwb-paper);color:var(--hwb-ink);border:1px solid var(--hwb-line);border-radius:15px;box-shadow:var(--b3-dialog-shadow,var(--hwb-raised));font:inherit}
 .sac-daily-dialog::backdrop{background:var(--b3-mask-background)}
 .sac-daily-dialog [hidden]{display:none!important}
 .sac-daily-dialog [data-daily-options]{max-height:44vh;overflow:auto;font-size:13px}
 .sac-daily-dialog [data-daily-match] button>span:last-child{font-size:13px;color:var(--hwb-link)}
+.sac-daily-dialog .plan-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.sac-daily-dialog [data-plan=dismiss]{display:inline-grid;place-items:center;width:32px;height:32px;color:var(--hwb-label)}
 .sac-daily-dialog .plan-editor{display:flex;flex-direction:column;gap:10px;font-size:14px;min-width:0}
 .sac-daily-dialog .plan-pair,.sac-daily-dialog .plan-submit,.sac-daily-dialog .plan-extras{display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap}
 .sac-daily-dialog .plan-editor label{display:grid;min-width:0;flex:1;grid-template-columns:minmax(0,1fr);gap:4px;color:var(--hwb-label);font-size:13px}

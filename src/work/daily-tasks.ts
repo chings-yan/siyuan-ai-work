@@ -1,3 +1,4 @@
+import {prepareNameChange,nameWarning} from '../todos/task-name.ts';
 import {linkWarning} from '../todos/document-picker.ts';
 import {reviewSchedule} from './schedule-review.ts';
 import {categoryNames} from '../category.ts';
@@ -14,7 +15,7 @@ import {safe} from './calendar-plan-view.ts';
 import {fieldsFor,fromMeta,moveDeadline,type ScheduleRow,type ScheduleService} from './calendar-schedule.ts';
 import {collected,DailyLinks,dailyPageSize,type DailyRef} from './daily-tasks-links.ts';
 import {trapDialogKey} from './dialog-focus.ts';
-import {projectStyle} from './project-color.ts';
+import {taskStyle} from './task-tint.ts';
 import type {StoragePort} from './store.ts';
 
 export {dailyTaskStyles} from './daily-tasks-styles.ts';
@@ -139,8 +140,8 @@ export class DailyTasks{
   private detail(meta:TodoMeta|undefined,names:ReadonlyMap<string,string>|undefined,done:boolean){
     const date=taskScheduleText(meta,done);
     const project=meta?.workId?names?.get(meta.workId)||'项目':'收集箱';
-    return '<span class="sac-daily-info">'+(meta?.workId?'<i'+projectStyle(meta.workId)+'></i>':'')+
-      safe(project)+(date?' · '+safe(date):'')+'</span>';
+    return '<span class="sac-daily-info"><i'+taskStyle(meta)+'></i>'+
+      safe(project)+(meta?.category?' · '+safe(meta.category):'')+(date?' · '+safe(date):'')+'</span>';
   }
   private line(ref:DailyRef,row?:ScheduleRow,names?:ReadonlyMap<string,string>){
     const task=row?.task;
@@ -216,9 +217,12 @@ export class DailyTasks{
       const doc=await this.document(),api=this.options.service,row=editor.row;
       if(row){
         await this.links.verify(doc,row.task,()=>this.here(doc));
+        const rename=await prepareNameChange(editor.form,api.kernel,row.task);
+        if(!this.here(doc))throw Error('日记已切换。');
         const saved=await api.reschedule(row.task,row.meta,planFor(row.meta,v),undefined,undefined,undefined,
           reviewSchedule(this.host,api.kernel,()=>this.here(doc)));
-        if(editor.documents?.dirty)try{await editor.documents.save();}catch{return linkWarning;}
+        if(editor.documents?.dirty)try{await editor.documents.save();}catch{return linkWarning+(rename?' 名称未修改。':'');}
+        if(rename)try{await rename();}catch{return nameWarning;}
         return '任务已更新'+scheduleNotice(saved);
       }
       if(v.workId&&!(await this.works(v.workId)).some(p=>!p.unavailable))throw Error('项目已变化，请重新选择。');
@@ -340,7 +344,7 @@ export class DailyTasks{
   }
   private click(el:HTMLButtonElement){
     const act=el.dataset.dailyAction,plan=el.dataset.plan;
-    if(act==='cancel'||plan==='cancel'){this.close();return;}
+    if(act==='cancel'||plan==='cancel'||plan==='dismiss'){this.close();return;}
     if(this.host.hasAttribute('aria-busy'))return;
     const doc=this.owner,page=this.visible;
     if(act==='refresh'){this.refresh();return;}

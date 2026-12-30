@@ -4,12 +4,12 @@ import {taskLabels} from '../todos/labels.ts';
 import type {VerifyGroupWork,WorkGroupScope} from '../todos/types.ts';
 import type {TodoMeta,TodoPlan,TodoService} from '../todos/service.ts';
 import {markDailyNotes,type DailyNoteLinks} from './daily-notes.ts';
-import {monthBars,barAttrs,barStyle,edges,gap} from './calendar-bars.ts';
+import {monthBars,monthTaskLimit,barAttrs,barStyle,edges,renderBars} from './calendar-bars.ts';
 import {CalendarDrag} from './calendar-drag.ts';
 import {eventDetails,moreLabel,safe} from './calendar-plan-view.ts';
 import {clockRange,slotLabel,visibleSlot,dayKeys,defaultCalendarView,fieldsFor,fromMeta,moveDeadline,type PlanView,type Scheduled,type ScheduleRow,type Slot} from './calendar-schedule.ts';
 import {readAgenda,type AgendaDay} from './home-agenda-data.ts';
-import {projectStyle} from './project-color.ts';
+import {taskStyle} from './task-tint.ts';
 import {monthOverview} from './calendar-overview.ts';
 import type {OpenCalendar} from './home-calendar.ts';
 
@@ -28,6 +28,7 @@ interface AgendaPort extends AgendaHost {
   visible():boolean;
 }
 type Undo={scheduleUndo?:ScheduleUndo;row:ScheduleRow;previous?:TodoMeta};
+const previewLines=8;
 const weekdays='一二三四五六日';
 const label=(day:string)=>Number(day.slice(5,7))+'月'+Number(day.slice(8))+'日';
 const card=(row:Scheduled,day:string,names?:ReadonlyMap<string,string>,daily=false,span?:number)=>{
@@ -42,7 +43,7 @@ const card=(row:Scheduled,day:string,names?:ReadonlyMap<string,string>,daily=fal
   const title='计划 '+(slot.endDay?slotLabel(slot):label(slot.day)+' '+time)+' · '+name+(category?' · '+category:'')+detail;
   const project=daily?(projectName?safe(projectName):meta?.workId?'':'未分配'):'';
   const notes=[limit,project,category===project?'':category].filter(Boolean).join(' · ');
-  return `<button type="button" data-event="${safe(task.id)}"${projectStyle(meta?.workId,barStyle(span??1))}${barAttrs(span??1)}${meta?.important?' data-important':''}${task.done?' data-finished':''}
+  return `<button type="button" data-event="${safe(task.id)}"${taskStyle(meta,barStyle(span??1))}${barAttrs(span??1)}${span===undefined&&part.start!==undefined?' data-timed':''}${meta?.important?' data-important':''}${task.done?' data-finished':''}
     title="${title}" aria-label="${taskLabels.edit} · ${title}" aria-haspopup="dialog">${span===undefined?'':edges(row,day)}<time${range?' data-range':''}>${time.slice(0,5)}${time.length>5?'<span>'+time.slice(5)+'</span>':''}</time><b>${progress}${name}</b>${notes?'<small>'+notes+'</small>':''}</button>`;
 };
 
@@ -106,7 +107,7 @@ export class HomeAgenda {
       this.paint(today,'正在读取日程…');
     }
     try{
-      const days=await readAgenda(this.api,start,end,current,category,options,group,view==='day'?8:view==='week'?3:2);
+      const days=await readAgenda(this.api,start,end,current,category,options,group,view==='week'?3:previewLines,view);
       if(!current())return;
       this.days=days;
       this.paint(today);
@@ -126,15 +127,17 @@ export class HomeAgenda {
     const offset=month||daily?(new Date(this.dates[0]+'T12:00').getDay()+6)%7:0;
     const axis=month?'<div class="hc-weekdays" aria-hidden="true">'+[...weekdays].map(w=>'<span>周'+w+'</span>').join('')+'</div>':'';
     const names=this.days.size?this.group?.works??this.port.projectNames?.():undefined;
-    const bars=month?monthBars(this.dates,d=>this.days.get(d)?.rows):undefined;
+    // The dashboard has no fixed viewport. Bound its preview like the daily agenda.
+    const max=(i:number)=>monthTaskLimit(this.days.get(this.dates[i])?.total??0,previewLines);
+    const bars=month?monthBars(this.dates,d=>this.days.get(d)?.rows,max):undefined;
     const cells=this.dates.map((day,index)=>{
       const group=this.days.get(day),total=group?.total??0,rows=group?.rows??[];
       const lanes=bars?.[index];
-      const cards=lanes?(lanes.length&&!lanes[0]?gap:'')+lanes.map(({row,span})=>card(row,day,names,false,span)).join(''):
+      const cards=lanes?renderBars(lanes,({row,span})=>card(row,day,names,false,span)):
         rows.map(row=>card(row,day,names,daily)).join('');
       const current=day===today,selected=day===this.selected;
       const count=total?' · '+total+' 项日程，已完成 '+group!.done+' 项':'';
-      const more=total-rows.length;
+      const more=total-(month?Math.min(rows.length,max(index)):rows.length);
       const weekday=weekdays[(index+offset)%7];
       const dateText=daily?'当天任务 · 已完成 '+(group?.done??0)+' / '+total:
         (month?'':'<span>周'+weekday+'</span>')+'<b>'+Number(day.slice(-2))+'</b>';

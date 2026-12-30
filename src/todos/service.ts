@@ -25,6 +25,7 @@ export interface TodoPlan extends TodoSchedule {
   repeat?:RepeatRule;
   category?:string; important?:boolean; note?:string }
 export interface TodoFields extends TodoPlan { workId?:string }
+export type TransferReceipt={from:string;to:string;id:string;members:Map<string,TodoMeta['projectOrder']>};
 export interface TodoMeta extends TodoFields {
   // Plain links are independent of scheduling and of SiYuan block nesting.
   related?:string[];
@@ -286,6 +287,71 @@ export class TodoService {
     if(globalThis.navigator?.locks)return navigator.locks.request('hermes-'+TODO_KEY,
       async()=>move(decode(await this.store.loadData(TODO_KEY))));
     return move(await this.read());
+  }
+  // Changing an open marker must never complete a recurring occurrence or
+  // fire its completion effects. Completed rows use the normal reopen path.
+  async setOpenMarker(task:NativeTodo,workId:string,marker:'/'|' '){
+    if(!validId(workId)||task.done||!['/',' '].includes(marker))throw Error('请刷新后重新设置任务状态。');
+    const state=await this.read(),meta=state.items[task.id];
+    assertCollected(state,task);
+    if(meta?.workId!==workId||meta.rootId!==task.rootId||meta.box!==task.box)throw Error('任务归属已变化，请刷新后重试。');
+    const saved=await this.kernel.toggle(task,false,true,marker);
+    if(saved.done||saved.marker!==marker)throw Error('任务状态未确认，请检查原文。');
+    this.onChanged?.(state);
+    return saved;
+  }
+  // Move ownership in the local journal. Preserve native blocks, document
+  // references and times. Never let the ordinary batch edit unlink edges.
+  async transfer(task:NativeTodo,from:string,to:string,current:()=>boolean,
+    approval?:TransferReceipt,undo=false){
+    const stale=()=>Error('项目或任务已变化，请刷新后重新移动。');
+    if(!validId(from)||!validId(to)||from===to||!validId(task.id)||undo&&!approval)throw stale();
+    let receipt:TransferReceipt|undefined,saved:TodoState|undefined;
+    await changeLocal(this.store,TODO_KEY,async raw=>{
+      if(!current())throw stale();
+      const links={linked:false,related:false};
+      const state=decode(raw,links);
+      const tree=await readProjectTree(this.kernel,state,from,current,task);
+      const [native]=await readTreeRows(this.kernel,state,from,tree,[task.id],current);
+      if(!sameNative(task,native)||!current())throw stale();
+      const members=new Map<string,TodoMeta['projectOrder']>([[task.id,state.items[task.id].projectOrder]]);
+      for(const id of members.keys()){
+        const node=tree.nodes.get(id)!;
+        for(const child of node.children)members.set(child,state.items[child].projectOrder);
+      }
+      receipt={from,to,id:task.id,members};
+      const position=(id:string,order?:TodoMeta['projectOrder'])=>
+        id!==task.id&&order?.parentId&&members.has(order.parentId)?order:undefined;
+      if(approval){
+        if(approval.id!==task.id||approval.from!==(undo?to:from)||approval.to!==(undo?from:to)||
+          approval.members.size!==members.size)throw stale();
+        for(const [id,order] of members){
+          if(!approval.members.has(id))throw stale();
+          const expected=undo?position(id,approval.members.get(id)):approval.members.get(id);
+          if(expected?.index!==order?.index||expected?.parentId!==order?.parentId)throw stale();
+        }
+      }
+      if(links.linked||links.related)for(const id in state.items){
+        const m=state.items[id];
+        if(!m.dependsOn?.length&&!m.related?.length)continue;
+        const crosses=(peer:string)=>members.has(peer)!==members.has(id);
+        if(m.dependsOn?.some(crosses)||m.related?.some(crosses))
+          throw Error('这次移动会断开任务依赖或关联。请先在项目的「关系图」中调整，再移动。');
+      }
+      // Never wait for a dialog while holding the local write lock.
+      if(!approval&&(members.size>1||task.parentId))return raw;
+      const items={...state.items};
+      for(const id of members.keys()){
+        const row=items[id]={...items[id],workId:to};
+        const prior=undo?approval?.members.get(id):position(id,row.projectOrder);
+        if(prior)row.projectOrder=prior;else delete row.projectOrder;
+      }
+      if(!current())throw stale();
+      saved=decode({...state,items});
+      return saved;
+    });
+    if(saved)this.onChanged?.(saved);
+    return {confirm:!saved,receipt:receipt!};
   }
   async toggle(task:NativeTodo,group?:WorkGroupScope,expected?:TodoMeta|null,skip=false):Promise<NativeTodo> {
     const finish=!task.done&&!task.undoRepeat&&!task.undoReopen?this.captureCompletion?.(task.id):undefined;

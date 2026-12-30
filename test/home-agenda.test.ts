@@ -76,7 +76,11 @@ test('首页默认展示当月，和任务共用一次设置读取。空白、�
   assert.deepEqual(f.counts.queries.find(q=>!q.scopes)?.ids,['a','d']);
   assert.ok(f.el('[data-agenda-view=month][aria-pressed=true]'));
   assert.equal(f.el('.hc-date b').textContent,'2028年3月');
-  assert.ok(f.el('[data-calendar-mode=heat][aria-pressed=false]'));
+  const mode=f.el('.hc-views + [data-calendar-mode=heat][aria-pressed=false]');
+  assert.equal(mode.textContent!.trim(),'热力图');
+  assert.ok(mode.querySelector('svg[aria-hidden=true]'));
+  assert.equal(f.root.querySelectorAll('[data-calendar-mode=heat]').length,1);
+  assert.equal(f.root.querySelector('.hc-actions [data-calendar-mode]'),null);
   assert.equal(f.root.querySelector('[data-page-action=calendar],[data-calendar-mode=plan],[data-trend-action=plan]'),null);
   assert.doesNotMatch(f.el('.hc-head').textContent!,/排期|完整日历/);
   assert.equal(f.root.querySelectorAll('[data-trend-action=expand]').length,1);
@@ -102,6 +106,8 @@ test('使用记录按需读取，来回切换不遗留年图、监听器，保�
   const f=fixture(t);await f.show();
   await f.click('[data-calendar-mode=heat]');
   assert.ok(f.el('[data-period=month][aria-pressed=true]'));
+  assert.equal(f.el('.hc-head h2').textContent,'热力图');
+  assert.equal(f.el('.hc-periods + [data-calendar-mode=heat]').textContent,'返回日程');
   assert.equal(f.counts.history,1);
   await f.click('[data-period=year]');await f.click('[data-metric=inputChars]');
   assert.equal(f.root.querySelectorAll('[data-trend-day]').length,366);
@@ -274,9 +280,14 @@ test('月视图复用新增、改期、撤销和日程溢出入口，切换热�
   const f=fixture(t);
   f.data.items.b={...f.data.items.b,due:today};
   f.data.items.c={...f.data.items.a,due:today+'T11:00',endTime:undefined};
+  for(let n=0;n<6;n++){
+    const id='late'+n;f.data.items[id]={...f.data.items.c,due:today+'T19:00'};
+    f.tasks.push({...f.tasks[0],id});
+  }
   await f.show();await f.click('[data-agenda-view=month]');
   const first=f.column(today);
-  assert.equal(f.root.querySelectorAll(first+' [data-event]').length,2);
+  assert.equal(f.root.querySelectorAll(first+' [data-event]').length,7);
+  assert.equal(f.el(first+' [data-agenda-action=day]').textContent,'另 2 项');
   await f.click(first+' [data-agenda-action=day]');
   assert.deepEqual(f.opens.pop(),[today,true,{kind:'day',view:'month'}]);
   await f.click(f.column(next)+' .ha-slots');
@@ -348,7 +359,7 @@ test('首页月概览复用日程的全部计数，周视图、热力图和错�
   f.tasks[2].done=true;
   await f.show();
   assert.equal(f.counts.journal,1);assert.equal(f.counts.queries.filter(q=>q.ids&&!q.scopes).length,1);
-  assert.equal(f.root.querySelectorAll('[data-event]').length,2);
+  assert.equal(f.root.querySelectorAll('[data-event]').length,3);
   assert.match(f.el('[data-month-overview]').textContent!,/3 月共 3 项.*已完成 1 项.*剩余 2 项/);
   await f.click('[data-agenda-view=week]');
   assert.equal(f.root.querySelector('[data-month-overview]'),null);
@@ -418,7 +429,7 @@ test('首页日历日记标记与每日任务和日期跳转互不干扰',async 
   assert.deepEqual(opened,[today,today]);
 });
 
-test('首页月格五项仅画两项，另三项查看当天，日记和新增入口可同时使用',async t=>{
+test('首页月格五项全部可见，日记和新增入口可同时使用',async t=>{
   const f=fixture(t,false,{dates:async()=>new Set([next]),openExisting:async()=>true});
   for(let n=0;n<5;n++){
     const id='busy'+n;f.data.items[id]={...f.data.items.b,due:next};
@@ -426,11 +437,11 @@ test('首页月格五项仅画两项，另三项查看当天，日记和新增�
   }
   await f.show();
   const cell=f.column(next);
-  assert.equal(f.root.querySelectorAll(cell+' [data-event]').length,2);
-  assert.equal(f.el(cell+' [data-agenda-action=day]').textContent,'另 3 项');
-  await f.click(cell+' [data-agenda-action=day]');
+  assert.equal(f.root.querySelectorAll(cell+' [data-event]').length,5);
+  assert.equal(f.root.querySelector(cell+' [data-agenda-action=day]'),null);
+  assert.ok(f.el(cell+' [data-daily-note]'));
   await f.click(cell+' [data-agenda-action=add]');
-  assert.deepEqual(f.opens,[[next,true,{kind:'day',view:'month'}],[next,true,{kind:'new'}]]);
+  assert.deepEqual(f.opens,[[next,true,{kind:'new'}]]);
   assert.equal(f.writes.length,0);
   assert.equal(f.counts.journal,1);
 });

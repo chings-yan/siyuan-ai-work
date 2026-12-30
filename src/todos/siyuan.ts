@@ -13,6 +13,14 @@ function text(value: unknown): string {
   return value;
 }
 
+function plainTitle(title:string){
+    title = title.replace(/\u200b/g, '').trim();
+    if (!title || [...title].length > 500 || /[\x00-\x1f\x7f\u2028\u2029]/.test(title)) {
+      throw Error('请填写单行任务名称，最多 500 字');
+    }
+    return title;
+}
+
 // fcontent is the item's first content block. content and markdown also include every descendant.
 const taskColumns = `b.id,b.root_id,b.box,substr(b.markdown,1,5) as marker,coalesce(p.id,'') as todo_parent
   from blocks b
@@ -151,10 +159,7 @@ export class SiyuanTodoKernel implements TodoKernel {
   }
 
   async create(parentId: string, title: string, box?: string, expectedRoot?:string): Promise<NativeTodo> {
-    title = title.replace(/\u200b/g, '').trim();
-    if (!title || [...title].length > 500 || /[\x00-\x1f\x7f\u2028\u2029]/.test(title)) {
-      throw Error('请填写单行任务名称，最多 500 字');
-    }
+    title=plainTitle(title);
     if (box !== undefined) id(box);
     const [parent] = await this.rows(`select id,root_id,box,type from blocks where id='${id(parentId)}'
       and (type='d' or (type='i' and subtype='t'))`, 1);
@@ -176,6 +181,44 @@ export class SiyuanTodoKernel implements TodoKernel {
           task.parentId !== (parent.type === 'i' ? parentId : undefined)) throw new UnconfirmedAppend();
       return task;
     } catch { throw new UnconfirmedAppend(); }
+  }
+
+  // fcontent is a projection, never an editable copy of a whole list item.
+  // Limit a rename to one plain paragraph. Nested lists are independent blocks.
+  async prepareRename(task:NativeTodo,title:string,doc:Document){
+    title=plainTitle(title);
+    const key=id(task.id),root=id(task.rootId),box=id(task.box);
+    const stale=()=>Error('原任务已变化，请刷新后再修改名称。');
+    const complex=()=>Error('任务名包含格式、引用或多段内容。请保留原名，或在任务原文中修改。');
+    const read=async()=>{
+      await this.post('/api/sqlite/flushTransaction');
+      const [current,parts]=await Promise.all([this.get(key),this.rows(
+        `select id,type from blocks where parent_id='${key}' and root_id='${root}' and box='${box}' and type!='l'`,2)]);
+      if(!sameNative(task,current))throw stale();
+      if(parts.length!==1||parts[0].type!=='p')throw complex();
+      const pid=id(parts[0].id);
+      const raw=await this.post('/api/block/getBlockDOM',{id:pid,notebook:box});
+      if(!isRow(raw)||raw.id!==pid||typeof raw.dom!=='string'||raw.dom.length>32768)throw complex();
+      const template=doc.createElement('template');
+      template.innerHTML=raw.dom;
+      const node=template.content.firstElementChild,edit=node?.firstElementChild;
+      if(template.content.childElementCount!==1||node?.getAttribute('data-node-id')!==pid||
+         node.getAttribute('data-type')!=='NodeParagraph'||node.children.length!==2||
+         !node.lastElementChild?.classList.contains('protyle-attr')||edit?.getAttribute('contenteditable')!=='true'||
+         edit.childNodes.length!==1||edit.firstChild?.nodeType!==3||edit.textContent!==task.title)throw complex();
+      edit.textContent=title;
+      return {id:pid,data:node.outerHTML};
+    };
+    // Validate before saving other fields and again after any schedule review.
+    const before=await read();
+    return async()=>{
+      const latest=await read();
+      if(latest.id!==before.id||latest.data!==before.data)throw stale();
+      await this.post('/api/block/updateBlock',{...latest,dataType:'dom',lockType:true});
+      await this.post('/api/sqlite/flushTransaction');
+      const after=await this.get(key);
+      if(!after||!sameNative({...task,title,updated:after.updated},after))throw stale();
+    };
   }
 
   // Only read structural IDs below the selected item. A partial traversal cannot
@@ -250,7 +293,7 @@ export class SiyuanTodoKernel implements TodoKernel {
     }catch{throw Error('未能确认移动结果，请在思源原文中核对，勿重复移动。');}
   }
 
-  async toggle(task: NativeTodo, done: boolean, strict=false,restoreMarker?:'/'): Promise<NativeTodo> {
+  async toggle(task: NativeTodo, done: boolean, strict=false,restoreMarker?:'/'|' '): Promise<NativeTodo> {
     if (typeof done !== 'boolean') throw Error('无效的任务状态');
     const read = async () => {
       const [current] = await this.list({ids:[task.id], limit:1});
@@ -262,7 +305,7 @@ export class SiyuanTodoKernel implements TodoKernel {
     const current = await read();
     if(strict && (task.updated!==current.updated || task.done!==current.done || task.marker!==current.marker ||
         task.parentId!==current.parentId))throw Error('原任务已变化，请刷新后再操作。');
-    if (current.done === done) return current;
+    if (current.done === done && (done||!restoreMarker||current.marker===restoreMarker)) return current;
     await this.post('/api/block/updateTaskListItemMarker', {id:task.id, marker:done ? 'X' : restoreMarker==='/'?'/':' '});
     await this.post('/api/sqlite/flushTransaction');
     const saved = await read();

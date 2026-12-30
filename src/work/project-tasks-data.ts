@@ -30,7 +30,7 @@ export async function taskCards(service:Source,keys:ReadonlySet<string>,current:
     compareProjectDates(state,a.id,b.id);
   // Link batches contain no completion timestamp. SiYuan block IDs start with
   // the creation date and give a stable newest-first fallback for done rows.
-  const newest=(a:TodoLink,b:TodoLink)=>a.id===b.id?0:a.id>b.id?-1:1;
+  const newest=(a:TodoLink,b:TodoLink)=>Number(b.id===reveal)-Number(a.id===reveal)||(a.id===b.id?0:a.id>b.id?-1:1);
   const read=async(ids:string[])=>{
     const batch=new Set(ids);
     const rows=kernel.links&&(ids.length>48||!picks.size)?await kernel.links(ids):await kernel.list({ids,limit:ids.length});
@@ -49,17 +49,17 @@ export async function taskCards(service:Source,keys:ReadonlySet<string>,current:
       }
       if(t.done){
         page.done++;
-        if(page.open)continue;
+        if(page.open&&t.id!==reveal)continue;
       }else{
-        // Reuse the same three slots for open tasks once any are found.
+        // Keep a just-moved completed task visible in the receiving card.
         if(!page.open&&list.length){
-          for(const old of list)names.delete(old.id);
-          list.length=0;
+          for(const old of list)if(old.id!==reveal)names.delete(old.id);
+          list.length=list[0].id===reveal?1:0;
         }
         page.open++;
         if(t.parentId&&items[t.parentId]?.workId===key)parents.add(t.parentId);
       }
-      list.push(t);list.sort(t.done?newest:compare);
+      list.push(t);list.sort(page.open?compare:newest);
       if('title' in t)names.set(t.id,t as NativeTodo);
       if(list.length>3)names.delete(list.pop()!.id);
     }

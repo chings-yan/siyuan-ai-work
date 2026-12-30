@@ -25,6 +25,9 @@ let collator:Intl.Collator|undefined;
 export function groupsOf(rows:readonly CatalogWork[]):string[]{
   const groups=new Set<string>();
   for(const {id,record} of rows)if(record.value?.id===id&&record.value.group)groups.add(record.value.group);
+  return sortedGroups(groups);
+}
+export function sortedGroups(groups:ReadonlySet<string>){
   if(groups.size<2)return [...groups];
   collator??=new Intl.Collator('zh-CN',{numeric:true});
   return [...groups].sort(collator.compare);

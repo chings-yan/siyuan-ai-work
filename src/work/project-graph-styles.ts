@@ -14,7 +14,7 @@ export const graphStyles=`
 .sac-graph-board path{fill:none;stroke:var(--g-color);stroke-linejoin:round;stroke-linecap:round;stroke-width:2}
 .sac-graph-board .sac-graph-link{stroke:var(--hwb-label);stroke-dasharray:5 5}
 .sac-graph-board .sac-graph-guide{stroke:var(--hwb-accent);stroke-dasharray:3 4}
-[data-graph-node]{position:relative;min-width:0;display:flex;align-items:center;gap:4px;min-height:72px;
+[data-graph-node]{--g-color:color-mix(in srgb,var(--hwb-task,var(--hwb-project)) 82%,var(--hwb-ink));position:relative;min-width:0;display:flex;align-items:center;gap:4px;min-height:72px;
   background:var(--hwb-paper);border:1px solid var(--hwb-line);border-radius:12px;box-shadow:var(--hwb-raised);padding:6px 18px 6px 10px}
 [data-graph-node]:nth-of-type(even){padding-inline:18px 10px}
 [data-graph-node]:is([data-drop],:has([aria-pressed=true])){outline:2px solid var(--g-color);outline-offset:1px}
@@ -25,7 +25,7 @@ export const graphStyles=`
 [data-graph-node] [role=checkbox],[data-graph-node] [data-graph-pin]{display:grid;place-content:center;flex:none;padding:0;width:30px;height:30px;
   background:none;border-radius:50%;color:var(--b3-theme-on-primary);touch-action:manipulation}
 [data-graph-node] [role=checkbox]:not([aria-checked=true])::before,[data-graph-pin]::before{
-  content:"";display:block;border-radius:50%;width:15px;height:15px;border:1.5px solid var(--hwb-label)}
+  content:"";display:block;border-radius:50%;width:15px;height:15px;border:1.5px solid var(--g-color)}
 [data-graph-node] [role=checkbox][aria-checked=true]{background:radial-gradient(circle,var(--g-color) 9px,transparent 10px);font-size:12px}
 [data-graph-node] [aria-checked=true]+button strong{color:var(--hwb-label);text-decoration:line-through}
 [data-graph-node] [data-graph-pin]{position:absolute;right:-16px;top:calc(50% - 15px);cursor:crosshair;touch-action:none;user-select:none;z-index:2}

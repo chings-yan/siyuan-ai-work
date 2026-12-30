@@ -58,8 +58,8 @@ async function setup(t:TestContext){
 test('日历和待办只有一个筛选入口，共用一次日志读取，未分类含无附加数据的原生任务',async t=>{
   const f=await setup(t);
   assert.equal(f.root.querySelector('em'),null);
-  assert.deepEqual(f.events(),['a','b']);
-  assert.equal(f.find('[data-agenda-action=day]').textContent,'另 2 项');
+  assert.deepEqual(f.events(),['a','b','c','d']);
+  assert.equal(f.root.querySelector('[data-agenda-action=day]'),null);
   assert.deepEqual(f.counters,{catalog:1,journal:1,history:0});
   f.requests.length=0;await f.filter('阅读');
   assert.deepEqual(f.events(),['a']);assert.deepEqual(f.rows(),['e','a']);
@@ -70,7 +70,7 @@ test('日历和待办只有一个筛选入口，共用一次日志读取，未�
   assert.equal(f.root.querySelector('em'),null);
   await f.click('[data-page-action=clear-todo-category]');
   assert.equal(f.find('[data-agenda-category]').value,'*');
-  assert.deepEqual(f.events(),['a','b']);
+  assert.deepEqual(f.events(),['a','b','c','d']);
   await f.click('[data-agenda-view=week]');
   assert.deepEqual(f.events(),['a','b','c']);
 });
@@ -121,7 +121,7 @@ test('放大与缩回共用日期和分类，无改动不重读，切换分类�
   f.page.refreshHomeTodos(false,true,'2028-03-11');await tick();
   assert.equal(f.counters.journal,before+2);
   assert.deepEqual(f.page.calendarSelection(),{day:'2028-03-11',view:'month',category:undefined,planning:true});
-  assert.equal(f.find('[data-agenda-category]').value,'*');assert.deepEqual(f.events(),['a','b']);
+  assert.equal(f.find('[data-agenda-category]').value,'*');assert.deepEqual(f.events(),['a','b','c','d']);
   assert.equal(f.find('[data-selected]').dataset.monthDay,'2028-03-11');
   assert.equal(f.counters.history,0);
 });

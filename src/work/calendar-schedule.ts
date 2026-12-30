@@ -12,7 +12,7 @@ export const defaultCalendarView='month';
 export const calendarViewNames={month:'月',week:'周',day:'日'} as const;
 export type OpenProjectTimeline=(workId:string,day:string)=>void;
 type ReadPort=Pick<ScheduleService,'read'|'kernel'>;
-export type PlanIntent=({kind:'new'}|{kind:'edit';id:string;timelineWorkId?:string;openProjectTimeline?:OpenProjectTimeline}|{kind:'day'}|{kind:'browse'})&{view?:PlanView;category?:string;group?:WorkGroupScope};
+export type PlanIntent=({kind:'new'}|{kind:'edit';id:string;fromTask?:boolean;timelineWorkId?:string;openProjectTimeline?:OpenProjectTimeline}|{kind:'day'}|{kind:'browse'})&{view?:PlanView;category?:string;group?:WorkGroupScope};
 export interface ScheduleRow {task:NativeTodo; meta?:TodoMeta; projectName?:string}
 export interface Slot {day:string;endDay?:string;start?:number;end?:number}
 export interface Scheduled extends ScheduleRow {slot:Slot}
@@ -37,13 +37,14 @@ export const fromMeta=(m:TodoMeta):Slot=>({
 export const slotLabel=(slot:Slot)=>slot.endDay?planLabel(fieldsFor(slot)):clockRange(slot);
 // Only the first and last days can occupy partial hours. Intermediate
 // days stay in the all-day row, leaving the time grid free for other work.
+export function visibleStart(slot:Slot,day:string){
+  if(!slot.endDay||day===slot.day)return slot.start;
+  return day===slot.endDay&&slot.start!==undefined&&slot.end!==undefined?0:undefined;
+}
 export function visibleSlot(slot:Slot,day:string):Slot {
   if(!slot.endDay)return slot;
-  if(slot.start!==undefined){
-    if(day===slot.day)return {day,start:slot.start,end:1440};
-    if(day===slot.endDay&&slot.end!==undefined)return {day,start:0,end:slot.end};
-  }
-  return {day};
+  const start=visibleStart(slot,day);
+  return start===undefined?{day}:{day,start,end:day===slot.day?1440:slot.end};
 }
 export const checkDay=(day:string)=>/^[1-9]\d{3}-\d\d-\d\d$/.test(day)&&todayKey(new Date(day+'T12:00'))===day;
 export function rangeFor(view:PlanView,day:string){
@@ -128,13 +129,16 @@ export function placeRows(rows:Scheduled[]):Placement[]{
 }
 
 const byStart=(a:Scheduled,b:Scheduled)=>(a.slot.start??-1)-(b.slot.start??-1);
-// Show the same two tasks on Home and in the month grid, even when an
-// earlier completed task would otherwise displace an unfinished one.
+// Month bars give priority to open tasks and multi-day spans.
 export const byAgendaPriority=(a:Scheduled,b:Scheduled)=>
   Number(a.task.done)-Number(b.task.done) || Number(!!b.slot.endDay)-Number(!!a.slot.endDay) || byStart(a,b) ||
   Number(!!b.meta?.important)-Number(!!a.meta?.important) ||
   (a.task.id<b.task.id?1:a.task.id>b.task.id?-1:0);
-const byTime=(a:Scheduled,b:Scheduled)=>byStart(a,b)||Number(a.task.done)-Number(b.task.done);
+// Use the visible segment: a middle day is all day, the last partial day
+// starts at midnight. Completion is only a tie breaker within a time slot.
+export const byDayTime=(a:Scheduled,b:Scheduled,date:string)=>
+  (visibleStart(a.slot,date)??-1)-(visibleStart(b.slot,date)??-1)||
+  Number(a.task.done)-Number(b.task.done)||Number(!!b.meta?.important)-Number(!!a.meta?.important);
 
 export async function readSchedule(api:ReadPort,start:string,end:string,current:()=>boolean,
     onlyId?:string,category?:string,onCategories?:(names:string[])=>void,group?:WorkGroupScope,view?:PlanView){
@@ -146,7 +150,7 @@ export async function readSchedule(api:ReadPort,start:string,end:string,current:
       rows.push(row);groups.set(date,rows);
     });
   },onlyId,category,onCategories,group);
-  for(const rows of groups.values())rows.sort(view==='month'?byAgendaPriority:byTime);
+  for(const [date,rows] of groups)rows.sort(view==='month'?byAgendaPriority:(a,b)=>byDayTime(a,b,date));
   return groups;
 }
 

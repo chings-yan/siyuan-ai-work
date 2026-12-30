@@ -43,6 +43,9 @@ input[data-date-picker]::-webkit-calendar-picker-indicator{pointer-events:none;o
   display:flex;align-items:center;gap:10px;box-sizing:border-box;min-height:32px;cursor:pointer;
   padding:6px 10px;overflow-wrap:anywhere;border-radius:7px;font-weight:400
 }
+.sac-choice-list[aria-label=分类] [role=option]:not([data-value=""])::before{
+  content:"";flex:none;width:9px;height:9px;border-radius:50%;background:var(--hwb-category);box-shadow:inset 0 0 0 1px var(--hwb-line)
+}
 .sac-choice-list [aria-selected=true]{background:color-mix(in srgb,var(--b3-theme-primary) 13%,var(--b3-theme-background));font-weight:550}
 .sac-choice-list [aria-selected=true]::after{content:"✓";margin-inline-start:auto;color:var(--b3-theme-primary)}
 .sac-choice-list [role=option]:is(:hover,[data-active]){background:color-mix(in srgb,var(--b3-theme-primary) 19%,var(--b3-theme-background))}

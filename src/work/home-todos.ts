@@ -1,3 +1,4 @@
+import {taskStyle} from './task-tint.ts';
 import {rowTime,rowTimeText,sameOccurrence} from '../todos/timing.ts';
 import {repeatReceipt,scheduleRules,taskLabels} from '../todos/labels.ts';
 import {todayKey} from '../todos/date.ts';
@@ -16,6 +17,7 @@ export interface HomeTodoPort {
   verifyGroupWork?:VerifyGroupWork;
   taskFocus?:TaskFocusPort;
   open(seed:TodoSeed):void;
+  editTask?(id:string,group?:WorkGroupScope):void;
   openBlock(id:string):Promise<void>;
 }
 const limit=3;
@@ -121,9 +123,9 @@ export class HomeTodos {
       const when=due&&clock?`<time datetime="${escape(due)}" ${rules?'title="'+rules+'"':''} ${clock.late?'data-overdue':''}>${escape(rowTimeText(clock,today,day!))}</time>`:'';
       const owner=name?`<button type="button" data-page-action="work-todos"${projectStyle(workId)} data-work-id="${escape(workId!)}" aria-haspopup="dialog" title="查看项目任务 · ${escape(name)}">${pageIcon('layers')}<span>${escape(name)}</span></button>`
         :workId?'<span>项目暂不可用</span>':'<span>收集箱</span>';
-      return `<div data-home-todo="${escape(task.id)}">
+      return `<div data-home-todo="${escape(task.id)}"${taskStyle(meta)}>
         <button type="button" data-page-action="todo-toggle" aria-label="${meta?.repeat?taskLabels.completeOnce:'完成任务'} ${title}" title="${meta?.repeat?taskLabels.completeOnce+' · '+rules:taskLabels.complete}" ${this.writing?'disabled':''}><span></span></button>
-        <button type="button" data-page-action="todo-source" ${this.changed?'data-agenda-source="'+escape(task.id)+'"':''} title="在思源打开 · ${title}">${important?'<span aria-label="重要">★</span> ':''}${task.marker==='/'?'<span>进行中 · </span>':''}${title}${category?'<span class="sac-todo-category">'+escape(category)+'</span>':''}</button>
+        <button type="button" data-page-action="todo-source" ${this.changed?'data-agenda-source="'+escape(task.id)+'"':''} aria-haspopup="dialog" title="编辑任务 · ${title}">${important?'<span aria-label="重要">★</span> ':''}${task.marker==='/'?'<span>进行中 · </span>':''}${title}${category?'<span class="sac-todo-category">'+escape(category)+'</span>':''}</button>
         ${this.port.taskFocus?taskFocusButton(this.port.taskFocus.getState(task.id),true,'home'):''}
         ${when}<div class="sac-todo-owner">${meta?.source?'<button type="button" data-page-action="todo-origin" aria-label="查看来源" title="查看来源">来源</button>':''}${owner}</div>
       </div>`;
@@ -236,8 +238,11 @@ export class HomeTodos {
       const id=target.closest<HTMLElement>('[data-home-todo]')?.dataset.homeTodo;
       const row=this.rows.find(row=>row.task.id===id);
       const task=row?.task;
-      if((action==='todo-source'||action==='todo-origin'&&row?.meta?.source)&&task){
-        void this.port.openBlock(action==='todo-origin'?row!.meta!.source!:task.id).catch(()=>{this.status='暂时无法打开任务原文，请刷新后重试。';this.undo=undefined;this.paint();});
+      if(action==='todo-source'&&task){
+        if(this.port.editTask)this.port.editTask(task.id,this.group);
+        else this.port.open({view:this.view,keyword:task.title,group:this.group});
+      }else if(action==='todo-origin'&&row?.meta?.source){
+        void this.port.openBlock(row.meta.source).catch(()=>{this.status='暂时无法打开任务原文，请刷新后重试。';this.undo=undefined;this.paint();});
       }else if(action==='todo-focus'&&row)void this.pressFocus(row);
       else if(action==='todo-toggle'&&task)void this.toggle(task,row?.meta?.workId,row?.meta??null);
       else if(action==='todo-undo'&&this.undo)void this.toggle(this.undo.task,this.undo.workId);

@@ -222,6 +222,7 @@ ${reviewStyles}
 .sac-custom-color [data-custom-hex]{flex:1;font-variant-numeric:tabular-nums}
 .sac-custom-color button{flex:none}
 .sac-page-inner [data-page-action=clear-todo-category]{background:var(--hwb-soft);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:13em}
+.sac-page-inner .sac-todo-category::before{content:"";display:var(--hwb-tag-dot,inline-block);width:.65em;height:.65em;margin-inline-end:.35em;border-radius:50%;background:var(--hwb-category);box-shadow:inset 0 0 0 1px var(--hwb-line)}
 .sac-page-inner .sac-todo-category{margin-inline-start:9px;color:var(--hwb-label);font-size:12px;font-weight:400}
 .sac-home-entries{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:4px;padding:0 0 5px 49px}
 .sac-home-entries:not(:has(button:not([hidden]))){display:none}
@@ -349,11 +350,28 @@ ${periodStyles}
 .sac-page-inner .sac-period-dialog{width:min(410px,92vw)}
 .sac-page-inner .sac-period-dialog input{margin:0}
 .sac-page-inner .sac-period-dialog p{margin:6px 0 15px}
+.sac-workspace-title{align-items:flex-start}
 .sac-workspace-title>div{min-width:0;max-width:100%}
 .sac-workspace-title [data-page-action=add-todo]{background:var(--hwb-soft);font-weight:550}
 .sac-work-period{display:flex;gap:5px;align-items:center;color:var(--hwb-label);font-size:12px;font-variant-numeric:tabular-nums}
 .sac-work-period svg{width:14px;height:14px}
-.sac-workspace-title .sac-work-period{margin-top:4px}
+.sac-work-line,[data-work-meta]{display:flex;align-items:center;flex-wrap:wrap;gap:5px 12px;min-width:0;max-width:100%}
+.sac-work-line h2{min-width:0;max-width:100%;overflow-wrap:anywhere}
+[data-work-meta]{gap:4px}
+[data-work-meta] button{display:inline-flex;align-items:center;gap:5px;background:var(--hwb-wash);color:var(--hwb-ink);
+  padding:4px 8px;min-width:0;max-width:100%;font-size:13px;font-weight:400;font-variant-numeric:tabular-nums}
+[data-work-meta] button:enabled:hover{background:var(--hwb-soft)}
+[data-work-meta] button svg{flex:none;width:15px;height:15px;color:var(--hwb-label)}
+@container work-page (max-width:460px){
+  [data-work-meta] button{font-size:12px;padding-inline:5px;gap:4px}
+}
+[data-work-meta] button span{min-width:0;max-width:10em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+[data-tag-label]::before,[data-project-tag]::before{content:"";display:inline-block;background:var(--hwb-category);
+  width:7px;height:7px;border-radius:50%;margin-inline-end:4px;vertical-align:.1em;box-shadow:inset 0 0 0 1px var(--hwb-line)}
+.sac-tags-dialog [data-tag-search]{width:100%;box-sizing:border-box}
+.sac-tags-dialog [data-chosen]:empty{display:none}
+.sac-tags-dialog [data-chosen] button{background:color-mix(in srgb,var(--hwb-category) 13%,var(--hwb-paper))}
+.sac-tags-dialog [data-project-tag]{max-width:100%;overflow-wrap:anywhere}
 .sac-plan-row{padding:15px 2px;display:grid;grid-template-columns:7em minmax(0,1fr) auto;gap:6px 16px;align-items:center;border-bottom:1px solid var(--hwb-line)}
 .sac-page-inner .sac-plan-row h3{font-size:14px;font-weight:550;color:var(--hwb-label)}
 .sac-plan-row .sac-page-actions{justify-content:end}
@@ -396,7 +414,7 @@ ${periodStyles}
 @media(hover:hover) and (pointer:fine){
   .sac-page-inner [data-home-todo]:not(:hover,:focus-within) [data-task-focus=idle]{opacity:0}
 }
-.sac-page-inner [data-page-action=todo-toggle]{padding:6px;display:grid;place-items:center;color:var(--hwb-label)}
+.sac-page-inner [data-page-action=todo-toggle]{padding:6px;display:grid;place-items:center;color:color-mix(in srgb,var(--hwb-task,var(--hwb-label)) 80%,var(--hwb-ink))}
 .sac-page-inner [data-page-action=todo-toggle] span{display:block;width:17px;height:17px;border-radius:50%;border:1.5px solid currentColor}
 .sac-page-inner [data-page-action=todo-toggle]:enabled:hover{color:var(--hwb-link)}
 .sac-page-inner [data-page-action=todo-toggle]:enabled:hover span{background:var(--hwb-soft)}
@@ -407,7 +425,7 @@ ${periodStyles}
 .sac-todo-owner{grid-column:-2;justify-content:end}
 .sac-todo-owner>span{padding-inline:8px;font-size:12px}
 .sac-todo-owner button{padding:4px 8px}
-.sac-todo-owner svg{height:15px;width:15px;color:var(--hwb-project,currentColor)}
+.sac-todo-owner svg{display:var(--hwb-owner-dot,inline-block);height:15px;width:15px;color:var(--hwb-project,currentColor)}
 .sac-todo-owner span,.sac-page-inner [data-page-action=todo-source]{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @container work-list (max-width:550px){
   .sac-todo-bar{gap:8px}

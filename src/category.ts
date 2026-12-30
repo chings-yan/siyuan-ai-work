@@ -1,3 +1,5 @@
+import {defaultCategories} from './work/task-tint.ts';
+import type {TaskColors} from './work/task-color.ts';
 import {choiceInput,bindChoices} from './work/choice-input.ts';
 import {inWorkGroup,type WorkGroupScope} from './todos/types.ts';
 
@@ -25,7 +27,8 @@ export function categoryNames(items:Readonly<Record<string,{category?:string;wor
   return [...names].sort(collator.compare);
 }
 export const categoryInput=(name:string,value?:string)=>choiceInput('分类',name,value);
-export const bindCategory=(field:HTMLInputElement,names:readonly string[])=>bindChoices(field,names,['工作','学习','生活']);
+export const bindCategory=(field:HTMLInputElement,names:readonly string[],colors?:TaskColors)=>
+  bindChoices(field,names,defaultCategories,colors?()=>colors.names():undefined);
 export function categoryOptions(names:readonly string[],selected?:string):string {
   const options=new Set(['*','',...names]);
   if(selected)options.add(selected);

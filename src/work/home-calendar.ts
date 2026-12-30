@@ -1,3 +1,5 @@
+import {bindColorButton,colorButton} from './task-color-dialog.ts';
+import type {TaskColors} from './task-color.ts';
 import {taskLabels} from '../todos/labels.ts';
 import type {WorkGroupScope} from '../todos/types.ts';
 import {categoryOptions,categoryFilter} from '../category.ts';
@@ -9,6 +11,7 @@ import {pageIcon} from './page-icons.ts';
 
 export type OpenCalendar=(day?:string,plan?:boolean,intent?:PlanIntent)=>void;
 export interface HomeCalendarPort extends TrendPort {
+  taskColors?:TaskColors;
   agenda?:AgendaService;
   now?:()=>Date;
   enabled?:()=>boolean;
@@ -16,6 +19,12 @@ export interface HomeCalendarPort extends TrendPort {
 const periods:Record<Period,string>={week:'周',month:'月',year:'年'};
 const metrics:Record<Metric,string>={readingMs:'阅读时长',documentMs:'文档时长',inputChars:'输入字数'};
 const weekdays='一二三四五六日';
+// A static heatmap glyph makes the view discoverable without loading statistics.
+const heatIcon=`<svg aria-hidden="true" focusable="false" width="16" height="16" viewBox="0 0 17 17" fill="currentColor">
+  <path opacity=".32" d="M0 0h5v5H0zM12 0h5v5h-5zM6 12h5v5H6z"/>
+  <path opacity=".62" d="M6 0h5v5H6zM0 6h5v5H0zM12 12h5v5h-5z"/>
+  <path d="M6 6h5v5H6zM12 6h5v5h-5zM0 12h5v5H0z"/>
+</svg>`;
 const num=new Intl.NumberFormat('zh-CN');
 const local=(day:string)=>new Date(day+'T12:00');
 const weekday=(day:string)=>(local(day).getDay()+6)%7;
@@ -243,7 +252,7 @@ export class HomeCalendar {
     const pause=planning?'':'<span class="hc-paused"'+(this.port.enabled?.()===false?'':' hidden')+'>记录已暂停</span>';
     const fold=control('fold',this.collapsed?'展开日历':'收起日历',pageIcon('down'));
     const heat=this.port.agenda&&!this.collapsed?`<button type="button" data-calendar-mode="heat" aria-pressed="${!planning}"
-      title="${planning?'查看阅读、文档与输入统计':'返回日程'}">${pageIcon(planning?'chart':'back')}${planning?'热力图':'返回日程'}</button>`:'';
+      title="${planning?'查看阅读、文档与输入统计':'返回日程'}">${planning?heatIcon:pageIcon('back')}${planning?'热力图':'返回日程'}</button>`:'';
     const expand=control('expand',planning||this.collapsed||!this.port.agenda?'放大日历，查看日、周或月':'查看当日使用记录',pageIcon('expand'));
     const unit=period==='month'?'个月':period==='day'?'天':periods[period];
     const date=`<div class="hc-date">${control('prev','上一'+unit,pageIcon('back'))}<b>${periodTitle(period,start,end,today)}</b>${control('next','下一'+unit,pageIcon('next'))}${reset}</div>`;
@@ -254,16 +263,18 @@ export class HomeCalendar {
     el.dataset.selectedMetric=this.metric;
     el.toggleAttribute('data-folded',this.collapsed);
     el.innerHTML=`<div class="hc-head">
-      <h2>日历</h2>${pause}${this.collapsed?'':periodTabs}
-      ${planning&&!this.collapsed?'<select data-agenda-category aria-label="筛选日历和任务分类" hidden></select>':''}
+      <h2>${!planning&&!this.collapsed&&this.port.agenda?'热力图':'日历'}</h2>
+      ${this.collapsed?'':`<div class="hc-switcher">${periodTabs}${heat}</div>`}${pause}
+      ${planning&&!this.collapsed?'<select data-agenda-category aria-label="筛选日历和任务分类" hidden></select>'+(this.port.taskColors?colorButton:''):''}
       ${this.collapsed?'':date}
-      <div class="hc-actions">${heat}${create}${expand}${fold}</div></div>
+      <div class="hc-actions">${create}${expand}${fold}</div></div>
       ${planning&&!this.collapsed?'<div data-agenda-body></div>':''}
       ${this.collapsed||planning?'':`<div class="hc-main">
         <div class="hc-metrics" role="group" aria-label="切换热力图指标">${Object.entries(metrics).map(([key,label])=>
           '<button type="button" data-metric="'+key+'" aria-pressed="'+(this.metric===key)+'" title="查看'+label+'变化"><span>'+label+'</span><strong></strong></button>').join('')}</div>
         <div data-trend-body></div></div>
         <div class="hc-status" role="status"></div>`}`;
+    if(planning&&!this.collapsed)bindColorButton(el,this.port.taskColors);
     el.querySelector('[data-trend-action=fold]')!.setAttribute('aria-expanded',String(!this.collapsed));
     if(!this.collapsed&&!planning)this.updateMetrics();
   }

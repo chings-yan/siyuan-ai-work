@@ -294,3 +294,29 @@ test('并发周期编辑只接受首个提交，切走或读回失败均不会�
   f.host.setAttrs=async()=>{};
   await assert.rejects(other.setPeriod(doc,undefined,actual,()=>true),/未能确认/);
 });
+
+test('项目标签独立于分组和思源原生标签，保存校验与原值冲突保护',async()=>{
+  const f=fixture();
+  await f.creator().submit(blank);
+  const key='custom-ai-work-tags';
+  f.attrs.tags='#原有标签#';
+  const initial=['工作','面试 <A> / 📋'];
+  await f.service.setTags(doc,[' 工作 ',initial[1],'工作'],undefined,()=>true);
+  assert.deepEqual(Object.keys(f.writes.at(-1)!),[key]);
+  assert.ok(!f.attrs[key].includes('<'));
+  await assert.rejects(f.service.setTags(doc,[],undefined,()=>true));
+  await assert.rejects(f.service.setTags(doc,[],initial,()=>false));
+  await assert.rejects(f.service.setTags(doc,['a\nb'],initial,()=>true));
+  const reloaded=new WorkService(f.host,f.store);
+  await reloaded.setPeriod(doc,{start:'2026-12-30'},undefined,()=>true);
+  const work=await reloaded.readWork(doc);
+  assert.deepEqual(work?.tags,initial);
+  assert.equal(work?.group,'阅读');
+  await reloaded.setTags(doc,[],initial,()=>true);
+  assert.equal((await reloaded.readWork(doc))?.tags,undefined);
+  assert.equal(f.attrs.tags,'#原有标签#');
+  f.attrs[key]='v2:unknown';
+  assert.equal((await reloaded.readWork(doc))?.tags,undefined);
+  await assert.rejects(reloaded.setTags(doc,['生活'],undefined,()=>true));
+  assert.equal(f.attrs[key],'v2:unknown');
+});

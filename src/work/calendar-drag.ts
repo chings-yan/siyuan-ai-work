@@ -13,6 +13,21 @@ ${root} .plan-ghost span{position:absolute;top:0;left:0;width:max-content;max-wi
   background:var(--hwb-paper);color:var(--hwb-ink);box-shadow:var(--hwb-raised);border:1px solid var(--hwb-link)}
 ${root} .plan-ghost[data-right] span{left:auto;right:0}
 ${root} .plan-ghost[data-bottom] span{top:auto;bottom:0}
+${root} .plan-ghost[data-moving] span{display:none}
+${root} [data-dragging]:is([data-event],[data-agenda-source]){opacity:.45;cursor:grabbing}
+${root} .plan-lift{
+  position:fixed;inset:0 auto auto 0;margin:0;padding:7px 11px;box-sizing:border-box;z-index:20;
+  width:max-content;max-width:min(270px,96vw);height:auto;border-radius:8px;
+  --lift-color:var(--hwb-project,var(--hwb-link));
+  color:var(--hwb-ink);background:color-mix(in srgb,var(--lift-color) 9%,var(--hwb-paper));
+  border:1px solid color-mix(in srgb,var(--lift-color) 32%,transparent);border-inline-start:4px solid var(--lift-color);
+  box-shadow:var(--hwb-raised),0 6px 18px var(--hwb-line);font:inherit;text-align:start;
+  pointer-events:none;user-select:none;will-change:transform;
+  transform:translate3d(clamp(3px,var(--lift-x),100vw - 100% - 3px),clamp(3px,var(--lift-y),100vh - 100% - 3px),0)
+}
+${root} .plan-lift *{display:block;pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+${root} .plan-lift strong{font-size:14px;line-height:1.5}
+${root} .plan-lift span{font-size:12px;line-height:1.5;white-space:pre-line;font-variant-numeric:tabular-nums}
 `;
 
 interface Gesture {
@@ -37,6 +52,9 @@ export class CalendarDrag {
   };
   private active?:Gesture;
   private ghost?:HTMLElement;
+  private lift?:HTMLElement;
+  private segments?:HTMLElement[];
+  private readonly blur=()=>this.cancel();
   private highlight?:HTMLElement;
   private ignoreClick=false;
   private scrollTimer?:number;
@@ -65,6 +83,7 @@ export class CalendarDrag {
     this.active={id:e.pointerId,x:e.clientX,y:e.clientY,mode,source,row,original,begin,origin,dragging:false,
       offset:zone&&original?.start!==undefined?begin-original.start:0};
     source.setPointerCapture?.(e.pointerId);
+    this.root.ownerDocument.defaultView?.addEventListener('blur',this.blur);
   }
   private target(e:PointerEvent,a:Gesture):Target|undefined{
     const under=this.root.ownerDocument.elementFromPoint(e.clientX,e.clientY);
@@ -102,6 +121,27 @@ export class CalendarDrag {
     const slot=a.mode==='start'?{...prior,start:Math.max(0,Math.min(prior.endDay?1439:prior.end!-1,snap(minute)))}:stretch(prior,minute);
     return {slot,zone};
   }
+  // Keep the task under the pointer even between cells or outside a valid
+  // drop zone. A single inert card avoids cloning event controls and IDs.
+  private liftTask(a:Gesture){
+    const card=this.root.ownerDocument.createElement('div');
+    card.className='plan-lift';
+    card.setAttribute('aria-hidden','true');
+    const title=card.ownerDocument.createElement('strong');
+    title.textContent=a.row!.task.title||'未命名任务';
+    card.append(title,card.ownerDocument.createElement('span'));
+    const style=card.ownerDocument.defaultView?.getComputedStyle(a.source);
+    const color=style?.getPropertyValue('--hwb-task')||style?.getPropertyValue('--hwb-project');
+    if(color)card.style.setProperty('--hwb-project',color);
+    const host=this.root.closest('.hwb-calendar')?this.root:this.root.querySelector('[data-home-calendar]')??this.root;
+    host.append(card);
+    // The top layer escapes the scrolling month's clipping and host transforms.
+    if(card.showPopover){
+      card.setAttribute('popover','manual');
+      try{card.showPopover();}catch{card.removeAttribute('popover');}
+    }
+    this.lift=card;
+  }
   private move(e:PointerEvent){
     const a=this.active;
     if(!a||a.id!==e.pointerId)return;
@@ -111,6 +151,17 @@ export class CalendarDrag {
       a.source.setAttribute('data-dragging','');
       this.ghost=this.root.ownerDocument.createElement('div');this.ghost.className='plan-ghost';
       this.ghost.setAttribute('aria-hidden','true');
+      if(a.mode==='move'){
+        // A multi-day bar receives pointer input on transparent continuation
+        // buttons. Dim its visible heads too, once per gesture.
+        const id=a.source.dataset.event;
+        if(a.original?.endDay&&id&&/^[\w-]+$/.test(id)){
+          this.segments=Array.from(this.root.querySelectorAll<HTMLElement>('[data-event="'+id+'"]:not([data-tail])'));
+          for(const part of this.segments)part.setAttribute('data-dragging','');
+        }
+        this.liftTask(a);
+        this.ghost.setAttribute('data-moving','');
+      }
     }
     e.preventDefault();
     const dest=this.target(e,a),ghost=this.ghost!;
@@ -119,7 +170,16 @@ export class CalendarDrag {
       this.highlight=dest?.zone;this.highlight?.setAttribute('data-drop','');
     }
     this.autoscroll(e,dest?.zone);
-    if(!dest){ghost.remove();return;}
+    const lift=this.lift;
+    if(lift){
+      lift.style.setProperty('--lift-x',e.clientX+12+'px');
+      lift.style.setProperty('--lift-y',e.clientY+12+'px');
+    }
+    if(!dest){
+      ghost.remove();
+      if(lift)lift.lastElementChild!.textContent='松开取消移动';
+      return;
+    }
     const {zone,slot}=dest;
     if(ghost.parentElement!==zone){
       // Keep the label inside the visible board even for short or narrow slots.
@@ -145,6 +205,7 @@ export class CalendarDrag {
     const range=slot.endDay?date(slot.day)+(slot.start===undefined?'':' '+timeString(slot.start))+
       ' – '+date(slot.endDay)+(slot.end===undefined?'':' '+timeString(slot.end)):date(slot.day)+' · '+clockRange(slot);
     const title='计划 '+range+(limit?'\n截止 '+date(limit):'');
+    if(lift&&lift.lastElementChild!.textContent!==title)lift.lastElementChild!.textContent=title;
     if(ghost.textContent!==title){
       const label=ghost.firstElementChild??ghost.appendChild(ghost.ownerDocument.createElement('span'));
       label.textContent=title;
@@ -193,9 +254,13 @@ export class CalendarDrag {
     const a=this.active;
     this.active=undefined;
     if(!a)return false;
+    this.root.ownerDocument.defaultView?.removeEventListener('blur',this.blur);
     a.source.removeAttribute('data-dragging');
+    if(this.segments)for(const part of this.segments)part.removeAttribute('data-dragging');
+    this.segments=undefined;
     this.highlight?.removeAttribute('data-drop');this.highlight=undefined;
     this.ghost?.remove();this.ghost=undefined;
+    this.lift?.remove();this.lift=undefined;
     if(a.source.hasPointerCapture?.(a.id))a.source.releasePointerCapture(a.id);
     return true;
   }

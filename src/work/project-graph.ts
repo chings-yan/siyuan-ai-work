@@ -1,3 +1,4 @@
+import {taskStyle} from './task-tint.ts';
 import {taskScheduleText} from '../todos/timing.ts';
 import {shiftLabel} from '../todos/dependencies.ts';
 import type {RelationOp,RelationPreview,TodoMeta,TodoService} from '../todos/service.ts';
@@ -21,7 +22,7 @@ const nameOf=(row:End)=>row.title||'未命名任务';
 function card(t:NativeTodo,page:GraphPage){
   const name=safe(nameOf(t)),meta=page.meta.get(t.id);
   const date=safe(taskScheduleText(meta,t.done)||'待安排');
-  return '<div data-graph-node="'+t.id+'">'+
+  return '<div data-graph-node="'+t.id+'"'+taskStyle(meta)+'>'+
     action('toggle',t.done?'✓':'','role="checkbox" aria-checked="'+t.done+'" aria-label="'+name+'"')+
     action('edit','<strong>'+name+'</strong><span>'+(t.done?'已完成 · ':'')+date+(meta?.repeat?' · 重复':'')+'</span>','title="编辑任务 · '+name+' · '+date+'"')+
     action('pin','','data-graph-pin aria-pressed="false" aria-label="连接任务 · '+name+'" title="拖动或点击圆点，选择普通关联或前置依赖"')+'</div>';

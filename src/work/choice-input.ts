@@ -1,3 +1,4 @@
+import {categoryTint} from './task-tint.ts';
 import {guardPopup} from './dismissible-menu.ts';
 import {watchToolbar} from './viewport.ts';
 
@@ -56,7 +57,7 @@ export function positionMenu(field:HTMLElement,list:HTMLElement,close:()=>void,m
   return ()=>{removed.disconnect();unguard();release();doc.removeEventListener('scroll',scroll,true);};
 }
 
-export function bindChoices(field:HTMLInputElement,names:readonly string[],defaults:readonly string[]){
+export function bindChoices(field:HTMLInputElement,names:readonly string[],defaults:readonly string[],extra?:()=>Iterable<string>){
   const doc=field.ownerDocument,kind=field.getAttribute('aria-label')!;
   let list:HTMLElement|undefined,active=-1,filtering=false,selecting=false;
   let release:(()=>void)|undefined;
@@ -120,14 +121,15 @@ export function bindChoices(field:HTMLInputElement,names:readonly string[],defau
     if(text)options.add(text);
     // Bound the rendered list, not the search. A name beyond page one can
     // always be found by typing, even when suggestions arrive asynchronously.
-    for(const source of [names,defaults]){
+    let custom=!!text;
+    for(const source of [names,defaults,extra?.()??[]]){
       for(const name of source){
         if(options.size>=24)break;
+        if(name===text)custom=false;
         if(name&&(!query||name.toLocaleLowerCase().includes(query)))options.add(name);
       }
     }
     if(text)options.add('');
-    const custom=text&&!names.includes(text)&&!defaults.includes(text);
     const fragment=doc.createDocumentFragment();
     for(const name of options){
       const item=doc.createElement('span');
@@ -135,6 +137,7 @@ export function bindChoices(field:HTMLInputElement,names:readonly string[],defau
       item.setAttribute('role','option');
       item.setAttribute('aria-selected',String(name===text));
       item.dataset.value=name;
+      if(kind==='分类'&&name)item.style.setProperty('--hwb-category',categoryTint(name));
       item.textContent=!name?'清除'+kind:custom&&name===text?'使用「'+text+'」':name;
       fragment.append(item);
     }

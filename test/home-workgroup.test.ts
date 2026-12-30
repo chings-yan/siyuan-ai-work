@@ -67,14 +67,14 @@ test('分组按工作区归属联动，无同名误配。列表搜索、状态�
   const f=await mount(t),before=structuredClone(f.state);
   assert.equal(f.root.querySelectorAll(picker).length,1);
   f.queries.length=0;await f.select('阅读');
-  assert.deepEqual(f.events(),['a','b']);assert.deepEqual(f.rows(),['f','b','a']);
-  assert.equal(f.find('[data-agenda-action=day]').textContent,'另 1 项');
+  assert.deepEqual(f.events(),['a','b','g']);assert.deepEqual(f.rows(),['f','b','a']);
+  assert.equal(f.root.querySelector('[data-agenda-action=day]'),null);
   assert.deepEqual(f.cards(),[id(1),id(2)]);
   assert.match(f.find('[data-agenda-date="'+day+'"]').getAttribute('aria-label')!,/3 项日程，已完成 1 项/);
   assert.ok(f.queries.every(q=>!q.scopes&&q.ids?.every(key=>'abfg'.includes(key))));
   assert.doesNotMatch(f.find(category).textContent!,/阅读/);
   await f.click('[data-home-status=completed]');await f.change('[data-work-search]','书目 2','input');
-  assert.deepEqual(f.cards(),[id(2)]);assert.deepEqual(f.events(),['a','b']);assert.deepEqual(f.rows(),['f','b','a']);
+  assert.deepEqual(f.cards(),[id(2)]);assert.deepEqual(f.events(),['a','b','g']);assert.deepEqual(f.rows(),['f','b','a']);
   assert.deepEqual(f.counters,{catalog:1,journal:2,history:0,writes:0});assert.deepEqual(f.state,before);
   await f.click('[data-agenda-view=week]');
   assert.deepEqual(f.events(),['a','b','g']);

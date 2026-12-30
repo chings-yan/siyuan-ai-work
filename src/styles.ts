@@ -2,6 +2,16 @@ import {dropdownStyles,surfaceTokens} from './work/surface.ts';
 import {directoryStyles} from './hermes-directory-styles.ts';
 export const CSS = `
 ${dropdownStyles}
+.sac-dock-pages{${surfaceTokens}display:flex;width:100%;height:40px;flex:none;align-items:center;box-sizing:border-box;
+  gap:2px;padding:4px 6px;container-type:inline-size;border-bottom:1px solid var(--hwb-line);overflow:auto;scrollbar-width:thin}
+.sac-dock-pages button{flex:1 0 auto;display:inline-flex;align-items:center;justify-content:center;min-width:28px;
+  min-height:30px;gap:4px;padding:3px;border:0;border-radius:7px;background:transparent;color:inherit;font:inherit;font-size:13px;
+  white-space:nowrap;cursor:pointer;-webkit-app-region:no-drag}
+.sac-dock-pages button:hover,.sac-dock-pages button:focus-visible{background:var(--hwb-soft);color:var(--hwb-link)}
+.sac-dock-pages .sac-page-icon{width:15px;height:15px;color:var(--hwb-link)}
+.sac-dock-pages~.hwb-chat,.sac-dock-pages~.hermes-reader[data-reading-sidebar]{height:calc(100% - 40px)}
+@container (max-width:302px){.sac-dock-pages .sac-page-icon{display:none}}
+@container (max-width:208px){.sac-dock-pages .sac-page-icon{display:block}.sac-dock-pages span{display:none}}
 .sac-connection button{width:22px;height:24px;padding:0;flex:0 0 auto}.sac-connection [hidden]{display:none}.sac-connection[data-state="error"]{color:var(--b3-theme-error)}
 
 .sac-floating{position:fixed;z-index:10;top:32px;right:40px;bottom:24px;width:min(420px,calc(100vw - 24px));overflow:hidden;background:var(--b3-theme-background);border-left:1px solid var(--b3-border-color);box-shadow:var(--b3-dialog-shadow)}

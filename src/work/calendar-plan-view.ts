@@ -1,9 +1,9 @@
 import {scheduleRules,taskLabels} from '../todos/labels.ts';
-import {monthBars,barAttrs,barStyle,edges,gap} from './calendar-bars.ts';
+import {monthBars,monthTaskLimit,barAttrs,barStyle,edges,renderBars} from './calendar-bars.ts';
 import {deadlineOf,planLabel} from '../todos/timing.ts';
-import {projectStyle} from './project-color.ts';
+import {taskStyle} from './task-tint.ts';
 import {pageIcon} from './page-icons.ts';
-import {calendarViewNames as viewNames,clockRange,slotLabel,visibleSlot,dayKeys,placeRows,rangeFor,timeString,type ScheduleRow,type Scheduled,type PlanView} from './calendar-schedule.ts';
+import {calendarViewNames as viewNames,clockRange,visibleSlot,dayKeys,placeRows,rangeFor,timeString,type ScheduleRow,type Scheduled,type PlanView} from './calendar-schedule.ts';
 
 export const safe=(s:string)=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]!);
 const dayText=(s:string)=>Number(s.slice(5,7))+'月'+Number(s.slice(-2))+'日';
@@ -14,7 +14,7 @@ const flag=(v:boolean)=>v?'true':'false';
 const line=(n:number)=>'<span style="top:'+n*64+'px">'+timeString(n*60)+'</span>';
 const scale=Array.from({length:24},(_,i)=>line(i)).join('');
 
-export function planTools(view:PlanView,day:string,tray:boolean){
+export function planTools(view:PlanView,day:string,tray:boolean,colors=''){
   const {start,end}=rangeFor(view,day);
   const title=view==='month'?day.slice(0,4)+'年'+Number(day.slice(5,7))+'月':
     start.slice(0,4)+'年'+dayText(start)+(view==='week'?' – '+(end.slice(0,4)!==start.slice(0,4)?end.slice(0,4)+'年':'')+dayText(end):'');
@@ -22,7 +22,7 @@ export function planTools(view:PlanView,day:string,tray:boolean){
   return '<div class="plan-nav">'+action('prev',pageIcon('back'),'上一'+viewNames[view])+'<strong>'+title+'</strong>'+
     action('next',pageIcon('next'),'下一'+viewNames[view])+action('today','今天')+'</div>'+
     '<div class="cal-segment" role="group" aria-label="日历视图">'+choices+'</div>'+
-    '<select data-plan-category aria-label="筛选日程分类" hidden></select>'+
+    '<select data-plan-category aria-label="筛选日程分类" hidden></select>'+colors+
     '<button type="button" data-plan="backlog" title="查看未安排时间的任务，拖到日历上安排时间" aria-pressed="'+flag(tray)+'">'+pageIcon('todos')+taskLabels.unscheduled+'</button>'+
     action('new',pageIcon('create')+taskLabels.create,taskLabels.create);
 }
@@ -47,7 +47,7 @@ function event(row:ScheduleRow,when='',{style='',body='',resize,endResize,span=1
   if(meta?.endDay)when=planLabel(meta);
   const label=safe((when?'计划 '+when+' · ':'')+task.title)+category+detail;
   const extra=(limit?' · '+limit:'')+category;
-  return '<button type="button" data-event="'+safe(task.id)+'"'+projectStyle(meta?.workId,style||barStyle(span))+barAttrs(span)+
+  return '<button type="button" data-event="'+safe(task.id)+'"'+taskStyle(meta,style||barStyle(span))+barAttrs(span)+
     (task.done?' data-finished':'')+(meta?.important?' data-important':'')+' title="'+label+'" aria-label="'+label+'">'+
     (resize?'<i data-resize-start title="拖动调整开始时间"></i>':'')+body+'<b>'+progress+safe(task.title)+(extra?'<small>'+extra+'</small>':'')+'</b>'+
     (endResize?'<i data-resize title="拖动调整结束时间"></i>':'')+'</button>';
@@ -57,51 +57,103 @@ export function trayView(rows:ScheduleRow[],next?:string,back=false){
     rows.map(r=>event(r)).join('')+(!rows.length?'<small>'+(next?'还有任务未检查':back?'已查到最后，没有更多待安排任务':'没有待安排的任务')+'</small>':'')+
     (next?action('more',rows.length?'下一批':'继续查找'):'');
 }
-export function listView(rows:Scheduled[]){
+export function listView(rows:Scheduled[],day:string){
   return rows.map(row=>{
-    const label=slotLabel(row.slot);
-    return event(row,label,{body:'<time>'+safe(label)+'</time>'});
+    const part=visibleSlot(row.slot,day);
+    const label=clockRange(part);
+    return event(row,label,{body:'<time'+(part.start===undefined?'':' data-timed')+'>'+safe(label)+'</time>'});
   }).join('');
 }
 
 export const moreLabel=(n:number)=>'另 '+n+' 项';
 const more=(day:string,n:number)=>n>0?'<button type="button" data-list="'+day+'" aria-haspopup="dialog" aria-label="'+moreLabel(n)+'，查看'+day+'全部日程">'+moreLabel(n)+'</button>':'';
-function monthView(days:string[],groups:Map<string,Scheduled[]>,selected:string,today:string){
-  const header=[...weekdays].map(w=>'<span>周'+w+'</span>').join('');
-  const bars=monthBars(days,d=>groups.get(d));
-  const cells=days.map((day,index)=>{
-    const rows=groups.get(day)??[];
-    const label=day.endsWith('-01')&&day.slice(0,7)!==selected.slice(0,7)?dayText(day):Number(day.slice(-2));
-    const lanes=bars[index];
-    const cards=(lanes.length&&!lanes[0]?gap:'')+lanes.map(({row,span})=>event(row,clockRange(row.slot),{span,
-      body:edges(row,day)+(row.slot.start===undefined||row.slot.day!==day?'':'<time>'+timeString(row.slot.start)+'</time>')})).join('');
-    const attrs=(day===today?' data-today':'')+(day===selected?' data-selected':'')+(day.slice(0,7)!==selected.slice(0,7)?' data-other':'');
-    return '<div data-month-day="'+day+'"'+attrs+'><button type="button" data-jump="'+day+'" aria-label="查看'+day+'的日程'+(day===selected?'，当前所选':'')+'" title="查看当天日程">'+label+'</button>'+
-      '<button type="button" data-quick="'+day+'" title="'+taskLabels.create+'" aria-label="'+day+' '+taskLabels.create+'（全天）">+</button>'+cards+more(day,rows.length-2)+'</div>';
-  }).join('');
-  return '<div class="plan-month">'+header+cells+'</div>';
+// Match the calendar's 30px weekday strip, 62px minimum week and 2px card gap.
+// Reserve one overflow line only on weeks with hidden tasks. Give spare lines
+// to busy weeks in turn without using the growing grid as its own size limit.
+export function monthSlots(peak:number[],height:number,width:number){
+  const line=width<=510?37:25; // narrow titles may wrap onto a second line
+  const header=width<=750?29:33;
+  const used=(n:number,max:number)=>Math.max(62,header+line*monthTaskLimit(max,n)+(max>n?20:0));
+  const slots=peak.map(n=>Math.min(n,3));
+  let room=height-30;
+  slots.forEach((n,i)=>{room-=used(n,peak[i]);});
+  while(room>0){
+    let grew=false;
+    for(let i=0;i<slots.length;i++){
+      const n=slots[i],max=peak[i];
+      if(n>=max)continue;
+      const cost=used(n+1,max)-used(n,max);
+      if(cost>room)continue;
+      slots[i]++;room-=cost;grew=true;
+    }
+    if(!grew)break;
+  }
+  return slots;
 }
 
-export function planGrid(view:PlanView,day:string,today:string,groups:Map<string,Scheduled[]>){
+export function mountMonth(board:HTMLElement,selected:string,today:string,groups:Map<string,Scheduled[]>,beforeResize:()=>void){
+  const {start,end}=rangeFor('month',selected);
+  const days=dayKeys(start,end);
+  const header=[...weekdays].map(w=>'<span>周'+w+'</span>').join('');
+  const peak:number[]=[];
+  const markup=days.map((day,i)=>{
+    const week=Math.floor(i/7);
+    peak[week]=Math.max(peak[week]??0,groups.get(day)?.length??0);
+    const label=day.endsWith('-01')&&day.slice(0,7)!==selected.slice(0,7)?dayText(day):Number(day.slice(-2));
+    const attrs=(day===today?' data-today':'')+(day===selected?' data-selected':'')+(day.slice(0,7)!==selected.slice(0,7)?' data-other':'');
+    return '<div data-month-day="'+day+'"'+attrs+'><button type="button" data-jump="'+day+'" aria-label="查看'+day+'的日程'+(day===selected?'，当前所选':'')+'" title="查看当天日程">'+label+'</button>'+
+      '<button type="button" data-quick="'+day+'" title="'+taskLabels.create+'" aria-label="'+day+' '+taskLabels.create+'（全天）">+</button></div>';
+  });
+  board.innerHTML='<div class="plan-month">'+header+markup.join('')+'</div>';
+  const grid=board.firstElementChild!;
+  const cells=grid.querySelectorAll<HTMLElement>('[data-month-day]');
+  const panel=board.closest<HTMLElement>('.hwb-calendar');
+  let previous:number[]=[];
+  const layout=()=>{
+    if(board.firstElementChild!==grid)return;
+    const slots=monthSlots(peak,board.clientHeight,panel?.clientWidth??board.clientWidth);
+    if(slots.every((n,i)=>previous[i]===n))return;
+    if(previous.length)beforeResize();
+    const limits=days.map((day,i)=>monthTaskLimit(groups.get(day)?.length??0,slots[Math.floor(i/7)]));
+    const bars=monthBars(days,d=>groups.get(d),i=>limits[i]);
+    const active=board.ownerDocument.activeElement as HTMLElement|null;
+    for(let i=0;i<days.length;i++){
+      const week=Math.floor(i/7),day=days[i],count=groups.get(day)?.length??0;
+      if(!count||slots[week]===previous[week])continue;
+      const cell=cells[i];
+      const restore=active&&cell.contains(active)&&active.matches('[data-event],[data-list]');
+      if(previous.length)cell.querySelectorAll('[data-event],[data-list],.plan-gap').forEach(button=>button.remove());
+      const cards=renderBars(bars[i],({row,span})=>event(row,clockRange(row.slot),{span,
+        body:edges(row,day)+(row.slot.start===undefined||row.slot.day!==day?'':'<time>'+timeString(row.slot.start)+'</time>')}));
+      cell.insertAdjacentHTML('beforeend',cards+more(day,count-limits[i]));
+      if(restore){
+        const events=cell.querySelectorAll<HTMLElement>('[data-event]');
+        const target=Array.from(events).find(el=>el.dataset.event===active.dataset.event);
+        (target??cell.querySelector<HTMLElement>('[data-list]')??events[events.length-1])?.focus({preventScroll:true});
+      }
+    }
+    previous=slots;
+  };
+  layout();
+  const Observer=board.ownerDocument.defaultView?.ResizeObserver;
+  if(!Observer||peak.every(n=>n<=3))return;
+  const observer=new Observer(layout);
+  observer.observe(board);
+  return ()=>observer.disconnect();
+}
+
+export function planGrid(view:'week'|'day',day:string,today:string,groups:Map<string,Scheduled[]>){
   const {start,end}=rangeFor(view,day);
   const days=dayKeys(start,end);
-  if(view==='month')return monthView(days,groups,day,today);
   const head:string[]=[],body:string[]=[],fullDays=new Map<string,Scheduled[]>();
   for(const date of days){
     const rows=groups.get(date)??[],full:Scheduled[]=[],hours:Scheduled[]=[];
-    let ending=false;
     for(const row of rows){
       const slot=visibleSlot(row.slot,date);
       if(slot.start===undefined)full.push(row);
-      else{
-        if(row.slot.endDay===date)ending=true;
-        hours.push(slot===row.slot?row:{...row,slot});
-      }
+      else hours.push(slot===row.slot?row:{...row,slot});
     }
     fullDays.set(date,full);
-    // A task ending today can begin at midnight on this page even though
-    // its original slot began late yesterday.
-    if(ending)hours.sort((a,b)=>a.slot.start!-b.slot.start!);
     const current=date===today?' data-today':'';
     const limit=view==='day'?8:3;
     const timed=placeRows(hours);
@@ -121,10 +173,10 @@ export function planGrid(view:PlanView,day:string,today:string,groups:Map<string
       (hidden?more(date,hidden):'')+'</div>');
     body.push('<div data-slot="'+date+'"'+current+'>'+blocks.join('')+'</div>');
   }
-  const all=monthBars(days,d=>fullDays.get(d)).map((lanes,i)=>{
+  const all=monthBars(days,d=>fullDays.get(d),()=>2).map((lanes,i)=>{
     const date=days[i];
     return '<div data-allday="'+date+'"><button type="button" data-quick="'+date+'" aria-label="'+date+' '+taskLabels.create+'（全天）">+</button>'+
-      (lanes.length&&!lanes[0]?gap:'')+lanes.map(({row,span})=>event(row,'全天',{span})).join('')+more(date,fullDays.get(date)!.length-2)+'</div>';
+      renderBars(lanes,({row,span})=>event(row,'全天',{span}))+more(date,fullDays.get(date)!.length-2)+'</div>';
   });
   return '<div class="plan-clock" style="--days:'+days.length+'"><div class="plan-sticky">'+
     '<div class="plan-line"><span></span>'+head.join('')+'</div><div class="plan-line"><span>全天</span>'+all.join('')+'</div></div>'+

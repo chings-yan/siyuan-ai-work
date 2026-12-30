@@ -16,7 +16,7 @@ function fixture(t:TestContext,taskFocus?:import('../src/work/task-focus-control
   const root=dom.window.document.querySelector('main')!;
   const works:CatalogWork[]=[1,2].map(n=>({id:id(n),record:{value:{id:id(n),title:'工作区 '+n,goal:'',status:'active'}},
     documents:{value:[]},tasks:{value:[]},rooms:{value:[]},chats:{value:[]},resume:{value:null}}));
-  const opened:TodoSeed[]=[],blocks:string[]=[],requests:TodoQuery[]=[];
+  const opened:TodoSeed[]=[],edited:string[]=[],blocks:string[]=[],requests:TodoQuery[]=[];
   const counters={catalog:0,journal:0,writes:0};
   const tasks:NativeTodo[]=[8,7,6,5,4].map(n=>({id:id(n),title:'<b>任务</b> '+n,rootId:id(9),box:id(10),done:false,updated:'1'}));
   const state:TodoState={schema:1,inbox:{id:id(9),title:'收集箱',box:id(10)},scopes:[],items:{
@@ -29,14 +29,14 @@ function fixture(t:TestContext,taskFocus?:import('../src/work/task-focus-control
     counters.writes++;const i=tasks.findIndex(r=>r.id===task.id);return tasks[i]={...task,done:!task.done};
   }};
   const page=new WorkPage(root,{taskIntegration:false,context:null,
-    homeTodos:{service,taskFocus,open:seed=>opened.push(seed),openBlock:async id=>{blocks.push(id);}},
+    homeTodos:{service,taskFocus,editTask:id=>edited.push(id),open:seed=>opened.push(seed),openBlock:async id=>{blocks.push(id);}},
     actions:{enter:noop,resume:noop,openDocument:noop,create:noop,linkDocument:noop},
     catalog:{load:async()=>{counters.catalog++;return {works,continueWorks:[],recentTasks:{kind:'found',value:[]}};}}});
   const click=(selector:string)=>{const b=root.querySelector<HTMLButtonElement>(selector);assert.ok(b,selector);b.click();};
   const act=(name:string)=>click('[data-page-action="'+name+'"]');
   const rows=()=>[...root.querySelectorAll<HTMLElement>('[data-home-todo]')].map(el=>el.dataset.homeTodo);
   t.after(()=>{page.dispose();dom.window.close();});
-  return {dom,root,opened,blocks,requests,counters,state,page,works,service,click,act,rows,tasks};
+  return {dom,root,opened,edited,blocks,requests,counters,state,page,works,service,click,act,rows,tasks};
 }
 test('home previews scoped native todos once, keeps workspace filters separate and opens the matching destination',async t=>{
   const f=fixture(t);await f.page.refresh();await tick();
@@ -44,7 +44,7 @@ test('home previews scoped native todos once, keeps workspace filters separate a
   assert.equal(f.requests[0].limit,4);assert.deepEqual(f.requests[0].scopes?.map(s=>s.id),[id(9)]);
   assert.equal(f.root.querySelector('[data-home-todo] b'),null);
   assert.match(f.root.querySelector('time')!.textContent!,/15:00–16:45/);
-  f.act('todo-source');assert.deepEqual(f.blocks,[id(8)]);
+  f.act('todo-source');assert.deepEqual(f.blocks,[]);assert.deepEqual(f.edited,[id(8)]);
   f.act('work-todos');assert.equal(f.opened[0].workId,id(1));
   f.click('[data-home-status=completed]');assert.equal(f.root.querySelectorAll('[data-work-card]').length,0);
   assert.equal(f.rows().length,3);assert.equal(f.counters.journal,1);
@@ -137,7 +137,7 @@ test('首页的来源和任务块是两个独立目标，旧计划不标红，�
   const first=f.root.querySelector('[data-home-todo]')!;
   assert.equal(first.querySelector('[data-overdue]'),null);
   assert.match(first.textContent!,/进行中/);
-  f.act('todo-origin');f.act('todo-source');assert.deepEqual(f.blocks,[id(25),id(8)]);
+  f.act('todo-origin');f.act('todo-source');assert.deepEqual(f.blocks,[id(25)]);assert.deepEqual(f.edited,[id(8)]);
 });
 
 test('首页重复点击专注只提交一次，保留焦点与撤销，下次更新不重查列表',async t=>{

@@ -280,6 +280,7 @@ test('搜索按回车提交，保留新增草稿并支持跨标签找回和一�
   assert.equal(f.rows.length,2);
   await f.click('[data-to=search]');
   assert.equal(search.value,'');
+  await f.click('article[data-id="'+f.rows[0].id+'"] [data-to=edit]');
   f.query('[data-to=source]').click();
   await new Promise(resolve=>setTimeout(resolve,0));
   assert.equal(f.el.isConnected,false);
@@ -707,7 +708,8 @@ test('时间选择可撤销，关闭后不提交隐藏时间和过期草稿',asy
   const f=fixture();t.after(()=>f.dom.window.close());await f.idle();
   await f.click('[data-to=schedule]');
   (f.query('[name=clock]') as HTMLInputElement).value='16:00';
-  await f.click('[data-to=schedule]');
+  await f.click('[data-to=dismiss-add]');
+  assert.equal(f.el.querySelector('dialog[data-task-window]'),null);
   await f.add('2031-04-02 交换意见',true);
   assert.equal((await f.service.read()).items[f.rows[0].id].due,'2031-04-02');
   await f.panel.dispose();
@@ -1387,7 +1389,7 @@ test('项目仅在未筛选的任务列表显示层级，收起不读正文，�
   await f.idle();await f.add('交付手册',true);
   const parent='article[data-id="'+f.rows[0].id+'"]';
   await f.click(parent+' [data-to=quick-child]');
-  assert.equal(f.query(parent+' [data-inline-child] [data-title]'),f.input);
+  assert.equal(f.query('dialog[data-task-window=add] [data-title]'),f.input);
   await f.add('今天校对');
   assert.equal(f.rows[1].parentId,f.rows[0].id);
   assert.equal(f.el.querySelectorAll('[data-add]').length,1);
@@ -1419,27 +1421,27 @@ test('项目仅在未筛选的任务列表显示层级，收起不读正文，�
   assert.ok(f.query('[data-level="2"]'));
 });
 
-test('项目行内草稿保留原来的父级、日期与输入框，不会被别的加号或切换列表吞掉',async t=>{
+test('子任务浮窗保留原来的父级、日期与输入框，取消回到当前项目',async t=>{
   const f=fixture({workId:work});
   t.after(async()=>{await f.panel.dispose();f.dom.window.close();});
   await f.idle();await f.add('编辑',true);
   await f.click('[data-to=quick-child]');
   const title=f.input;
-  await f.click('[data-inline-child] [data-to=schedule]');
-  await f.click('[data-inline-child] [data-to=due-tomorrow]');
+  assert.equal(f.query('[data-task-window]').getAttribute('aria-label'),'新建子任务');
+  await f.click('[data-task-window] [data-to=due-tomorrow]');
   title.value='发出邀请';
   await f.click('[data-to=quick-child]');
   assert.match(f.query('[data-todo-notice]').textContent!,/请先/);
-  await f.click('[data-tab=today]');
+  assert.equal(f.panel.canLeave(true),false);
   assert.ok(title.isConnected);
   assert.equal(title.value,'发出邀请');
-  assert.equal(f.el.querySelector('[data-inline-child]'),null);
+  assert.ok(f.el.querySelector('dialog[data-task-window=add]'));
   await f.click('.to-submit');
   assert.equal(f.rows[1].parentId,f.rows[0].id);
   assert.equal((await f.service.read()).items[f.rows[1].id].due,dayOffset(1));
   await f.click('[data-to=quick-child]');
   await f.click('[data-to=cancel-child]');
-  assert.equal(f.el.querySelector('[data-inline-child]'),null);
+  assert.equal(f.el.querySelector('dialog[data-task-window=add]'),null);
   assert.equal(f.input.value,'');
 });
 

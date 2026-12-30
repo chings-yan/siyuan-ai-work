@@ -1,4 +1,4 @@
-import {monthBars} from '../src/work/calendar-bars.ts';
+import {monthBars,monthTaskLimit,renderBars} from '../src/work/calendar-bars.ts';
 import {monthOverview} from '../src/work/calendar-overview.ts';
 import {dueDays} from '../src/work/calendar-due.ts';
 import test from 'node:test';
@@ -9,7 +9,7 @@ import {
 } from '../src/work/calendar-schedule.ts';
 import type {TodoState} from '../src/todos/service.ts';
 import type {NativeTodo,TodoQuery} from '../src/todos/types.ts';
-import {trayView} from '../src/work/calendar-plan-view.ts';
+import {monthSlots,trayView} from '../src/work/calendar-plan-view.ts';
 
 const day='2028-02-29',next='2028-03-01',current=()=>true;
 const origin={rootId:'doc',box:'box'};
@@ -213,4 +213,44 @@ test('跨夜拖动可越过零点，正好抵达午夜按前一日 24:00 保存�
   assert.deepEqual(stretch(slot,0),{day,start:1380,end:1440});
   assert.deepEqual(stretch({...slot,endDay:'2028-03-02'},0),{day,start:1380,endDay:next,end:1440});
   assert.deepEqual(fieldsFor(moveTo(slot,day,1320)),{due:day+'T22:00',endTime:'24:00'});
+});
+
+test('月历按完整周分配空余行，最后一项可放下时直接显示，多余任务保留全部入口',()=>{
+  const peaks=[0,1,0,0,5];
+  assert.deepEqual(monthSlots(peaks,436,1024),peaks);
+  assert.deepEqual(monthSlots(peaks,435,1024),[0,1,0,0,4]);
+  assert.equal(monthTaskLimit(5,5),5);
+  assert.equal(monthTaskLimit(6,5),4);
+  assert.equal(monthTaskLimit(7,5),4);
+  const busy=[15000,9000,1,0,3,20];
+  const slots=monthSlots(busy,805,1200);
+  assert.ok(slots[0]>3&&slots[0]<20);
+  assert.ok(Math.max(slots[0],slots[1],slots[5])-Math.min(slots[0],slots[1],slots[5])<=1);
+  assert.deepEqual(monthSlots(busy,0,0),[3,3,1,0,3,3]);
+  assert.ok(monthSlots(busy,805,370)[0]<slots[0]);
+});
+
+test('月格第五行跨天任务保留上方空位，次日新增可补空位；空间不足时重新起条',()=>{
+  const dates=[day,next,'2028-03-02'];
+  const spanning:Scheduled={task:task('range'),slot:{day,endDay:dates[2]}};
+  const items=[...[1,2,3,4].map(n=>event(n)),spanning];
+  const bars=monthBars(dates,d=>d===day?items:d===next?[spanning]:[spanning,event(6)]);
+  assert.equal(bars[0][4].span,3);
+  assert.equal(bars[1][4].span,0);
+  assert.equal(bars[2][0].row.task.id,'6');
+  assert.equal(bars[2][4].span,0);
+  assert.equal(renderBars(bars[1],()=>'-').match(/plan-gap/g)?.length,4);
+  const moved=monthBars(dates,d=>d===day?items:[spanning],i=>i?3:5);
+  assert.equal(moved[0][4].span,1);
+  assert.equal(moved[1][0].span,2);
+  assert.equal(moved[2][0].span,0);
+});
+
+test('月历先按剩余行数选出卡片，再按当天时段展示，保留原数组及折叠优先级',()=>{
+  const finished=event(),morning=event(480);
+  finished.task.done=morning.task.done=true;
+  const rows=[event(),event(600),event(900),finished,morning];
+  assert.deepEqual(monthBars([day],()=>rows,()=>4)[0].map(c=>c.row.slot.start),[undefined,undefined,600,900]);
+  assert.deepEqual(monthBars([day],()=>rows)[0].map(c=>c.row.slot.start),[undefined,undefined,480,600,900]);
+  assert.deepEqual(rows.map(row=>row.slot.start),[undefined,600,900,undefined,480]);
 });

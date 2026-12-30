@@ -1,3 +1,4 @@
+import {encodeTags,readTags,tagsAttribute} from './work-tags.ts';
 import {encodeGroup, groupAttribute, groupName, readGroup} from './work-group.ts';
 import {encodePeriod,periodAttribute,readPeriod,type WorkPeriod} from './work-period.ts';
 import { isValidDocumentRootId, normalizeForReadback } from '../core.ts';
@@ -12,7 +13,7 @@ const isStoredStatus = (status: string): status is Exclude<WorkStatus, 'planned'
 function statusAttributes(status: WorkStatus): Record<string, string> {
   return {'custom-ai-work-status': status === 'planned' ? 'paused' : status, [plannedAttribute]: status === 'planned' ? '1' : ''};
 }
-export type WorkRecord = { id: string; title: string; goal: string; group?:string; period?:WorkPeriod; status: WorkStatus };
+export type WorkRecord = { id: string; title: string; goal: string; group?:string; tags?:readonly string[]; period?:WorkPeriod; status: WorkStatus };
 export class WorkGoalError extends Error {
   constructor(readonly workId: string, readonly goalCount: number) { super('主文档有多个目标块，已停止更新'); }
 }
@@ -105,8 +106,8 @@ export class WorkService {
       .map(row=>row.attrs['custom-ai-work-document-id']).filter(isValidDocumentRootId);
     // A selected Reader root already has a title in its verified path row.
     const title=await indexedTitle?.()??await this.host.getDocumentTitle(workId);
-    const group=readGroup(attrs),period=readPeriod(attrs);
-    return {work:{id:workId,title,goal,status,...group&&{group},...period&&{period}},external};
+    const group=readGroup(attrs),period=readPeriod(attrs),tags=readTags(attrs);
+    return {work:{id:workId,title,goal,status,...group&&{group},...period&&{period},...tags&&{tags}},external};
   }
   async createFromDocument(input: { documentId: string; goal: string; group?:string; period?:WorkPeriod; approved: boolean }): Promise<WorkRecord> {
     if (!input.approved) throw new Error('请先确认将当前文档设为项目');
@@ -182,9 +183,12 @@ export class WorkService {
   async setPeriod(workId:string,value:WorkPeriod|undefined,expected:WorkPeriod|undefined,current:()=>boolean):Promise<void>{
     await this.updateMetadata(workId,periodAttribute,encodePeriod(value),encodePeriod(expected),current);
   }
-  private async updateMetadata(workId:string,key:typeof groupAttribute|typeof periodAttribute,next:string,expected:string,current:()=>boolean):Promise<void>{
+  async setTags(workId:string,value:readonly string[],expected:readonly string[]|undefined,current:()=>boolean):Promise<void>{
+    await this.updateMetadata(workId,tagsAttribute,encodeTags(value),encodeTags(expected),current);
+  }
+  private async updateMetadata(workId:string,key:typeof groupAttribute|typeof periodAttribute|typeof tagsAttribute,next:string,expected:string,current:()=>boolean):Promise<void>{
     if(!isValidDocumentRootId(workId)||!current())throw Error('请选择当前项目。');
-    const label=key===groupAttribute?'分组':'计划周期';
+    const label=key===groupAttribute?'分组':key===tagsAttribute?'标签':'计划周期';
     const valid=(attrs:Record<string,string>)=>attrs['custom-ai-work-v0']==='1'&&(!Object.hasOwn(attrs,'id')||attrs.id===workId);
     await writeMetadata(workId,async()=>{
       if(!current())throw Error('请选择当前项目。');

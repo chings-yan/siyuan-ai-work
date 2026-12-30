@@ -1,3 +1,6 @@
+import type {TaskColors} from './task-color.ts';
+import {taskNameField} from '../todos/task-name.ts';
+import {dismissIcon} from '../todos/task-window.ts';
 import {DocumentPicker,documentField} from '../todos/document-picker.ts';
 import {bindDependencies,dependencyChanges} from '../todos/dependency-picker.ts';
 import {taskDestination,taskLabels} from '../todos/labels.ts';
@@ -22,7 +25,11 @@ function workspace(group:WorkGroupScope,row?:ScheduleRow){
 export type PlanWorks=(id?:string)=>Promise<{id:string;title:string;unavailable?:boolean}[]>;
 export class PlanEditor {
   readonly documents?:DocumentPicker;
-  get edited(){return this.form.hasAttribute('data-edited')||!!this.documents?.dirty;}
+  get renamed(){
+    const input=this.form.querySelector<HTMLInputElement>('[name=taskName]');
+    return !!input&&input.value.trim()!==this.row?.task.title;
+  }
+  get edited(){return this.renamed||this.form.hasAttribute('data-edited')||!!this.documents?.dirty;}
   readonly form:HTMLFormElement;
   private ready:boolean;
   private loadingWorks=false;
@@ -30,7 +37,7 @@ export class PlanEditor {
   private previousStart?:number;
   constructor(host:HTMLElement,api:ScheduleService,slot:Slot,readonly row?:ScheduleRow,
       category?:string,names:readonly string[]=[],private readonly group?:WorkGroupScope,works?:PlanWorks,canOpenSource=false,
-      focus?:TaskFocusPort,canOpenTimeline=false,private readonly optionalPlan=false){
+      focus?:TaskFocusPort,canOpenTimeline=false,private readonly optionalPlan=false,colors?:TaskColors){
     const editing=!!row;
     this.ready=editing;
     this.previousStart=slot.start??540;
@@ -41,11 +48,11 @@ export class PlanEditor {
     const start=timeString(this.previousStart);
     const end=slot.start===undefined?'10:00':slot.end!==undefined&&slot.end<1440?timeString(slot.end):'';
     const title='<strong>'+(editing?taskLabels.edit:taskLabels.create)+'</strong>';
-    form.innerHTML=(focus&&row&&!row.task.done?
-      '<div class="plan-heading">'+title+taskFocusButton(focus.getState(row.task.id),false)+
-      '<small role="status" data-plan-focus-status></small></div>':title)+
+    form.innerHTML='<div class="plan-heading">'+title+
+      (focus&&row&&!row.task.done?taskFocusButton(focus.getState(row.task.id),false)+
+      '<small role="status" data-plan-focus-status></small>':'')+action('dismiss',dismissIcon,'关闭')+'</div>'+
       '<div class="plan-pair">'+
-      (row?'<div class="plan-title"><small>'+taskLabels.name+(row.task.marker==='/'?' · 进行中':'')+'</small>'+safe(row.task.title)+'</div>':
+      (row?taskNameField(api.kernel,row.task,safe(row.task.title)):
         '<label>'+taskLabels.name+'<input name="title" maxlength="500" placeholder="要做什么？" autocomplete="off" required></label>')+
       '<label class="plan-check plan-star"><input name="important" type="checkbox" '+(row?.meta?.important?'checked':'')+'>重要</label></div>'+
       '<div class="plan-pair plan-dates"><label>开始日期<input type="date" name="date" value="'+(optionalPlan?'':slot.day)+'"'+(optionalPlan?'':' required')+'></label>'+
@@ -63,7 +70,7 @@ export class PlanEditor {
       '<label>备注<textarea name="note" maxlength="500" rows="2" placeholder="选填，仅显示在工作台">'+safe(row?.meta?.note||'')+'</textarea></label>'+
       (editing?'':'<div class="plan-book">正在读取收集箱…</div>')+
       (row?'<div class="plan-extras">'+(canOpenTimeline?action('timeline','查看项目时间线'):'')+
-        action('original','打开任务块')+
+        action('original','查看任务原文')+
         (row.meta?.source&&canOpenSource?action('source','查看来源'):'')+
         action('toggle',row.task.done?taskLabels.reopen:row.meta?.repeat?taskLabels.completeOnce:taskLabels.complete)+
         (row.meta?.repeat&&!row.task.done?action('skip-repeat',taskLabels.skipOnce):'')+
@@ -72,7 +79,7 @@ export class PlanEditor {
       action('cancel','取消')+'<button type="submit" data-plan="save">'+(editing?'保存':'添加')+'</button></div>';
     host.append(form);
     if(row&&api.documents)this.documents=new DocumentPicker(form,api.documents,row.task);
-    const updateSuggestions=bindCategory(this.field('category'),names);
+    const updateSuggestions=bindCategory(this.field('category'),names,colors);
     bindTimeFields(form);
     if(row)bindDependencies(form,api,row.task,row.meta);
     // Watch only the open editor, never each event on the board. Keep the
@@ -83,10 +90,13 @@ export class PlanEditor {
         if(form.isConnected&&updateTaskFocusButton(button,focus.getState(row.task.id)))this.focusResult('');
       });
     }
-    if(row)form.oninput=()=>{form.dataset.edited='';};
+    if(row)form.oninput=e=>{
+      if((e.target as HTMLInputElement).name!=='taskName')form.dataset.edited='';
+    };
     form.onchange=e=>{
-      if(row)form.dataset.edited='';
       const key=(e.target as HTMLInputElement).name;
+      if(key==='taskName')return;
+      if(row)form.dataset.edited='';
       if(key==='end'&&this.field('end').value==='00:00'){
         this.field('midnight').checked=true;this.field('end').value='';
       }

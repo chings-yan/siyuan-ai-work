@@ -66,3 +66,33 @@ test('离开主页后停止读取并丢弃部分结果，读取失败不伪装�
   assert.equal((await readAgenda(f.service,start,end,()=>false)).size,0);
   await assert.rejects(readAgenda(f.service,start,end,current),/设置暂不可用/);
 });
+
+test('日周日程先集中全天，定时按当日开始时刻排列，已完成和跨日不打断两个分区',async()=>{
+  const f=fixture();
+  f.add('全天已完成',start,true);
+  f.add('下午',start+'T14:00');
+  f.add('全天未完成',start);
+  f.add('午夜',start+'T00:00');
+  f.add('上午已完成',start+'T08:00',true);
+  f.add('跨夜',start+'T21:00');
+  Object.assign(f.state.items['跨夜'],{endDay:'2028-03-01',endTime:'06:00'});
+  f.add('次日早','2028-02-29T08:00');
+  f.add('末日早','2028-03-01T07:00');
+  for(const view of ['day','week'] as const){
+    const days=await readAgenda(f.service,start,end,current,undefined,undefined,undefined,8,view);
+    const ids=(date:string)=>days.get(date)!.rows.map(r=>r.task.id);
+    assert.deepEqual(ids(start),['全天未完成','全天已完成','午夜','上午已完成','下午','跨夜']);
+    assert.deepEqual(ids('2028-02-29'),['跨夜','次日早']);
+    assert.deepEqual(ids('2028-03-01'),['跨夜','末日早']);
+  }
+});
+
+test('周预览保留两组的入口，全天任务再多也能看到第一场定时安排',async()=>{
+  const f=fixture();
+  for(let n=0;n<80;n++)f.add('全天'+n,start);
+  f.add('早',start+'T10:20');
+  const day=(await readAgenda(f.service,start,end,current,undefined,undefined,undefined,3,'week')).get(start)!;
+  assert.equal(day.total,81);
+  assert.equal(day.rows.length,3);
+  assert.equal(day.rows.at(-1)!.task.id,'早');
+});

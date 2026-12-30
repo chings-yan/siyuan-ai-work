@@ -12,7 +12,7 @@ interface Options {
   name?:string;
   storage:Pick<Storage,'getItem'|'setItem'>;
   api:{read():Promise<TodoState>;kernel:Pick<TodoKernel,'list'>};
-  openBlock(id:string):Promise<void>;
+  editTask(id:string):Promise<void>;
   now?:()=>Date;
   listen?:(fn:(event:CustomEvent)=>void)=>()=>void;
 }
@@ -323,11 +323,11 @@ export class TodoAlarms {
     const open=button(card.title,'open',()=>{
       if(this.visible.get(card.id)!==card||open.disabled)return;
       open.disabled=true;
-      void this.o.openBlock(card.id).then(dismiss,()=>{
+      void this.o.editTask(card.id).then(dismiss,()=>{
         open.disabled=false;label.textContent='无法打开任务，请在思源中核对。';
       });
     });
-    open.title='在思源中打开任务';
+    open.title='编辑任务';open.setAttribute('aria-haspopup','dialog');
     const later=(delay:number)=>()=>{
       void this.snooze(card,delay).catch(()=>{label.textContent='无法保存稍后提醒，请重试。';});
     };

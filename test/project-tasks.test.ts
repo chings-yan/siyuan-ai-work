@@ -32,9 +32,9 @@ function fake(){
       const t={id:id(4000+stats.creates.length),title,box,rootId,updated:'1',done:false};
       rows.set(t.id,t);return t;
     },
-    toggle:async (task,done)=>{
+    toggle:async (task,done,strict,marker)=>{
       assert.equal(rows.get(task.id)?.done,task.done);stats.changes++;
-      const saved={...task,done,updated:task.updated+'1'};rows.set(task.id,saved);
+      const saved={...task,done,marker:done?'X':marker??' ',updated:task.updated+'1'};rows.set(task.id,saved);
       return saved;
     },
     reparent:async(task,parent)=>{
@@ -103,7 +103,7 @@ test('任务全部完成时卡片保留勾选行，可直接恢复，全部可�
   assert.equal(v.button('toggle',1).getAttribute('aria-checked'),'true');
   assert.equal(v.button('date',1).textContent,'截止 12-07');
   assert.equal(v.root.querySelector('.sac-pt-more'),null);
-  assert.equal(v.root.querySelector('[data-pt=drag]'),null);
+  assert.match(v.button('drag',1).title,/另一个项目/);
   assert.deepEqual(f.stats.titles,[1]);
   await v.click('toggle',1);
   assert.equal(f.rows.get(id(1))?.done,false);
@@ -112,6 +112,83 @@ test('任务全部完成时卡片保留勾选行，可直接恢复，全部可�
   await v.click('undo');
   assert.equal(v.button('toggle',1).getAttribute('aria-checked'),'true');
   assert.equal(f.stats.changes,2);
+});
+test('在项目间移动直接更新两行，可撤销，保留日期、原文、顺序、来源与其他项目',async t=>{
+  const f=fake();
+  f.make(1,{due:'2026-12-30T10:00',endTime:'11:00',category:'工作',note:'原备注',projectOrder:{index:1}});
+  f.make(2,{workId:other});f.make(3,{workId:id(9004)});
+  const before=structuredClone(f.state),rows=structuredClone(f.rows);
+  const v=tab(t,f,false);await new Promise(r=>setTimeout(r,95));
+  v.drag(1,2);await tick();
+  assert.equal(f.state.items[id(1)].workId,other);
+  assert.equal(f.state.items[id(1)].projectOrder,undefined);
+  assert.equal(v.button('toggle',1).closest('[data-work-card]')!.getAttribute('data-work-card'),other);
+  assert.match(v.one('[data-work-card="'+work+'"]').textContent!,/暂无任务/);
+  assert.equal(f.stats.writes,1);
+  assert.deepEqual(f.rows,rows);
+  await v.click('undo');
+  assert.deepEqual(f.state,before);assert.equal(f.stats.writes,2);
+  assert.deepEqual(f.rows,rows);assert.equal(v.root.querySelector('[data-pt-drop]'),null);
+});
+test('父任务及同项目子任务一起移动前需要确认，取消不写，内部依赖保留，撤销恢复',async t=>{
+  const f=fake();f.make(1);f.make(2,{workId:other});
+  f.make(3,{dependsOn:[id(1)]},1);f.make(4,{projectOrder:{index:4,parentId:id(3)}},3,true);
+  const before=structuredClone(f.state);
+  const v=tab(t,f,false);await new Promise(r=>setTimeout(r,90));
+  v.drag(1,2);await tick();
+  assert.match(v.one('dialog').textContent!,/2 项子任务/);
+  await v.click('dismiss');assert.equal(f.stats.writes,0);
+  v.drag(1,2);await tick();await v.click('confirm');
+  for(const n of [1,3,4])assert.equal(f.state.items[id(n)].workId,other);
+  assert.deepEqual(f.state.items[id(3)].dependsOn,[id(1)]);
+  assert.deepEqual(f.state.items[id(4)].projectOrder,{index:4,parentId:id(3)});
+  assert.equal(f.stats.writes,1);await v.click('undo');
+  assert.deepEqual(f.state,before);
+});
+test('已完成任务拖入有待办的项目后仍能看到并撤销，移动不查其他文档的标题',async t=>{
+  const f=fake();f.make(1,{},undefined,true);f.make(2,{workId:other});
+  for(let n=3;n<120;n++)f.make(n,{rootId:id(9999),manual:true},undefined,true);
+  const move=await f.service.transfer(f.rows.get(id(1))!,work,other,current);
+  assert.deepEqual(f.stats.titles,[1]);assert.deepEqual(f.stats.links,[]);
+  await f.service.transfer(f.rows.get(id(1))!,other,work,current,move.receipt,true);
+  for(let n=3;n<120;n++){f.rows.delete(id(n));delete f.state.items[id(n)];}
+  const v=tab(t,f,false);await new Promise(r=>setTimeout(r,95));
+  v.drag(1,2);await tick();
+  assert.equal(v.button('toggle',1).closest('[data-work-card]')!.getAttribute('data-work-card'),other);
+  assert.equal(v.button('toggle',1).getAttribute('aria-checked'),'true');
+  await v.click('undo');assert.equal(f.state.items[id(1)].workId,work);
+});
+test('禁止拆断跨项目依赖和关联，也不接受过期、已离开页面或子任务已变化的移动',async()=>{
+  const f=fake(),a=f.make(1);f.make(2,{related:[a.id]});
+  await assert.rejects(f.service.transfer(a,work,other,current),/关系图/);
+  delete f.state.items[id(2)].related;
+  f.state.items[id(2)].dependsOn=[a.id];
+  await assert.rejects(f.service.transfer(a,work,other,current),/关系图/);
+  delete f.state.items[id(2)].dependsOn;
+  await assert.rejects(f.service.transfer({...a,updated:'old'},work,other,current),/变化/);
+  await assert.rejects(f.service.transfer(a,work,other,()=>false),/变化/);
+  f.make(3,{},1);
+  const pending=await f.service.transfer(a,work,other,current);
+  assert.equal(pending.confirm,true);
+  f.make(4,{},1);
+  await assert.rejects(f.service.transfer(a,work,other,current,pending.receipt),/变化/);
+  assert.equal(f.stats.writes,0);
+});
+test('项目内用状态菜单切换进行中、未开始和完成，支持撤销和从已完成恢复进行中',async t=>{
+  const f=fake();f.make(1);
+  const v=tab(t,f,false);await new Promise(r=>setTimeout(r,90));
+  const status=()=>v.one(v.item(1)+' select[data-pt-state]');
+  const set=async(value:string)=>{
+    const el=status();el.value=value;
+    el.dispatchEvent(new el.ownerDocument.defaultView!.Event('change',{bubbles:true}));
+    await tick();
+  };
+  assert.equal(status().value,'open');await set('active');assert.equal(status().value,'active');
+  assert.equal(f.rows.get(id(1))?.marker,'/');await v.click('undo');assert.equal(status().value,'open');
+  await set('active');await set('done');assert.equal(status().value,'done');
+  await v.click('undo');assert.equal(status().value,'active');
+  await set('open');await set('done');await set('active');assert.equal(status().value,'active');
+  assert.equal(f.stats.writes,0);
 });
 test('已完成候选只读最近三项，跨批遇到未完成时优先处理未完成任务',async()=>{
   const f=fake();

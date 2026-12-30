@@ -83,7 +83,7 @@ dialog.hwb-calendar{-webkit-app-region:no-drag}
 .hwb-calendar [data-item] span{flex:1;display:grid;min-width:0;gap:2px}
 .hwb-calendar [data-item] b{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-weight:500}
 .hwb-calendar [data-item] small,.hwb-calendar h3 small,.hwb-calendar [data-item] svg{color:var(--hwb-label);font-size:12px}
-.hwb-calendar [data-item][data-project-color] svg:first-child{color:var(--hwb-project)}
+.hwb-calendar [data-item][data-task-color] svg:first-child{color:var(--hwb-task)}
 .hwb-calendar [data-item] svg:last-child{width:14px}
 .hwb-calendar .cal-linked{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center}
 .hwb-calendar .cal-linked [data-source]{font-size:12px;color:var(--hwb-link)}

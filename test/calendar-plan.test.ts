@@ -167,7 +167,23 @@ test('排期拖动预览不写数据，Esc 与越界取消，松手只改一次'
   }
   send('down',615);send('move',690);
   assert.equal(f.stats.writes,0);assert.match(f.get('.plan-ghost').textContent!,/11:15–12:15/);
+  const lift=f.get('.plan-lift');
+  assert.ok(lift.querySelector('strong')!.textContent);
+  assert.match(lift.textContent!,/11:15–12:15/);
+  assert.equal(lift.style.getPropertyValue('--lift-y'),'702px');
+  assert.equal(lift.getAttribute('aria-hidden'),'true');
+  hit=null;send('move',705);assert.equal(lift,f.get('.plan-lift'));
+  assert.match(lift.textContent!,/松开取消/);
+  assert.equal(lift.style.getPropertyValue('--lift-y'),'717px');
+  assert.equal(f.get('.plan-ghost'),null);
+  hit=b;send('move',690);assert.equal(lift,f.get('.plan-lift'));
+  assert.match(lift.textContent!,/11:15–12:15/);
   f.escape();send('up',690);assert.equal(f.get('.plan-ghost'),null);
+  assert.equal(f.get('.plan-lift'),null);
+  send('down',615);send('move',690);
+  f.dom.window.dispatchEvent(new f.dom.window.Event('blur'));
+  send('up',690);assert.equal(f.stats.writes,0);
+  assert.equal(f.get('.plan-lift,[data-dragging],[data-drop]'),null);
   send('down',615);send('move',690);hit=null;send('up',690);await tick();assert.equal(f.stats.writes,0);
   hit=b;send('down',615);send('move',690);send('move',705);send('up',705);await tick();
   assert.equal(f.stats.writes,1);assert.equal(f.disk.state.items[id].due,tomorrow+'T11:30');
@@ -422,7 +438,7 @@ test('移出日历保留截止与来源，移除依赖计划的提醒，撤销�
   assert.match(f.get('[data-event]').title,/进行中/);
   await f.click('[data-event]');
   assert.match(f.get('.plan-title').textContent!,/进行中/);
-  assert.equal(f.get('[data-plan=original]').textContent,'打开任务块');
+  assert.equal(f.get('[data-plan=original]').textContent,'查看任务原文');
   assert.equal(f.get('[data-plan=source]').textContent,'查看来源');
   await f.act('unschedule');
   const {due,endTime,reminder,...withoutPlan}=old;
@@ -692,7 +708,7 @@ test('日历中编辑草稿后操作本期不会丢失输入，改成自定义�
   assert.equal(f.disk.state.items[id].note,'讨论后再整理');assert.equal(f.disk.state.items[id].reminder,'plan-1440');
 });
 
-test('月概览只计当月和当前分类，含折叠项，翻月及读取失败不会残留旧数字',async t=>{
+test('月概览只计当月和当前分类，全天含已完成排在定时之前，翻月及读取失败不会残留旧数字',async t=>{
   const f=fixture(t);await tick();
   const overview=()=>f.get('[data-month-overview]');
   assert.match(overview().textContent!,/2 月共 1 项/);
@@ -703,8 +719,8 @@ test('月概览只计当月和当前分类，含折叠项，翻月及读取失�
   }
   await f.act('refresh');
   assert.equal(f.queries.length,2);
-  assert.ok(f.get('[data-list="'+day+'"]'));
-  assert.deepEqual(Array.from(f.doc.querySelectorAll<HTMLElement>('[data-month-day="'+day+'"] [data-event]'),b=>b.dataset.event),[key(3),id]);
+  assert.equal(f.get('[data-list="'+day+'"]'),null);
+  assert.deepEqual(Array.from(f.doc.querySelectorAll<HTMLElement>('[data-month-day="'+day+'"] [data-event]'),b=>b.dataset.event),[key(3),key(2),id]);
   assert.match(overview().textContent!,/2 月共 3 项.*已完成 1 项.*剩余 2 项/);
   const category=f.get<HTMLSelectElement>('[data-plan-category]');
   category.value='读书';
@@ -1071,4 +1087,91 @@ test('周视图拉伸至午夜保存为上一日 24:00，再打开编辑器与�
   assert.equal(f.input('endDay').value,'');
   await f.act('cancel');await f.act('undo');
   assert.deepEqual(f.disk.state.items[id],original);
+});
+
+test('首页和提醒编辑未排期任务不会带入今天，修改名称仅更新所选任务',async t=>{
+  const key2=key(2);
+  const f=fixture(t,true,false,{kind:'edit',id:key2,fromTask:true});
+  const applied:string[]=[];
+  f.kernel.prepareRename=async (row,title)=>async()=>{
+    assert.equal(row.id,key2);
+    applied.push(title);
+    f.rows[1].title=title;
+  };
+  await tick();
+  assert.equal(f.input('date').value,'');
+  assert.equal(f.queries.length,0);
+  assert.equal(f.get('.plan-board'),null);
+  assert.equal(f.input('taskName').value,'没有日期');
+  f.change('taskName','核对申请');
+  await f.act('original');
+  assert.equal(f.stats.opened,'');
+  await f.act('save');
+  assert.deepEqual(applied,['核对申请']);
+  assert.equal(f.disk.state.items[key2]?.due,undefined);
+  assert.equal(f.stats.creates,0);
+  assert.equal(f.stats.refresh,1);
+});
+
+test('直接编辑不允许打开当前收集范围外的任务，标题中的字符不能生成标签',async t=>{
+  const f=fixture(t,true,false,{kind:'edit',id,fromTask:true});
+  f.kernel.prepareRename=async()=>async()=>{};
+  f.rows[0].title='读书 "时间" <img> & 对照';
+  await tick();
+  assert.equal(f.input('taskName').value,f.rows[0].title);
+  assert.equal(f.get('img'),null);
+  await f.act('dismiss');
+  assert.equal(f.stats.closed,1);
+  assert.equal(f.stats.opened,'');
+  const other=fixture(t,true,true,{kind:'edit',id,fromTask:true});
+  await tick();
+  assert.equal(other.get('.plan-editor'),null);
+  assert.equal(other.stats.opened,'');
+  assert.equal(other.stats.writes,0);
+});
+
+test('月历拉高复用已读取日程，不丢笔记或焦点，窄化后聚焦全部入口，切到周时释放观察器',async t=>{
+  let height=280,resize=()=>{},stops=0;
+  const f=fixture(t,true,false,undefined,day,undefined,{
+    setup(doc){
+      const win=doc.defaultView!;
+      Object.defineProperty(win,'ResizeObserver',{value:class {
+        constructor(fn:()=>void){resize=fn;}
+        observe(board:HTMLElement){
+          assert.ok(board.matches('.plan-board'));
+          Object.defineProperty(board,'clientHeight',{configurable:true,get:()=>height});
+          Object.defineProperty(board,'clientWidth',{configurable:true,value:1000});
+        }
+        disconnect(){stops++;}
+      }});
+    },
+    dailyNotes:{dates:async()=>new Set([tomorrow]),openExisting:async()=>true}
+  });
+  await tick();
+  for(let n=3;n<=7;n++){
+    f.rows.push({...f.rows[0],id:key(n)});
+    f.disk.state.items[key(n)]={box,rootId,due:tomorrow};
+  }
+  await f.act('refresh');
+  const selector='[data-month-day="'+tomorrow+'"] ';
+  const note=f.get(selector+'[data-daily-note]');
+  assert.ok(note);
+  const reads=f.stats.reads,queries=f.queries.length;
+  f.get(selector+'[data-list]').focus();
+  height=850;resize();
+  const events=f.doc.querySelectorAll(selector+'[data-event]');
+  assert.equal(events.length,5);
+  assert.equal(f.get(selector+'[data-list]'),null);
+  assert.equal(f.doc.activeElement,events[4]);
+  height=860;resize();
+  assert.equal(f.get(selector+'[data-event]'),events[0]);
+  height=280;resize();
+  assert.equal(f.doc.activeElement,f.get(selector+'[data-list]'));
+  assert.equal(f.get(selector+'[data-daily-note]'),note);
+  assert.equal(f.stats.reads,reads);assert.equal(f.queries.length,queries);
+  await f.click('[data-plan-view=week]');
+  assert.equal(stops,1);
+  height=900;resize();
+  assert.equal(f.get('.plan-month'),null);
+  assert.equal(f.stats.writes,0);
 });

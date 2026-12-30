@@ -1,21 +1,22 @@
+import type {TaskColors} from './task-color.ts';
 import {canDismiss} from './dismissible-menu.ts';
 import {trapDialogKey} from './dialog-focus.ts';
 import {taskLabels} from '../todos/labels.ts';
 import {markPluginRoot,scopePluginStyles} from '../plugin-identity.ts';
 import {todayKey} from '../todos/date.ts';
-import {planLabel} from '../todos/timing.ts';
+import {minutes,planLabel} from '../todos/timing.ts';
 import {dueItems,visibleDays,type Due} from './calendar-due.ts';
 import {shiftPeriod} from './calendar-trends.ts';
 import type {WorkGroupScope} from '../todos/types.ts';
 import type {TodoService} from '../todos/service.ts';
 import type {CalendarEntry,CalendarHistory} from './calendar-history.ts';
 import type {CalendarUsage} from './calendar-usage.ts';
-import {projectStyle} from './project-color.ts';
+import {taskStyle} from './task-tint.ts';
 import {pageIcon} from './page-icons.ts';
 import type {DailyNoteLinks} from './daily-notes.ts';
 import {CalendarPlan} from './calendar-plan.ts';
 import type {TaskFocusPort} from './task-focus-controls.ts';
-import type {OpenProjectTimeline,PlanIntent,PlanView,ScheduleService} from './calendar-schedule.ts';
+import {visibleStart,type OpenProjectTimeline,type PlanIntent,type PlanView,type ScheduleService} from './calendar-schedule.ts';
 import {planStyles} from './calendar-plan-styles.ts';
 import {calendarStyles} from './calendar-styles.ts';
 import {watchDialog} from './viewport.ts';
@@ -26,6 +27,7 @@ interface CalendarPort {
   history:Pick<CalendarHistory,'month'|'clearMonth'>;
   usage:Pick<CalendarUsage,'enabled'|'setEnabled'|'stop'>;
   todos:Pick<TodoService,'read'|'kernel'>&Partial<ScheduleService>;
+  taskColors?:TaskColors;
   taskFocus?:TaskFocusPort;
   dailyNotes?:DailyNoteLinks;
   openProjectTimeline?:OpenProjectTimeline;
@@ -35,6 +37,7 @@ interface CalendarPort {
   verifyGroupWork?(id:string,group:WorkGroupScope):Promise<boolean>;
   open(item:CalendarEntry,current:()=>boolean):Promise<void>;
   openTask(id:string,current:()=>boolean):Promise<void>;
+  editTask?(id:string,group:WorkGroupScope|undefined,changed:()=>void):void;
   openSource?(id:string,current:()=>boolean):Promise<void>;
   addTask(day:string,category?:string):void;
   closed(day:string,changed:boolean,category?:string,tasksDirty?:boolean):void;
@@ -204,7 +207,7 @@ export class CalendarPanel {
       }
       this.plan=new CalendarPlan(root,this.day,{
         dailyNotes:this.port.dailyNotes,afterNote:()=>{if(!this.port.host)this.dispose(false);},
-        api:this.port.todos as ScheduleService,today:()=>this.today,taskFocus:this.port.taskFocus,overview,projectNames:this.port.projectNames,
+        api:this.port.todos as ScheduleService,taskColors:this.port.taskColors,today:()=>this.today,taskFocus:this.port.taskFocus,overview,projectNames:this.port.projectNames,
         verifyGroupWork:this.port.verifyGroupWork,works:this.port.works,
         openProjectTimeline:intent?.kind==='edit'?intent.openProjectTimeline:this.port.openProjectTimeline,
         // Opening a single day's overflow is a one-off action. Remember only
@@ -302,6 +305,13 @@ export class CalendarPanel {
     for(const kind of kinds){
       const group=items.filter(i=>i.kind===kind);
       if(!this.enabled.has(kind)||!group.length)continue;
+      if(kind==='task'){
+        // Order just the selected day before pagination. Keep data-item
+        // pointing at the unmodified source index for edit and jump actions.
+        const start=(row:Due)=>visibleStart({day:row.day,endDay:row.endDay,
+          start:row.time?minutes(row.time):undefined,end:row.endTime?minutes(row.endTime):undefined},this.day)??-1;
+        (group as Due[]).sort((a,b)=>start(a)-start(b)||Number(a.done)-Number(b.done));
+      }
       output.push(`<h3>${badge(kind)}${labels[kind]} <small>${group.length}</small></h3>`);
       if(group.length>this.limit)more=true;
       for(const item of group.slice(0,this.limit)){
@@ -312,7 +322,7 @@ export class CalendarPanel {
           (item.deadline?' · 截止 '+escape(item.deadline.replace('T',' ')):'')+
           (item.category?' · '+escape(item.category):''):total([item]);
         const index=indices.get(item);
-        const main=`<button type="button" data-item="${index}"${task?projectStyle(item.workId):''} ${task?'title="打开任务块"':''} ${task&&item.done?'data-done':''}>
+        const main=`<button type="button" data-item="${index}"${task?taskStyle(item):''} ${task?'title="编辑任务" aria-haspopup="dialog"':''} ${task&&item.done?'data-done':''}>
           ${pageIcon(icon)}<span><b>${escape(item.title)}</b><small>${info}</small></span>${pageIcon('next')}</button>`;
         output.push(task&&item.source&&this.port.openSource?
           `<div class="cal-linked">${main}<button type="button" data-source="${index}">查看来源</button></div>`:main);
@@ -378,6 +388,13 @@ export class CalendarPanel {
       if(source!==undefined){
         if(row.kind!=='task'||!row.source||!this.port.openSource)throw Error();
         await this.port.openSource(row.source,current);
+      }else if(row.kind==='task'&&this.port.editTask){
+        this.port.editTask(row.id,this.port.intent?.group,()=>{
+          if(!current())return;
+          this.tasksDirty=true;
+          void this.load();
+        });
+        this.status();return;
       }else if(row.kind==='task')await this.port.openTask(row.id,current);
       else await this.port.open(row,current);
       if(!this.port.host)this.dispose(false);

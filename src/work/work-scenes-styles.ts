@@ -16,6 +16,10 @@ export const sceneStyles=`
 }
 .sac-nav-pages,.sac-nav-actions{display:flex;flex-direction:column;gap:3px;min-width:0}
 .sac-nav-actions{margin-top:auto}
+@container work-page (min-width:911px){
+  .sac-work-nav button[data-keytip]::after{content:attr(data-keytip);margin-inline-start:auto;
+    font-size:11px;font-weight:400;color:var(--hwb-label);overflow:hidden;text-overflow:ellipsis}
+}
 .sac-work-nav button{
   min-width:0;min-height:35px;display:flex;align-items:center;justify-content:flex-start;gap:10px;
   padding:5px 11px;font:inherit;font-size:14px;line-height:1.45;white-space:nowrap;text-overflow:ellipsis;

@@ -21,10 +21,11 @@ const publicFiles = new Set([
   'test/fixtures/release-copy-0460.md', 'test/fixtures/release-manifest-0460.json',
   'test/fixtures/release-copy-0461.md', 'test/fixtures/release-manifest-0461.json',
   'test/fixtures/release-copy-0471.md', 'test/fixtures/release-manifest-0471.json',
+  'test/fixtures/release-copy-0480.md', 'test/fixtures/release-manifest-0480.json',
   'test/fixtures/desktop-monitor.mjs', 'test/fixtures/release-copy-0437.md', 'test/fixtures/release-manifest-0437.json',
   'test/helpers/decision.ts', 'test/helpers/desktop-entry.ts', 'test/helpers/reader-a2a-fixture.ts', 'test/helpers/reader-ai-fixture.ts', 'test/helpers/reader-native-fixture.ts', 'test/helpers/reader-pdf-fixture.ts', 'test/helpers/reader-epub-fixture.ts',
   ...['publish-0.3.25', 'publish-0.3.26', 'publish-0.3.27', 'refresh-release-copy-0.3.27',
-    'publish-0.3.28', 'publish-0.3.29', 'publish-0.4.0', 'publish-0.4.8', 'publish-0.4.9', 'publish-0.4.10', 'publish-0.4.11', 'publish-0.4.12', 'publish-0.4.13', 'publish-0.4.21', 'publish-0.4.25', 'publish-0.4.30', 'publish-0.4.31', 'publish-0.4.32', 'publish-0.4.33', 'publish-0.4.37', 'publish-0.4.43', 'publish-0.4.51', 'publish-0.4.52', 'publish-0.4.54', 'publish-0.4.58', 'publish-0.4.60', 'publish-0.4.61', 'publish-0.4.71', 'publish-0.4.80'].map(name => '.github/workflows/' + name + '.yml'),
+    'publish-0.3.28', 'publish-0.3.29', 'publish-0.4.0', 'publish-0.4.8', 'publish-0.4.9', 'publish-0.4.10', 'publish-0.4.11', 'publish-0.4.12', 'publish-0.4.13', 'publish-0.4.21', 'publish-0.4.25', 'publish-0.4.30', 'publish-0.4.31', 'publish-0.4.32', 'publish-0.4.33', 'publish-0.4.37', 'publish-0.4.43', 'publish-0.4.51', 'publish-0.4.52', 'publish-0.4.54', 'publish-0.4.58', 'publish-0.4.60', 'publish-0.4.61', 'publish-0.4.71', 'publish-0.4.80', 'publish-0.4.84'].map(name => '.github/workflows/' + name + '.yml'),
   ...['bridge.env.example', 'hermes-serve.env.example', 'prepare-bridge.cmd', 'start-bridge.cmd', 'reader-map-eval.ts',
     'bridge-supervisor.mjs.d.mts', 'bridge-supervisor.mjs.d.ts', 'bridge.mjs.d.mts', 'bridge.mjs.d.ts',
     'diagnose-task-read.d.mts', 'reader-document-analysis.d.mts', 'reader-map-a2a-protocol.d.mts', 'reader-map-passages.d.mts',
@@ -128,7 +129,7 @@ export async function createReleaseArtifacts(root = scriptRoot) {
   const {commit, tree, entries, modes, files} = await sourceSnapshot(root);
   const buildScripts = ['scripts/package.mjs', 'scripts/release-artifacts.mjs', 'scripts/desktop-runtime.mjs'];
   for (const name of [...buildScripts, 'tsconfig.json', 'package.json', 'package-lock.json', 'plugin.json', 'README.md', 'RELEASE.md', 'LICENSE', 'icon.png', 'preview.png', 'src/index.ts',
-    'docs/BRIDGE-SETUP.md', 'docs/WORKBENCH-GUIDE.md', 'licenses/simple-mind-map-MIT.txt', '.github/workflows/publish-0.4.80.yml']) {
+    'docs/BRIDGE-SETUP.md', 'docs/WORKBENCH-GUIDE.md', 'licenses/simple-mind-map-MIT.txt', '.github/workflows/publish-0.4.84.yml']) {
     if (!entries.has(name)) throw new Error('Required public source is not tracked: ' + name);
   }
   for (const name of buildScripts) {
@@ -137,7 +138,7 @@ export async function createReleaseArtifacts(root = scriptRoot) {
   if (!entries.get('README.md').equals(entries.get('RELEASE.md'))) throw new Error('README.md and RELEASE.md must be byte-identical');
   const pkg = JSON.parse(entries.get('package.json'));
   const plugin = JSON.parse(entries.get('plugin.json'));
-  if (pkg.name !== 'siyuan-ai-collab' || pkg.version !== '0.4.80' || plugin.name !== pkg.name || plugin.version !== pkg.version || plugin.preview !== 'preview.png' ||
+  if (pkg.name !== 'siyuan-ai-collab' || pkg.version !== '0.4.84' || plugin.name !== pkg.name || plugin.version !== pkg.version || plugin.preview !== 'preview.png' ||
       plugin.author !== 'chings-yan' || plugin.url !== 'https://github.com/chings-yan/siyuan-ai-work' || pkg.license !== 'AGPL-3.0-only') {
     throw new Error('Official release identity, version or license differs from public source');
   }

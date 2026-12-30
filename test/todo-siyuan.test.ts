@@ -1,3 +1,4 @@
+import { JSDOM } from 'jsdom';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
@@ -354,6 +355,11 @@ test('原生进行中勾选后撤销精确恢复斜杠标记',async t=>{
   assert.equal(saved.marker,'X');
   const restored=await kernel.toggle(saved,false,true,'/');
   assert.deepEqual(restored,before);
+  const pending=await kernel.toggle(restored,false,true,' ');
+  assert.equal(pending.marker,' ');
+  assert.equal(pending.done,false);
+  await assert.rejects(kernel.toggle(restored,false,true,'/'),/已变化/);
+  assert.deepEqual(await kernel.toggle(pending,false,true,'/'),before);
 });
 
 test('大项目层级查询仅取明确指定的 ID 和关系，不加载标题或原文',async t=>{
@@ -370,4 +376,46 @@ test('大项目层级查询仅取明确指定的 ID 和关系，不加载标题�
   assert.ok(rows.every(r=>!('title' in r)));
   await assert.rejects(kernel.links(['invalid']));
   await assert.rejects(kernel.links(Array(257).fill(task)));
+});
+
+test('改名只更新首段的纯文本，转义输入并保留子任务、完成状态和原块 ID',async t=>{
+  const {kernel,handlers,db}=fixture(t),win=new JSDOM().window;
+  t.after(()=>win.close());
+  const title='确认 <时间> & "地点"',child=await kernel.get(uid(8));
+  const original=(await kernel.get(task))!;
+  handlers['/api/block/getBlockDOM']=({id})=>({id,dom:'<div data-node-id="'+id+'" data-type="NodeParagraph"><div contenteditable="true">原任务</div><div class="protyle-attr"></div></div>'});
+  let writes=0;
+  handlers['/api/block/updateBlock']=b=>{
+    assert.equal(b.id,para);assert.equal(b.dataType,'dom');
+    assert.match(b.data,/确认 &lt;时间&gt; &amp; "地点"/);
+    assert.equal(++writes,1);
+    db.prepare("update blocks set fcontent=? where id=?").run(title,task);
+    return [];
+  };
+  const apply=await kernel.prepareRename(original,title,win.document);
+  assert.equal(writes,0);
+  await apply();
+  assert.deepEqual(await kernel.get(task),{...original,title});
+  assert.deepEqual(await kernel.get(uid(8)),child);
+  assert.equal(writes,1);
+});
+
+test('任务改名保护双链、富文本、多段内容和编辑过程中已变化的原文',async t=>{
+  const {kernel,handlers,requests,db,add}=fixture(t),win=new JSDOM().window;
+  t.after(()=>win.close());
+  const original=(await kernel.get(task))!;
+  let content='原任务';
+  handlers['/api/block/getBlockDOM']=({id})=>({id,dom:'<div data-node-id="'+id+'" data-type="NodeParagraph"><div contenteditable="true">'+content+'</div><div class="protyle-attr"></div></div>'});
+  const prepare=()=>kernel.prepareRename(original,'新标题',win.document);
+  const apply=await prepare();
+  for(content of ['<span data-type="block-ref">原任务</span>','<strong>原任务</strong>','其他内容']){
+    await assert.rejects(prepare,/格式、引用/);
+  }
+  content='原任务';
+  db.prepare('update blocks set updated=? where id=?').run('20261219130000',task);
+  await assert.rejects(apply,/已变化/);
+  db.prepare('update blocks set updated=? where id=?').run(original.updated,task);
+  add(uid(16),task,'p','备注');
+  await assert.rejects(prepare,/多段/);
+  assert.ok(!requests.includes('/api/block/updateBlock'));
 });

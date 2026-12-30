@@ -1,6 +1,7 @@
 // Fixed line drawings for the workspace chrome. The adjacent text owns the name.
 const paths = {
   home:'M3 10 12 3l9 7v10H15v-7H9v7H3z',
+  tag:'M4 4h9l8 8-9 9-8-8ZM9 9a.8.8 0 1 0 0-1.6A.8.8 0 0 0 9 9Z',
   layers:'m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5',
   all:'M5 4h4q1 0 1 1v4q0 1-1 1H5q-1 0-1-1V5q0-1 1-1Zm10 0h4q1 0 1 1v4q0 1-1 1h-4q-1 0-1-1V5q0-1 1-1ZM5 14h4q1 0 1 1v4q0 1-1 1H5q-1 0-1-1v-4q0-1 1-1Zm10 0h4q1 0 1 1v4q0 1-1 1h-4q-1 0-1-1v-4q0-1 1-1Z',
   active:'M21 12a9 9 0 1 1-9-9m4 1 .2.1M20 8l-.15-.3M10 8l6 4-6 4Z',

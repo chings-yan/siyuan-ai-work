@@ -102,7 +102,8 @@ function link(tree:ProjectTree,state:TodoState,snapshot:Snapshot){
 
 const empty=()=>({unfinished:0,roots:[] as string[],nodes:new Map<string,ProjectTreeNode>()});
 
-export async function readProjectTree(kernel:Reader,state:TodoState,workId:string,current:()=>boolean):Promise<ProjectTree>{
+export async function readProjectTree(kernel:Reader,state:TodoState,workId:string,current:()=>boolean,
+  document?:Pick<NativeTodo,'box'|'rootId'>):Promise<ProjectTree>{
   if(!current()||!validId(workId))return empty();
   const tree=empty();
   let allowed=membership(state,workId);
@@ -127,6 +128,9 @@ export async function readProjectTree(kernel:Reader,state:TodoState,workId:strin
   };
   let batch:string[]=[];
   for(const id in state.items){
+    // Native descendants cannot cross a document boundary. A cross-project
+    // drag only needs the originating document, even in a large project.
+    if(document&&(state.items[id].rootId!==document.rootId||state.items[id].box!==document.box))continue;
     if(!allowed(id)||!validId(id))continue;
     batch.push(id);
     if(batch.length===BATCH){

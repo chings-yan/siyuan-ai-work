@@ -67,7 +67,7 @@ function fixture(t:TestContext,seed:TodoSeed={},holds:{read?:Promise<void>;write
     const ev=new dom.window.KeyboardEvent('keydown',{key,cancelable:true,bubbles:true});
     get(selector).dispatchEvent(ev);return ev.defaultPrevented;
   };
-  return {host,doc,panel,count,get,click,type,idle,press,changed,opened,origin};
+  return {host,doc,panel,count,get,click,type,idle,press,changed,opened,origin,kernel};
 }
 
 test('内嵌任务没有弹窗、焦点陷阱或自动聚焦，打开思源原文后保留列表',async t=>{
@@ -83,6 +83,10 @@ test('内嵌任务没有弹窗、焦点陷阱或自动聚焦，打开思源原�
   f.get('[data-title]').focus();
   assert.equal(f.press('[data-title]','Tab'),false);
   assert.equal(f.press('[data-title]','Escape'),false);
+  assert.equal(f.host.querySelector('[data-to=open]'),null);
+  await f.click('[data-to=edit-details]');
+  assert.ok(f.host.querySelector('dialog[data-task-window=edit][open]'));
+  assert.equal(f.opened.length,0);
   await f.click('[data-to=open]');
   assert.equal(f.opened.length,1);assert.equal(f.count.closed,0);
   assert.equal(f.panel.canLeave(),true);
@@ -274,4 +278,46 @@ test('在今天新建明天的项目任务，回到未完成列表即可看到�
   assert.match(task.textContent!,/核对方案/);
   assert.equal(task.querySelector('[data-item-work]')?.getAttribute('data-item-work'),work);
   assert.equal(task.querySelector('time')?.dateTime,dayOffset(1));
+});
+
+test('加号在原页打开浮窗，关闭、取消和 Esc 撤回本次输入并保留原快捷草稿',async t=>{
+  const f=fixture(t,{view:'inbox'});await f.idle();
+  const item=f.get('article');
+  for(const close of ['[data-to=dismiss-task]','[data-to=dismiss-add]','Escape']){
+    const initial=close==='Escape'?'一条草稿':'';
+    f.type('[data-title]',initial);
+    await f.click(initial?'[data-to=schedule]':'.to-submit');
+    assert.ok(f.get('dialog[data-task-window=add][open] [data-title]'));
+    assert.equal(f.doc.activeElement,f.get('[data-title]'));
+    f.type('[data-title]','仅本次临时内容');
+    if(close==='Escape')f.press('[data-title]',close);
+    else await f.click(close);
+    assert.equal(f.get('[data-title]').value,initial);
+    assert.equal(f.get('article'),item);
+    assert.equal(f.get('dialog'),null);
+    assert.equal(f.count.saved,0);
+  }
+  assert.equal(f.count.closed,0);
+  assert.equal(f.opened.length,0);
+});
+
+test('收集箱任务名称和铅笔使用同一浮窗，取消不写，保存后原地显示新名称',async t=>{
+  const f=fixture(t,{view:'inbox'});await f.idle();
+  const changes:string[]=[];
+  f.kernel.prepareRename=async(task,value)=>async()=>{
+    const original=await f.kernel.get(task.id);
+    original!.title=value;changes.push(value);
+  };
+  await f.click('article .to-task');
+  f.type('dialog[open] [name=taskName]','撤回此修改');
+  await f.click('[data-to=cancel]');
+  assert.equal(changes.length,0);
+  await f.click('[data-to=edit-details]');
+  assert.equal(f.get('[name=taskName]').value,'未分配的事项');
+  f.type('[name=taskName]','确认明天的日程');
+  await f.click('dialog footer [type=submit]');
+  assert.deepEqual(changes,['确认明天的日程']);
+  assert.match(f.get('article .to-task').textContent!,/确认明天的日程/);
+  assert.equal(f.get('dialog'),null);
+  assert.deepEqual(f.opened,[]);
 });
