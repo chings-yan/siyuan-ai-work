@@ -51,12 +51,12 @@ export function appendTaskView(host:HTMLElement,id:string,open:(id:string)=>void
   button.type='button';button.dataset.viewTask=id;button.textContent='查看任务';
   button.onclick=async e=>{
     e.stopPropagation();
-    if(button.disabled||!button.isConnected)return;
-    button.disabled=true;
-    try{await open(id);}
-    catch{
-      if(button.isConnected)button.title=button.textContent='暂时无法查看，请重试';
-    }finally{button.disabled=false;}
+    if(button.ariaBusy==='true'||!button.isConnected)return;
+    // Keep keyboard focus while suppressing further activations.
+    button.ariaBusy='true';button.ariaDisabled='true';button.textContent='查看中…';
+    try{await open(id);button.textContent='查看任务';}
+    catch{button.textContent='暂时无法查看，请重试';}
+    finally{button.removeAttribute('aria-busy');button.removeAttribute('aria-disabled');}
   };
   host.append(button);
   return button;
@@ -79,21 +79,41 @@ export function showTaskReceipt(doc:Document,name:string,text:string,id:string,o
   message.textContent=text;
   message.style.cssText='min-width:0;overflow-wrap:anywhere;max-height:25vh;overflow:auto';
   host.append(message);
-  let timer:number|undefined;
+  let timer:number|undefined,started=0,remaining=10000;
+  let hover=false,focused=false,viewing=false;
   function close(){
     if(receipts.get(name)!==close)return;
     win!.clearTimeout(timer);
     receipts.delete(name);
     host.remove();
   }
-  const schedule=()=>{win.clearTimeout(timer);if(receipts.get(name)===close)timer=win.setTimeout(close,10000);};
-  host.addEventListener('focusin',()=>win.clearTimeout(timer));
-  host.addEventListener('focusout',schedule);
-  appendTaskView(host,id,async key=>{await open(key);if(host.isConnected)close();});
+  const schedule=()=>{
+    if(receipts.get(name)!==close)return;
+    if(hover||focused||viewing){
+      if(timer===undefined)return;
+      win.clearTimeout(timer);timer=undefined;
+      remaining=Math.max(0,remaining-Math.max(0,Date.now()-started));
+    }else if(timer===undefined){
+      started=Date.now();timer=win.setTimeout(close,remaining);
+    }
+  };
+  host.onmouseenter=()=>{hover=true;schedule();};
+  host.onmouseleave=()=>{hover=false;schedule();};
+  host.addEventListener('focusin',()=>{focused=true;schedule();});
+  host.addEventListener('focusout',()=>{focused=false;schedule();});
+  host.onkeydown=e=>{
+    if(e.key!=='Escape'||e.isComposing)return;
+    e.preventDefault();e.stopPropagation();close();
+  };
+  appendTaskView(host,id,async key=>{
+    // On failure leave the same receipt available for retry until dismissed.
+    viewing=true;schedule();
+    await open(key);close();
+  });
   dismiss.type='button';dismiss.ariaLabel='关闭提示';dismiss.textContent='×';dismiss.onclick=close;
   host.append(dismiss);
   for(const button of host.querySelectorAll('button'))
-    button.style.cssText='flex:none;border:0;padding:5px 6px;cursor:pointer;background:none;color:var(--b3-theme-primary,AccentColor);font:inherit';
+    button.style.cssText='flex:0 1 auto;overflow-wrap:anywhere;border:0;padding:5px 6px;cursor:pointer;background:none;color:var(--b3-theme-primary,AccentColor);font:inherit';
   receipts.set(name,close);
   (doc.activeElement?.closest('dialog[open]')??doc.body).append(host);
   schedule();

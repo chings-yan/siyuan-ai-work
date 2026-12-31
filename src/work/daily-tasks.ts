@@ -7,7 +7,7 @@ import {categoryNames} from '../category.ts';
 import {isValidDocumentRootId as validId} from '../core.ts';
 import {scheduleNotice} from '../todos/dependencies.ts';
 import {UnconfirmedAppend} from '../todos/inbox-id.ts';
-import {repeatReceipt,taskLabels} from '../todos/labels.ts';
+import {repeatReceipt,taskLabels,taskReceipt} from '../todos/labels.ts';
 import {projectTodos} from '../todos/projection.ts';
 import type {TodoFields,TodoMeta} from '../todos/service.ts';
 import {deadlineOf,taskScheduleText} from '../todos/timing.ts';
@@ -63,7 +63,7 @@ export class DailyTasks{
   private writing=false;
   private dirty=false;
   private undo?:Undo;
-  private retryLink?:{doc:string;ref:DailyRef;warning?:string};
+  private retryLink?:{doc:string;ref:DailyRef;receipt:string};
   private editor?:PlanEditor;
   private added?:DailyRef;
   private dialog?:HTMLDialogElement;
@@ -139,9 +139,9 @@ export class DailyTasks{
       this.visible=page;
       const retry=this.retryLink?.ref,linked=retry&&page.rows.get(retry.id)?.task;
       if(this.retryLink&&retry&&linked&&linked.rootId===retry.rootId&&linked.box===retry.box){
-        const warning=this.retryLink.warning;
+        const {receipt}=this.retryLink;
         this.retryLink=undefined;
-        this.status(warning||'已关联任务。');
+        this.status(receipt+' · 已关联任务。');
       }
       this.slot('[data-daily-count]').textContent=String(page.total);
       const names=page.refs.some(r=>page.rows.get(r.id)?.meta?.workId)?this.options.projectNames?.():undefined;
@@ -254,7 +254,8 @@ export class DailyTasks{
         if(rename)try{await rename();}catch{return nameWarning;}
         return '任务已更新'+scheduleNotice(saved);
       }
-      if(v.workId&&!(await this.works(v.workId)).some(p=>!p.unavailable))throw Error('项目已变化，请重新选择。');
+      const project=v.workId?(await this.works(v.workId)).find(p=>!p.unavailable):undefined;
+      if(v.workId&&!project)throw Error('项目已变化，请重新选择。');
       if(!this.here(doc))throw Error('日记已切换。');
       const before=await api.read();
       if(before.inbox?.id===doc||before.pendingInbox?.id===doc)throw Error('任务收集箱不能设为当前日记。');
@@ -263,22 +264,22 @@ export class DailyTasks{
         ...fieldsFor(v.unscheduled?undefined:v.slot),workId:v.workId||undefined,deadline:v.deadline,
         reminder:v.reminder,repeat:v.repeat,category:v.category,important:v.important,note:v.note}});
       const {id,box,rootId}=result.task;
-      return this.attachCreated(doc,{id,box,rootId},result.warning);
+      return this.attachCreated(doc,{id,box,rootId},result.warning||taskReceipt(project?.title,v.category));
     });
   }
-  private async attachCreated(doc:string,ref:DailyRef,warning?:string,retry=false){
+  private async attachCreated(doc:string,ref:DailyRef,receipt:string,retry=false){
     const current=()=>this.here(doc);
     if(!current())return '';
     if(retry)this.status('正在核对关联…');
     this.added=ref;
     const outcome=await this.links.attachCreated(doc,ref,current);
     if(!current())return '';
-    if(outcome==='linked')return warning||(retry?'已关联原任务。':'已新建并关联任务。');
+    if(outcome==='linked')return receipt+' · '+(retry?'已关联原任务。':'已新建并关联任务。');
     if(outcome==='missing'){
-      this.retryLink={doc,ref,warning};
-      return (warning||'任务已创建，')+'尚未关联到这篇笔记。';
+      this.retryLink={doc,ref,receipt};
+      return receipt+' · 任务已创建，尚未关联到这篇笔记。';
     }
-    return (warning||'任务已创建，')+'暂时无法核对关联。请用「关联已有任务」选择原任务，无需新建。';
+    return receipt+' · 任务已创建，暂时无法核对关联。请用「关联已有任务」选择原任务，无需新建。';
   }
   private picker(existing:boolean){
     const dialog=this.dialog,form=this.editor?.form;
@@ -398,8 +399,8 @@ export class DailyTasks{
     const doc=this.owner,page=this.visible;
     if(act==='refresh'){this.refresh();return;}
     if(act==='relink'&&doc&&this.here(doc)&&this.retryLink?.doc===doc){
-      const {ref,warning}=this.retryLink;
-      this.write(()=>this.attachCreated(doc,ref,warning,true));
+      const {ref,receipt}=this.retryLink;
+      this.write(()=>this.attachCreated(doc,ref,receipt,true));
       return;
     }
     if(!page)return;

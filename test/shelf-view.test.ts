@@ -386,3 +386,73 @@ test('同名同项目的不同来源使用阅读位置标识区分，并打开�
   f.show([book(a)]);
   assert.doesNotMatch(f.find('[data-shelf-open=source1]').textContent!,/origin1/);
 });
+
+test('书架和最近阅读分开统计，未读完或读取失败时不冒充总数',t=>{
+  const f=fixture(t,false,undefined,async()=>{});
+  const rows=Array.from({length:18},(_,i)=>({...book(entry(i)),onShelf:true}));
+  const nav=()=>f.find('.sac-shelf-nav').textContent!;
+  f.show(rows,{more:true,moreBooks:true});
+  assert.match(nav(),/已加载 18.*还有更多/);
+  assert.doesNotMatch(nav(),/\/ 18|共 18/);
+  f.view.loading();assert.match(f.host.textContent!,/正在加载/);
+  f.show(rows,{warning:'读取部分失败'});
+  assert.match(nav(),/已加载 18/);assert.doesNotMatch(nav(),/共 |还有更多/);
+  f.show(rows,{more:true,moreBooks:false});
+  assert.match(nav(),/共 18/);
+  f.click('[data-shelf-mode=recent]');assert.match(nav(),/还有更多/);
+  f.show([...rows,book(entry(19))]);f.click('[data-shelf-next]');
+  assert.match(nav(),/19–19.*共 19/);
+});
+
+test('翻页失败和再次刷新失败后，重试仍在搜索目标页，清空返回原页',async t=>{
+  const rows=Array.from({length:40},(_,i)=>book(entry(i)));
+  let failed=false;
+  const f=fixture(t,false,{page:1,query:'物理',mode:'recent',beforeSearch:{page:1}},undefined,{
+    search:()=>{let n=0;return {next:async()=>{
+      if(failed)throw Error('offline');
+      return {books:rows.slice(0,18*++n),more:n<3,loading:false};
+    }};}
+  });
+  f.show(rows);const wait=()=>new Promise(resolve=>setTimeout(resolve,25));
+  await wait();assert.equal(f.view.snapshot().page,1);
+  failed=true;f.click('[data-shelf-more]');await wait();
+  assert.match(f.host.textContent!,/重试/);assert.equal(f.view.snapshot().page,1);
+  f.click('[data-shelf-results] [data-shelf-refresh]');await wait();
+  assert.equal(f.view.snapshot().page,1);assert.doesNotMatch(f.host.textContent!,/没有找到/);
+  failed=false;f.click('[data-shelf-results] [data-shelf-refresh]');await wait();
+  assert.equal(f.view.snapshot().page,2);assert.equal(f.view.snapshot().query,'物理');
+  assert.match(f.find('.sac-shelf-nav').textContent!,/37–40.*共 40/);
+  f.click('[data-search-clear]');assert.equal(f.view.snapshot().page,1);
+});
+
+for(const home of [false,true])test('单个复习范围直接可见，慢读、重试和过期结果安全 '+home,async t=>{
+  let resolve!:()=>void,reads=0;
+  const slow=new Promise<void>(r=>{resolve=r;});
+  const f=fixture(t,home,undefined,undefined,{review:async e=>{
+    const n=++reads;
+    if(n===1)await slow;
+    if(n===2)throw Error('offline');
+    const record={workId:e.workId!,sourceId:e.sourceId,workspaceId:e.workspaceId,operationId:e.operationId!,kind:e.kind,studyNotesDocumentId:'n',
+      generatedAt:'',total:5,known:2,again:0,answered:2,hasDraft:true,pending:n===1?5:3,status:'in-progress' as const,
+      reviewVersion:5 as const,reviewOperationId:'b',notesDocumentId:'n'};
+    return {reviews:[record],unavailable:false};
+  }});
+  const rows=[book(entry(1,{operationId:'op'}))];
+  f.show(rows);assert.match(f.find('[data-shelf-reviews]').textContent!,/读取复习/);
+  f.show(rows);await tick();f.click('[data-shelf-review-retry]');
+  assert.match(f.find('[data-shelf-reviews]').textContent!,/读取复习/);
+  await tick();resolve();await tick();
+  const btn=f.find('[data-shelf-review]');
+  assert.match(btn.textContent!,/原文＋笔记.*待复习 3 张/);
+  assert.equal(f.doc.activeElement,btn);
+});
+
+test('恢复后页时仅部分记录可用，不出现反向页码，也不把已读取数量当成总数',t=>{
+  const f=fixture(t,false,{query:'',page:2,mode:'recent'});
+  f.show(Array.from({length:20},(_,i)=>book(entry(i))),{warning:'部分读取失败'});
+  assert.equal(f.view.snapshot().page,2);
+  assert.doesNotMatch(f.host.textContent!,/37–20|共 20|没有找到/);
+  assert.match(f.host.textContent!,/已加载 20/);
+  f.show(Array.from({length:37},(_,i)=>book(entry(i))));
+  assert.equal(f.find('[data-shelf-open]').dataset.shelfOpen,'source36');
+});

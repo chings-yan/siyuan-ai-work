@@ -1,6 +1,6 @@
 import {textModelPicker} from '../todos/text-model-picker.ts';
 import {choiceDisplay,type AiChoice,type TodoAssistant} from '../todos/assistant.ts';
-import {taskLabels} from '../todos/labels.ts';
+import {taskLabels,taskReceipt} from '../todos/labels.ts';
 import type {TodoService} from '../todos/service.ts';
 import type {TodoRef} from '../todos/types.ts';
 import {todayKey} from '../todos/date.ts';
@@ -160,7 +160,7 @@ export class ScreenshotController {
       if(e.type==='confirm'&&Array.isArray(e.rows))void this.confirm(this.active,port,e.rows);
       if(e.type==='manageTags'&&this.options.manageTags)void this.manageTags(this.active,port);
     }else if(e.type==='view'&&this.active?.id===e.id&&e.taskId&&this.active.receipts?.has(e.taskId)){
-      void this.view(this.active,e.taskId);
+      void this.view(this.active,port,e.taskId);
     }
   }
   private tagFields(tags:string[]){
@@ -183,12 +183,14 @@ export class ScreenshotController {
     s.busy=false;
     port.update(s.id,update);
   }
-  private async view(s:Session,id:string){
-    if(s.opening||!this.options.openTask)return;
+  private async view(s:Session,port:Binding,id:string){
+    if(s.opening)return;
     s.opening=true;
-    try{await this.options.openTask(id)}
-    catch{if(!this.stopped)this.options.report('任务已添加，暂时无法打开。请在思源中查看。')}
+    let failed=!this.options.openTask;
+    try{await this.options.openTask?.(id)}
+    catch{failed=true}
     finally{s.opening=false}
+    if(this.active===s&&!this.stopped)port.update(s.id,{type:'view-result',taskId:id,failed});
   }
   private async analyze(s:Session,port:Binding,choice:AiChoice,png:string){
     const {signal}=s.abort;
@@ -268,7 +270,7 @@ export class ScreenshotController {
       for(const item of report.results){
         if(!item.id)continue;
         const row=plan.plan.payload.find(row=>row.operationKey===item.operationKey)!;
-        const destination=projects.find(p=>p.id===row.projectId)?.name??taskLabels.unassigned;
+        const destination=taskReceipt(projects.find(p=>p.id===row.projectId)?.name,plan.category.get(item.operationKey));
         receipts.push({id:item.id,title:row.title,destination});
       }
       const duplicates=report.results.filter(r=>r.status==='duplicate').length;

@@ -218,6 +218,7 @@ test('主页快速新增沿用所选日期，不读取排期或活动，取消�
   assert.equal(f.disk.state.items[key(3)].endTime,'16:15');
   assert.equal(f.stats.closed,1);assert.equal(f.stats.refresh,1);
   assert.equal(f.get('dialog'),null);assert.equal(f.doc.activeElement?.id,'home');
+  assert.match(f.get('[data-create-receipt]').textContent!,/收集箱.*无标签/);
   assert.equal(f.get('[data-create-receipt] [data-view-task]').dataset.viewTask,key(3));
   await f.click('[data-view-task]');assert.equal(f.stats.opened,key(3));
   assert.equal(f.get('[data-create-receipt]'),null);
@@ -1358,6 +1359,7 @@ test('日历时段只预填计划时间，独立设置截止和标签后保留�
   assert.deepEqual(f.disk.state.items[key(3)],{box,rootId,due:day+'T11:45',endTime:'12:45',
     deadline:tomorrow+'T17:25',category:'新标签'});
   assert.deepEqual(f.panel.snapshot(),before);
+  assert.match(f.get('.plan-bottom').textContent!,/收集箱.*#新标签.*当前筛选未显示/);
   assert.equal(f.get('[data-view-task]').dataset.viewTask,key(3));
   await f.click('[data-view-task]');
   assert.equal(f.stats.opened,key(3));

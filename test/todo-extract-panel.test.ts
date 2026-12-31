@@ -8,7 +8,7 @@ import {ExtractPanel} from '../src/todos/extract-panel.ts';
 
 const box='20261014090000-box0001',workId='20261014090000-wrk0001',source='20261014090000-doc0001';
 const tick=()=>new Promise<void>(r=>setImmediate(r));
-function setup(t:TestContext,inbox=true,proposals?:Awaited<ReturnType<TodoAssistant['extract']>>){
+function setup(t:TestContext,inbox=true,proposals?:Awaited<ReturnType<TodoAssistant['extract']>>,view?:(id:string)=>Promise<void>){
  const dom=new JSDOM('<main></main>'),root=dom.window.document.querySelector('main')!,ctl=new AbortController();
  t.after(()=>{ctl.abort();dom.window.close();});
  const sends:string[]=[],writes:Parameters<TodoService['add']>[0][]=[],busy:boolean[]=[],saved:number[]=[];
@@ -21,7 +21,7 @@ function setup(t:TestContext,inbox=true,proposals?:Awaited<ReturnType<TodoAssist
  const api={read:async()=>inbox?{inbox:{id:source,title:'旧待办 <img src=x>'}}:{},kernel:{notebooks:async()=>{notebooks++;return [{id:box,title:'私有笔记本'}];}},
   add:async(input:Parameters<TodoService['add']>[0]):Promise<{warning?:string}>=>{writes.push(input);return {};}};
  new ExtractPanel(root,api as unknown as TodoService,assistant as unknown as TodoAssistant,{
-  signal:ctl.signal,draft:'选中原话',workId,workTitle:'产品',source,verifyWork:async id=>{assert.equal(id,workId);},
+  signal:ctl.signal,view,draft:'选中原话',workId,workTitle:'产品',source,verifyWork:async id=>{assert.equal(id,workId);},
   onBusy:v=>busy.push(v),onSaved:n=>saved.push(n)});
  const get=(q:string)=>root.querySelector<HTMLInputElement>(q)!;
  const set=(q:string,value:string)=>{get(q).value=value;get(q).dispatchEvent(new dom.window.Event('change',{bubbles:true}));};
@@ -178,4 +178,20 @@ test('提取模型失效后停用生成，同名 API 须主动选择，重新打
  assert.equal(f.get('[data-generate]').disabled,false);
  f.click('[data-generate]');await tick();
  assert.deepEqual(f.sends,['api 选中原话']);
+});
+
+test('批量确认的已保存行仍能查看、失败重试，归属不随下次选择变化',async t=>{
+ const viewed:string[]=[];
+ const h=setup(t,true,undefined,async id=>{viewed.push(id);if(viewed.length===1)throw Error('offline');});
+ const add=h.api.add;
+ h.api.add=async input=>{await add(input);return {task:{id:source},warning:undefined};};
+ await h.load();h.click('[data-work]');h.set('[name=category]','学习');
+ h.click('[data-choose]');h.click('[data-save]');h.click('[data-save]');await tick();
+ h.click('[data-work]');h.set('[name=category]','更换标签');
+ const button=h.get('[data-view-task]');
+ assert.ok(button&&!button.matches(':disabled'));
+ assert.match(button.parentElement!.textContent!,/产品.*#学习/);
+ button.click();await tick();assert.match(button.textContent!,/重试/);
+ button.click();await tick();assert.deepEqual(viewed,[source,source]);
+ assert.equal(h.writes.length,1);
 });

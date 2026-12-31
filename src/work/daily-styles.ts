@@ -25,6 +25,8 @@ export const dailyStyles=`
 [data-diary-links]:not(:empty){color:var(--hwb-label);font-size:13px;border-top:1px solid var(--hwb-line);padding-block:12px}
 [data-diary-links] strong{color:var(--hwb-ink);font-size:15px}
 [data-diary-links] [data-tag-progress]{margin-right:auto}
+[data-diary-links] [data-tag-notice]:empty{display:none}
+[data-diary-links] [data-tag-refresh]{min-width:calc(3em + 14px);text-align:center}
 [data-diary-links] [data-tag-help]{font-size:12px}
 [data-diary-links] .diary-line:not(:empty){margin-block-end:6px}
 [data-diary-links] button,[data-diary-jobs] button{font:inherit;border:none;background:transparent;color:inherit;border-radius:6px;cursor:pointer;padding:4px 7px;max-width:100%;overflow-wrap:anywhere;text-align:left}

@@ -6,6 +6,7 @@ import {taskStyle} from './task-tint.ts';
 import {dismissIcon,showTaskWindow} from '../todos/task-window.ts';
 import {isValidDocumentRootId as validId} from '../core.ts';
 import {parseTodoInput} from '../todos/date.ts';
+import {taskReceipt} from '../todos/labels.ts';
 import {appendTaskView,createActions,creationDetails,taskCreateFields} from '../todos/task-create.ts';
 import {bindTimeFields,refreshTimeFields} from '../todos/time-fields.ts';
 import {syncScheduleInputs,touchScheduleInput} from '../todos/schedule-inputs.ts';
@@ -407,7 +408,7 @@ export class ProjectTasks{
       (this.info?.key===key?safe(this.info.message):'')+
       (this.undo?.key===key?btn('undo','撤销','title="'+(this.undo.move||this.undo.assigned?'撤销移动':'撤销任务状态变更')+'"'):'');
     if(this.info?.key===key&&this.info.added)appendTaskView(el,this.info.added,id=>{
-      if(this.owns(key))this.edit(key,id,this.today);
+      if(this.owns(key))return this.edit(key,id,this.today);
     });
   }
   private message(key:string,message:string,added?:string){
@@ -571,6 +572,7 @@ export class ProjectTasks{
     try{fields=creationDetails(form);}
     catch(error){this.message(key,errorText(error));return;}
     const notebook=form.querySelector<HTMLSelectElement>('[name=notebook]')?.value;
+    const project=form.querySelector('[data-create-owner] span')?.textContent||'当前项目';
     const submit=form.querySelector<HTMLButtonElement>('[type=submit]')!;
     form.inert=true;
     submit.disabled=true;
@@ -584,7 +586,7 @@ export class ProjectTasks{
         if(!this.owns(key))return;
         this.clearDraft(key,true);
         const hidden=this.done||this.tags?.category!==undefined&&this.tags.category!==(fields.category??'');
-        this.message(key,result.warning||(hidden?'已添加到当前项目，当前筛选未显示。':'已添加到当前项目。'),result.task.id);
+        this.message(key,result.warning||taskReceipt(project,fields.category)+(hidden?' · 当前筛选未显示':''),result.task.id);
       }catch(e){
         if(e instanceof UnconfirmedAppend){
           if(this.owns(key))this.clearDraft(key,true);
@@ -787,11 +789,11 @@ export class ProjectTasks{
           if(this.verifyTarget&&!await this.verifyTarget(key))throw Error('项目已变更，请刷新后重试。');
         },
         removed:name=>this.deletedTag(name),
-        changed:(child,dirty)=>{
+        changed:(child,dirty,receipt)=>{
           this.releaseChild=undefined;
           if(!dirty)return;
           if(child){
-            this.message(key,'已添加子任务。',child.id);
+            this.message(key,receipt||'已添加子任务。',child.id);
             void this.load(key);
           }
           this.flushTags();this.changed?.();

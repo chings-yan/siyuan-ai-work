@@ -21,7 +21,7 @@
 
 ## 已有外置配套
 
-[0.4.95 外置 Bridge](https://github.com/chings-yan/siyuan-ai-work/releases/download/v0.4.95/bridge-companion.zip) 对应同版正式安装包，发布后生效。私有验收使用交付包内的同版配套，隔离版只搭配 `workbench-bridge.zip`。
+[0.4.96 外置 Bridge](https://github.com/chings-yan/siyuan-ai-work/releases/download/v0.4.96/bridge-companion.zip) 对应同版正式安装包，发布后生效。私有验收使用交付包内的同版配套，隔离版只搭配 `workbench-bridge.zip`。
 
 `bridge-companion.zip` 仍供已有独立部署使用，沿用正式插件身份 `siyuan-ai-collab`。外置配套需要 Node.js 24，解压版已包含运行依赖。更新外置配套时，从原启动入口复用同一实例、数据目录、服务配置和配对。源码开发环境执行 `npm ci` 安装锁定依赖。
 

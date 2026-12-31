@@ -713,6 +713,7 @@ test('快速添加连续写入直属子任务，预填标签但不复制排期�
   };
   await add('接洽');
   assert.equal(v.one(pop+'[data-view-task]').dataset.viewTask,id(4001));
+  assert.match(v.one(pop+'output').textContent!,/项目.*#工作.*查看任务/);
   input('category').value='';input('day').value='2027-01-01';
   input('deadlineDay').value='2027-01-04';
   await add('核对资料');
@@ -780,6 +781,7 @@ test('项目详情只预填项目，取消不写入，重复确认仅创建一�
     assert.equal(v.field(name).value,'');
   v.type('取消本次添加');await v.click('cancel');
   assert.equal(f.stats.writes,0);assert.deepEqual(f.stats.creates,[]);
+  v.root.insertAdjacentHTML('afterbegin','<div data-workspace-screen><h2>档案室</h2></div>');
   v.ui.compose(work);await tick();
   v.type('整理文件');v.type('准备','category');v.type('2027-01-02','day');v.type('11:30','clock');
   v.type('2027-01-06','deadlineDay');v.type('17:10','deadlineClock');
@@ -792,6 +794,7 @@ test('项目详情只预填项目，取消不写入，重复确认仅创建一�
   assert.equal(v.button('done').getAttribute('aria-pressed'),'true');
   assert.match(v.button('open').textContent!,/1/);
   assert.deepEqual(v.shown(),[id(1)]);
+  assert.match(v.one('[data-pt-status]').textContent!,/档案室.*#准备.*当前筛选未显示.*查看任务/);
   v.one('[data-view-task]').click();await tick();
   assert.deepEqual(v.edits,[[work,id(4001),'2026-12-30']]);
   assert.deepEqual(v.shown(),[id(1)]);
@@ -811,4 +814,24 @@ test('项目新建写入成功但列表刷新失败时保留回执，查看与�
   f.kernel.list=list;await v.click('retry');
   assert.equal(v.shown().length,2);
   assert.deepEqual(f.stats.creates,[rootId]);
+});
+
+test('子任务查看失败留在原回执，重试成功才关闭且只创建一次',async t=>{
+  const f=fake(),parent=f.make(1,{category:'工作'});
+  const v=tab(t,f);await tick();
+  const {quickChild}=await import('../src/todos/quick-child.ts');
+  const opened:string[]=[];
+  quickChild(v.button('quick-child',1),f.service,parent,f.state.items[parent.id],{
+    host:v.root,project:'档案室',current,changed:()=>{},
+    view:async id=>{opened.push(id);if(opened.length===1)throw Error('offline');}
+  });
+  const pop='[data-quick-child] ';
+  v.one(pop+'[name=title]').value='归档发票';
+  v.one(pop+'[type=submit]').click();await tick();
+  v.one(pop+'[data-view-task]').click();await tick();
+  assert.match(v.one(pop+'output').textContent!,/档案室.*#工作.*重试/);
+  v.one(pop+'[data-view-task]').click();await tick();
+  assert.equal(v.root.querySelector('[data-quick-child]'),null);
+  assert.deepEqual(opened,[id(4001),id(4001)]);
+  assert.deepEqual(f.stats.creates,[parent.id]);
 });

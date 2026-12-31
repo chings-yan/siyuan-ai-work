@@ -2,7 +2,7 @@ import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import {assertTaskCreation} from './task-create-contract.ts';
-import {DailyTasks} from '../src/work/daily-tasks.ts';
+import {DailyTasks,dailyTaskStyles} from '../src/work/daily-tasks.ts';
 import {DailyLinks,dailyPageSize} from '../src/work/daily-tasks-links.ts';
 import {TodoService,TODO_KEY,type TodoMeta,type TodoState} from '../src/todos/service.ts';
 import {UnconfirmedAppend} from '../src/todos/inbox-id.ts';
@@ -151,11 +151,32 @@ test('首次使用任务必须选择任务笔记本，可指定项目，任务�
   f.one('[name=notebook]').value=box;
   f.one('[data-plan=assign]').click();await tick();
   f.one('[name=work]').value=project;
+  f.one('[name=category]').value='纪要';
   await f.save();
   const state=await f.service.read();
   assert.equal(state.inbox!.id,inbox);assert.equal(state.inbox!.box,box);
   assert.equal(state.items[id(701)].workId,project);
+  assert.equal(state.items[id(701)].category,'纪要');
+  assert.match(f.one('[data-daily-result]').textContent!,/读书会.*#纪要.*查看任务/);
   assert.equal(f.counts.creates,1);
+});
+
+test('日记回执长项目名可断行，项目和标签均以纯文本展示',async t=>{
+  const f=fixture(t);await tick();
+  const title='Roadmap'.repeat(17)+'<img>';
+  f.opts.projects=async()=>[{id:project,title}];
+  const doc=f.host.ownerDocument;
+  doc.head.appendChild(doc.createElement('style')).textContent=dailyTaskStyles;
+  await f.click('add');
+  f.one('[name=title]').value='核对草稿';
+  f.one('[data-plan=assign]').click();await tick();
+  f.one('[name=work]').value=project;
+  f.one('[name=category]').value='<b>归档';
+  await f.save();
+  const result=f.one('[data-daily-result]');
+  assert.ok(result.textContent!.includes(title+'」 · #<b>归档'));
+  assert.equal(result.querySelector('img,b'),null);
+  assert.equal(doc.defaultView!.getComputedStyle(result).overflowWrap,'anywhere');
 });
 
 test('关联已有任务支持搜索和完成筛选，同一项可在两篇日记中使用，解除和撤销不改动任务',async t=>{
@@ -313,6 +334,7 @@ test('任务创建成功而关联保存失败时只提示重新关联，不重�
   again.click();again.click();
   assert.match(f.one('[data-daily-result]').textContent!,/正在核对/);await tick();
   assert.doesNotMatch(f.one('[data-daily-result]').textContent!,/新建/);
+  assert.match(f.one('[data-daily-result]').textContent!,/收集箱.*无标签.*查看任务/);
   assert.equal(f.host.querySelector('[data-daily-action=relink]'),null);
   assert.equal(f.one('[data-daily-item]').dataset.dailyItem,id(701));
   assert.equal((await f.links.read(diary)).length,1);

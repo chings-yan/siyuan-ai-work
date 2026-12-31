@@ -194,3 +194,22 @@ test('工作区校验中关闭快速新增时，延迟回执不能新建原生�
   release(true);await closed;
   assert.deepEqual(f.checks,[work]);assert.equal(f.rows.length,0);
 });
+
+test('提取到另一个项目和标签后，已经保存的任务有独立回执，返回保留浏览条件',async t=>{
+  const f=fixture(t,{category:'笔记'});await f.idle();
+  f.input('[data-title]','安排讨论');await f.click('[data-to=tools]');
+  await f.click('.to-extract .dx-trigger');await tick();await f.click('.to-extract [role=option]');await f.click('[data-generate]');await tick();
+  f.input('[data-batch-work]',sibling,'change');
+  f.input('[data-batch-category] [name=category]','会议','change');
+  await f.click('[data-all]');await f.click('[data-save]');await tick();
+  assert.equal(f.rows.length,2);
+  const views=f.get('[data-confirm]').querySelectorAll<HTMLButtonElement>('[data-view-task]');
+  assert.equal(views.length,2);
+  for(const [index,button] of Array.from(views).entries()){
+    assert.equal(button.dataset.viewTask,f.rows[index].id);
+    assert.ok(button.parentElement?.textContent?.includes(group.works.get(sibling)!+'」 · #会议'));
+  }
+  await f.click('[data-to=tools]');await f.idle();
+  assert.equal(f.get('[data-category-filter]').value,'笔记');
+  assert.equal(f.visible().length,0);
+});

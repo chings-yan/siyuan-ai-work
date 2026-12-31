@@ -185,3 +185,131 @@ test('刷新后忽略旧索引，关闭时中断尚未完成的分页，不能�
   release();await tick();
   assert.equal(host.textContent,'另一个页面');
 });
+
+test('慢刷新保留第二页提及、搜索选区、列表位置，刷新期间输入优先，迟到结果不抢焦点',async t=>{
+  const {native,groups,host,input,ids,click,search,button}=await mount(t);
+  await click('data-tag-tab=mentions');await click('data-tag-more');await search('文档');await click('data-tag-next');
+  const list=button('data-tag-list'),expected=groups.mentions.slice(12,24);
+  list.scrollTop=82;input.focus();input.setSelectionRange(1,2);
+  const refresh=native.related.bind(native);
+  let done!:()=>void;
+  const hold=new Promise<void>(resolve=>done=resolve);
+  native.related=async(...args)=>{await hold;return refresh(...args);};
+  await click('data-tag-refresh');
+  assert.equal(list.getAttribute('aria-busy'),'true');
+  assert.deepEqual(ids(),expected);assert.equal(list.scrollTop,82);
+  assert.equal(input.disabled,false);assert.equal(host.ownerDocument.activeElement,input);
+  done();await tick();
+  assert.deepEqual(ids(),expected);assert.equal(list.scrollTop,82);
+  assert.equal(input.value,'文档');assert.equal(button('data-tag-page').textContent,'第 2 页');
+  assert.equal(input.selectionStart,1);assert.equal(input.selectionEnd,2);
+  assert.equal(button('data-tag-tab=mentions').getAttribute('aria-pressed'),'true');
+  native.related=async(...args)=>{await new Promise<void>(resolve=>done=resolve);return refresh(...args);};
+  await click('data-tag-refresh');await search('尾页');
+  button('data-tag-fold').focus();done();await tick();
+  assert.deepEqual(ids(),groups.mentions.slice(-1));
+  assert.equal(host.ownerDocument.activeElement,button('data-tag-fold'));
+  assert.equal(button('data-tag-page').textContent,'第 1 页');
+});
+
+test('后台提炼结束只刷新关联，不丢同标签、展开页、段落、原文焦点与滚动位置',async t=>{
+  const {service,host,groups,button,click,input,search,ids}=await mount(t);
+  service.anchors=async()=>[id(72),id(73)];
+  await click('data-native-tag=主题');await click('data-tag-more');await search('文档');await click('data-tag-next');
+  const list=button('data-tag-list'),anchors=button('data-tag-anchors'),doc=host.ownerDocument;
+  list.scrollTop=45;anchors.scrollTop=12;
+  const finished=async()=>{
+    for(const busy of [ref.id,undefined]){
+      Object.defineProperty(service,'busy',{value:busy,configurable:true});service['notify']();
+    }
+    await tick();
+  };
+  for(const select of ['data-jump="'+groups.similar[17]+'"','data-native-tag=主题','data-jump="'+id(73)+'"']){
+    button(select).focus();await finished();
+    assert.equal(doc.activeElement,button(select));
+    assert.equal(list.scrollTop,45);assert.equal(anchors.scrollTop,12);
+    assert.equal(button('data-native-tag=主题').getAttribute('aria-pressed'),'true');
+    assert.equal(button('data-tag-more').getAttribute('aria-expanded'),'true');
+    assert.equal(input.value,'文档');assert.deepEqual(ids(),groups.similar.slice(12,24));
+  }
+  await click('data-tag-fold');await finished();
+  assert.equal(button('data-tag-detail').hidden,true);
+  await click('data-tag-fold');assert.deepEqual(ids(),groups.similar.slice(12,24));
+});
+
+test('刷新时原文移除定位邻项，反链尾页消失回退最近有结果的一页，读失败保留原页重试',async t=>{
+  const {events,groups,host,button,ids,click}=await mount(t);
+  await click('data-tag-more');await click('data-tag-next');await click('data-tag-next');
+  button('data-jump="'+groups.backlinks[25]+'"').focus();groups.backlinks.splice(25,1);
+  await click('data-tag-refresh');
+  assert.deepEqual(ids(),groups.backlinks.slice(24));
+  assert.equal(host.ownerDocument.activeElement,button('data-jump="'+groups.backlinks[25]+'"'));
+  groups.backlinks.splice(24);await click('data-tag-refresh');
+  assert.deepEqual(ids(),groups.backlinks.slice(12));assert.equal(button('data-tag-page').textContent,'第 2 页');
+  assert.equal(button('data-tag-next').disabled,true);
+  events.failRefs=true;await click('data-tag-refresh');
+  assert.deepEqual(ids(),groups.backlinks.slice(12));assert.ok(button('data-tag-retry'));
+  events.failRefs=false;await click('data-tag-retry');
+  assert.deepEqual(ids(),groups.backlinks.slice(12));assert.equal(button('data-tag-retry'),null);
+});
+
+test('同标签刷新保留旧页直到新结果可用，空尾页回退，读取失败不丢筛选',async t=>{
+  const {events,native,groups,button,ids,click}=await mount(t);
+  await click('data-native-tag=主题');await click('data-tag-more');await click('data-tag-next');await click('data-tag-next');
+  const original=native.related.bind(native);
+  native.related=async()=>{throw Error('offline');};
+  await click('data-tag-refresh');
+  assert.deepEqual(ids(),groups.similar.slice(24));
+  assert.equal(button('data-native-tag=主题').getAttribute('aria-pressed'),'true');
+  native.related=original;
+  events.failTags=true;await click('data-tag-retry');
+  assert.deepEqual(ids(),groups.similar.slice(24));
+  events.failTags=false;
+  const load=native.forTag.bind(native);
+  let done!:()=>void;
+  const hold=new Promise<void>(resolve=>done=resolve);
+  native.forTag=async(doc,names,signal,page)=>{
+    if(page?.after===groups.similar[23]){await hold;return [];}
+    return (await load(doc,names,signal,page)).slice(0,12);
+  };
+  await click('data-tag-retry');
+  assert.deepEqual(ids(),groups.similar.slice(24));
+  done();await tick();
+  assert.deepEqual(ids(),groups.similar.slice(12,24));
+  assert.equal(button('data-tag-page').textContent,'第 2 页');
+  assert.equal(button('data-tag-next').disabled,true);
+});
+
+test('折叠期间刷新可完成，保留搜索与分页，重新展开显示最近的关联',async t=>{
+  const {groups,button,ids,click,input,search}=await mount(t);
+  await click('data-tag-more');await search('文档');await click('data-tag-next');await click('data-tag-fold');
+  groups.backlinks.splice(14,1);
+  await click('data-tag-refresh');
+  assert.equal(button('data-tag-fold').getAttribute('aria-expanded'),'false');
+  assert.equal(button('data-tag-refresh').textContent,'刷新');
+  assert.equal(button('data-tag-list').getAttribute('aria-busy'),'false');
+  await click('data-tag-fold');
+  assert.equal(input.value,'文档');assert.deepEqual(ids(),groups.backlinks.slice(12,24));
+});
+
+test('同标签已翻页很深时结果清空不会线性重查，失败重试保留键盘焦点',async t=>{
+  const {native,button,click,host}=await mount(t);
+  let calls=0,empty=false;
+  native.forTag=async(_doc,_names,_signal,page)=>{
+    calls++;
+    if(empty)return [];
+    const start=page?.after?Number(page.after.slice(-7)):0;
+    return Array.from({length:page!.limit},(_,i)=>({id:id(start+i+1),title:'日记'+i}));
+  };
+  await click('data-tag-tab=similar');await click('data-tag-more');
+  for(let i=0;i<31;i++)await click('data-tag-next');
+  native.forTag=(()=>{const before=native.forTag;let first=true;return async(...args:Parameters<typeof before>)=>{
+    if(first){first=false;throw Error('offline');}
+    return before(...args);
+  };})();
+  await click('data-tag-refresh');button('data-tag-retry').focus();empty=true;calls=0;
+  await click('data-tag-retry');
+  assert.equal(host.ownerDocument.activeElement,button('data-tag-refresh'));
+  assert.equal(button('data-tag-page').textContent,'第 1 页');
+  assert.ok(calls<=7);
+});

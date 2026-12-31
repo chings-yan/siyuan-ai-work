@@ -59,6 +59,7 @@ export class ShelfView {
   private searchSession?:ReturnType<Search>;
   private timer?:ReturnType<typeof setTimeout>;
   private revision=0;
+  private retryPage?:number;
   private resultsVersion=0;
   private reviews=new Map<string,ReviewResult>();
   private reviewError?:string;
@@ -119,7 +120,7 @@ export class ShelfView {
     this.searchSession=undefined;this.target=undefined;
   }
   private readonly filter=(event?:Event)=>{
-    this.cancelQuery();
+    this.cancelQuery();this.retryPage=undefined;
     this.feedback='';this.failed=undefined;
     if(this.query){
       this.beforeSearch??={page:this.page,expanded:this.expanded,choicePage:this.choicePage};
@@ -143,7 +144,7 @@ export class ShelfView {
     const revision=this.revision;
     const current=()=>revision===this.revision&&!this.disposed&&(this.actions.current?.()??true);
     if(!current())return;
-    const desired=this.page+Number(advance);
+    const desired=advance?this.page+1:this.retryPage??this.page;
     if(advance){this.state={...this.state,loading:true};this.paint();}
     try{
       const session=this.searchSession??=this.actions.search!(this.query,this.mode,current);
@@ -152,20 +153,28 @@ export class ShelfView {
         state=await session.next(current);
         if(!current())return;
       }while(state.books.length<=desired*pageSize&&(this.mode==='books'?state.moreBooks:state.more)&&!state.warning&&!state.shelfUnavailable);
-      this.state=state;this.page=desired;
-      if(advance)this.expanded=undefined;
+      const partial=state.warning||state.shelfUnavailable;
+      if(partial&&state.books.length<=desired*pageSize){
+        this.retryPage=desired;
+        if(this.state.books.length)state={...state,books:this.state.books};
+      }else{
+        if(desired!==this.page)this.expanded=undefined;
+        this.retryPage=undefined;this.page=desired;
+      }
+      this.state=state;
     }catch{
       if(!current())return;
+      this.retryPage=desired;
       this.state={...this.state,loading:false,more:false,moreBooks:false,warning:'暂时无法搜索书架。'};
     }
     this.paint(this.target);this.target=undefined;
     this.actions.ready?.();
-    if(advance)this.results.querySelector<HTMLButtonElement>('[data-shelf-open]')?.focus();
+    if(advance)this.results.querySelector<HTMLButtonElement>(this.retryPage===undefined?'[data-shelf-open]':'[data-shelf-refresh]')?.focus();
   }
   private refresh(){
-    if(this.saving||this.state.loading)return;
+    if(this.saving||this.state.loading||this.opening)return;
     if(!this.query)return this.actions.refresh();
-    this.cancelQuery();this.failed=this.reviewError=undefined;this.reviews.clear();this.startSearch(0);
+    this.cancelQuery();this.failed=this.reviewError=undefined;this.reviews.clear();this.state={...this.state,loading:true};this.paint();void this.readMatches(false);
   }
   private row(entry:ShelfEntry,context:boolean,toggle=''){
     const key=identity(entry),error=entry.unavailable||(this.failed===key?'暂时无法打开':'');
@@ -193,13 +202,13 @@ export class ShelfView {
   }
   private reviewButtons(key:string){
     const result=this.reviews.get(key);
-    if(!result)return '';
+    if(!result)return '<span data-review-loading tabindex="-1">正在读取复习记录…</span>';
     const buttons=result.reviews.map((record,i)=>{
       const complete=record.status==='completed';
       const label=complete?'复习结果 · 已完成':'继续复习 · 待复习 '+record.pending+' 张';
       const scope=record.notesDocumentId?'原文＋笔记':'原文';
-      const caption=(result.reviews.length>1?scope+' · ':'')+label;
-      return `<button type="button" data-shelf-review="${i}" title="${scope} · ${label}" aria-label="${scope} · ${label}">${caption}</button>`;
+      const caption=scope+' · '+label;
+      return `<button type="button" data-shelf-review="${i}" title="${caption}" aria-label="${caption}" ${this.opening?'aria-disabled="true"':''}>${caption}</button>`;
     }).join('');
     return buttons+(result.unavailable||this.reviewError===key?
       '<button type="button" data-shelf-review-retry>复习记录暂不可用 · 重试</button>':'');
@@ -222,18 +231,22 @@ export class ShelfView {
         catch{result={reviews:[],unavailable:true};}
         if(!current())return;
         this.reviews.set(key,result);
+        const focused=slot.contains(slot.ownerDocument.activeElement);
         slot.innerHTML=this.reviewButtons(key);
+        if(focused)(slot.querySelector('button')??slot.closest('[data-shelf-entry]')?.querySelector('button'))?.focus({preventScroll:true});
       }
     };
     for(let i=0,n=Math.min(slots.length,3);i<n;i++)void worker();
   }
-  private pager(start:number,total:number,more=false){
+  private pager(start:number,total:number,more?:boolean,partial=false){
     const previous=start?'<button type="button" data-shelf-prev>上一页</button>':'';
     const next=start+pageSize<total?'<button type="button" data-shelf-next>下一页</button>':
       more?`<button type="button" data-shelf-more ${this.state.loading?'aria-disabled="true"':''}>${this.query?'下一页':this.mode==='books'?'加载更多书籍':'加载更早的记录'}</button>`:'';
-    if(!previous&&!next)return '';
+    if(!previous&&!next&&(!total||more===undefined))return '';
+    const range=start<total&&(total>pageSize||more)?`${start+1}–${Math.min(start+pageSize,total)} · `:'';
+    const summary=more||partial?'已加载 '+total+(more?' · 还有更多':''):'共 '+total;
     return `<div class="sac-shelf-nav">${previous}
-      ${total?`<span>${start+1}–${Math.min(start+pageSize,total)} / ${total}</span>`:''}${next}</div>`;
+      ${total?`<span role="status">${range}${summary}</span>`:''}${next}</div>`;
   }
   private choices(entries:ShelfEntry[],skip:number){
     const count=entries.length-skip;
@@ -285,7 +298,7 @@ export class ShelfView {
         if(offset>=skip){this.expanded=book.sourceId;this.choicePage=Math.floor((offset-skip)/pageSize);}
       }
     }
-    if(!loading||matches.length)this.page=clampPage(this.page,matches.length);
+    if(!(loading||warning||shelfUnavailable)||matches.length>this.page*pageSize)this.page=clampPage(this.page,matches.length);
     const start=this.page*pageSize,end=this.home?3:start+pageSize;
     const visible=matches.slice(start,end);
     const names=new Map<string,string>();
@@ -313,12 +326,12 @@ export class ShelfView {
       this.state.books.some(b=>!b.shelfOnly)||this.state.more?
         '书架只显示你加入的书。<button type="button" data-shelf-pick>从最近阅读选书</button>':
         '阅读时，点资料标题旁的「加入书架」。'+choose;
-    const note=loading?(visible.length?'':this.query?'正在搜索书架…':'正在读取书架…'):problem?safe(problem)+' <button type="button" data-shelf-refresh>重试</button>':
+    const note=loading?(visible.length?'正在加载…':this.query?'正在搜索书架…':'正在读取书架…'):problem?safe(problem)+' <button type="button" data-shelf-refresh>重试</button>':
       visible.length?'':empty;
     this.results.innerHTML=`<div class="sac-shelf-list">${visible.map(b=>this.book(b)).join('')}</div>
       ${this.feedback?`<div class="sac-shelf-note" role="status">${safe(this.feedback)}</div>`:''}
       ${note?`<div class="sac-shelf-note" role="status">${note}</div>`:''}
-      ${this.home||loading&&!matches.length?'':this.pager(start,matches.length,more)}`;
+      ${this.home||loading&&!matches.length?'':this.pager(start,matches.length,more,!!(loading||problem))}`;
     if(!loading&&!this.opening)this.loadReviews(visible);
     else ++this.resultsVersion;
     if(restore){
@@ -352,6 +365,8 @@ export class ShelfView {
     if('shelfRefresh' in data)return this.refresh();
     if('shelfMore' in data){if(!this.state.loading&&!this.saving)this.query?void this.readMatches(true):this.actions.more();return;}
     if('shelfNext' in data||'shelfPrev' in data){
+      if(this.state.loading)return;
+      if(!button.closest('.sac-shelf-choices'))this.retryPage=undefined;
       const choices=button.closest('.sac-shelf-choices'),delta='shelfNext' in data?1:-1;
       if(choices)this.choicePage+=delta;
       else {this.page+=delta;this.expanded=undefined;}
@@ -383,7 +398,10 @@ export class ShelfView {
     }
     if(entry.unavailable)return this.refresh();
     if('shelfReviewRetry' in data){
-      this.reviewError=undefined;this.reviews.delete(identity(entry));this.paint();return;
+      const key=identity(entry);
+      this.reviewError=undefined;this.reviews.delete(key);this.paint();
+      const slot=Array.from(this.results.querySelectorAll<HTMLElement>('[data-shelf-reviews]')).find(el=>el.dataset.shelfReviews===key);
+      slot?.querySelector<HTMLElement>('[data-review-loading]')?.focus({preventScroll:true});return;
     }
     if('shelfReview' in data){
       const record=this.reviews.get(identity(entry))?.reviews[Number(data.shelfReview)];
@@ -472,6 +490,7 @@ export const shelfStyles=`
 [data-shelf-view] .sac-shelf-note,[data-shelf-view] .sac-shelf-nav{grid-column:1/-1;flex-wrap:wrap;color:var(--hwb-label);font-size:13px;min-height:30px}
 [data-shelf-view] [data-shelf-entry] .sac-shelf-note{grid-row:2;font-size:12px;padding-inline:6px;gap:2px}
 [data-shelf-view] .sac-shelf-note button{font-size:inherit;padding:3px 6px}
+[data-shelf-view] [data-review-loading]{font-size:12px;color:var(--hwb-label)}
 [data-shelf-view] [data-shelf-reviews]:empty{display:none}
 [data-shelf-view] [data-shelf-reviews]{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:3px 8px;padding:0 6px 5px clamp(6px,9cqw,45px)}
 [data-shelf-view] [data-shelf-reviews] button{color:var(--hwb-link);font-size:12px;padding:4px 7px;background:var(--hwb-soft);border-radius:6px;white-space:normal;text-align:start}

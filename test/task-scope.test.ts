@@ -370,3 +370,24 @@ test('全局创建不复制项目或标签筛选，新增标签仅写入新任�
   assert.deepEqual(f.panel.snapshot(),before);
   assert.equal(f.get('[data-task-project-filter]').textContent,'招聘配置');
 });
+
+test('跨项目和标签新建仅显示已提交的归属，重复确认及查看不会更改筛选',async t=>{
+  const f=scene(t);await f.idle();
+  assert.ok(f.panel.applyProjectScope(()=>({name:'项目',workId:a,works:new Map([[a,'招聘配置']])})));await f.idle();
+  await f.click('[data-tag-filter]');await f.click('[data-tag-choice="工作"]');
+  const before=f.panel.snapshot(),counts=f.counts();
+  await f.click('[data-to=new-task]');
+  const form=assertTaskCreation(f.host);
+  f.input('[data-title]','读书笔记');
+  f.input('[data-add-work]',b,'change');
+  f.input('[data-add] [name=category]','分享');
+  form.requestSubmit();form.requestSubmit();await f.idle();
+  const id=f.rows[0].id;
+  assert.deepEqual(f.state().items[id],{box,rootId,workId:b,category:'分享'});
+  assert.match(f.get('[data-todo-notice]').textContent!,/每月共读.*#分享.*当前筛选未显示.*查看任务/);
+  await f.click('[data-view-task]');
+  assert.deepEqual(f.calls.opened,[id]);
+  assert.deepEqual(f.counts(),counts);
+  assert.deepEqual(f.panel.snapshot(),before);
+  assert.equal(f.rows.length,313);
+});

@@ -6,7 +6,7 @@ import {prepareNameChange,nameWarning} from '../todos/task-name.ts';
 import {linkWarning} from '../todos/document-picker.ts';
 import {reviewSchedule} from './schedule-review.ts';
 import {getScheduleUndo,scheduleNotice,samePredecessors,type ScheduleUndo} from '../todos/dependencies.ts';
-import {repeatReceipt,taskLabels} from '../todos/labels.ts';
+import {repeatReceipt,taskLabels,taskReceipt} from '../todos/labels.ts';
 import {categoryFilter,fillCategoryFilter,categoryNames} from '../category.ts';
 import {scopesOf,within} from '../todos/projection.ts';
 import type {TodoMeta,TodoPlan,TodoFields} from '../todos/service.ts';
@@ -337,7 +337,7 @@ export class CalendarPlan {
         if(this.disposed)return;
         if(from&&this.category===from)this.category=undefined;
         this.refreshAfterEdit=true;this.undo=undefined;this.port.changed();
-      },this.group?()=>this.verifyOwner(row?.meta?.workId):undefined,this.port.open);
+      },this.group?async()=>{await this.verifyOwner(row?.meta?.workId);}:undefined,this.port.open);
     if(this.editor.documents)this.editor.documents.onOpened=()=>{if(!this.saving)this.dismiss();};
   }
   private list(day:string,page=0){
@@ -487,13 +487,18 @@ export class CalendarPlan {
   // is a snapshot and may have been changed from another SiYuan window.
   private async verifyOwner(workId?:string){
     const group=this.group;
+    let title:string|undefined;
     if(group){
       if(!workId||!group.works.has(workId)||!await this.port.verifyGroupWork?.(workId,group))
         throw Error('项目已移组或暂不可用，请回到首页刷新分组。');
-    }else if(!validId(workId)||!(await this.port.works?.(workId))?.some(w=>w.id===workId&&!w.unavailable)){
-      throw Error('项目暂不可用，请重新选择归属或改为收集箱。');
+      title=group.works.get(workId);
+    }else{
+      const owner=validId(workId)&&(await this.port.works?.(workId))?.find(w=>w.id===workId&&!w.unavailable);
+      if(!owner)throw Error('项目暂不可用，请重新选择归属或改为收集箱。');
+      title=owner.title;
     }
     if(this.disposed||!this.root.isConnected)throw Error('已关闭日历。');
+    return title||'所选项目';
   }
   private async save(){
     const editor=this.editor;
@@ -513,7 +518,7 @@ export class CalendarPlan {
     }
     let added:string|undefined;
     await this.write(async()=>{
-      if(workId)await this.verifyOwner(workId);
+      const project=workId?await this.verifyOwner(workId):undefined;
       const result=await this.port.api.add({title:title!,notebook,fields:{...fieldsFor(slot),deadline,reminder,repeat,...category&&{category},
         ...important&&{important},...note&&{note},...workId&&{workId}}});
       this.undo=undefined;this.port.changed();
@@ -521,7 +526,7 @@ export class CalendarPlan {
       added=result.task.id;
       if(result.warning)return {warning:result.warning};
       const hidden=this.group&&!workId||this.category!==undefined&&this.category!==(category??'');
-      const message=(workId?'已添加到所选项目':'已添加到收集箱')+(hidden?' · 当前筛选未显示':'');
+      const message=taskReceipt(project,category)+(hidden?' · 当前筛选未显示':'');
       if(this.quick){
         this.port.close();
         this.port.quickReceipt(message,added);

@@ -43,6 +43,7 @@ module.exports=function surface(crop){
     button{cursor:pointer;padding:4px 10px}button:hover{opacity:.8}button:disabled,article.off section{opacity:.55}button.ok{color:white;background:#d95741;font-weight:600}
     .close{background:transparent;font-size:19px;line-height:22px}.grow{flex:1;min-width:0}.evidence{margin:5px 0 0 26px;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
     summary{cursor:pointer}.receipt{padding:12px 0;border-top:1px solid var(--line)}.receipt span,.receipt small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .receipt small{white-space:normal;overflow-wrap:anywhere}.receipt button{max-width:48%}.receipt button[aria-disabled]{cursor:wait}
     .receipt small,footer .grow{color:var(--muted);font-size:12px}
   `,document.head);
   document.addEventListener('keydown',e=>{
@@ -84,7 +85,7 @@ module.exports=function surface(crop){
   close.setAttribute('aria-label','取消');close.onclick=cancel;
   const status=add('p');status.setAttribute('role','status');
   const main=add('main'),footer=add('footer');
-  let confirm,refreshTags;
+  let confirm,refreshTags,opening;
   function field(parent,type,value,label){
     const el=add('input','',parent);
     el.type=type;el.value=value||'';el.setAttribute('aria-label',label);
@@ -113,12 +114,19 @@ module.exports=function surface(crop){
     }
   });
   window.paint=state=>{
+    if(state.type==='view-result'){
+      if(!opening||opening.dataset.viewTask!==state.taskId)return;
+      opening.textContent=state.failed?'暂时无法查看，请重试':'查看任务';
+      for(const el of main.querySelectorAll('[data-view-task]'))el.removeAttribute('aria-disabled');
+      opening=null;
+      return;
+    }
     if(state.type==='invalid'||state.type==='tags'){
       busy(false);status.textContent=state.message;
       refreshTags(state);
       return;
     }
-    closePicker?.();
+    closePicker?.();opening=null;
     heading.textContent=state.title;status.textContent=state.message||'';
     busy(false);main.replaceChildren();footer.replaceChildren();confirm=null;refreshTags=null;
     if(state.type==='result'){
@@ -129,7 +137,13 @@ module.exports=function surface(crop){
         add('small',receipt.destination,text).title=receipt.destination;
         const view=add('button','查看任务',line);
         view.dataset.viewTask=receipt.id;
-        view.onclick=()=>send({type:'view',taskId:receipt.id});
+        view.setAttribute('aria-live','polite');
+        view.onclick=()=>{
+          if(opening)return;
+          opening=view;view.textContent='查看中…';
+          for(const el of main.querySelectorAll('[data-view-task]'))el.setAttribute('aria-disabled','true');
+          send({type:'view',taskId:receipt.id});
+        };
       }
       add('div','',footer,'grow');add('button','关闭',footer).onclick=cancel;
       return;

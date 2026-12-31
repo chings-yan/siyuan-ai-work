@@ -1,6 +1,7 @@
 import {bindDates} from '../work/date-menu.ts';
 import {textModelPicker} from './text-model-picker.ts';
-import {taskDestination,taskLabels} from './labels.ts';
+import {appendTaskView} from './task-create.ts';
+import {taskDestination,taskLabels,taskReceipt} from './labels.ts';
 import {isValidDocumentRootId} from '../core.ts';
 import type {AiChoice,TodoAssistant} from './assistant.ts';
 import {categoryInput,categoryName,categoryNames,bindCategory} from '../category.ts';
@@ -10,7 +11,7 @@ import {UnconfirmedAppend} from './inbox-id.ts';
 import type {TodoService} from './service.ts';
 import type {WorkGroupScope} from './types.ts';
 
-type Options={signal:AbortSignal;taskColors?:import('../work/task-color.ts').TaskColors;draft:string;category?:string;source?:string;workId?:string;workTitle?:string;
+type Options={view?:(id:string)=>void|Promise<void>;signal:AbortSignal;taskColors?:import('../work/task-color.ts').TaskColors;draft:string;category?:string;source?:string;workId?:string;workTitle?:string;
   group?:WorkGroupScope;verifyWork?:(id:string,group?:WorkGroupScope)=>Promise<void>;onBusy:(writing:boolean)=>void;onSaved:(count:number,category?:string)=>void};
 type Suggestion=Awaited<ReturnType<TodoAssistant['extract']>>[number];
 type Input=Parameters<TodoService['add']>[0];
@@ -19,6 +20,7 @@ const message=(error:unknown)=>error instanceof Error?error.message:'暂时无�
 export const EXTRACT_CSS=`
 .hwb-inbox .to-extract{display:grid;gap:10px;min-width:0}
 .hwb-inbox .to-extract fieldset{min-width:0;padding:0;border:0;margin:0}
+.hwb-inbox .to-extract legend{max-width:100%;font-size:13px;overflow-wrap:anywhere;color:var(--hint)}
 .hwb-inbox .to-extract .to-line{flex-wrap:wrap}
 .hwb-inbox .to-extract select{max-width:100%}
 .hwb-inbox .to-extract textarea{font:inherit;line-height:1.6;resize:vertical;display:block;min-height:80px;width:100%;max-height:32vh;box-sizing:border-box;background:var(--mist);border:1px solid transparent;border-radius:12px;padding:10px 12px;color:var(--ink);margin:10px 0}
@@ -278,7 +280,13 @@ export class ExtractPanel {
           const result=await this.api.add(input);
           if(signal.aborted)return;
           this.saved++;row.disabled=true;
-          this.get('small',row).textContent=result.warning||'已添加';
+          const {workId,category}=input.fields;
+          const project=workId?(this.opts.group?.works.get(workId)||this.opts.workTitle||'未命名项目'):undefined;
+          // The first legend remains operable inside an otherwise locked fieldset.
+          const receipt=row.ownerDocument.createElement('legend');
+          receipt.textContent=result.warning||taskReceipt(project,category);
+          row.prepend(receipt);
+          if(this.opts.view&&result.task)appendTaskView(receipt,result.task.id,this.opts.view);
           if(result.warning)this.caution=true;
         }catch(error){
           if(signal.aborted)return;

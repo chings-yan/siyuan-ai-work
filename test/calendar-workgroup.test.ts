@@ -113,6 +113,7 @@ test('快速新增仅列组内工作区，归属和标签留空，保留明确�
   assert.equal(f.stats.creates,1);assert.deepEqual(f.stats.verified,[b]);
   const saved=f.stats.state.items[key(9)];
   assert.equal(saved.workId,b);assert.equal(saved.category,'整理');
+  assert.match(f.get('[data-create-receipt]').textContent!,/周末共读.*#整理.*查看任务/);
   assert.equal(saved.due,date);assert.equal(saved.endTime,undefined);assert.equal(saved.deadline,'');
   assert.equal(f.get('dialog'),null);
 });

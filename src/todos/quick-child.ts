@@ -5,7 +5,7 @@ import {createFieldStyles} from './task-create-styles.ts';
 import {appendTaskView,createActions,creationDetails,taskCreateFields} from './task-create.ts';
 import {touchScheduleInput} from './schedule-inputs.ts';
 import {bindTimeFields,refreshTimeFields} from './time-fields.ts';
-import {taskLabels} from './labels.ts';
+import {taskLabels,taskReceipt} from './labels.ts';
 import type {TodoMeta,TodoService} from './service.ts';
 import {UnconfirmedAppend} from './inbox-id.ts';
 import {dismissIcon,showTaskWindow} from './task-window.ts';
@@ -20,7 +20,7 @@ type ChildOptions={
   filter?:string;
   current:()=>boolean;
   verify?:()=>Promise<void>;
-  changed:(child:NativeTodo|undefined,dirty:boolean)=>void;
+  changed:(child:NativeTodo|undefined,dirty:boolean,receipt?:string)=>void;
   removed?:(name:string)=>void;
 };
 
@@ -54,9 +54,10 @@ export function quickChild(trigger:HTMLElement,api:Pick<TodoService,'read'|'add'
   const title=input('title'),tag=input('category');
   const heading=dialog.querySelector<HTMLElement>('.qc-parent')!;
   heading.textContent=heading.title='新建子任务 · '+parent.title;
-  form.querySelector('[data-create-owner] span')!.textContent=meta?.workId?options.project||'父任务所在项目':taskLabels.unassigned;
+  const project=meta?.workId?options.project||'父任务所在项目':undefined;
+  form.querySelector('[data-create-owner] span')!.textContent=project||taskLabels.unassigned;
   out.textContent='写入父任务下方 · 回车连续添加';
-  let busy=false,uncertain=false,dirty=false,last:NativeTodo|undefined;
+  let busy=false,uncertain=false,dirty=false,last:NativeTodo|undefined,receipt:string|undefined;
   const current=()=>dialog.isConnected&&options.current();
   const known=new Set<string>();
   const suggestions=bindCategory(tag,[],options.colors,name=>{
@@ -66,7 +67,7 @@ export function quickChild(trigger:HTMLElement,api:Pick<TodoService,'read'|'add'
   const close=()=>{
     if(busy)return;
     release();
-    if(options.current())options.changed(last,dirty);
+    if(options.current())options.changed(last,dirty,receipt);
   };
   dialog.querySelector('button')!.onclick=close;
   form.querySelector<HTMLButtonElement>('[data-task-cancel]')!.onclick=close;
@@ -87,13 +88,15 @@ export function quickChild(trigger:HTMLElement,api:Pick<TodoService,'read'|'add'
       form.reset();tag.value=category??'';
       input('endDay').min='';form.querySelector<HTMLElement>('[data-midnight]')!.hidden=true;
       refreshTimeFields(form);
-      if(result.warning){uncertain=true;out.textContent=result.warning;}
-      else{
-        const hidden=options.filter!==undefined&&options.filter!==(category??'');
-        out.textContent='已添加「'+last.title+'」'+(hidden?' · 不符合当前标签筛选':'');
-        if(category&&!known.has(category)){known.add(category);suggestions([...known]);}
-      }
-      if(options.view)appendTaskView(out,last.id,id=>{close();return options.view!(id);});
+      const hidden=options.filter!==undefined&&options.filter!==(category??'');
+      receipt=result.warning||taskReceipt(project,category)+(hidden?' · 当前筛选未显示':'');
+      out.textContent=result.warning||last.title+' · '+receipt;
+      if(result.warning)uncertain=true;
+      else if(category&&!known.has(category)){known.add(category);suggestions([...known]);}
+      if(options.view)appendTaskView(out,last.id,async id=>{
+        await options.view!(id);
+        if(current()&&last?.id===id&&!title.value)close();
+      });
     }catch(err){
       if(err instanceof UnconfirmedAppend)uncertain=dirty=true;
       out.textContent=err instanceof Error?err.message:'添加失败，请重试。';

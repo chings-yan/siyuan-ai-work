@@ -35,7 +35,7 @@ import {rowTime,rowTimeText,sameOccurrence,secondaryTime,shiftEndDay,timingError
 import {taskFocusButton,updateTaskFocusButton,taskFocusError,type TaskFocusPort} from '../work/task-focus-controls.ts';
 import {focusDurationText} from '../work/focus-panel.ts';
 import type {BatchEdit} from './service.ts';
-import {repeatReceipt,scheduleRules,taskDestination,taskLabels} from './labels.ts';
+import {repeatReceipt,scheduleRules,taskDestination,taskLabels,taskReceipt} from './labels.ts';
 import { isValidDocumentRootId as validId } from '../core.ts';
 import {quickChild} from './quick-child.ts';
 import { categoryFilter, categoryInput, categoryName, sortedTags, fillCategoryFilter, bindCategory } from '../category.ts';
@@ -720,9 +720,6 @@ export class TodoPanel {
       this.get('[data-to=work]').hidden=!!this.activeWork || !this.seed.workId;
       if(this.toolsSaved){
         this.toolsSaved=0;
-        this.activeWork=undefined;
-        this.changeView((this.ui.host&&this.view==='inbox')||this.taskScope&&!this.draftGroup?'inbox':'all');
-        this.resetConditions();
         this.resetInput();
         this.toolDraft=undefined;
       }
@@ -756,10 +753,9 @@ export class TodoPanel {
         const works=await this.ui.works(id);
         if(!works.some(w=>w.id===id&&!w.unavailable))throw Error('所选项目暂不可用。请取消关联或返回任务列表重新选择。');
       },
-      onBusy:busy,onSaved:(count,category)=>{
+      view:this.viewCreated,onBusy:busy,onSaved:count=>{
         if(!count||signal.aborted)return;
         this.toolsSaved+=count;this.added=true;this.toolDraft='';this.dirty=true;this.index=undefined;
-        if(!this.group||this.category!==(category??''))this.category=undefined;
       }});
     if(!root.contains(this.ui.doc.activeElement))this.get('[data-to='+tab+']').focus();
   }
@@ -1734,17 +1730,19 @@ export class TodoPanel {
       throw Error(destination?'请先选择存放收集箱的笔记本。':'请先打开一个笔记本，再刷新任务。');
     }
     const group=workId?(this.parent?this.taskScope:this.draftGroup):undefined;
+    let project=workId?group?.works.get(workId)||this.workLabel(workId):undefined;
     if(group){
       await this.verifyGroupWork(workId,group);
       if(this.closed)return;
     }else if(workId && !this.parent){
-      const valid=(await this.ui.works(workId)).some(w=>w.id===workId&&!w.unavailable);
+      const owner=(await this.ui.works(workId)).find(w=>w.id===workId&&!w.unavailable);
       if(this.closed)return;
-      if(!valid){
+      if(!owner){
         this.clearWorks();
         this.assignmentControls();
         throw Error('所选项目暂不可用，未添加任务。请重新选择归属。');
       }
+      project=owner.title||project;
     }
     let result:Awaited<ReturnType<TodoService['add']>>;
     try {
@@ -1762,8 +1760,7 @@ export class TodoPanel {
     const {task,warning}=result;
     this.added=true;
     if(this.closed)return;
-    const label=workId?this.workLabel(workId):taskLabels.inbox;
-    const receipt='已添加到「'+label+'」';
+    const receipt=taskReceipt(project,category);
     if(this.seed.compose&&!warning){
       const {doc,name,openBlock}=this.ui;
       void this.dispose();
@@ -1777,7 +1774,7 @@ export class TodoPanel {
       // Refresh counts and the current page, preserving every browse filter.
       // The receipt opens the native item even when the list excludes it.
       try{await this.load(false);}
-      catch{info??='已写入思源，列表刷新失败。请刷新查看，无需再次添加。';}
+      catch{info??=receipt+' · 列表刷新失败。请刷新查看，无需再次添加。';}
     }
     if(this.closed)return;
     const visible=validId(task.id)&&this.el.querySelector('article[data-id="'+task.id+'"]');

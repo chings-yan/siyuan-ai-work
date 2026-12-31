@@ -54,7 +54,7 @@ test('marketplace manifests identify the complete Windows desktop upgrade', asyn
   const [plugin, pkg, lock] = await Promise.all(['plugin.json', 'package.json', 'package-lock.json'].map(load));
   for (const item of [plugin, pkg, lock, lock.packages['']]) {
     assert.equal(item.name, 'siyuan-ai-collab');
-    assert.equal(item.version, '0.4.95');
+    assert.equal(item.version, '0.4.96');
   }
   assert.equal(plugin.author, 'chings-yan');
   assert.deepEqual(plugin.displayName, {default: '读 · 行', 'zh-CN': '读 · 行 阅读与任务'});
@@ -78,8 +78,8 @@ test('marketplace manifests identify the complete Windows desktop upgrade', asyn
   assert.equal(plugin.description['zh-CN'], card);
   assert.ok(readme.startsWith('# ' + plugin.displayName.default + '\n\n'));
   assert.ok(readme.startsWith(opening + '\n\n## 试着安排一次阅读\n'));
-  assert.ok(readme.indexOf('\n## 版本更新\n\n### 0.4.95 ') > readme.indexOf('## 试着安排一次阅读'));
-  assert.ok(readme.endsWith("[完整使用指南](https://github.com/chings-yan/siyuan-ai-work/blob/v0.4.95/docs/WORKBENCH-GUIDE.md) · [链滴反馈帖](https://ld246.com/article/1794189009556)\n"));
+  assert.ok(readme.indexOf('\n## 版本更新\n\n### 0.4.96 ') > readme.indexOf('## 试着安排一次阅读'));
+  assert.ok(readme.endsWith("[完整使用指南](https://github.com/chings-yan/siyuan-ai-work/blob/v0.4.96/docs/WORKBENCH-GUIDE.md) · [链滴反馈帖](https://ld246.com/article/1794189009556)\n"));
   assert.ok(!readme.includes(card));
   assert.equal(plugin.url, 'https://github.com/chings-yan/siyuan-ai-work');
   assert.doesNotMatch(Object.values(plugin.displayName).join(' '), /local test|本地测试/i);
@@ -110,10 +110,10 @@ async function assertCompanionIdentity(root: string, plugin: JSZip, companion: J
   assert.ok(publicFile, 'Companion must identify its plugin version and release track inside the ZIP');
   const identity = JSON.parse(await publicFile.async('string'));
   assert.deepEqual(identity, { schemaVersion: 1, pluginName: pluginInfo.name, pluginVersion: pluginInfo.version, track });
-  const guideName = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84', '0.4.86', '0.4.87', '0.4.88', '0.4.89', '0.4.90', '0.4.91', '0.4.92', '0.4.93', '0.4.94', '0.4.95'].includes(pluginInfo.version) ? 'BRIDGE-SETUP.md' : 'README.md';
+  const guideName = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84', '0.4.86', '0.4.87', '0.4.88', '0.4.89', '0.4.90', '0.4.91', '0.4.92', '0.4.93', '0.4.94', '0.4.95', '0.4.96'].includes(pluginInfo.version) ? 'BRIDGE-SETUP.md' : 'README.md';
   const guideFile = companion.file(guideName);
   assert.ok(guideFile, 'Companion must preserve its complete setup guide');
-  if (['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84', '0.4.86', '0.4.87', '0.4.88', '0.4.89', '0.4.90', '0.4.91', '0.4.92', '0.4.93', '0.4.94', '0.4.95'].includes(pluginInfo.version)) {
+  if (['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84', '0.4.86', '0.4.87', '0.4.88', '0.4.89', '0.4.90', '0.4.91', '0.4.92', '0.4.93', '0.4.94', '0.4.95', '0.4.96'].includes(pluginInfo.version)) {
     const readme = await readFile(join(root, 'README.md'));
     assert.deepEqual(await companion.file('README.md')!.async('nodebuffer'), readme);
     assert.deepEqual(await plugin.file('README.md')!.async('nodebuffer'), readme);
@@ -137,7 +137,7 @@ async function assertCompanionIdentity(root: string, plugin: JSZip, companion: J
   const entries = Object.keys(companion.files).filter(name => /^scripts\/[^/]+\.mjs$/.test(name)).sort();
   const expected = ['scripts/bridge-supervisor.mjs', 'scripts/bridge.mjs', 'scripts/pair.mjs'];
   if (track === 'shared-service') expected.push('scripts/hermes-serve-launcher.mjs');
-  if (['0.4.86', '0.4.87', '0.4.88', '0.4.89', '0.4.90', '0.4.91', '0.4.92', '0.4.93', '0.4.94', '0.4.95'].includes(pluginInfo.version)) expected.push('scripts/desktop-bridge.mjs');
+  if (['0.4.86', '0.4.87', '0.4.88', '0.4.89', '0.4.90', '0.4.91', '0.4.92', '0.4.93', '0.4.94', '0.4.95', '0.4.96'].includes(pluginInfo.version)) expected.push('scripts/desktop-bridge.mjs');
   assert.deepEqual(entries, expected.sort());
   assert.equal(Boolean(companion.file('scripts/hermes-serve.env.example')), track === 'shared-service');
   return identity;

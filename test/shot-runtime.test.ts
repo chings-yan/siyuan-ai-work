@@ -159,13 +159,25 @@ test('打包后的独立窗口支持副屏框选、批量核对、过期标签�
   port.update(id,{type:'result',title:'已添加 1 项',receipts:[{id:'verified',title:'统计表',destination:'收集箱'}]});
   const view=doc.querySelector<HTMLButtonElement>('[data-view-task=verified]')!;
   assert.equal(view.textContent,'查看任务');
+  view.focus();view.click();view.click();await tick();
+  assert.deepEqual(events.at(-1),{type:'view',id,taskId:'verified'});
+  assert.equal(view.textContent,'查看中…');
+  assert.equal(view.getAttribute('aria-disabled'),'true');
+  port.update(id,{type:'view-result',taskId:'unverified',failed:true});
+  assert.equal(view.textContent,'查看中…');
+  port.update(id,{type:'view-result',taskId:'verified',failed:true});
+  assert.equal(view.textContent,'暂时无法查看，请重试');
+  assert.equal(doc.activeElement,view);
   view.click();await tick();
   assert.deepEqual(events.at(-1),{type:'view',id,taskId:'verified'});
+  port.update(id,{type:'view-result',taskId:'verified',failed:false});
+  assert.equal(view.textContent,'查看任务');
+  assert.equal(view.hasAttribute('aria-disabled'),false);
   await trigger!();assert.equal(windows.length,5);assert.ok(windows[2].closed);
   const latest=windows[4].dom.window;
   latest.document.dispatchEvent(new latest.KeyboardEvent('keydown',{key:'Escape'}));await tick();
   assert.ok(windows.every(w=>w.closed));
-  assert.deepEqual(events.map(e=>e.type),['capture','manageTags','confirm','confirm','view','cancel','cancel']);
+  assert.deepEqual(events.map(e=>e.type),['capture','manageTags','confirm','confirm','view','view','cancel','cancel']);
 });
 test('journal writes exclusive, durable claims across two instances and refuses unsafe keys',async t=>{
   const dest=await mkdtemp(join(tmpdir(),'shot-claim-'));

@@ -126,7 +126,7 @@ function attach(electron,ownerId,key,notify,capture=grab){
   function paint(s,state){
     const w=s.popup;
     if(!w||w.isDestroyed())return;
-    if(state.type!=='invalid'&&state.type!=='tags'){
+    if(state.type!=='invalid'&&state.type!=='tags'&&state.type!=='view-result'){
       const height=state.type==='review'?Math.min(670,138+state.rows.length*344):
         state.type==='result'?Math.min(480,152+(state.receipts?.length||0)*68):112;
       w.setBounds(corner(s.display.workArea,height));
@@ -226,6 +226,12 @@ function attach(electron,ownerId,key,notify,capture=grab){
     return localOcr(session);
   },update(id,state){
     if(!session||session.id!==id||!session.popup)return;
+    if(state.type==='view-result'){
+      if(session.phase!=='result'||!session.receipts?.has(state.taskId))return;
+      paint(session,state);
+      if(state.failed)session.popup.focus();
+      return;
+    }
     if(state.type==='tags'){
       if(session.phase!=='managing')return;
       session.phase='review';

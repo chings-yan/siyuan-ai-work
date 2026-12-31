@@ -18,6 +18,10 @@ export const taskLabels = {
 // Document titles are user data. Render the result as text, never as HTML.
 export const taskDestination=(title:string)=>'写入思源文档「'+title+'」';
 
+// Only after the assignment metadata was saved. Never infer it from a filter.
+export const taskReceipt=(project:string|undefined,category?:string)=>
+  '已添加到「'+(project||taskLabels.unassigned)+'」 · '+(category?'#'+category:'无标签');
+
 export function scheduleRules(meta?:TodoPlan){
   if(!meta?.reminder&&!meta?.repeat)return '';
   const repeat=meta.repeat?repeatLabel(meta.repeat):'';

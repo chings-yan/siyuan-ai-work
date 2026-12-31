@@ -14,6 +14,7 @@ export const dailyTaskStyles=`
 .sac-daily-tasks :is(button,input,select,textarea):focus-visible{outline:2px solid var(--hwb-accent);outline-offset:1px}
 .sac-daily-tasks :is([data-daily-action=add],[data-daily-action=relink]),.sac-daily-bar [aria-pressed=true]{background:var(--hwb-soft);color:var(--hwb-link);font-weight:550}
 .sac-daily-tasks [data-daily-hint],.sac-daily-tasks [data-daily-count],.sac-daily-pages,[data-daily-result]{font-size:12px;font-weight:400;color:var(--hwb-label)}
+.sac-daily-tasks [data-daily-result]{overflow-wrap:anywhere}
 .sac-daily-tasks [data-daily-hint]{display:block;margin:8px 0}
 .sac-daily-pages{justify-content:center}
 [data-daily-item],[data-daily-match]{border-bottom:1px solid var(--hwb-line);padding-block:5px}

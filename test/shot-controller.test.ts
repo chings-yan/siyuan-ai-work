@@ -121,12 +121,38 @@ test('批量只添加勾选的任务，默认不分配，手选项目、标签�
   const result=f.frames.at(-1);
   assert.match(result.title,/已添加 2 项/);
   assert.deepEqual(result.receipts.map((r:any)=>r.id),[a.id,b.id]);
+  assert.deepEqual(result.receipts.map((r:any)=>r.destination),['已添加到「收集箱（未分配）」 · 无标签','已添加到「财务」 · #工作']);
   assert.ok(!JSON.stringify([...f.journal]).includes('手写备注'));
   f.emit({type:'view',taskId:inbox.id});f.emit({type:'view',taskId:b.id,id:'expired'});
   assert.deepEqual(f.viewed,[]);
   f.emit({type:'view',taskId:b.id});await tick();
   f.emit({type:'cancel'});f.emit({type:'view',taskId:a.id});
   assert.deepEqual(f.viewed,[b.id]);
+});
+test('查看截图回执失败只重试打开，连按、取消或过期结果都不会重写任务或关闭其他回执',async t=>{
+  const f=setup();
+  await begin(t,f);
+  const rows=f.frames.at(-1).rows.map((row:any)=>({...row,approved:true,category:'工作'}));
+  f.emit({type:'confirm',rows});await tick();
+  const [task]=f.created,view={type:'view',taskId:task.id};
+  let done!:()=>void;
+  f.options.openTask=async id=>{
+    f.viewed.push(id);
+    await new Promise<void>(resolve=>{done=resolve});
+    if(f.viewed.length!==2)throw Error('模拟打开失败');
+  };
+  f.emit(view);f.emit(view);
+  assert.deepEqual(f.viewed,[task.id]);
+  done();await tick();
+  assert.deepEqual(f.frames.at(-1),{type:'view-result',taskId:task.id,failed:true});
+  f.emit(view);done();await tick();
+  assert.deepEqual(f.frames.at(-1),{type:'view-result',taskId:task.id,failed:false});
+  const frames=f.frames.length;
+  f.emit(view);f.emit({type:'cancel'});done();await tick();
+  assert.equal(f.frames.length,frames);
+  assert.equal(f.viewed.length,3);
+  assert.equal(f.created.length,1);
+  assert.equal(f.calls.filter(c=>c==='changed').length,1);
 });
 test('旧窗口已选标签失效时不写入，可保留本次核对内容重新选择',async t=>{
   const f=setup();

@@ -1,5 +1,4 @@
 import {todayKey} from '../todos/date.ts';
-import {safe} from './calendar-plan-view.ts';
 import {textModelPicker} from '../todos/text-model-picker.ts';
 import type {TodoAssistant} from '../todos/assistant.ts';
 import type {DiaryRef,DiaryTags} from './diary-tags.ts';
@@ -18,12 +17,12 @@ export function mountDiaryPanel(host:HTMLElement,port:DiaryPanelPort,ref:DiaryRe
   let lookup:AbortController|undefined,anchor:AbortController|undefined,timer:ReturnType<typeof setTimeout>|undefined;
   // Retain one cursor per visited page, never the earlier tag result sets.
   const cursors=[''];
-  let next='';
+  let next='',shown='';
   const find=<T extends HTMLElement=HTMLElement>(selector:string)=>host.querySelector<T>(selector)!;
   host.innerHTML=`<div class="diary-line">
       <strong>关联与反链</strong><span data-tag-progress role="status"></span>
       ${today?'<button type="button" data-tag-run>提炼标签</button><button type="button" data-tag-settings>设置</button>':''}
-      <button type="button" data-tag-refresh>刷新</button><button type="button" data-tag-fold aria-expanded="true">收起</button>
+      <span role="status" data-tag-notice></span><button type="button" data-tag-refresh>刷新</button><button type="button" data-tag-fold aria-expanded="true">收起</button>
     </div><div data-tag-detail><div class="diary-line" data-native-tags></div>
     <div class="diary-line" role="group" aria-label="关联类型">${Object.entries(tabs).map(([key,label])=>'<button type="button" data-tag-tab="'+key+'">'+label+'</button>').join('')}
       <span data-tag-help></span><button type="button" data-tag-more aria-expanded="false" hidden>查看全部</button></div>
@@ -36,10 +35,39 @@ export function mountDiaryPanel(host:HTMLElement,port:DiaryPanelPort,ref:DiaryRe
   const input=find<HTMLInputElement>('[data-tag-search]'),anchors=find('[data-tag-anchors]');
   const more=find<HTMLButtonElement>('[data-tag-more]'),prev=find<HTMLButtonElement>('[data-tag-prev]'),forward=find<HTMLButtonElement>('[data-tag-next]');
   const warn=()=>{if(!closed)progress.textContent=fail;};
+  const notice=find('[data-tag-notice]'),refreshButton=find('[data-tag-refresh]');
+  refreshButton.onmousedown=e=>{
+    if(e.button===0&&detail.contains(host.ownerDocument.activeElement))e.preventDefault();
+  };
+  function markBusy(busy:boolean){
+    list.setAttribute('aria-busy',String(busy));
+    refreshButton.textContent=busy?'刷新中':'刷新';
+  }
+  // Compare just the mounted buttons, never the unpaged association index.
+  // Restore the current focus at commit time, not where the request began.
+  function replace(box:HTMLElement,nodes:Node[],keep=true){
+    if(keep&&box.childNodes.length===nodes.length&&nodes.every((n,i)=>n.isEqualNode(box.childNodes[i])))return;
+    const focus=host.ownerDocument.activeElement as HTMLElement|null;
+    const index=focus&&keep?[...box.children].indexOf(focus):-1;
+    const key=focus?.dataset.jump??focus?.dataset.nativeTag;
+    const top=keep?box.scrollTop:0;
+    box.replaceChildren(...nodes);
+    box.scrollTop=top;
+    if(index>=0){
+      const buttons=[...box.querySelectorAll('button')];
+      const same=key&&buttons.find(b=>(b.dataset.jump??b.dataset.nativeTag)===key);
+      (same||buttons[Math.min(index,buttons.length-1)]||(expanded?input:find('[data-tag-tab='+tab+']'))).focus({preventScroll:true});
+    }
+  }
   function heading(){
     const tags=find('[data-native-tags]');
-    tags.innerHTML=(data.tags??[]).map(name=>'<button type="button" data-native-tag="'+safe(name)+'" aria-pressed="'+(tab==='similar'&&filter===name)+'">#'+safe(name)+'</button>').join('');
-    if(!loading&&!data.tags)tags.textContent='当前无法读取原生标签。';
+    if(data.tags)replace(tags,data.tags.map(name=>{
+      const button=host.ownerDocument.createElement('button');
+      button.type='button';button.dataset.nativeTag=name;button.textContent='#'+name;
+      button.setAttribute('aria-pressed',String(tab==='similar'&&filter===name));
+      return button;
+    }));
+    else if(!loading&&!tags.childElementCount)tags.textContent='当前无法读取原生标签。';
     for(const button of host.querySelectorAll<HTMLButtonElement>('[data-tag-tab]')){
       const key=button.dataset.tagTab as Group,rows=data[key];
       button.setAttribute('aria-pressed',String(tab===key));
@@ -52,69 +80,104 @@ export function mountDiaryPanel(host:HTMLElement,port:DiaryPanelPort,ref:DiaryRe
     button.type='button';button.dataset.jump=id;button.textContent=title+'  ›';
     return button;
   }
-  function locate(){
-    anchor?.abort();anchors.replaceChildren();
+  function locate(keep=false){
+    anchor?.abort();
+    if(!keep||!filter)anchors.replaceChildren();
     if(!filter||loading||detail.hidden)return;
     const task=anchor=new AbortController(),tag=filter;
     void service.anchors(ref.id,tag,task.signal).then(ids=>{
-      if(task.signal.aborted||!ids.length)return;
-      anchors.textContent='本篇定位';
-      ids.forEach((id,i)=>anchors.append(jump(id,'#'+tag+(ids.length>1?' · '+(i+1):''))));
+      if(task.signal.aborted)return;
+      replace(anchors,ids.length?[host.ownerDocument.createTextNode('本篇定位'),
+        ...ids.map((id,i)=>jump(id,'#'+tag+(ids.length>1?' · '+(i+1):'')))]:[]);
     }).catch(()=>{if(!task.signal.aborted)anchors.textContent='暂时无法定位本篇段落，请刷新重试。';});
   }
   function show(rows?:DiaryLink[]){
     const busy=loading||!!lookup,size=expanded?diaryPageSize:diaryPreviewSize;
+    const key=JSON.stringify([tab,filter,expanded,input.value.trim()]);
+    const keep=shown===key&&list.dataset.page===String(cursors.length);
+    const restore=keep||shown===key&&!!list.querySelector(':focus');
+    const message='暂时无法读取'+tabs[tab]+'。';
+    markBusy(busy);
+    if(host.ownerDocument.activeElement?.matches('[data-tag-retry]')&&host.contains(host.ownerDocument.activeElement))
+      refreshButton.focus({preventScroll:true});
+    if(keep&&(!rows||busy)){
+      if(busy)notice.textContent='';
+      else notice.innerHTML=message+'保留上次结果。<button type="button" data-tag-retry>重试</button>';
+      return;
+    }
+    notice.textContent='';
+    shown=rows?key:'';
+    list.dataset.page=String(cursors.length);
     next=rows&&rows.length>size?rows[size-1].id:'';
     more.hidden=!expanded&&!rows?.length;
     more.textContent=expanded?'收起列表':next?'查看全部':'搜索';
     more.setAttribute('aria-expanded',String(expanded));
     find('[data-tag-tools]').hidden=!expanded;
-    input.disabled=loading;
     prev.disabled=busy||cursors.length===1;
     forward.disabled=busy||!next;
     find('[data-tag-page]').textContent='第 '+cursors.length+' 页';
-    list.scrollTop=0;list.replaceChildren();
-    list.setAttribute('aria-busy',String(busy));
     if(busy||!rows?.length){
       const status=host.ownerDocument.createElement('span');
       status.setAttribute('role','status');
-      status.textContent=busy?'正在读取思源关联…':!rows?'暂时无法读取'+tabs[tab]+'。':
+      status.textContent=busy?'正在读取思源关联…':!rows?message:
         input.value.trim()?'没有匹配的文档。':'暂无'+tabs[tab]+'。';
-      list.append(status);
+      replace(list,[status],restore);
       if(!busy&&!rows)list.insertAdjacentHTML('beforeend','<button type="button" data-tag-retry>重试</button>');
-      return;
-    }
-    for(const row of rows.slice(0,size))list.append(jump(row.id,row.title+(row.tag?'  #'+row.tag:'')));
+    }else replace(list,rows.slice(0,size).map(row=>jump(row.id,row.title+(row.tag?'  #'+row.tag:''))),restore);
   }
   function cancelPage(){
     clearTimeout(timer);lookup?.abort();lookup=undefined;
   }
   function page(wait=false){
     cancelPage();
-    if(detail.hidden)return;
+    if(detail.hidden){markBusy(loading);return;}
     if(loading){show();return;}
     const search=input.value.trim(),limit=(expanded?diaryPageSize:diaryPreviewSize)+1;
     if(tab!=='similar'){
-      const source=data[tab],start=(cursors.length-1)*diaryPageSize;
-      if(!source||!search){show(source?.slice(start,start+limit));return;}
+      const source=data[tab];
+      if(!source){show();return;}
+      if(!search){
+        cursors.length=Math.min(cursors.length,Math.ceil(source.length/diaryPageSize)||1);
+        const start=(cursors.length-1)*diaryPageSize;
+        show(source.slice(start,start+limit));return;
+      }
+      // Keep only one page when filtering, including the nearest nonempty
+      // page if a refresh removed the last entries.
       const term=search.toLowerCase(),rows:DiaryLink[]=[];
-      let skip=start;
+      let index=1;
       for(const row of source){
         if(!row.title.toLowerCase().includes(term))continue;
-        if(skip){skip--;continue;}
+        if(rows.length===diaryPageSize&&index<cursors.length){rows.length=0;index++;}
         rows.push(row);
         if(rows.length===limit)break;
       }
+      cursors.length=index;
       show(rows);return;
     }
+    if(!data.tags){show();return;}
     const names=filter||data.tags;
-    if(!names?.length){show(names?[]:undefined);return;}
-    const task=lookup=new AbortController(),after=cursors.at(-1)!;
+    if(!names.length){cursors.length=1;show([]);return;}
+    const task=lookup=new AbortController();
     show();
     const load=async()=>{
-      const rows=await service.native.forTag(ref.id,names,AbortSignal.any([task.signal,AbortSignal.timeout(8000)]),
-        {after,search,limit}).catch(()=>undefined);
+      const signal=AbortSignal.any([task.signal,AbortSignal.timeout(8000)]);
+      const read=(index:number)=>service.native.forTag(ref.id,names,signal,
+        {after:cursors[index-1],search,limit}).catch(()=>undefined);
+      let index=cursors.length,rows=await read(index);
+      // Keyset cursors are ordered. Bisect a disappearing tail rather
+      // than issuing a query for every page the user previously saw.
+      if(rows?.length===0&&index>1){
+        let low=0,high=index;
+        while(high-low>1&&!signal.aborted){
+          const probe=Math.floor((low+high)/2),found=await read(probe);
+          if(!found){rows=undefined;break;}
+          if(found.length){low=probe;rows=found;}else high=probe;
+        }
+        index=low||1;
+      }
       if(task.signal.aborted)return;
+      if(signal.aborted)rows=undefined;
+      if(rows)cursors.length=index;
       lookup=undefined;show(rows);
     };
     if(wait)timer=setTimeout(load,180);else void load();
@@ -127,12 +190,12 @@ export function mountDiaryPanel(host:HTMLElement,port:DiaryPanelPort,ref:DiaryRe
   async function refresh(){
     controller?.abort();
     const task=controller=new AbortController();
-    loading=true;data={};heading();locate();first();
+    loading=true;anchor?.abort();cancelPage();show();
     const result=await service.native.related(ref.id,AbortSignal.any([task.signal,AbortSignal.timeout(12000)]),'index').catch(()=>({} as DiaryRelated));
     if(closed||task.signal.aborted)return;
     data=result;loading=false;
-    if(!data.tags?.includes(filter))filter='';
-    heading();locate();first();
+    if(filter&&data.tags&&!data.tags.includes(filter)){filter='';cursors.length=1;}
+    heading();locate(true);page();
   }
   function sync(){
     if(closed)return;
@@ -171,7 +234,7 @@ export function mountDiaryPanel(host:HTMLElement,port:DiaryPanelPort,ref:DiaryRe
     if('tagFold' in d){
       detail.hidden=!detail.hidden;button.textContent=detail.hidden?'展开':'收起';
       button.setAttribute('aria-expanded',String(!detail.hidden));
-      locate();page();
+      locate(true);page();
     }
     if('tagSettings' in d||'tagRun' in d&&!service.settings.model)port.settings(button);
     else if('tagRun' in d){
@@ -186,7 +249,7 @@ export function mountDiaryPanel(host:HTMLElement,port:DiaryPanelPort,ref:DiaryRe
     dispose(flushed:boolean){
       closed=true;stop();controller?.abort();anchor?.abort();cancelPage();data={};cursors.length=1;
       input.removeEventListener('compositionend',search);input.oninput=null;input.onkeydown=null;
-      host.onclick=null;host.replaceChildren();
+      refreshButton.onmousedown=null;host.onclick=null;host.replaceChildren();
       if(today)void service.closed(ref,flushed).catch(()=>report('日记已退出，未能确认标签队列，请重新打开后核对。'));
     }
   };

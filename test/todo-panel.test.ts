@@ -1676,6 +1676,7 @@ test('阅读摘录创建任务保留项目、原文块和字面日期，不提�
   const saved=(await f.service.read()).items[f.rows[0].id];
   assert.equal(saved.source,id(80));assert.equal(saved.workId,work);assert.ok(!saved.due);
   assert.equal(saved.deadline,undefined);assert.equal(saved.category,undefined);
+  assert.match(f.doc.querySelector('[data-create-receipt]')!.textContent!,/实例工作区.*无标签.*查看任务/);
   const view=f.doc.querySelector<HTMLButtonElement>('[data-create-receipt] [data-view-task]')!;
   assert.equal(view.dataset.viewTask,f.rows[0].id);
   view.click();await f.idle();assert.deepEqual(f.opened,[f.rows[0].id]);
