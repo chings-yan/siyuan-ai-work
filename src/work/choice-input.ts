@@ -57,7 +57,7 @@ export function positionMenu(field:HTMLElement,list:HTMLElement,close:()=>void,m
   return ()=>{removed.disconnect();unguard();release();doc.removeEventListener('scroll',scroll,true);};
 }
 
-export function bindChoices(field:HTMLInputElement,names:readonly string[],defaults:readonly string[],extra?:()=>Iterable<string>,remove?:(name:string,choose:(value:string)=>void)=>void){
+export function bindChoices(field:HTMLInputElement,names:readonly string[],defaults:readonly string[],extra?:()=>Iterable<string>,remove?:(name:string,choose:(value:string)=>void)=>void,manage?:()=>void,onOpen?:()=>void){
   const doc=field.ownerDocument,kind=field.getAttribute('aria-label')!;
   let list:HTMLElement|undefined,active=-1,filtering=false,selecting=false;
   let release:(()=>void)|undefined;
@@ -106,7 +106,8 @@ export function bindChoices(field:HTMLInputElement,names:readonly string[],defau
         e.preventDefault();e.stopPropagation();
         const option=(e.target as Element).closest<HTMLElement>('[role=option]');
         if(!option||field.readOnly||field.matches(':disabled')||field.closest('[inert]'))return;
-        if((e.target as Element).closest('[data-delete-tag]')){close();remove?.(option.dataset.value!,choose);}
+        if(option.hasAttribute('data-manage-tags')){close();manage?.();}
+        else if((e.target as Element).closest('[data-delete-tag]')){close();remove?.(option.dataset.value!,choose);}
         else choose(option.dataset.value!);
       };
       field.after(list);
@@ -117,6 +118,7 @@ export function bindChoices(field:HTMLInputElement,names:readonly string[],defau
       field.setAttribute('aria-controls',list.id);
       field.setAttribute('aria-expanded','true');
       release=positionMenu(field,list,close,remove?204:154);
+      onOpen?.();
     }
     const text=field.value.trim(),query=filter?text.toLocaleLowerCase():'';
     const options=new Set<string>();
@@ -126,8 +128,11 @@ export function bindChoices(field:HTMLInputElement,names:readonly string[],defau
     let custom=!!text;
     for(const source of [names,defaults,extra?.()??[]]){
       for(const name of source){
-        if(options.size>=24)break;
         if(name===text)custom=false;
+        if(options.size>=(manage&&text?23:24)){
+          if(!custom)break;
+          continue; // An exact match can still occur beyond the visible page.
+        }
         if(name&&(!query||name.toLocaleLowerCase().includes(query)))options.add(name);
       }
     }
@@ -151,6 +156,13 @@ export function bindChoices(field:HTMLInputElement,names:readonly string[],defau
         item.append(del);
       }
       fragment.append(item);
+    }
+    if(manage){
+      const action=doc.createElement('span');
+      action.id=list.id+'-manage';
+      action.setAttribute('role','option');action.dataset.manageTags='';
+      action.textContent='管理标签…';
+      fragment.append(action);
     }
     list.replaceChildren(fragment);
     list.scrollTop=0;
@@ -180,7 +192,11 @@ export function bindChoices(field:HTMLInputElement,names:readonly string[],defau
       e.preventDefault();e.stopPropagation();close();remove(item.dataset.value!,choose);
     }else if(list&&(e.key==='Enter'||e.key==='Escape')){
       e.preventDefault();e.stopPropagation();
-      if(e.key==='Enter'&&active>=0)choose((list.children[active] as HTMLElement).dataset.value!);
+      if(e.key==='Enter'&&active>=0){
+        const item=list.children[active] as HTMLElement;
+        if(item.hasAttribute('data-manage-tags')){close();manage?.();}
+        else choose(item.dataset.value!);
+      }
       else close();
     }
   };

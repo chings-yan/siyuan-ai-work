@@ -29,6 +29,7 @@ async function board(t:TestContext,meta:Partial<TodoMeta>={},done=false,group=fa
   kernel.list=async q=>structuredClone(rows.filter(r=>(q.ids?.includes(r.id)||within(q.scopes??[],r))&&
     (!q.cursor||r.id<q.cursor)&&(q.done===undefined||r.done===q.done)&&(!q.search||r.title.includes(q.search)))
     .reverse().slice(0,q.limit));
+  kernel.scan=kernel.list;
   kernel.links=async ids=>rows.filter(r=>ids.includes(r.id));
   kernel.openChildren=async task=>rows.filter(r=>r.parentId===task.id&&!r.done).map(r=>r.id);
   kernel.toggle=async (task,value,strict)=>{
@@ -63,19 +64,19 @@ async function board(t:TestContext,meta:Partial<TodoMeta>={},done=false,group=fa
 test('任务分区共用一次读取，任务只出现一次，切换列表再回来保留草稿',async t=>{
   const f=await board(t,{due:dayOffset(-1),deadline:''});
   assert.equal(f.info.reads,1);
-  assert.equal(f.host.querySelectorAll('[data-lane]').length,4);
+  assert.equal(f.host.querySelectorAll('[data-lane]').length,3);
   assert.equal(f.host.querySelectorAll('article').length,1);
   assert.match(f.get('[data-lane=today] time').textContent!,/原计划/);
   assert.doesNotMatch(f.get('[data-lane=today] article').textContent!,/逾期/);
-  assert.equal(f.get('[data-board-basis]').textContent,'按计划日');
-  assert.equal(f.get('[data-board-basis]').hidden,false);
+  assert.equal(f.get('[data-layout=plan]').textContent,'按计划日');
   assert.equal(f.panel.snapshot().layout,'board');
+  await f.click('[data-to=new-task]');
   const input=f.get('[data-title]') as HTMLInputElement;
-  input.value='明天读书';
+  input.value='明天读书';await f.click('[data-to=dismiss-add]');
   await f.click('[data-layout=list]');
   assert.equal(f.host.querySelector('[data-lane]'),null);
   assert.equal(f.panel.snapshot().layout,'list');
-  assert.equal(f.get('[data-board-basis]').hidden,true);
+  assert.equal(f.get('[data-layout=list]').getAttribute('aria-pressed'),'true');
   assert.ok(!f.get('[data-main] nav').hidden);
   await f.click('[data-layout=board]');
   assert.equal(input.value,'明天读书');
@@ -121,6 +122,7 @@ test('移除计划前明确确认提醒和重复，取消不改数据，撤销�
 
 test('完成重复卡片只推进一次，原生勾选与重复共用撤销入口',async t=>{
   const f=await board(t,{due:future,repeat:'daily'});
+  await f.click('[data-status=all]');
   await f.key();await f.idle();
   assert.equal(f.info.completed,1);assert.equal(f.info.toggles,0);
   assert.equal(f.item().due,dayOffset(1,future));
@@ -130,6 +132,7 @@ test('完成重复卡片只推进一次，原生勾选与重复共用撤销入�
 
 test('已完成拖到今天会重新打开，撤销同时恢复完成和原日期，不重复计入专注',async t=>{
   const f=await board(t,{due:future,deadline:''},true);
+  await f.click('[data-status=all]');
   f.get('[data-grip]').click();await tick();
   await f.click('[data-choice=today]');
   assert.equal(f.rows[0].done,false);assert.equal(f.item().due,today);
@@ -155,6 +158,7 @@ test('分组校验失败、计划被改、卸载日期弹窗均不写入',async 
 
 test('分区按页读取，完成后切换其他分区不回到首屏',async t=>{
   const f=await board(t,{due:today,deadline:''},false,false,26);
+  await f.click('[data-status=all]');
   assert.equal(f.host.querySelectorAll('[data-lane=today] article').length,12);
   await f.click('[data-lane=today] [data-step=next]');
   const key=f.get('[data-lane=today] article').dataset.id;
@@ -203,6 +207,7 @@ test('前置任务改期先给出预览，取消不写，确认后整组撤销',
 
 test('已完成卡片使用特殊标记时拒绝可能破坏原标记的拖动',async t=>{
   const f=await board(t,{due:future},true);
+  await f.click('[data-status=all]');
   f.rows[0].marker='!';
   await f.click('[data-to=reload]');
   f.get('[data-grip]').click();await tick();
@@ -214,6 +219,7 @@ test('已完成卡片使用特殊标记时拒绝可能破坏原标记的拖动',
 
 test('只设今晚截止的任务在待安排和今天共用一条记录，列表完成后回到分区可撤销',async t=>{
   const f=await board(t,{deadline:today+'T20:30'});
+  await f.click('[data-status=all]');
   const key=f.rows[0].id;
   assert.equal(f.get('[data-lane=unscheduled] time').textContent,'今天截止 20:30');
   assert.equal(f.host.querySelectorAll('article').length,1);

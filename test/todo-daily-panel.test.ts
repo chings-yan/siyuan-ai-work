@@ -28,7 +28,9 @@ function setup(t:TestContext,initial?:DailyPlan){
   const el=(id:string)=>root.querySelector<HTMLInputElement>('[data-daily-'+id+']')!;
   const set=(id:string,value:string)=>{el(id).value=value;el(id).dispatchEvent(new dom.window.Event('change',{bubbles:true}));};
   const click=(id:string)=>el(id).click();
-  return {root,controller,calls,saved,assistant,hermes,daily,mount,el,set,click};
+  const open=()=>el('model').querySelector('button')!.click();
+  const pick=(kind:string)=>el('model').querySelector<HTMLButtonElement>('[data-dx-key^="'+kind+':"]')!.click();
+  return {root,controller,calls,saved,assistant,hermes,daily,mount,el,set,click,open,pick};
 }
 
 test('local reminder and preview require no directory requests and are off until the user saves',async t=>{
@@ -52,31 +54,31 @@ test('local reminder and preview require no directory requests and are off until
 
 test('model and Hermes require explicit choices, scope disclosure and renewed consent on every change',async t=>{
   const f=setup(t);f.mount();
-  f.set('channel','both');f.set('kind','api');await tick();
-  assert.deepEqual(f.calls.sort(),['api','hermes']);
+  f.set('channel','both');f.set('kind','ai');f.open();await tick();
+  assert.deepEqual(f.calls.sort(),['api','codex','hermes']);
   assert.equal(f.el('save').disabled,true);
-  assert.equal(f.el('model').value,'');assert.equal(f.el('target').value,'');
-  f.set('target',room.key);f.set('model',model.key);
+  assert.match(f.el('model').querySelector('button')!.textContent!,/选择模型/);assert.equal(f.el('target').value,'');
+  f.set('target',room.key);f.pick('api');
   assert.equal(f.el('save').disabled,true);
   assert.match(f.root.textContent!,/回复.*用量/);
   f.click('consent');assert.equal(f.el('save').disabled,false);
   f.set('target',chat.key);
   assert.equal(f.el('consent').checked,false);
-  f.click('consent');f.set('kind','codex');await tick();
+  f.click('consent');f.open();await tick();f.pick('codex');
   assert.equal(f.el('consent').checked,false);
-  f.set('model',model.key);f.click('consent');
+  f.click('consent');
   f.click('preview');await tick();
   assert.equal(f.root.querySelector('img'),null);
   f.click('save');
   assert.deepEqual(f.saved,[{time:f.el('time').value,channel:'both',model:{...model,kind:'codex'},target:chat}]);
   assert.equal(f.el('consent').checked,false);
-  assert.deepEqual(f.calls,['api','hermes','codex','local']);
+  assert.deepEqual(f.calls,['api','codex','hermes','api','codex','local']);
 });
 
 test('reopening a saved plan does not contact services and local-only saves discard old recipients',t=>{
   const f=setup(t,{time:'07:15',channel:'hermes',model,target:room});f.mount();
   assert.equal(f.el('time').value,'07:15');assert.equal(f.el('target').value,room.key);
-  assert.equal(f.el('model').value,model.key);
+  assert.ok(f.el('model').textContent!.includes(model.label));
   assert.equal(f.el('save').disabled,true);assert.equal(f.el('consent').checked,false);
   assert.deepEqual(f.calls,[]);
   f.set('channel','local');f.set('kind','local');f.click('save');
@@ -102,12 +104,12 @@ test('changing model and leaving settings abort outstanding reads and ignore lat
   const f=setup(t);f.mount();
   const signals:AbortSignal[]=[],resolves:Array<()=>void>=[];
   f.assistant.catalog=(kind,s)=>new Promise(resolve=>{signals.push(s);resolves.push(()=>resolve([{...model,kind}]));});
-  f.set('kind','api');f.set('kind','codex');
+  f.set('kind','ai');f.open();f.open();f.open();
   assert.equal(signals[0].aborted,true);
-  resolves[0]();await tick();assert.equal(f.el('model').value,'');
-  f.controller.abort();assert.equal(signals[1].aborted,true);
+  resolves[0]();await tick();assert.match(f.el('model').querySelector('button')!.textContent!,/选择模型/);
+  f.controller.abort();assert.equal(signals[2].aborted,true);
   f.root.textContent='another panel';
-  resolves[1]();await tick();assert.equal(f.root.textContent,'another panel');
+  resolves[2]();await tick();assert.equal(f.root.textContent,'another panel');
 });
 
 test('consent applies only to the selected target and schedule even if restored controls skipped change events',async t=>{
@@ -137,9 +139,28 @@ test('每日简报连接订阅后仍需主动选择模型和确认，不会自�
  const f=setup(t);let ready=false;
  f.assistant.catalog=async kind=>ready?[{...model,kind}]:[];
  Object.assign(f.assistant,{codexSubscription:async(action:string)=>{if(action==='login')ready=true;}});
- f.mount();f.set('kind','codex');await tick();
+ f.mount();f.set('kind','ai');f.open();await tick();f.root.querySelector<HTMLButtonElement>('[data-model-manage]')!.click();await tick();
  const btn=f.root.querySelector<HTMLButtonElement>('[data-codex-connect]');
  assert.ok(btn);btn.click();await tick();
- assert.ok(!f.el('model').disabled);assert.equal(f.el('model').value,'');
+ assert.ok(f.el('model').querySelector('[role=option]'));assert.match(f.el('model').querySelector('button')!.textContent!,/选择模型/);
  assert.equal(f.el('consent').checked,false);assert.ok(f.el('save').disabled);assert.deepEqual(f.saved,[]);
+});
+
+test('简报模型目录读取失败时撤销本次勾选，保留原计划且不切换到同名连接',async t=>{
+  const initial:DailyPlan={time:'09:15',channel:'local',model:{...model,kind:'codex'}};
+  const f=setup(t,initial);f.mount();
+  f.click('consent');assert.equal(f.el('save').disabled,false);
+  f.assistant.catalog=async kind=>{
+    if(kind==='codex')throw Error('offline');
+    return [{...model,kind}];
+  };
+  f.open();await tick();
+  assert.equal(f.el('consent').checked,false);
+  assert.equal(f.el('consent').disabled,true);
+  assert.equal(f.el('save').disabled,true);
+  assert.match(f.el('model').textContent!,/不可用/);
+  f.click('save');assert.deepEqual(f.saved,[]);
+  assert.deepEqual(f.daily.current().plan,initial);
+  f.pick('api');assert.equal(f.el('save').disabled,true);
+  f.click('consent');assert.equal(f.el('save').disabled,false);
 });

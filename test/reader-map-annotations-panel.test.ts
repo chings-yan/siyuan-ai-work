@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import {MapAnnotationsPanel} from '../src/reader/map-annotations-panel.ts';
+import {drainLocal} from '../src/work/local-journal.ts';
 import {annotatedMap,type MapNote} from '../src/reader/map-annotations.ts';
 import {readerMapsMarkup} from '../src/reader/maps-panel.ts';
 import type {ReaderMapEditing} from '../src/reader/mindmap.ts';
@@ -20,7 +21,7 @@ function fixture(data=new Map<string,unknown>(),allNotes=new Map<string,MapNote[
  const panel=new MapAnnotationsPanel({element,workId,sourceId,storage,service,render:(t,e,_focus,p)=>{tree=t;editing=e;presentation=p;},locate:()=>{}});
  const click=(s:string)=>element.querySelector<HTMLButtonElement>(s)!.click();
  const input=(text:string)=>{const el=element.querySelector<HTMLTextAreaElement>('textarea')!;el.value=text;el.dispatchEvent(new dom.window.Event('input'));};
- return {panel,dom,element,data,allNotes,click,input,get tree(){return tree!;},get editing(){return editing!;},get presentation(){return presentation!;},get saves(){return saves;},failSave:()=>{fail=true;},failDraft:()=>{failDraft=true;},close:()=>{panel.dispose();dom.window.close();}};
+ return {panel,dom,element,storage,data,allNotes,click,input,get tree(){return tree!;},get editing(){return editing!;},get presentation(){return presentation!;},get saves(){return saves;},failSave:()=>{fail=true;},failDraft:()=>{failDraft=true;},close:()=>{panel.dispose();dom.window.close();}};
 }
 
 test('a preview and a foreign map do not duplicate the AI tab with disabled annotation controls',async()=>{
@@ -52,6 +53,64 @@ test('draft survives switching maps and reopening, without attaching to the new 
  h.click('[data-map-notes-view=notes]');h.editing.add!(map.tree);h.input('尚未完成的想法');await h.panel.flush();
  const other={...map,mapDocumentId:'20261211000000-maps002',operationId:'20000000-0000-4000-8000-000000000001'};await h.panel.show(other);assert.deepEqual(h.tree,other.tree);assert.equal(h.saves,0);h.close();
  const reopen=fixture(data,notes);try{await reopen.panel.show(map);assert.equal(reopen.element.querySelector<HTMLTextAreaElement>('textarea')!.value,'尚未完成的想法');reopen.click('[data-map-note-save]');await tick();assert.equal(notes.get(mapId)?.[0].text,'尚未完成的想法');assert.equal(notes.has(other.mapDocumentId),false);}finally{reopen.close();}
+});
+
+test('a second map window can change the view without deleting a fresh draft or replacing it with a different thought',async t=>{
+ const data=new Map<string,unknown>(),a=fixture(data),b=fixture(data);
+ t.after(a.close);t.after(b.close);
+ await Promise.all([a.panel.show(map),b.panel.show(map)]);
+ a.click('[data-map-notes-view=notes]');a.editing.add!(map.tree);a.input('先保存的理解');
+ await a.panel.flush();
+ const key='reader-map-annotations-ui-v1-'+mapId;
+ const original=structuredClone(data.get(key));
+ b.click('[data-map-notes-view=notes]');await b.panel.flush();
+ assert.deepEqual(data.get(key),original);
+ b.editing.add!(map.tree.children[0]);b.input('另一个窗口的独立理解');
+ await assert.rejects(b.panel.flush(),/其他窗口/);
+ assert.deepEqual(data.get(key),original);
+ assert.equal(b.element.querySelector('textarea')!.value,'另一个窗口的独立理解');
+ assert.equal(b.saves,0);
+});
+
+test('a stale map draft cannot commit a branch after another window edits the same text',async t=>{
+ const data=new Map<string,unknown>(),a=fixture(data),b=fixture(data);
+ t.after(a.close);t.after(b.close);
+ await a.panel.show(map);
+ a.click('[data-map-notes-view=notes]');a.editing.add!(map.tree);a.input('第一稿');
+ await a.panel.flush();await b.panel.show(map);
+ a.input('第二稿');await a.panel.flush();
+ const before=structuredClone(data);
+ b.click('[data-map-note-save]');await tick();
+ assert.equal(b.saves,0);
+ assert.deepEqual(data,before);
+ assert.match(b.element.querySelector('[data-map-note-status]')!.textContent!,/其他窗口/);
+ assert.equal(b.element.querySelector('textarea')!.value,'第一稿');
+ const discard=answerNext(b.dom.window.document);
+ b.click('[data-map-note-discard]');await discard;await b.panel.flush();
+ assert.deepEqual(data,before,'discarding a local conflict must not erase the other draft');
+ await b.panel.show(map);
+ assert.equal(b.element.querySelector('textarea')!.value,'第二稿');
+});
+
+test('immediate teardown drains the final map draft before a new panel opens',async t=>{
+ const data=new Map<string,unknown>(),a=fixture(data);
+ t.after(a.close);
+ await a.panel.show(map);
+ a.click('[data-map-notes-view=notes]');a.editing.add!(map.tree);await a.panel.flush();
+ let release!:()=>void;
+ const waiting=new Promise<void>(resolve=>{release=resolve;});
+ const save=a.storage.saveData;
+ a.storage.saveData=async(k,v)=>{await waiting;await save(k,v);};
+ a.input('　');a.input('　未完成');a.input('　未完成的图上想法');
+ a.panel.dispose();
+ let drained=false;
+ const done=drainLocal(a.storage).then(()=>{drained=true;});
+ try{await tick();assert.equal(drained,false);}
+ finally{release();await done;}
+ const b=fixture(data);t.after(b.close);
+ await b.panel.show(map);
+ assert.equal(b.element.querySelector('textarea')!.value,'　未完成的图上想法');
+ assert.equal(b.saves,0);
 });
 
 test('failed native write keeps draft and does not paint an unsaved branch as saved',async()=>{
@@ -177,4 +236,16 @@ test('discarding an annotation requires approval for the unchanged draft',async(
   const accept=answerNext(h.dom.window.document);h.click('[data-map-note-discard]');await accept;await tick();
   assert.equal(editor.hidden,true);
  }finally{h.close();}
+});
+
+test('an immediate map refresh cannot pair the cleared draft with a pre-commit branch list',async t=>{
+ const h=fixture();t.after(h.close);
+ await h.panel.show(map);
+ h.click('[data-map-notes-view=notes]');h.editing.add!(map.tree);
+ h.input('提交后立即刷新');await h.panel.flush();
+ h.click('[data-map-note-save]');
+ await h.panel.show(map);
+ assert.equal(h.saves,1);
+ assert.equal(h.tree.children.at(-1)?.text,'提交后立即刷新');
+ assert.equal(h.element.querySelector<HTMLElement>('.reader-annotation-editor')!.hidden,true);
 });

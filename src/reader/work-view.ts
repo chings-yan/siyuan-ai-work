@@ -14,6 +14,7 @@ const reason=(e:unknown)=>e instanceof Error?e.message:String(e);
 // request fall through to prepare(), which may allocate a new binding.
 export interface HistoricalReading {
  fromShelf?:boolean;
+ review?:import('./review-types.ts').ShelfReview;
  workspace:ReaderWorkspace;opening?:ReaderOpening;
  state:ReaderWorkReadingState;pdf?:RecentWorkReading['pdf'];current:()=>boolean;
 }
@@ -37,9 +38,9 @@ export class ReaderWorkView {
  get workId():string|null{return !this.disposed&&this.scope?.work.id===this.options.workId?this.options.workId:null;}
  generationPreferenceChanged(kind:'map'|'review'){this.view?.generationPreferenceChanged(kind);this.staged?.generationPreferenceChanged(kind);}
  private workActions():ReaderWorkActions {
-  const {openWorkChat,openWorkDetail,openWorkTasks,openWorkTodos,context}=this.options;
+  const {openWorkChat,openWorkDetail,openWorkTasks,openWorkTodos,addReadingTask,context}=this.options;
   // Work's own checklist is independent of the optional external task reader.
-  return {openWorkChat,openWorkDetail,openWorkTodos,openWorkTasks:context.taskIntegration===false?undefined:openWorkTasks};
+  return {openWorkChat,openWorkDetail,openWorkTodos,addReadingTask,openWorkTasks:context.taskIntegration===false?undefined:openWorkTasks};
  }
  private get busy(){return !!this.selection;}
  resume(explicit=false,origin?:ReaderReturnAction):void{
@@ -87,6 +88,11 @@ export class ReaderWorkView {
    if(this.view)this.view.status(message,true);else this.showContext(message);
    throw error;
   }finally{if(this.reportingPause===entry)this.reportingPause=undefined;}
+  if(request.history?.review){
+   if(!this.disposed&&this.entry===entry&&request.isRequested()&&this.state?.activeSourceId===sourceId)
+    this.view?.revealSavedReview(request.history.review);
+   return;
+  }
   if(request.task){
    if(!this.disposed&&this.entry===entry&&request.isRequested()&&this.state?.activeSourceId===sourceId)
     await this.view?.revealAiTask(request.task);
@@ -179,7 +185,7 @@ export class ReaderWorkView {
    if(scope.work.id!==this.options.workId||!scope.materials.some(m=>m.documentId===sourceId))throw Error('当前资料与项目的正式关联已变化，请重新选择。');
    stage.style.cssText='position:absolute;inset:0;visibility:hidden;pointer-events:none;width:100%;height:100%';root.append(stage);
    candidate=new ReaderWorkspaceView({...this.options,opening,custom:editorOwner,workspaceId:workspace.workspaceId,initialMaterial:requested()?.material,
-    shelfPdf:history?.fromShelf?history.pdf:undefined,
+    shelfPdf:history?.fromShelf?history.pdf:undefined,restoringReview:!!history?.review,
     canReportReading:()=>!this.reportingPause&&this.options.canReportReading?.()!==false,
     workContext:{workId:this.options.workId,sourceId,operationId:state.bindings[sourceId].operationId,title:scope.work.title,rightTab:state.rightTab,mapMode:state.mapMode,materials:scope.materials,
      loadMaterials:context.loadSelection?async()=>(await context.load(workId)).materials:undefined,

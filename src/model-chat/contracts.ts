@@ -15,7 +15,9 @@ export interface ModelChatTarget {
   reasoningEffort?: string;
 }
 export interface ModelChatReasoning {efforts:string[];defaultEffort?:string}
+export type ModelBilling='plan'|'metered'|'local';
 export interface ModelChatCatalog {
+  billing?:Record<string,ModelBilling>;
   choices:ModelChatTarget[];
   notice?:string;
   issue?:string;

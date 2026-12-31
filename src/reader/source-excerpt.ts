@@ -63,10 +63,19 @@ export function isIndirectExcerpt(text: string): boolean {
 
 /** Read the current original editor selection synchronously, before a toolbar click can move focus. */
 export function readReaderExcerpt(sourceHost: HTMLElement, sourceId: string): ReaderExcerpt | null {
+  return readProse(sourceHost,sourceId,false);
+}
+
+/** A note selection can seed a local task, never an original-only AI context. */
+export function readNoteSelection(host:HTMLElement,noteId:string):ReaderExcerpt|null{
+  return readProse(host,noteId,true);
+}
+
+function readProse(sourceHost:HTMLElement,sourceId:string,notes:boolean):ReaderExcerpt|null{
   const selection = sourceHost.ownerDocument.getSelection();
   if (!isValidDocumentRootId(sourceId) || !selection || selection.rangeCount !== 1 || selection.isCollapsed) return null;
   const body = sourceHost.matches('.protyle-wysiwyg') ? sourceHost : sourceHost.querySelector('.protyle-wysiwyg');
-  if (!body || body.closest('[data-reader-notes-editor]')) return null;
+  if (!body || !!body.closest('[data-reader-notes-editor]')!==notes) return null;
   const mountedId = body.closest('.protyle')?.querySelector('.protyle-title[data-node-id]')?.getAttribute('data-node-id');
   if (mountedId && mountedId !== sourceId) return null;
   const range = selection.getRangeAt(0);

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import type {ShelfPort,ShelfEntry} from '../src/work/shelf.ts';
 import type {ProjectTaskService} from '../src/work/project-tasks.ts';
+import type {DiaryPort} from '../src/work/daily-page.ts';
 import {WorkPage} from '../src/work/page.ts';
 import type {CatalogWork} from '../src/work/catalog.ts';
 import type {ScenePorts,WorkArea} from '../src/work/work-scenes.ts';
@@ -19,11 +20,11 @@ function work(n:number):CatalogWork{
   return {id:key,record:{value:{id:key,title:'书目 '+n,goal:'',status:n===5?'completed':'active',group:n<3?'阅读':'项目'}},
     tasks:{value:[]},rooms:{value:[]},chats:{value:[]},documents:{value:[]},resume:{value:null}};
 }
-async function mount(t:TestContext,shelf?:ShelfPort,direct=false,todayNote?:()=>void,projectService?:ProjectTaskService){
+async function mount(t:TestContext,shelf?:ShelfPort,direct=false,todayNote?:()=>void,projectService?:ProjectTaskService,diary?:DiaryPort){
   const dom=new JSDOM('<main></main>',{pretendToBeVisual:true});
   const root=dom.window.document.querySelector('main')!;
   const works=[1,2,3,4,5].map(work);
-  const info={dirty:false,active:0,created:0,reads:0,history:0,external:0,sidebar:0,chats:[] as string[]};
+  const info={dirty:false,active:0,created:0,refreshes:0,reads:0,history:0,external:0,sidebar:0,chats:[] as string[]};
   const state:TodoState={schema:1,scopes:[],items:{}};
   const service=homeTodoSource({kernel:{list:async()=>[]} as unknown as TodoKernel,read:async()=>state,toggle:async task=>task});
   const calendars:{state:Parameters<ScenePorts['calendar']>[1];group?:WorkGroupScope}[]=[];
@@ -36,7 +37,7 @@ async function mount(t:TestContext,shelf?:ShelfPort,direct=false,todayNote?:()=>
     const el=host.ownerDocument.createElement('section');host.append(el);
     return {canLeave:()=>!info.dirty,snapshot:read,dispose:()=>{info.active--;el.remove();closed();}};
   }
-  const page=new WorkPage(root,{shelf,projectService,projectVisibility:{hidden:false},context:null,taskIntegration:false,
+  const page=new WorkPage(root,{shelf,projectService,diary,projectVisibility:{hidden:false},context:null,taskIntegration:false,
     scenes:{
       calendar(host,state,group,closed){
         calendars.push({state,group});
@@ -44,7 +45,9 @@ async function mount(t:TestContext,shelf?:ShelfPort,direct=false,todayNote?:()=>
       },
       tasks(host,seed,section,closed){
         tasks.push(seed);callbacks.push(()=>{section('inbox');closed();});
-        return panel(host,()=>({layout:seed.layout,view:seed.view!,category:seed.category,keyword:seed.keyword,filters:seed.filters}),closed);
+        const mounted=panel(host,()=>({layout:seed.layout,view:seed.view!,category:seed.category,keyword:seed.keyword,filters:seed.filters,
+          status:seed.status,includeDone:seed.includeDone}),closed);
+        return {...mounted,refreshTasks:()=>{info.refreshes++;}};
       }
     },
     catalog:{load:async()=>{info.reads++;return {works,continueWorks:works.slice(3,4),recentTasks:{kind:'found',value:[]}};}},
@@ -802,7 +805,8 @@ test('项目快捷筛选可按分组搜索、区分同名项目、隐藏完成�
   const input=menu.querySelector('input')!;
   input.value='阅读';
   input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
-  assert.equal(menu.querySelectorAll('button').length,2);
+  assert.equal(menu.querySelectorAll('[data-child]').length,2);
+  assert.ok(menu.querySelector('[data-project-choice="group:阅读"]'));
   input.value='书目 1';
   input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
   const option=menu.querySelector<HTMLButtonElement>('[data-project-choice="'+id(3)+'"]')!;
@@ -816,4 +820,128 @@ test('项目快捷筛选可按分组搜索、区分同名项目、隐藏完成�
   assert.equal(trigger.getAttribute('aria-expanded'),'false');
   assert.equal(closed,2);
   assert.equal(selected.length,1);
+});
+
+test('隐藏阅读项目只影响项目视图、分组数和最近项目，保留任务归属、同名分组和书架',async t=>{
+ const f=await mount(t);
+ f.works[3].record.value!.bookSourceId=id(40);
+ f.works[0].record.value!.bookSourceId=id(1);
+ f.go('works');
+ const pref='[data-page-action=show-books]',book='[data-work-card="'+id(4)+'"]';
+ f.find(book);assert.equal(f.find(pref).getAttribute('aria-checked'),'true');
+ const reads=f.info.reads;
+ f.click(pref);assert.equal(f.find(pref).getAttribute('aria-checked'),'false');
+ assert.equal(f.root.querySelector(book),null);
+ f.find('[data-work-card="'+id(2)+'"]');
+ assert.equal(f.find('[data-home-status=active] span').textContent,'2');
+ assert.equal(f.find('[data-page-action=filter-group][value="阅读"] small').textContent,'1 个项目');
+ assert.equal(f.info.reads,reads);
+ f.go('home');assert.equal(f.root.querySelector(book),null);
+ f.go('tasks');assert.equal(f.tasks.at(-1)?.workNames?.get(id(4)),'书目 4');
+ f.go('works');f.click(pref);f.find(book);
+});
+
+test('项目侧栏跟随当前状态，点击具体项目直达详情，返回仍保留原列表',async t=>{
+  const f=await mount(t);
+  f.works[1].record.value!.status='closed';
+  f.go('works');
+  const group='[data-page-action=expand-scope][value="阅读"]',row=(n:number)=>'[data-scope-work="'+id(n)+'"]';
+  f.click(group);f.find(row(1));assert.equal(f.root.querySelector(row(2)),null);
+  f.change('[data-work-search]','书目 3','input');
+  f.click(row(1));await tick();
+  assert.match(f.find('.sac-workspace-title').textContent!,/书目 1/);
+  f.click('[data-page-action=back]');await tick();
+  assert.equal(f.find('[data-work-search]').value,'书目 3');
+  f.change('[data-work-search]','','input');
+  f.click('[data-home-status=closed]');
+  f.find(row(2));assert.equal(f.root.querySelector(row(1)),null);
+  f.click('[data-home-status=active]');
+  f.change('[data-quick-work-status][data-work-id="'+id(1)+'"]','closed');await tick();
+  assert.equal(f.root.querySelector(row(1)),null);
+  f.click('[data-page-action=undo-status]');await tick();
+  f.find(row(1));
+});
+
+test('快捷添加或截图确认后就地刷新任务和收集箱，不重建正在浏览的面板',async t=>{
+  const f=await mount(t);
+  for(const area of ['tasks','inbox'] as const){
+    f.go(area);
+    const {created,refreshes}=f.info;
+    f.page.refreshHomeTodos(true,true);
+    assert.equal(f.info.created,created);
+    assert.equal(f.info.refreshes,refreshes+1);
+  }
+});
+
+test('任务页重新挂载保留状态，主动导航重新打开时交给启动偏好，首页预览显式选未完成',async t=>{
+  const f=await mount(t);
+  f.go('tasks');
+  Object.assign(f.tasks.at(-1)!,{view:'done',keyword:'已提交'});
+  f.page.refreshHomeTodos();
+  assert.equal(f.tasks.at(-1)?.status,'done');
+  assert.equal(f.tasks.at(-1)?.layout,'board');
+  f.group('阅读');
+  assert.equal(f.tasks.at(-1)?.status,'done');
+  f.go('inbox');
+  assert.equal(f.tasks.at(-1)?.status,undefined);
+  f.go('tasks');
+  assert.equal(f.tasks.at(-1)?.status,undefined);
+  assert.equal(f.tasks.at(-1)?.view,'all');
+  Object.assign(f.tasks.at(-1)!,{includeDone:true});
+  f.root.hidden=true;f.page.releaseHiddenRows();f.root.hidden=false;f.page.refreshReadingProgress();
+  assert.equal(f.tasks.at(-1)?.status,'all');
+  f.go('home');
+  f.click('[data-home-todos] [data-page-action=todos]');
+  assert.equal(f.tasks.at(-1)?.status,'open');
+  assert.equal(f.info.active,1);
+});
+
+test('日记直接返回任务保留历史，转去首页后再进任务按打开偏好显示',async t=>{
+  const f=await mount(t,undefined,false,noop,undefined,{
+    notes:{resolve:async()=>({book:id(9)})},
+    tasks:{storage:{loadData:()=>undefined,saveData:()=>assert.fail()},service:{} as DiaryPort['tasks']['service']},
+    create:()=>assert.fail(),openWindow:assert.fail,report:assert.fail
+  });
+  f.go('tasks');
+  Object.assign(f.tasks.at(-1)!,{view:'done',keyword:'复盘'});
+  const diary=async()=>{
+    f.click('[data-page-action=today-note]');await tick();
+    assert.ok(f.find('[data-diary-page]'));
+    assert.equal(f.info.active,0);
+  };
+  await diary();
+  f.click('[data-diary=back]');await tick();
+  assert.equal(f.tasks.at(-1)?.status,'done');
+  await diary();
+  f.go('tasks');await tick();
+  assert.equal(f.tasks.at(-1)?.status,'done');
+  for(const home of [()=>f.go('home'),()=>f.page.show({kind:'home'})]){
+    Object.assign(f.tasks.at(-1)!,{status:'done'});
+    await diary();
+    home();await tick();
+    assert.equal(f.active(),'home');
+    f.go('tasks');await tick();
+    assert.equal(f.tasks.at(-1)?.status,undefined);
+    assert.equal(f.tasks.at(-1)?.view,'all');
+    assert.equal(f.tasks.at(-1)?.keyword,'复盘');
+  }
+});
+
+test('清空项目和书架搜索只清关键词并返回原输入框',async t=>{
+  const f=await mount(t,shelfFixture().port);
+  f.go('works');f.group('阅读');
+  f.change('[data-work-search]','书目 2','input');
+  assert.equal(f.root.querySelectorAll('[data-work-card]').length,1);
+  f.click('[data-work-search] + [data-search-clear]');
+  assert.equal(f.find('[data-work-search]').value,'');
+  assert.equal(f.root.ownerDocument.activeElement,f.find('[data-work-search]'));
+  assert.equal(f.root.querySelectorAll('[data-work-card]').length,2);
+  assert.equal(f.find('[data-home-status=active]').getAttribute('aria-pressed'),'true');
+  f.go('shelf');await tick();
+  f.change('[data-shelf-search]','找不到的书','input');
+  assert.equal(f.root.querySelectorAll('[data-shelf-book]').length,0);
+  f.click('[data-shelf-search] + [data-search-clear]');
+  assert.equal(f.find('[data-shelf-search]').value,'');
+  assert.equal(f.root.ownerDocument.activeElement,f.find('[data-shelf-search]'));
+  assert.ok(f.root.querySelector('[data-shelf-book]'));
 });

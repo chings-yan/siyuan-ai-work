@@ -13,7 +13,10 @@ const isStoredStatus = (status: string): status is Exclude<WorkStatus, 'planned'
 function statusAttributes(status: WorkStatus): Record<string, string> {
   return {'custom-ai-work-status': status === 'planned' ? 'paused' : status, [plannedAttribute]: status === 'planned' ? '1' : ''};
 }
-export type WorkRecord = { id: string; title: string; goal: string; group?:string; tags?:readonly string[]; period?:WorkPeriod; status: WorkStatus };
+export const bookImportAttribute='custom-ai-work-book-import';
+export const bookSourceAttribute='custom-ai-work-book-source';
+export function validBookImport(value:string){return /^(pdf|epub):[a-f0-9]{64}$/.test(value);}
+export type WorkRecord = { bookSourceId?:string; id: string; title: string; goal: string; group?:string; tags?:readonly string[]; period?:WorkPeriod; status: WorkStatus };
 export class WorkGoalError extends Error {
   constructor(readonly workId: string, readonly goalCount: number) { super('主文档有多个目标块，已停止更新'); }
 }
@@ -107,9 +110,27 @@ export class WorkService {
     // A selected Reader root already has a title in its verified path row.
     const title=await indexedTitle?.()??await this.host.getDocumentTitle(workId);
     const group=readGroup(attrs),period=readPeriod(attrs),tags=readTags(attrs);
-    return {work:{id:workId,title,goal,status,...group&&{group},...period&&{period},...tags&&{tags}},external};
+    const bookSourceId=attrs[bookSourceAttribute];
+    return {work:{id:workId,title,goal,status,...isValidDocumentRootId(bookSourceId)&&{bookSourceId},...group&&{group},...period&&{period},...tags&&{tags}},external};
   }
-  async createFromDocument(input: { documentId: string; goal: string; group?:string; period?:WorkPeriod; approved: boolean }): Promise<WorkRecord> {
+  // A file import creates the native project before the source document.
+  // Only the same import may complete this reservation, including on retry.
+  async finishBook(workId:string,sourceId:string,file:string):Promise<void>{
+    if(!isValidDocumentRootId(workId)||!isValidDocumentRootId(sourceId)||sourceId===workId||!validBookImport(file))
+      throw Error('阅读项目与原文不符');
+    await writeMetadata(workId,async()=>{
+      const read=async()=>{
+        const attrs=await this.host.getAttrs(workId);
+        if((attrs.id&&attrs.id!==workId)||attrs['custom-ai-work-v0']!=='1'||attrs[bookImportAttribute]!==file||
+           attrs[bookSourceAttribute]&&attrs[bookSourceAttribute]!==sourceId)throw Error('阅读项目或文件已变化，请重新核对');
+        return attrs[bookSourceAttribute];
+      };
+      if(await read()===sourceId)return;
+      await this.host.setAttrs(workId,{[bookSourceAttribute]:sourceId});
+      if(await read()!==sourceId)throw Error('主读资料尚未确认，请重试同一文件');
+    });
+  }
+  async createFromDocument(input: { book?:string; documentId: string; goal: string; group?:string; period?:WorkPeriod; approved: boolean }): Promise<WorkRecord> {
     if (!input.approved) throw new Error('请先确认将当前文档设为项目');
     if (!isValidDocumentRootId(input.documentId)) throw new Error('需要有效的思源根文档');
     const group=groupName(input.group),period=encodePeriod(input.period);
@@ -129,10 +150,16 @@ export class WorkService {
       if ((await this.roleBlocks(input.documentId, 'goal')).length !== 1) throw new Error('目标块未能读回角色标记；已停止创建，请核对原文档');
     }
     const mark:Record<string,string>={ 'custom-ai-work-v0': '1', ...statusAttributes('active') };
-    if(group||period){
+    if(input.book!==undefined){
+      if(input.book==='root')mark[bookSourceAttribute]=input.documentId;
+      else if(validBookImport(input.book))mark[bookImportAttribute]=input.book;
+      else throw Error('阅读项目的原文身份无效');
+    }
+    if(group||period||input.book){
       const attrs=await this.host.getAttrs(input.documentId);
       if((Object.hasOwn(attrs,'id')&&attrs.id!==input.documentId)||attrs['custom-ai-work-v0']==='1')
         throw Error('项目已变化，请重新核对。');
+      if(input.book&&(attrs[bookSourceAttribute]||attrs[bookImportAttribute]))throw Error('已有阅读项目标记，请核对原文');
       // An unfamiliar value may be from another version. Leave it intact.
       if(group&&!attrs[groupAttribute])mark[groupAttribute]=encodeGroup(group);
       if(period&&!attrs[periodAttribute])mark[periodAttribute]=period;

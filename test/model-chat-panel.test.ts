@@ -400,7 +400,7 @@ test('目录认证失败只给连接操作，已连接但空目录引导添加�
  assert.match(status.textContent!,/连接|配对/);
  const check=ui.field<HTMLButtonElement>('connection');
  assert.equal(check.hidden,false);check.click();assert.equal(checks,1);
- empty=true;await panel.refresh();assert.match(status.textContent!,/管理服务商/);
+ empty=true;await panel.refresh();assert.match(status.textContent!,/添加连接/);
  assert.equal(check.hidden,true);
  assert.equal(ui.field<HTMLButtonElement>('create').disabled,true);
 });
@@ -419,4 +419,37 @@ test('首次使用模型对话缺少本机配对时，直接提供连接入口�
  assert.doesNotMatch(status,/认证失败|拒绝|Bridge|HTTP/);
  const button=ui.field<HTMLButtonElement>('connection');
  assert.equal(button.hidden,false);button.click();assert.equal(opened,1);
+});
+
+test('new conversation picks one of two identically named models in place and binds its exact identity',async t=>{
+ const {root,field,dom}=view();
+ const plan:ModelChatTarget={...api,identity:'f'.repeat(64),kind:'codex',label:'Codex'};
+ const service=localService(t,async kind=>({choices:[kind==='codex'?plan:api]}));
+ let opened=0;
+ const panel=new ModelChatPanel({element:root,scope,service,manageProviders:()=>{opened++;}});
+ try{
+   await panel.open();root.querySelector<HTMLButtonElement>('.dx-trigger')!.click();await tick();
+   const rows=root.querySelectorAll<HTMLButtonElement>('.dx-menu [role=option]');
+   assert.equal(rows.length,2);assert.equal(opened,0);rows[0].click();
+   assert.match(root.querySelector('.dx-trigger')!.textContent!,/glm-study.*ChatGPT/);
+   field('create').click();
+   // The store checksums and reads back the binding before showing the composer.
+   await until(()=>!field('compose').hidden);
+   assert.equal((await service.store.read(scope)).chats[0].target.identity,plan.identity);
+ }finally{panel.dispose();dom.window.close();}
+});
+
+test('missing default never enables a prior manual target, even when it has the same name',async t=>{
+ const f=view(),previous={...second,model:api.model,label:'同名按量账户'};
+ let list=[api,previous];
+ const service=localService(t,async kind=>({choices:kind==='api'?list:[]}));
+ const panel=new ModelChatPanel({element:f.root,scope,service,defaultTarget:()=>({kind:'api',identity:api.identity})});
+ t.after(()=>{panel.dispose();f.dom.window.close();});
+ await panel.open();f.root.querySelector<HTMLButtonElement>('.dx-trigger')!.click();await tick();
+ f.root.querySelector<HTMLButtonElement>('[data-dx-key="'+previous.identity+'"]')!.click();f.field('create').click();
+ await until(()=>!f.field('compose').hidden);
+ list=[previous];f.field('new').click();await until(()=>!f.field('picker').hidden);
+ await tick();assert.ok(f.field<HTMLButtonElement>('create').disabled);
+ assert.doesNotMatch(f.root.querySelector('.dx-trigger')!.textContent!,/同名按量/);
+ f.field('create').click();await tick();assert.equal((await service.store.read(scope)).chats.length,1);
 });

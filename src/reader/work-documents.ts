@@ -1,3 +1,4 @@
+import {bookSourceAttribute} from '../work/service.ts';
 import {isValidDocumentRootId} from '../core.ts';
 import {ReaderKernel,type ReaderKernelPort} from './kernel.ts';
 import {PRIMARY_PDF_SOURCE_ATTR,READER_ATTRS} from './types.ts';
@@ -53,15 +54,16 @@ export class ReaderWorkDocuments {
  async readableDocuments(ids: string[],readIndex:ReaderKernelPort['call']=this.kernel.call.bind(this.kernel)): Promise<Set<string>> {
   return new Set((await this.readablePaths(ids,readIndex,false)).keys());
  }
- async readablePaths(ids:string[],readIndex:ReaderKernelPort['call']=this.kernel.call.bind(this.kernel),includeTitles=true){
+ async readablePaths(ids:string[],readIndex:ReaderKernelPort['call']=this.kernel.call.bind(this.kernel),includeTitles:boolean|'shelf'=true){
   const candidates = [...new Set(ids.filter(isValidDocumentRootId))];
-  const readable = new Map<string,{path:string;box:string;title?:string}>();
+  const readable = new Map<string,{path:string;box:string;title?:string;bookSourceId?:string}>();
   if (!candidates.length) return readable;
   await readIndex('/api/sqlite/flushTransaction');
+  const primary=includeTitles==='shelf'?`, (select value from attributes where block_id=b.id and name='${bookSourceAttribute}' limit 1) as book_source_id`:'';
   for (let start = 0; start < candidates.length; start += batchSize) {
    const batch = candidates.slice(start, start + batchSize), requested = new Set(batch);
    // Read the document and its ancestor IDs from /parent/child.sy, using indexed ID lookups.
-   const rows = await readIndex('/api/query/sql', {stmt: `select b.id, b.box, b.path${includeTitles?', b.content':''} from blocks b
+   const rows = await readIndex('/api/query/sql', {stmt: `select b.id, b.box, b.path${includeTitles?', b.content':''}${primary} from blocks b
     where b.id in (${batch.map(id => `'${id}'`).join(',')}) and b.type = 'd' and b.root_id = b.id
     and ${ordinaryRoot} limit ${batch.length + 1}`});
    if (!Array.isArray(rows) || rows.length > batch.length) throw Error('资料的 Reader 身份无法核验');
@@ -70,7 +72,8 @@ export class ReaderWorkDocuments {
         typeof row.path !== 'string' || !row.path.startsWith('/') || !row.path.endsWith(`/${row.id}.sy`) ||
         !row.path.slice(1, -3).split('/').every(isValidDocumentRootId)) throw Error('资料的 Reader 身份无法核验');
     if (includeTitles && typeof row.content !== 'string') throw Error('资料名称暂不可读取，请刷新核对');
-    readable.set(row.id,{path:row.path,box:row.box,...(includeTitles?{title:row.content}:{})});
+    readable.set(row.id,{path:row.path,box:row.box,...(includeTitles?{title:row.content}:{}),
+      ...primary&&isValidDocumentRootId(row.book_source_id)&&{bookSourceId:row.book_source_id}});
    }
   }
   return readable;

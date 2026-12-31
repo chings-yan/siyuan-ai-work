@@ -4,8 +4,8 @@ import type {TaskColors} from './work/task-color.ts';
 import {choiceInput,bindChoices} from './work/choice-input.ts';
 import {inWorkGroup,type WorkGroupScope} from './todos/types.ts';
 
-// Categories are just optional metadata on native todos. Suggestions are built
-// from the journal already in hand, without a separate registry or content scan.
+// Project tags use the same canonical names. Task membership remains
+// single-valued in the local journal; native SiYuan tags stay independent.
 const escape=(s:string)=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]!);
 export function categoryName(value:unknown):string {
   if(value===undefined)return '';
@@ -42,9 +42,19 @@ export function bindCategory(field:HTMLInputElement,names:readonly string[],colo
       changed?.(from);
     },true);
   }
-  const refresh=bindChoices(field,names,colors?[]:defaultCategories,colors?()=>[...colors.defaults(),...colors.names()]:undefined,
-    colors?.canManage?remove:undefined);
-  function update(next:readonly string[]){names=next;refresh(names);}
+  const current=()=>colors?names.filter(name=>colors.available(name)):names;
+  const manage=()=>openTaskColors(field,colors!,names,field.value,(from,to)=>{
+    if(!field.isConnected)return;
+    if(field.value.trim()===from)field.value=to??'';
+    update(names.filter(n=>n!==from));changed?.(from);
+  });
+  const refresh=bindChoices(field,current(),colors?[]:defaultCategories,colors?()=>colors.suggestions():undefined,
+    colors?.canManage?remove:undefined,colors?.canManage?manage:undefined,colors?()=>{
+      void colors.directory().then(()=>{if(field.isConnected)refresh(current());}).catch(()=>{
+        field.title='共用标签暂时不可用，保存前会重新核对。';
+      });
+    }:undefined);
+  function update(next:readonly string[]){names=next;refresh(current());}
   return update;
 }
 export type CategoryChoices=(names:string[],counts?:ReadonlyMap<string,number>)=>void;
@@ -58,3 +68,19 @@ export function categoryOptions(names:readonly string[],selected?:string,counts?
   }).join('');
 }
 export const categoryFilter=(value:string)=>value==='*'?undefined:value;
+
+// A native filter initially shows the accurate in-scope counts. Load other
+// directory names only on intent, and keep the selected value during refresh.
+export function fillCategoryFilter(field:HTMLSelectElement,names:readonly string[],selected?:string,
+    counts?:ReadonlyMap<string,number>,colors?:TaskColors){
+  field.innerHTML=categoryOptions(names,selected,counts);
+  if(!colors)return;
+  const complete=()=>{
+    void colors.directory().then(directory=>{
+      if(!field.isConnected||field.onfocus!==complete)return;
+      const value=categoryFilter(field.value);
+      field.innerHTML=categoryOptions([...new Set([...names,...directory])],value,counts);
+    }).catch(()=>{/* The in-scope options remain available offline. */});
+  };
+  field.onpointerenter=field.onfocus=complete;
+}

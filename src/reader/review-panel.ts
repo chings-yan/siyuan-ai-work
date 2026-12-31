@@ -1,9 +1,9 @@
 import {hermesConnectionLabel} from '../work/destinations.ts';
 import {readerNoteId, type ReaderNotesHeading, type ReaderWorkspace} from './contracts.ts';
-import {reviewUsesNotes, sameReviewChoice, type ReviewPort, type ReviewRating, type ReviewRun, type ReviewSelection} from './review-types.ts';
+import {matchesShelfReview, reviewUsesNotes, sameReviewChoice, type ReviewPort, type ReviewRating, type ReviewRun, type ReviewSelection, type ShelfReview} from './review-types.ts';
 import type {ReviewCard} from './review-cards.ts';
 import type {StoragePort} from '../work/store.ts';
-import {advanceStudy, continueStudy, currentCard, reconcileStudy, roundEnd, startStudy, studyAnswerLimit, StudyJournal, type StudySession} from './study-session.ts';
+import {advanceStudy, continueStudy, currentCard, reconcileStudy, resumeStudy, roundEnd, startStudy, studyAnswerLimit, StudyJournal, type StudySession} from './study-session.ts';
 import {usesBridgeReceipt,type WorkMapChoice} from './work-map-types.ts';
 import {trapDialogKey} from '../work/dialog-focus.ts';
 import type {OpenGenerationSettings} from './workspace.ts';
@@ -26,6 +26,7 @@ export interface ReaderReviewPanelOptions {
   openGenerationSettings?: OpenGenerationSettings;
   autoGenerate?:boolean;
   expectedOperationId?:string;
+  savedReview?:ShelfReview;
   prepareMaterial?:()=>void;
   consentedModel?: WorkMapChoice | null;
   studyStorage?: StoragePort;
@@ -79,7 +80,8 @@ export class ReaderReviewPanel {
     this.dialog.setAttribute('aria-modal', 'true');
     this.dialog.setAttribute('aria-label', '阅读复习 · ' + options.workspace.sourceTitle);
     const header = doc.createElement('header'), heading = doc.createElement('div');
-    this.scopeLabel = this.element('span', 'label', options.resolveScope ? this.combinedLabel() : '阅读复习 · 仅原文');
+    const combined = options.savedReview ? !!options.savedReview.notesDocumentId : !!options.resolveScope;
+    this.scopeLabel = this.element('span', 'label', combined ? this.combinedLabel() : '阅读复习 · 仅原文');
     this.scopeLabel.className = 'reader-eyebrow';
     const title = this.element('h2', 'title', options.workspace.sourceTitle);
     this.destination = this.element('p', 'destination');
@@ -183,9 +185,9 @@ export class ReaderReviewPanel {
   private problem(message: string, label: string, retry: () => Promise<void>, settings = false) {
     const again = this.button('retry', label, () => void this.action(retry), true);
     const row = this.actions(again);
-    if(this.options.prepareMaterial)row.append(this.button('prepare','准备 / 分析原文',()=>this.options.prepareMaterial!()));
+    if(this.options.prepareMaterial&&!this.options.savedReview)row.append(this.button('prepare','准备 / 分析原文',()=>this.options.prepareMaterial!()));
     if (settings) this.addSettings(row);
-    if (this.run?.state === 'ready' && this.study) this.addReturnToRun(row);
+    if (!this.options.savedReview && this.run?.state === 'ready' && this.study) this.addReturnToRun(row);
     this.addRestore(row);
     this.view(message, [row], again);
   }
@@ -227,7 +229,24 @@ export class ReaderReviewPanel {
 
   private async load(autoStartRevision: number|null = null) {
     this.view('正在读取复习进度…');
-    const {resolveScope, workId, workspace} = this.options;
+    const {resolveScope, workId, workspace, savedReview} = this.options;
+    // A shelf entry is an exact local deck. Every retry must revalidate that
+    // deck, even if its journal was temporarily unreadable on the first open.
+    if (savedReview) {
+      if (!resolveScope || !this.options.studyStorage) throw Error('无法恢复这次复习，请从书架重新打开。');
+      const scope = await resolveScope(this.current);
+      if (!this.current()) return;
+      const run = scope.saved;
+      if (!run || !matchesShelfReview(savedReview,run) || run.workspaceId !== workspace.workspaceId ||
+          (savedReview.notesDocumentId ?? savedReview.studyNotesDocumentId) !== readerNoteId(workspace))
+        throw Error('原题卡已变化，请从书架重新打开。');
+      this.service = scope.service;
+      this.includesNotes = scope.includesNotes;
+      this.verify(run,this.run ?? undefined);
+      this.remember(run);
+      await this.openStudy(run,'',true);
+      return;
+    }
     let saved: ReviewRun | null | undefined;
     if (resolveScope && !this.resolvedScope) {
       const scope = await resolveScope(this.current);
@@ -494,7 +513,11 @@ export class ReaderReviewPanel {
         this.savedStudy = stored ?? initial;
         if (!keepDraft) this.study = this.savedStudy;
       }
-      this.study = reconcileStudy(this.study!, run);
+      const reconciled = this.options.savedReview ? resumeStudy(this.study!,run) : reconcileStudy(this.study!,run);
+      // A lost grade acknowledgement can advance the cursor. Keep that
+      // read-only recovery in memory until the reader actually changes it.
+      if (this.options.savedReview && this.study === this.savedStudy) this.savedStudy = reconciled;
+      this.study = reconciled;
       if (this.journal && this.study !== this.savedStudy) {
         await this.flushStudy();
         if (!this.current()) return;
@@ -510,6 +533,7 @@ export class ReaderReviewPanel {
 
   private async reloadStudy() {
     clearTimeout(this.draftTimer);
+    if (this.options.savedReview) return this.load();
     try {
       const run = await this.service.read(this.options.workId,this.options.workspace.sourceDocumentId);
       if (!this.current()) return;
@@ -662,8 +686,8 @@ export class ReaderReviewPanel {
         });
       }));
     }
-    footer.append(this.replaceButton(run));
-    nodes.push(footer);
+    if (!this.options.savedReview) footer.append(this.replaceButton(run));
+    if (footer.childElementCount) nodes.push(footer);
     this.closeButton.textContent = this.journal ? '稍后继续' : '返回原文';
     const focus = focusField && nodes.map(node => node.matches('[data-reader-review-' + focusField + ']') ? node :
       node.querySelector<HTMLElement>('[data-reader-review-' + focusField + ']')).find(Boolean);
@@ -753,7 +777,7 @@ export class ReaderReviewPanel {
         () => practise(startStudy(run,'again',study.noted)),true));
       actions.append(this.button('revisit-all','再练全部',() => practise(startStudy(run,'all',study.noted)),!run.ratings.includes('again')));
     }
-    actions.append(this.replaceButton(run));
+    if (!this.options.savedReview) actions.append(this.replaceButton(run));
     this.view(message,[result,actions],title);
   }
 

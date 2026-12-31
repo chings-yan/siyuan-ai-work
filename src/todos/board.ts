@@ -1,7 +1,6 @@
 import {taskLabels} from './labels.ts';
-import {LANES,readLanes,type Lane} from './lanes.ts';
-import type {TodoFilter,TodoPage,TodoState} from './service.ts';
-import type {TodoKernel} from './types.ts';
+import {LANES,type Lane} from './lanes.ts';
+import type {TaskResults} from './task-results.ts';
 
 const laneHelp={
   unscheduled:'没有计划日期，包括只设了截止时间的任务',
@@ -16,46 +15,45 @@ export const boardGrip='<button type="button" data-to="move-card" data-grip aria
 
 export const boardSwitch='<div data-layout-switch role="group" aria-label="任务视图">'+
   '<button type="button" data-to="layout" data-layout="board">分区</button>'+
-  '<button type="button" data-to="layout" data-layout="list">列表</button></div>'+
-  '<small data-board-basis hidden title="没有计划日期的任务在待安排，错过计划日的任务留在今天">按计划日</small>';
+  '<button type="button" data-to="layout" data-layout="list">列表</button>'+
+  '<button type="button" data-to="layout" data-layout="plan">按计划日</button></div>';
+
+export const statusLabels={open:taskLabels.open,done:taskLabels.done,all:'全部'} as const;
+export const statusSwitch='<span data-task-status role="group" aria-label="任务状态">'+
+  Object.entries(statusLabels).map(([value,label])=>
+    '<button type="button" data-to="status" data-status="'+value+'">'+label+' <small></small></button>').join('')+'</span>';
 
 export function isLane(value?:string):value is Lane{return LANES.some(l=>l===value);}
 
-// Store only page boundaries and counts. Cards reuse the panel's rows and handlers.
+const size=12;
+const pending=LANES.filter(lane=>lane!=='done');
 export class TaskBoard {
-  private readonly history:Record<Lane,string[]>={unscheduled:[],today:[],later:[],done:[]};
-  private readonly next:Partial<Record<Lane,string>>={};
-  private readonly count:Record<Lane,number>={unscheduled:0,today:0,later:0,done:0};
-  turn(lane:Lane,forward:boolean){
-    const stack=this.history[lane],next=this.next[lane];
-    if(forward&&next&&next!==stack.at(-1))stack.push(next);
-    if(!forward)stack.pop();
-  }
-  async load(kernel:TodoKernel,state:TodoState,filters:TodoFilter & {search?:string},current:()=>boolean){
-    const cursors:Partial<Record<Lane,string>>={};
-    for(const lane of LANES)cursors[lane]=this.history[lane].at(-1);
-    const pages=await readLanes(kernel,state,filters,cursors,current);
-    if(!current())return [];
-    return LANES.flatMap(lane=>{
-      const page:TodoPage=pages[lane];
-      this.next[lane]=page.next;
-      this.count[lane]=page.rows.length;
-      return page.rows;
+  private lanes:readonly Lane[]=pending;
+  private readonly pages:Record<Lane,number>={unscheduled:0,today:0,later:0,done:0};
+  private readonly counts:Record<Lane,number>={unscheduled:0,today:0,later:0,done:0};
+  turn(lane:Lane,forward:boolean){this.pages[lane]+=forward?1:-1;}
+  slice(results:TaskResults,reveal?:string){
+    this.lanes=results.status==='all'?LANES:pending;
+    return this.lanes.flatMap(lane=>{
+      const ids=results.lanes[lane],at=reveal?ids.indexOf(reveal):-1;
+      this.counts[lane]=ids.length;
+      const page=this.pages[lane]=at>=0?Math.floor(at/size):Math.max(0,Math.min(this.pages[lane],Math.ceil(ids.length/size)-1));
+      return ids.slice(page*size,(page+1)*size);
     });
   }
   markup(cards:string[],filtered:boolean){
     let offset=0;
-    return LANES.map(lane=>{
-      const page=this.history[lane].length+1,more=this.next[lane],n=this.count[lane];
+    return this.lanes.map(lane=>{
+      const page=this.pages[lane]+1,count=this.counts[lane],more=page*size<count,n=Math.min(size,count-(page-1)*size);
       const items=cards.slice(offset,offset+n).join('');
       offset+=n;
       const label=taskLabels[lane];
       const arrow=(next:boolean,enabled:boolean)=>'<button type="button" data-to="lane-page" data-step="'+(next?'next':'prev')+
         '" aria-label="'+label+(next?'下一页':'上一页')+'" '+(enabled?'':'disabled')+'>'+(next?'›':'‹')+'</button>';
-      const pager=page>1||more?'<span data-lane-pages>'+arrow(false,page>1)+'第 '+page+' 页'+arrow(true,!!more)+'</span>':'<small>'+n+'</small>';
-      const hint=more?'本页暂无匹配，可继续翻页':page>1?'本页暂无任务，可返回上一页':filtered?'没有匹配的任务':emptyText[lane];
+      const pager=page>1||more?'<span data-lane-pages>'+arrow(false,page>1)+page+' / '+Math.ceil(count/size)+arrow(true,more)+'</span>':'';
+      const hint=filtered?'没有匹配的任务':emptyText[lane];
       return '<section data-lane="'+lane+'" aria-label="'+label+'"><div data-lane-title title="'+laneHelp[lane]+'">'+
-        '<strong>'+label+'</strong>'+pager+'</div><div data-cards>'+
+        '<strong>'+label+'</strong><small>'+count+'</small>'+pager+'</div><div data-cards>'+
         (items||'<p>'+hint+'</p>')+'</div></section>';
     }).join('');
   }

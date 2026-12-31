@@ -44,7 +44,7 @@ function apiAgent(profile, model) {
   const descriptor = { agentId, connectionId: apiConnectionId, installId: null, profile: model, name: profile.name };
   const config = { origin: profile.baseUrl, token: profile.apiKey };
   if (profile.protocol !== undefined && profile.protocol !== defaultApiProtocol) config.protocol = profile.protocol;
-  return { descriptor, identity, config };
+  return { descriptor, identity, config, ...(profile.billing ? { billing: profile.billing } : {}) };
 }
 
 async function protectedProfiles(settings, privateCredentials) {

@@ -1,3 +1,4 @@
+import {createFieldStyles} from '../todos/task-create-styles.ts';
 export const projectTaskStyles=`
 /* The task and file columns are independent of the project title and resume record. */
 .sac-page-inner [data-work-card].sac-project-row{
@@ -5,7 +6,7 @@ export const projectTaskStyles=`
   gap:0 10px;align-items:center;padding:8px 0
 }
 .sac-project-row .sac-project-entry{grid-area:1/1/2/3}
-.sac-project-row .sac-project-entry [data-page-action=project-color] svg{display:none}
+.sac-project-row .sac-project-entry [data-page-action=project-color]:not([data-reading-project]) svg{display:none}
 .sac-project-row .sac-card-entry{min-height:44px;padding-block:6px;gap:0 8px}
 .sac-project-row .sac-card-name{overflow:hidden}
 [data-project-progress]{
@@ -184,24 +185,13 @@ export const projectTaskStyles=`
 .sac-compose-head strong{font-size:17px;flex:none}
 .sac-compose-head span{color:var(--hwb-label);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
 .sac-compose-head [data-pt=dismiss-add]{margin-left:auto;flex:none;color:var(--hwb-label);display:grid;place-items:center;height:30px;width:30px;padding:0}
-[data-project-compose]{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;gap:10px;margin:0;min-width:0}
-[data-project-compose] .sac-pt-title,[data-project-compose] .sac-pt-actions,[data-compose-status]{grid-column:1/-1}
-[data-compose-status]{font-size:13px;color:var(--hwb-label);order:1}
-[data-compose-status]:empty{display:none}
-[data-project-compose]>label{display:grid;min-width:0;gap:4px;color:var(--hwb-label);font-size:12px}
-[data-project-compose]>label>input{margin:0;min-width:0;color:var(--hwb-ink);font-variant-numeric:tabular-nums}
-[data-project-compose]>label>input:not([name=title]){padding-inline:6px}
-[data-project-compose] .sac-pt-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;min-height:34px;padding:12px 0;border-top:1px solid var(--hwb-line);order:2}
-[data-project-compose] :is([data-pt-notebook],[data-midnight]){grid-column:1/-1;order:1;font-size:13px}
-[data-project-compose] [data-pt-notebook]:empty{display:none}
+${createFieldStyles('[data-project-compose]')}
+[data-pt-status] [data-view-task]{margin-inline-start:6px;color:var(--hwb-link)}
+[data-compose-status]{font-size:13px;color:var(--hwb-label)}
+[data-compose-status]:empty,[data-project-compose] [data-pt-notebook]:empty{display:none}
+[data-project-compose] .sac-pt-actions{position:sticky;bottom:0;background:var(--hwb-paper);display:flex;align-items:center;justify-content:flex-end;gap:6px;min-height:34px;padding:12px 0;border-top:1px solid var(--hwb-line)}
 [data-project-compose] [type=submit],[data-pt=confirm]{padding:5px 12px;color:var(--b3-theme-on-primary);background:var(--hwb-accent)}
-[data-pt-notebook] select{max-width:60%}
-@container pt-list (max-width:305px){
-  [data-project-compose]>label:has([type=date]){grid-column:1/-1}
-}
-@container pt-list (max-width:250px){
-  [data-project-compose]{grid-template-columns:minmax(0,1fr)}
-}
+[data-pt-notebook] select{max-width:100%}
 [data-pt-child],[data-pt-root]{display:none}
 [data-pt-moving] [data-pt-child],[data-pt-moving=nested] [data-pt-root]{display:block;color:var(--hwb-link);font-size:12px;
   padding:6px;border-radius:6px;background:var(--hwb-soft)}

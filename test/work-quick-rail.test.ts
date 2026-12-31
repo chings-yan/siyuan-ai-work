@@ -21,6 +21,10 @@ test('项目显示偏好按插件身份隔离且在重新打开时保留',()=>{
   const dom=new JSDOM('',{url:'https://example.invalid'});
   Object.defineProperty(globalThis,'localStorage',{configurable:true,value:dom.window.localStorage});
   try{
+    assert.equal(one.showBooks,true);
+    one.showBooks=false;
+    assert.equal(new ProjectVisibility('test-rail-1').showBooks,false);
+    assert.equal(two.showBooks,true);
     assert.equal(one.compact,false);
     one.compact=true;
     assert.equal(new ProjectVisibility('test-rail-1').compact,true);

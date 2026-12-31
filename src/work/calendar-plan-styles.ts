@@ -163,6 +163,8 @@ ${dragLabelStyles('.hwb-calendar')}
 .hwb-calendar .plan-editor label{overflow-wrap:anywhere;display:grid;grid-template-columns:minmax(0,1fr);gap:5px;min-width:0;flex:1;color:var(--hwb-label)}
 .hwb-calendar .plan-editor .plan-check{flex:none;display:flex;align-items:center;min-height:34px;color:var(--hwb-ink)}
 .hwb-calendar .plan-editor :is(input:not([type=checkbox]),select,textarea,[data-plan=assign]){width:100%;min-width:0;min-height:35px;background:var(--hwb-wash);color:var(--hwb-ink);padding:5px 9px;border:none;border-radius:8px;font:inherit;font-size:14px;text-overflow:ellipsis}
+.hwb-calendar [data-task-create] [data-add-schedule]{display:grid;gap:9px;grid-template-columns:minmax(0,1fr)}
+.hwb-calendar [data-task-create] [data-assignment]>label{flex-basis:145px}
 .hwb-calendar .plan-editor textarea{resize:vertical;min-height:44px;max-height:140px;white-space:pre-wrap;overflow-wrap:anywhere}
 .hwb-calendar .plan-editor [data-plan=assign]{justify-content:flex-start;color:var(--hwb-ink);text-align:start}
 .hwb-calendar .plan-star input{appearance:none;cursor:pointer;width:24px;height:24px;display:grid;place-items:center;padding:0;margin:0}

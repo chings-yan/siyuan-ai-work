@@ -3,9 +3,14 @@ import {isValidDocumentRootId} from '../core.ts';
 import {isTodoPeriod} from './period.ts';
 import {validDate} from './timing.ts';
 import type {TodoView} from './projection.ts';
-import type {TodoFilters} from './types.ts';
+import type {TaskStatus,TodoFilters} from './types.ts';
 
-export interface FilterSnapshot {view:TodoView;category?:string;keyword?:string;filters?:TodoFilters}
+// Keep the original encoding of "all" and "done" for saved filters. A
+// separate status is needed when a date condition already occupies view.
+export interface FilterSnapshot {view:TodoView;includeDone?:boolean;status?:TaskStatus;category?:string;keyword?:string;filters?:TodoFilters}
+export function filterStatus(state:{view?:TodoView;status?:TaskStatus;includeDone?:boolean}):TaskStatus{
+  return state.status??(state.view==='done'?'done':state.includeDone?'all':'open');
+}
 export interface SavedFilter {name:string;state:FilterSnapshot}
 type Scopes=Record<string,SavedFilter[]>;
 const LIMIT=12,TOTAL=120,MAX_LENGTH=65536;
@@ -19,14 +24,16 @@ const invalid=()=>Error('筛选条件无效，请重新选择。');
 // Keep only applied query values. A fixed date can expire after saving. Keep
 // its exact value so the panel can mark it expired instead of widening it.
 function verified(item:SavedFilter):SavedFilter {
-  if(!exact(item,['name','state'])||!exact(item.state,['view','category','keyword','filters']))throw invalid();
+  if(!exact(item,['name','state'])||!exact(item.state,['view','category','keyword','filters','includeDone','status']))throw invalid();
   const name=text(item.name)?filterName(item.name):'';
   if(!name||name.length>24)throw Error('请输入 1 至 24 个字符的筛选名称。');
-  const {view,category,keyword,filters}=item.state;
+  const {view,category,keyword,filters,includeDone,status}=item.state;
+  if(includeDone!==undefined&&(includeDone!==true||view!=='all'))throw invalid();
+  if(status!==undefined&&(includeDone||view==='inbox'||view==='done'||(status!=='done'&&status!=='all')))throw invalid();
   if(!['all','inbox','today','later','unscheduled','done'].includes(view)||
     (category!==undefined&&categoryName(category)!==category)||
     (keyword!==undefined&&(!text(keyword)||keyword.length>120||keyword.trim()!==keyword)))throw invalid();
-  const state:FilterSnapshot={view,...category!==undefined&&{category},...keyword!==undefined&&{keyword}};
+  const state:FilterSnapshot={view,...includeDone&&{includeDone},...status&&{status},...category!==undefined&&{category},...keyword!==undefined&&{keyword}};
   if(filters!==undefined){
     if(!exact(filters,['source','important','hasReminder','repeating','day','period']))throw invalid();
     const {source,important,hasReminder,repeating,day,period}=filters;

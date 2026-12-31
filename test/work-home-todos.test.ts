@@ -8,10 +8,11 @@ import {todayKey} from '../src/todos/date.ts';
 import type {TodoState} from '../src/todos/service.ts';
 import type {NativeTodo, TodoKernel, TodoSeed, TodoQuery} from '../src/todos/types.ts';
 
-const id=(n:number)=>'20261220000000-'+String(n).padStart(7,'0');
+const id=(n:number)=>'20270102000000-'+String(n).padStart(7,'0');
 const tick=()=>new Promise(r=>setTimeout(r,0));
 const noop=async()=>{};
 function fixture(t:TestContext,taskFocus?:import('../src/work/task-focus-controls.ts').TaskFocusPort){
+  t.mock.timers.enable({apis:['Date'],now:new Date(2027,0,2,0,5)});
   const dom=new JSDOM('<main></main>',{pretendToBeVisual:true});
   const root=dom.window.document.querySelector('main')!;
   const works:CatalogWork[]=[1,2].map(n=>({id:id(n),record:{value:{id:id(n),title:'工作区 '+n,goal:'',status:'active'}},
@@ -38,6 +39,56 @@ function fixture(t:TestContext,taskFocus?:import('../src/work/task-focus-control
   t.after(()=>{page.dispose();dom.window.close();});
   return {dom,root,opened,edited,blocks,requests,counters,state,page,works,service,click,act,rows,tasks};
 }
+test('首页近 7 天按本地创建日期跨年，排除旧任务、明天和已完成项，今天仍看计划和截止',async t=>{
+  const f=fixture(t);
+  const tomorrow='20270103000000-0000000',start='20261227000000-0000000',old='20261226235959-zzzzzzz';
+  const task=f.tasks[0];
+  f.tasks.splice(0,f.tasks.length,{...task,id:tomorrow},task,{...task,id:id(7),done:true},
+    {...task,id:start,marker:'/'},{...task,id:old,updated:'20270102000100'});
+  f.state.items[old]={rootId:id(9),box:id(10),manual:true,deadline:'2027-01-02T08:00'};
+  await f.page.refresh();await tick();
+  assert.deepEqual(f.rows(),[id(8),start]);
+  assert.equal(f.requests.length,1);
+  assert.deepEqual(f.requests[0].idRange,{from:start,before:tomorrow});
+  assert.deepEqual(f.requests[0].ids,[]);
+  assert.equal(f.root.querySelector('[data-page-action=todo-expand]'),null);
+  const tab=f.root.querySelector<HTMLButtonElement>('[data-todo-view=all]')!;
+  assert.equal(tab.textContent,'近 7 天新增');
+  assert.match(tab.title,/今天.*前 6 天.*未完成/);
+  f.click('[data-todo-view=today]');await tick();
+  assert.deepEqual(f.rows(),[old,id(8)]);
+  assert.equal(f.requests.at(-1)?.idRange,undefined);
+  f.click('[data-todo-view=all]');await tick();
+  t.mock.timers.setTime(new Date(2027,0,3,0,5).getTime());
+  f.page.refreshHomeTodos();await tick();
+  assert.deepEqual(f.rows(),[tomorrow,id(8)]);
+  assert.deepEqual(f.requests.at(-1)?.idRange,{from:'20261228000000-0000000',before:'20270104000000-0000000'});
+});
+test('首页仅有更早的任务时说明近 7 天范围，任务列表仍能查看全部',async t=>{
+  const f=fixture(t);
+  for(const task of f.tasks)task.id=task.id.replace('20270102','20261220');
+  await f.page.refresh();await tick();
+  assert.deepEqual(f.rows(),[]);
+  assert.equal(f.requests.length,1);
+  assert.match(f.root.querySelector('.sac-todo-empty')!.textContent!,/近 7 天.*未完成/);
+  assert.equal(f.root.querySelector('[data-page-action=todo-expand]'),null);
+  f.act('todos');assert.equal(f.opened[0].view,'all');
+});
+test('按分组和标签筛选时先排除创建时间超出范围的项，再按新到旧取一页',async t=>{
+  const f=fixture(t);
+  const meta={rootId:id(9),box:id(10),workId:id(1),category:'阅读'};
+  for(let i=0;i<20;i++)f.state.items['20270103000000-'+String(i).padStart(7,'0')]=meta;
+  f.state.items['20261226235959-zzzzzzz']=meta;
+  f.state.items[id(7)]={...meta,due:'2027-01-01',important:true};
+  f.state.items[id(8)]=meta;
+  const preview=new HomeTodos(f.root,{service:f.service,open:noop,openBlock:noop},()=>true,()=>undefined,()=>new Map());
+  t.after(()=>preview.dispose());
+  preview.setGroup({name:'项目',works:new Map([[id(1),'工作区 1']])});
+  f.root.innerHTML=preview.markup(true);
+  preview.setCategory('阅读');await tick();
+  assert.deepEqual(f.requests.map(q=>q.ids),[[id(8),id(7)]]);
+  assert.deepEqual(f.rows(),[id(8),id(7)]);
+});
 test('home previews scoped native todos once, keeps workspace filters separate and opens the matching destination',async t=>{
   const f=fixture(t);await f.page.refresh();await tick();
   assert.deepEqual(f.rows(),[id(8),id(7),id(6)]);assert.equal(f.requests.length,1);
@@ -54,7 +105,9 @@ test('home previews scoped native todos once, keeps workspace filters separate a
   assert.equal(f.opened[2].compose,true);assert.equal(f.opened[2].workId,undefined);
   assert.equal(f.opened[2].workNames?.get(id(2)),'工作区 2');
   f.click('[data-todo-view=inbox]');await tick();assert.ok(!f.rows().includes(id(8)));
-  f.page.refreshHomeTodos(true);await tick();assert.equal(f.rows()[0],id(8));assert.equal(f.counters.catalog,1);
+  f.page.refreshHomeTodos(true);await tick();
+  assert.ok(!f.rows().includes(id(8)));assert.equal(f.counters.catalog,1);
+  assert.ok(f.root.querySelector('[data-todo-view=inbox][aria-pressed=true]'));
   assert.ok(f.root.querySelector('[data-home-status=completed][aria-pressed=true]'));
   f.page.createdWork(id(2));await f.page.refresh();assert.equal(f.root.querySelector<HTMLElement>('[data-work-card]')?.dataset.workCard,id(2));
 });
@@ -178,9 +231,12 @@ test('首页今天按计划和截止分别显示原因，双日期不重复显�
 });
 
 test('首页任务按需展开，收起不再读取也不切换工作台',async t=>{
-  const f=fixture(t);await f.page.refresh();await tick();
+  const f=fixture(t);
+  for(let i=10;i<40;i++)f.tasks.unshift({...f.tasks[0],id:id(i)});
+  await f.page.refresh();await tick();
   f.act('todo-expand');await tick();
-  assert.ok(f.rows().length>3);
+  assert.equal(f.rows().length,23);
+  assert.deepEqual(f.requests.map(q=>q.limit),[4,24]);
   const queries=f.requests.length;
   f.act('todo-expand');await tick();
   assert.equal(f.rows().length,3);assert.equal(f.requests.length,queries);assert.equal(f.opened.length,0);

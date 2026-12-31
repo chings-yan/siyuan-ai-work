@@ -68,23 +68,25 @@ export function bindBoardDrag(root:HTMLElement,allowed:()=>boolean,move:(id:stri
     if(id&&to)move(id,to);
   };
 
-  // Only request frames while dragging in the scrollable pane's edge band.
+  // Narrow boards stack their lanes. Scroll the board in either direction
+  // only while a dragged card is near a scrollable edge.
   const edge=()=>{
-    if(root.scrollWidth<=root.clientWidth)return 0;
+    if(root.scrollWidth<=root.clientWidth&&root.scrollHeight<=root.clientHeight)return;
     const {left,right,top,bottom}=root.getBoundingClientRect();
-    if(y<top||y>bottom||x<left||x>right)return 0;
-    if(x-left<32&&root.scrollLeft>0)return -8;
-    if(right-x<32&&root.scrollLeft+root.clientWidth<root.scrollWidth)return 8;
-    return 0;
+    if(y<top||y>bottom||x<left||x>right)return;
+    if(y-top<32&&root.scrollTop>0)return {axis:'scrollTop',delta:-8} as const;
+    if(bottom-y<32&&root.scrollTop+root.clientHeight<root.scrollHeight)return {axis:'scrollTop',delta:8} as const;
+    if(x-left<32&&root.scrollLeft>0)return {axis:'scrollLeft',delta:-8} as const;
+    if(right-x<32&&root.scrollLeft+root.clientWidth<root.scrollWidth)return {axis:'scrollLeft',delta:8} as const;
   };
   const scroll=()=>{
     frame=0;
     if(!valid())return;
-    const delta=edge();
-    if(!delta)return;
-    const before=root.scrollLeft;
-    root.scrollLeft+=delta;
-    if(root.scrollLeft===before)return;
+    const step=edge();
+    if(!step)return;
+    const before=root[step.axis];
+    root[step.axis]+=step.delta;
+    if(root[step.axis]===before)return;
     paint(destination(doc.elementFromPoint(x,y)));
     frame=win.requestAnimationFrame(scroll);
   };

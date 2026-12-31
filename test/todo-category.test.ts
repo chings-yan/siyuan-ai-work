@@ -136,7 +136,7 @@ function panel(t:TestContext,seed:TodoSeed={}){
 }
 const addCategory='[data-add] [name=category]',picker='[data-category-filter]';
 
-test('筛选预填分类，编辑可清除，切换筛选保留手填草稿，列表和建议转义名称',async t=>{
+test('筛选不预填分类，编辑可清除，切换筛选保留手填草稿，列表和建议转义名称',async t=>{
   const f=panel(t,{view:'all'});await f.idle();
   assert.ok(f.get(picker).hidden);
   const custom='"><script>私密';
@@ -148,8 +148,8 @@ test('筛选预填分类，编辑可清除，切换筛选保留手填草稿，�
   f.get(addCategory).click();
   assert.equal(f.doc.querySelector('script'),null);
   f.enter(picker,custom,'change');await f.idle();
-  assert.equal(f.get(addCategory).value,custom);
-  f.enter('[data-title]','追加资料');await f.click('.to-submit');
+  assert.equal(f.get(addCategory).value,'');
+  f.enter(addCategory,custom);f.enter('[data-title]','追加资料');await f.click('.to-submit');
   assert.equal(f.doc.querySelectorAll('article').length,2);
   await f.click('[data-to=edit]');
   assert.equal(f.get('[data-edit] [name=category]').value,custom);
@@ -160,18 +160,22 @@ test('筛选预填分类，编辑可清除，切换筛选保留手填草稿，�
   assert.equal(f.get(addCategory).value,'新分类');
   assert.match(f.get('article').textContent!,/追加资料/);
   f.enter('[data-title]','另一项');await f.click('.to-submit');
-  assert.equal(f.get(picker).value,'*');
+  assert.equal(f.get(picker).value,'');
+  assert.equal(f.doc.querySelectorAll('article').length,1);
+  assert.equal(f.state().items[f.rows[2].id].category,'新分类');
+  assert.equal(f.get('[data-view-task]').dataset.viewTask,f.rows[2].id);
+  f.enter(picker,'*','change');await f.idle();
   assert.equal(f.doc.querySelectorAll('article').length,3);
   assert.equal(f.get(addCategory).value,'');
 });
 
-test('快速新增承接当前分类和工作区，不读取任务列表',async t=>{
+test('项目快速新增仅预填明确的工作区，不继承分类或读取任务列表',async t=>{
   const f=panel(t,{compose:true,category:'项目',workId});await f.idle();
-  assert.equal(f.get(addCategory).value,'项目');
+  assert.equal(f.get(addCategory).value,'');
   f.enter('[data-title]','需求复核');await f.click('.to-submit');
   assert.equal(f.doc.querySelector('dialog'),null);
   assert.equal(f.queries.length,0);
-  assert.deepEqual(f.state().items[f.rows[0].id],{rootId,box,category:'项目',workId});
+  assert.deepEqual(f.state().items[f.rows[0].id],{rootId,box,workId});
 });
 
 test('AI 提取只发送草稿，确认时分类批量应用于已选任务，调整输入后保留分类',async t=>{
@@ -184,7 +188,7 @@ test('AI 提取只发送草稿，确认时分类批量应用于已选任务，�
   new ExtractPanel(root,api,assistant as unknown as TodoAssistant,{signal:ctl.signal,draft:'任务原句',category:'私人事项',onBusy(){},onSaved(){}});
   const get=(s:string)=>root.querySelector<HTMLInputElement>(s)!;
   const tick=()=>new Promise<void>(r=>setImmediate(r));
-  get('[data-kind]').value='api';get('[data-kind]').dispatchEvent(new dom.window.Event('change'));
+  get('.dx-trigger').click();await tick();get('[role=option]').click();
   await tick();get('[data-generate]').click();await tick();
   assert.equal(get('[name=category]').value,'私人事项');
   get('[name=category]').value='个人';

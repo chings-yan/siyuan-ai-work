@@ -1,4 +1,4 @@
-import {CodexConnection} from '../model-chat/subscription.ts';
+import {textModelPicker} from './text-model-picker.ts';
 import type {AiChoice,TodoAssistant} from './assistant.ts';
 import type {DailyPlan,TodoDaily} from './daily.ts';
 import {isReminderTarget,type ReminderTarget,type TodoHermes} from './hermes.ts';
@@ -91,14 +91,11 @@ export class DailyPanel{
       </div>
       <div class="to-line">内容
         <select data-daily-kind aria-label="提醒内容">
-          <option value="local">本地清单</option><option value="api">清单与 API 简报</option><option value="codex">清单与 Codex 简报</option>
+          <option value="local">本地清单</option><option value="ai">清单与 AI 简报</option>
         </select>
       </div>
-      <div class="to-line" data-daily-ai hidden>
-        <select data-daily-model aria-label="简报模型"></select>
-        <button type="button" data-daily-refresh-model>刷新模型</button>
-      </div>
-      <div data-daily-subscription hidden></div>
+      <div data-daily-ai hidden><div data-daily-model></div></div>
+
       <p>列出已逾期、今天截止和今天计划的未完成任务，最多 24 条。使用你的收集范围，不受当前项目和筛选影响。</p>
       <p data-daily-privacy hidden></p>
       <label class="to-permission" data-daily-approval hidden>
@@ -119,7 +116,8 @@ export class DailyPanel{
     const consent=el<HTMLInputElement>('consent'),status=el('status'),save=el<HTMLButtonElement>('save');
     const list=el('list'),preview=el<HTMLButtonElement>('preview'),stop=el<HTMLButtonElement>('stop');
     const target=picker<ReminderTarget>(el('target'),'会话',isReminderTarget,changed,signal);
-    const model=picker<AiChoice>(el('model'),'模型',validModel,changed,signal);
+    const model=textModelPicker(el('model'),'简报模型',assistant,()=>{form.dataset.dailyChanged='';changed();});
+    signal.addEventListener('abort',model.dispose,{once:true});
     let approved:string|undefined;
     function plan():DailyPlan|undefined{
       const mode=channel.value;
@@ -132,7 +130,7 @@ export class DailyPanel{
       }
       if(kind.value!=='local'){
         const choice=model.selected();
-        if(!choice||choice.kind!==kind.value)return;
+        if(!choice||!validModel(choice))return;
         out.model=choice;
       }
       return out;
@@ -155,30 +153,14 @@ export class DailyPanel{
       save.disabled=!valid||external||ai;
     }
     const loadTarget=()=>target.load(s=>hermes.catalog(s));
-    const subscription=new CodexConnection(el('subscription'),assistant,()=>loadModel(),
-      busy=>{el<HTMLButtonElement>('refresh-model').disabled=busy;});
-    signal.addEventListener('abort',()=>subscription.hide(),{once:true});
-    const loadModel=()=>{
-      subscription.hide();
-      const route=kind.value;
-      if(route==='api'||route==='codex')void model.load(async s=>{
-        const choices=await assistant.catalog(route,s);
-        if(!s.aborted&&route==='codex'&&!choices.length)subscription.show();
-        return choices;
-      });
-    };
     channel.onchange=()=>{
       if(channel.value==='local')target.clear();
       else if(!target.selected())void loadTarget();
       changed();
     };
-    kind.onchange=()=>{
-      subscription.hide();
-      if(kind.value==='local')model.clear();else loadModel();
-      changed();
-    };
+    kind.onchange=()=>{model.set();changed();};
     el('refresh-target').onclick=()=>{if(channel.value!=='local')void loadTarget();};
-    el('refresh-model').onclick=loadModel;
+
     time.onchange=time.oninput=changed;
     consent.onchange=()=>{
       approved=consent.checked?JSON.stringify(plan()):undefined;
@@ -190,8 +172,8 @@ export class DailyPanel{
       el('state').textContent=active?'已开启 · 每天 '+active.time:'尚未开启';
       stop.hidden=!active;
       time.value=active?.time??'09:00';
-      channel.value=active?.channel??'local';kind.value=active?.model?.kind??'local';
-      target.clear(active?.target);model.clear(active?.model);
+      channel.value=active?.channel??'local';kind.value=active?.model?'ai':'local';
+      target.clear(active?.target);model.set(active?.model);
       changed();
       status.textContent=saved.status??'';
     };

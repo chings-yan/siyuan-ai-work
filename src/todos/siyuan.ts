@@ -1,6 +1,6 @@
 import { isValidDocumentRootId as isId } from '../core.ts';
 import { inboxId, UnconfirmedAppend } from './inbox-id.ts';
-import { inboxDocumentTitle, isInboxReservationTitle, sameNative, type NativeTodo, type TodoKernel, type TodoLink, type TodoQuery, type TodoRef } from './types.ts';
+import { inboxDocumentTitle, inTodoIdRange, isInboxReservationTitle, sameNative, type NativeTodo, type TodoKernel, type TodoLink, type TodoQuery, type TodoRef } from './types.ts';
 
 type Row = Record<string, unknown>;
 const isRow = (value: unknown): value is Row => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -135,7 +135,18 @@ export class SiyuanTodoKernel implements TodoKernel {
     return (await this.rows(`select ${taskColumns} and b.id in (${ids.map(k=>"'"+id(k)+"'").join(',')})`,ids.length)).map(taskLink);
   }
 
-  async list({ids = [], scopes = [], cursor, done, limit, search}: TodoQuery): Promise<NativeTodo[]> {
+  list(query:TodoQuery):Promise<NativeTodo[]> {
+    return this.queryTasks(query,taskSelect,nativeTodo);
+  }
+
+  scan(query:TodoQuery):Promise<TodoLink[]> {
+    // No titles, descendants or joins when counting tasks or selecting page IDs.
+    return this.queryTasks(query,`select b.id,b.root_id,b.box,substr(b.markdown,1,5) as marker,'' as todo_parent
+      from blocks b where b.type='i' and b.subtype='t'`,taskLink);
+  }
+
+  private async queryTasks<T extends TodoLink>({ids = [], scopes = [], idRange, cursor, done, limit, search}: TodoQuery,
+      select:string,parse:(row:Row)=>T):Promise<T[]> {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 256 ||
         !Array.isArray(ids) || !Array.isArray(scopes) || ids.length > 1024 || scopes.length > 64 ||
         (search !== undefined && (typeof search !== 'string' || search.length>120 || /[\x00-\x1f\x7f]/.test(search))) ||
@@ -150,19 +161,20 @@ export class SiyuanTodoKernel implements TodoKernel {
       } else throw Error('无效的任务来源');
     }
     const before = cursor === undefined ? '' : ` and b.id<'${id(cursor)}'`;
+    const range = idRange === undefined ? '' : ` and b.id>='${id(idRange.from)}' and b.id<'${id(idRange.before)}'`;
     if (!filters.length) return [];
     const status = done === undefined ? '' : ` and substr(b.markdown,4,1) ${done ? 'not in' : 'in'} (' ','/')`;
     // Match the displayed title before limiting the page. A UTF-8 hex literal keeps
     // punctuation out of the SQL syntax and instr treats % and _ as plain text.
     const bytes=search && Array.from(new TextEncoder().encode(search),b=>b.toString(16).padStart(2,'0')).join('');
     const match=bytes ? ` and instr(lower(substr(b.fcontent,1,512)),lower(cast(x'${bytes}' as text)))>0` : '';
-    const rows = await this.rows(`${taskSelect} and (${filters.join(' or ')})${before}${status}${match} order by b.id desc`, limit);
-    const tasks = rows.map(nativeTodo);
+    const rows = await this.rows(`${select} and (${filters.join(' or ')})${range}${before}${status}${match} order by b.id desc`, limit);
+    const tasks = rows.map(parse);
     let previous = cursor;
     for (const task of tasks) {
       const included = ids.includes(task.id) || scopes.some(s => s.kind === 'notebook'
         ? s.id === task.box : s.id === task.rootId && (!s.box || s.box === task.box));
-      if (!included || (done !== undefined && task.done !== done) || (previous && task.id >= previous)) {
+      if (!included || !inTodoIdRange(task.id,idRange) || (done !== undefined && task.done !== done) || (previous && task.id >= previous)) {
         throw Error('任务范围或顺序异常，请刷新核对');
       }
       previous = task.id;

@@ -37,6 +37,18 @@ async function regularFile(path, label = 'Package input') {
   if (!(await optionalStat(path))?.isFile()) throw new Error(`${label} must be a regular file without links: ${path}`);
   return readFile(path);
 }
+// The standalone and embedded Bridge must describe the same installation.
+export async function setCompanionIdentity(root, companion, identity, official = true) {
+  const {pluginName, pluginVersion, track} = identity;
+  const label = new Map([['shared-service', '统一兼容版'], ['studio-compatible', 'Studio 兼容版'],
+    ['private-test', '私有验收版']]).get(track);
+  if (!label) throw Error('Unknown Bridge track');
+  const header = `# Bridge Companion\n\n插件：${pluginName}  \n版本：${pluginVersion}  \n发布轨道：${track}（${label}）\n\n---\n\n`;
+  const body = await regularFile(join(root, 'docs/BRIDGE-SETUP.md'));
+  companion.set('companion-manifest.json', json(identity));
+  companion.set(official ? 'BRIDGE-SETUP.md' : 'README.md', Buffer.concat([Buffer.from(header), body]));
+}
+
 export function frontendPackageFiles(manifest) {
   const files = ['plugin.json', 'README.md', 'index.js'];
   for (const key of ['icon', 'preview']) {
@@ -169,8 +181,50 @@ export async function prepareDistribution(root, tracked) {
   const policy = privateTree ? JSON.parse(await regularFile(join(root, 'internal/release-policy.json'))) : null;
   if (policy && (policy.id !== pkg.name || policy.version !== pkg.version || pkg.license !== policy.active ||
       policy.active !== 'AGPL-3.0-only')) throw new Error('Private package policy differs from project metadata');
-  const official = Boolean(policy) || ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84', '0.4.86', '0.4.87'].includes(manifest.version);
-  if ((policy || ['0.4.80', '0.4.84', '0.4.86', '0.4.87'].includes(manifest.version)) && manifest.preview !== 'preview.png') throw new Error('The release preview is required');
+  // Exact public 0.4.95 license and resource pins from the reviewed AGPL candidate.
+  const public095 = !policy && pkg.version === '0.4.95';
+  const reviewed = policy ?? (public095 ? {pins: {
+    "LICENSE": "d8a6cc31abc16b6748c7a21f21611f5a1ec33f67d22ca23d7da1c19b95496bee",
+    "THIRD-PARTY-NOTICES.md": "7eca376292f4779bad4db0cf9a5df7b73b0b3aea11031406d3d9a5a0c4399061",
+    "LICENSE-LEGACY.md": "9d9c4f25a308f6d0c99decf41b3ee2fc662493df22ea8ef9e3425970ca543f21",
+    "PRIVACY.md": "04aa4062253cc41506e2d3af70dc00add21425567761cf479ea6e2236b307c1a",
+    "icon.png": "df4dbf245bd0963be894cda73026c41d425a95494fbc0f157307fadd5a94bef8",
+    "preview.png": "d9e37f9ea0895c3a0390d1cc1b1bd8c0d68489bdacc98f0f4706bbb474194489",
+    "scripts/bridge.env.example": "c94b70a696fcfa466e40ab91c49edc1519a8c10115a91f5e617a34cdc97e0dad",
+    "scripts/hermes-serve.env.example": "24bcc1272352684637d8c8cff3c42126102799a2e52e367a1573183fb1e57fdc",
+    "scripts/start-bridge.cmd": "f349afa24e554317a62b786a87fb81bb220e385ae641eae38f5daf5d9695c35c",
+    "scripts/prepare-bridge.cmd": "5f616ea03693f2607f3a4feda6dcabf1e49bcf40fd674b3a8de9c346873b9b73",
+    "LICENSES/EPUB-ZIP-transitive.txt": "01e8305fe337eeca7c8b1fba52230f32b804ab2f8e26a83e93fb5805621c0573",
+    "LICENSES/_noble_hashes-LICENSE": "4f221aee6e072336700c408c68ab3b96a3fc09f6aebe6f48f1bd99e5ef13faec",
+    "LICENSES/_socket.io_component-emitter-LICENSE": "0f0b408b8b871d983e767528c6dc51e0ad7efaa022890c449fe2b2e1ee24dbb7",
+    "LICENSES/_svgdotjs_svg.js-LICENSE.txt": "455113977c98c54dad8598e092b99aad6be0ed8c5c4a0722154acf4b21df4730",
+    "LICENSES/debug-LICENSE": "3a61c6c96caf5c1d9b623fb9b04c822b783dfcb78aa7e49c76a3f643e6ed7f95",
+    "LICENSES/deepmerge-license.txt": "df9f7d1de68a86422c9c59579b5febcdefc6705ea3926e911fc29b7eddb75c18",
+    "LICENSES/engine.io-client-LICENSE": "70aebb46c7195354683546b0ffebd5989cb18e726e715d9ba71d964f929f0075",
+    "LICENSES/engine.io-parser-LICENSE": "d96e657000a00ad35280309c8a3d66db9c575efaa652720b82e619185581c835",
+    "LICENSES/eventemitter3-LICENSE": "3aecc12b1cb28832b5f65ab64291de96568c3f236a74d646281b4491f7bcadbf",
+    "LICENSES/jszip-LICENSE.markdown": "566c953c6090b1218ca6217dd7359d45dde46581968586dc607d59a78af6a9c4",
+    "LICENSES/ms-license.md": "1662fae9b5314d11cf51284e2dcd1f006a354f7343f08712a730fcff9a359801",
+    "LICENSES/simple-mind-map-MIT.txt": "8a19b651678a6a644640524d984ed89d0b9a78c662545715218a05130c7329c7",
+    "LICENSES/socket.io-client-LICENSE": "73cb68c437d59e066f9386ef97be57298df4db119fdbd7d7150817c6dbd9f189",
+    "LICENSES/socket.io-parser-LICENSE": "7fcf6b69636551493328a8cd9a5241843d7b246b3c42ed7b06c777fc5f044b86",
+    "LICENSES/uuid-LICENSE.md": "beaa6b04fb82e41dd2ad679e19e27953afb5999b1abbb455b6564e78ebfeb332",
+    "LICENSES/ws-LICENSE": "2b29dcfe0d6471f7e8c92c5fb38c9f93edee10330937055440192f1832b1ecef",
+    "LICENSES/xmlhttprequest-ssl-LICENSE": "a5f35901ee8b2039a7431144c23dd10bd47c1d07bcee0cd3a536421d86412214",
+    "LICENSES/bmp-js-LICENSE": "9f165f5bd2b462122cacb8c6dc32028be1abb4d8ad0322e9a332f30b2ebdb833",
+    "LICENSES/is-url-LICENSE-MIT": "80957b522b0ea4ce24290953d74d818220c804d1f42cad02b8d7da1c12ce1fc1",
+    "LICENSES/regenerator-runtime-LICENSE": "51887a3d47051ac2fce1210562e5b9fe0830a8a8fabeb272c2d586eeb18a05fd",
+    "LICENSES/tesseract.js-LICENSE.md": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1",
+    "LICENSES/tesseract.js-core-LICENSE": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+    "LICENSES/wasm-feature-detect-LICENSE": "bcf29b4fd3ec2cb5f9d40a0866da446f6da62170d2ccedf4aeca9cf9406dd20c",
+    "LICENSES/tessdata-fast-LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "screenshot/worker.cjs": "04ceabc2277eefa0fd60d20bfccec4fdc7ae73dc8efc5859fe3b3dd0352becc6",
+    "screenshot/tesseract-core-lstm.wasm": "66b17df6e20c5329a17ffa9c202a47eaa3e32500b253d4c7f38e7f2bc01457c3",
+    "screenshot/ocr/eng.traineddata": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+    "screenshot/ocr/chi_sim.traineddata": "a5fcb6f0db1e1d6d8522f39db4e848f05984669172e584e8d76b6b3141e1f730"
+}} : null);
+  const official = Boolean(reviewed) || ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84', '0.4.86', '0.4.87'].includes(manifest.version);
+  if ((reviewed || ['0.4.80', '0.4.84', '0.4.86', '0.4.87'].includes(manifest.version)) && manifest.preview !== 'preview.png') throw new Error('The release preview is required');
   const license = await readProjectLicense(root, pkg);
   const lock = official ? JSON.parse(await regularFile(join(root, 'package-lock.json'))) : null;
   if (official && (!license || manifest.icon !== 'icon.png' || manifest.author !== 'chings-yan' ||
@@ -200,8 +254,8 @@ export async function prepareDistribution(root, tracked) {
     companion.set(name, await readFile(join(root, 'scripts', name)));
   }
 
-  const desktopRuntime = Boolean(policy) || ['0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84', '0.4.86', '0.4.87'].includes(manifest.version);
-  let frontendProof;
+  const desktopRuntime = Boolean(reviewed) || ['0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84', '0.4.86', '0.4.87'].includes(manifest.version);
+  let frontendProof,shotInputs=[];
   if (pkg.dependencies?.['simple-mind-map'] || tracked) {
     const desktop = desktopRuntime ? await import(pathToFileURL(join(root, 'scripts/desktop-runtime.mjs')).href) : null;
     const frontend = await build({absWorkingDir: root, entryPoints: ['src/index.ts'], outfile: 'dist/index.js', write: false,
@@ -253,7 +307,7 @@ export async function prepareDistribution(root, tracked) {
     const bundled = await build({
       absWorkingDir: root, entryPoints: group.map(file => 'scripts/' + file), outdir: 'dist/bridge-companion/scripts',
       outExtension: {'.js': '.mjs'}, write: false, bundle: true, preserveSymlinks: true, platform: 'node', format: 'esm', target: 'node24',
-      ...(policy || ['0.4.86', '0.4.87'].includes(manifest.version) || (group.length === 1 && group[0] === 'bridge.mjs') ? {minify: true, keepNames: true} : {}),
+      ...(reviewed || (group.length === 1 && group[0] === 'bridge.mjs') ? {minify: true, keepNames: true} : {}),
       legalComments: 'eof', metafile: true, logLevel: 'silent', define: {__SAC_BRIDGE_VERSION__: JSON.stringify(pkg.version)},
       banner: {js: "import { createRequire as __packageCreateRequire } from 'node:module'; const require = __packageCreateRequire(import.meta.url);"},
     });
@@ -269,16 +323,33 @@ export async function prepareDistribution(root, tracked) {
   companion.set('scripts/bridge.env.example', await regularFile(join(root, 'scripts/bridge.env.example')));
   const track = launcher ? 'shared-service' : 'studio-compatible';
   const identity = {schemaVersion: 1, pluginName: manifest.name, pluginVersion: manifest.version, track};
-  companion.set('companion-manifest.json', json(identity));
-  const trackLabel = launcher ? '统一兼容版' : 'Studio 兼容版';
-  const header = `# Bridge Companion\n\n插件：${identity.pluginName}  \n版本：${identity.pluginVersion}  \n发布轨道：${track}（${trackLabel}）\n\n---\n\n`;
-  const guide = Buffer.concat([Buffer.from(header), await regularFile(join(root, 'docs/BRIDGE-SETUP.md'))]);
-  if (official) {
-    companion.set('README.md', plugin.get('README.md'));
-    companion.set('BRIDGE-SETUP.md', guide);
-  } else companion.set('README.md', guide);
-  if (policy || ['0.4.86', '0.4.87'].includes(manifest.version)) {
-    const reviewedPins = policy?.pins ?? {
+  if (official) companion.set('README.md', plugin.get('README.md'));
+  await setCompanionIdentity(root, companion, identity, official);
+  if (reviewed) {
+    const {buildShot}=await import(pathToFileURL(join(root,'scripts/shot/build.mjs')).href);
+    shotInputs=await buildShot(root,plugin);
+    const shotPackages=inspectInputs(Object.fromEntries(shotInputs.map(k=>[k,{}])),tracked);
+    await addNotices(root,plugin,shotPackages,{
+      'tesseract.js':'LICENSE.md','tesseract.js-core':'LICENSE','bmp-js':'LICENSE',
+      'regenerator-runtime':'LICENSE','is-url':'LICENSE-MIT','wasm-feature-detect':'LICENSE'
+    },license,lock,true);
+    plugin.set('LICENSES/tessdata-fast-LICENSE',await regularFile(join(root,'assets/ocr/LICENSE-tessdata-fast')));
+    for (const path of ['screenshot/worker.cjs', 'screenshot/tesseract-core-lstm.wasm', 'screenshot/ocr/eng.traineddata', 'screenshot/ocr/chi_sim.traineddata']) {
+      if (sha256(plugin.get(path)) !== reviewed.pins[path]) throw Error('Review screenshot runtime: ' + path);
+    }
+    if (lock.packages[''].license !== pkg.license) throw Error('Lockfile license mismatch');
+    for (const path of ['THIRD-PARTY-NOTICES.md', 'LICENSE-LEGACY.md', 'PRIVACY.md']) {
+      const bytes = await regularFile(join(root, path));
+      if (sha256(bytes) !== reviewed.pins[path]) throw Error('Review legal document: ' + path);
+      plugin.set(path, bytes);
+      companion.set(path, bytes);
+    }
+    for (const files of [plugin, companion]) for (const [path, bytes] of files) {
+      if (path.startsWith('LICENSES/') && sha256(bytes) !== reviewed.pins[path]) throw Error('Review license: ' + path);
+    }
+  }
+  if (!reviewed && ['0.4.86', '0.4.87'].includes(manifest.version)) {
+    const reviewedPins = {
       "THIRD-PARTY-NOTICES.md": "f4cc999e889e8d55b853d4290c52ebda3edb450f6c34ab72816e16fca99ec50d",
       "LICENSE-LEGACY.md": "9d9c4f25a308f6d0c99decf41b3ee2fc662493df22ea8ef9e3425970ca543f21",
       "PRIVACY.md": "858f067a55386eb7ea3629d330b7580a16d926cd73811246510da276091b77ba",
@@ -314,7 +385,7 @@ export async function prepareDistribution(root, tracked) {
   // Ship the same reviewed runtime, notices and license in the plugin itself.
   // Fresh desktop installs do not need a second download or a terminal window.
   if (desktopBootstrap) for (const [name, bytes] of companion) plugin.set('bridge/' + name, bytes);
-  return {name: manifest.name, version: manifest.version, track, plugin, companion, frontendProof,
+  return {name: manifest.name, version: manifest.version, track, plugin, companion, frontendProof, shotInputs,
     bridgeInputs: Object.keys(inputs).map(slash)};
 }
 

@@ -4,6 +4,7 @@ import {surfaceTokens} from './surface.ts';
 export const paletteCss=`
 dialog[data-task-palette]{
   ${surfaceTokens}
+  --tc-error:color-mix(in srgb,var(--b3-theme-error,var(--hwb-link)) 52%,var(--hwb-ink));
   --tc-height:calc(100dvh - var(--sac-safe-top,0px));
   box-sizing:border-box;position:fixed;inset:var(--sac-safe-top,0px) 0 0;margin:auto;
   width:min(410px,calc(100vw - 20px));max-width:none;height:fit-content;max-height:calc(var(--tc-height) - 16px);
@@ -16,10 +17,9 @@ dialog[data-task-palette] fieldset{padding:0}
 dialog[data-task-palette] [hidden]{display:none!important}
 dialog[data-task-palette] [data-tag-review] p{line-height:1.65;color:var(--hwb-label);font-size:14px}
 dialog[data-task-palette] [data-tag-review] input{width:100%;margin-bottom:12px}
-dialog[data-task-palette] [data-delete]{color:var(--b3-theme-error,var(--hwb-link))!important}
+dialog[data-task-palette] [data-delete]{color:var(--tc-error)!important}
 dialog[data-task-palette] [data-tag-fields] .tc-top{flex-wrap:wrap;gap:4px}
 dialog[data-task-palette] [data-tag-title]{flex:1 1 70px;overflow-wrap:anywhere}
-dialog[data-task-palette] button[data-confirm]{background:var(--hwb-link);color:var(--hwb-paper)}
 dialog[data-task-palette] :is(button,input){background:var(--hwb-wash);color:var(--hwb-ink);font-size:13px;padding:5px 9px;line-height:20px;border-radius:8px;min-height:30px}
 dialog[data-task-palette] button{cursor:pointer;background:transparent;white-space:nowrap;flex-shrink:1}
 dialog[data-task-palette] :is(.tc-top,.tc-tags,.tc-footer) button{color:var(--hwb-ink)}
@@ -48,8 +48,13 @@ dialog[data-task-palette] [data-tint][aria-pressed=true]::after{outline:2px soli
 dialog[data-task-palette] .tc-custom label{margin:0;white-space:nowrap;color:var(--hwb-label);font-size:13px}
 dialog[data-task-palette] input[type=color]{width:42px;height:30px;padding:2px 5px;cursor:pointer}
 dialog[data-task-palette] [data-hex]{width:8em;letter-spacing:.04em}
-dialog[data-task-palette] [role=alert]:not(:empty){font-size:12px;margin-top:8px;color:var(--b3-theme-error)}
+dialog[data-task-palette] [role=alert]:not(:empty){font-size:12px;margin-top:8px;color:var(--tc-error)}
 dialog[data-task-palette] .tc-footer{justify-content:flex-end;margin-top:16px;border-top:1px solid var(--hwb-line);padding-top:12px}
-dialog[data-task-palette] .tc-footer [data-save]{background:var(--hwb-accent);color:var(--b3-theme-on-primary);padding-inline:16px}
+dialog[data-task-palette] .tc-footer button:is([data-save],[data-confirm]){
+  background:color-mix(in srgb,var(--hwb-accent) 52%,var(--hwb-ink));color:var(--hwb-paper);padding-inline:16px
+}
+dialog[data-task-palette] .tc-footer button:is([data-save],[data-confirm]):enabled:hover{
+  background:color-mix(in srgb,var(--hwb-accent) 42%,var(--hwb-ink))
+}
 @media(max-width:410px){dialog[data-task-palette]{padding:14px}dialog[data-task-palette] .tc-swatches{grid-template-columns:repeat(6,1fr)}}
 `;

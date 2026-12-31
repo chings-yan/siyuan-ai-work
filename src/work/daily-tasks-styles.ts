@@ -51,6 +51,8 @@ export const dailyTaskStyles=`
 .sac-daily-dialog input[type=checkbox]{width:auto;min-height:0;margin:0}
 .sac-daily-dialog input[data-daily-search]:not([type=checkbox]){margin:0 0 10px}
 .sac-daily-dialog [data-daily-picker]>[data-daily-action=cancel]{display:block;margin:8px 0 0 auto}
+.sac-daily-dialog [data-task-create] [data-add-schedule]{display:grid;gap:9px;grid-template-columns:minmax(0,1fr)}
+.sac-daily-dialog [data-task-create] [data-assignment]>label{flex-basis:145px}
 .sac-daily-dialog .plan-editor textarea{resize:vertical;max-height:120px}
 .sac-daily-dialog .plan-submit{position:sticky;bottom:-18px;justify-content:flex-end;background:var(--hwb-paper);padding:8px 0}
 .sac-daily-dialog .plan-error,.sac-daily-dialog [data-daily-error]{flex:1 0 100%;color:var(--b3-theme-error);font-size:13px}

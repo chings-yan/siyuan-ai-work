@@ -1,3 +1,4 @@
+import {TagImpact,previewProjects,tagCommit,type TagProjects} from './tag-directory.ts';
 import {pluginIdentity} from '../plugin-identity.ts';
 import {categoryName,categoryNames} from '../category.ts';
 import type {TodoService} from '../todos/service.ts';
@@ -21,14 +22,29 @@ function readPalette(raw:unknown):TaskPalette{
           !validColor(entry[1])||colors.has(entry[0]))throw Error('标签颜色记录无效。');
       colors.set(entry[0],entry[1].toLowerCase());
     }
+    const hidden=new Set<string>();
     if('hidden' in raw){
-      if(!Array.isArray(raw.hidden)||raw.hidden.some(name=>!defaultCategories.includes(name)))throw Error('标签建议记录无效。');
-      return {mode:raw.mode,colors,hidden:new Set<string>(raw.hidden)};
+      if(!Array.isArray(raw.hidden)||raw.hidden.some(n=>!defaultCategories.includes(n)))throw Error('标签建议记录无效。');
+      for(const n of raw.hidden)hidden.add(n);
     }
-    return {mode:raw.mode,colors};
+    if('retired' in raw){
+      if(!Array.isArray(raw.retired)||raw.retired.some(n=>!n||categoryName(n)!==n))throw Error('已删除标签记录无效。');
+      for(const n of raw.retired)hidden.add(n);
+    }
+    return {mode:raw.mode,colors,...hidden.size&&{hidden}};
   }
   throw Error('无法读取任务配色。');
 }
+
+// Keep v1 defaults readable by 0.4.93. Retired custom names are separate
+// so that an older reader can still decode the original palette on rollback.
+function serialize(mode:ColorMode,colors:Map<string,string>,disabled:Set<string>){
+  const hidden:string[]=[],retired:string[]=[];
+  for(const name of disabled)(defaultCategories.some(n=>n===name)?hidden:retired).push(name);
+  return {schema:1,mode,colors:[...colors],...hidden.length&&{hidden},...retired.length&&{retired}};
+}
+const isHidden=(prefs:TaskPalette,name:string)=>prefs.hidden?.has(name)??false;
+const enabledDefault=(prefs:TaskPalette,name:string)=>defaultCategories.some(n=>n===name)&&!isHidden(prefs,name);
 
 // A shared rule per document resolves colours on existing and future rows.
 // Never repaint a task list, query the journal, or retain task objects here.
@@ -48,7 +64,13 @@ export class TaskColors {
   private value?:TaskPalette;
   private loading?:Promise<void>;
   private disposed=false;
-  constructor(private storage:StoragePort,pluginName:string,private todos?:()=>Pick<TodoService,'read'|'replaceCategory'>){
+  private references?:Set<string>;
+  private scanning?:Promise<string[]>;
+  private revision=0;
+  private validUntil=0;
+  private channel?:BroadcastChannel;
+  private listeners=new Set<(from?:string,to?:string)=>void>();
+  constructor(private storage:StoragePort,pluginName:string,private todos?:()=>Pick<TodoService,'read'|'replaceCategory'>,private projects?:TagProjects){
     this.scope=pluginIdentity(pluginName).key;
   }
   attach(doc:Document){
@@ -84,43 +106,147 @@ export class TaskColors {
     if(!this.value)throw Error('工作台已关闭。');
     return this.value;
   }
-  names(){return this.value?.colors.keys()??[];}
-  defaults(){return defaultCategories.filter(name=>!this.value?.hidden?.has(name));}
+  // Broadcast an invalidation only. Never trust another window's data.
+  connect(win:Window & typeof globalThis,id:string){
+    if(this.disposed||this.channel||!id||!win.BroadcastChannel)return;
+    this.channel=new win.BroadcastChannel('hwb-tags-'+id);
+    this.channel.onmessage=()=>{
+      const previous=this.value;
+      this.invalidate();this.value=undefined;
+      void this.read().then(async latest=>{
+        // The invalidation contains no label names. Verify any rename using
+        // this workspace's own durable change record before updating a view.
+        const record=await this.storage.loadData('tag-change-backup-v1');
+        if(this.disposed||this.value!==latest)return;
+        if(record&&typeof record==='object'&&'from' in record&&typeof record.from==='string'&&
+            'to' in record&&(record.to===null||typeof record.to==='string'&&latest.colors.has(record.to))&&
+            previous&&!isHidden(previous,record.from)&&isHidden(latest,record.from))
+          this.notify(record.from,record.to??undefined);
+        else this.notify();
+      }).catch(()=>{});
+    };
+  }
+  observe(fn:(from?:string,to?:string)=>void){
+    this.listeners.add(fn);
+    return ()=>{this.listeners.delete(fn);};
+  }
+  private notify(from?:string,to?:string){
+    for(const listener of this.listeners)try{listener(from,to);}catch{/* A closing view cannot undo a verified write. */}
+  }
+  private invalidate(){
+    this.revision++;this.references=undefined;this.scanning=undefined;
+  }
+  private changed(from?:string,to?:string){
+    this.invalidate();
+    if(this.disposed)return;
+    this.channel?.postMessage(null);
+    this.notify(from,to);
+  }
+  tint(name:string){return this.value?.colors.get(name)??categoryDefault(name);}
+  available(name:string){return !this.value?.hidden?.has(name);}
+  *names(){
+    for(const name of this.value?.colors.keys()??[])if(this.available(name))yield name;
+    for(const name of this.references??[])if(this.available(name))yield name;
+  }
+  defaults(){return defaultCategories.filter(name=>this.available(name));}
+  *suggestions(){yield* this.defaults();yield* this.names();}
   get canManage(){return !!this.todos;}
   async usedNames(){
-    return this.todos&&!this.disposed?categoryNames((await this.todos().read()).items):[];
+    if(!this.todos||this.disposed)return [];
+    const [state,rows]=await Promise.all([this.todos().read(),this.projects?.read()]);
+    const result=new Set(categoryNames(state.items));
+    for(const tags of rows?.values()??[])for(const tag of tags)result.add(tag);
+    return [...result];
+  }
+  // Resolve actual references lazily when a picker opens. Never retain
+  // project attributes or task objects. No host calls on individual keys.
+  async directory(fresh=false):Promise<string[]>{
+    if(this.scanning)return this.scanning;
+    if(!fresh&&this.references&&Date.now()<this.validUntil)return [...new Set(this.suggestions())];
+    const reload=fresh||!!this.references;
+    const revision=this.revision;
+    this.scanning=Promise.all([reload?readLocal(this.storage,key).then(readPalette):this.read(),this.usedNames()]).then(([prefs,used])=>{
+      if(this.disposed)throw Error('工作台已关闭。');
+      if(revision!==this.revision)return this.directory();
+      this.paint(prefs);
+      this.references=new Set(used);this.validUntil=Date.now()+15000;
+      return [...new Set(this.suggestions())];
+    }).finally(()=>{if(revision===this.revision)this.scanning=undefined;});
+    return this.scanning;
+  }
+  async checkTag(name:string){
+    // This may run while the todo lock is held. Never wait on the palette
+    // queue here; global changes acquire those locks in the other order.
+    const prefs=readPalette(await this.storage.loadData(key));
+    this.paint(prefs);
+    this.assertAllowed(name,prefs);
+  }
+  private assertAllowed(name:string,prefs:TaskPalette){
+    if(this.disposed||!name||categoryName(name)!==name||isHidden(prefs,name))
+      throw Error('此标签已删除或隐藏，请重新选择，或在「管理标签」中恢复。');
+  }
+  // Only explicit, committed assignments may create a durable entry. Opening
+  // an old document never imports or recolours its historical tags.
+  async remember(names:Iterable<string>){
+    if(this.disposed)return;
+    const additions=new Set([...names].filter(n=>!this.value?.colors.has(n)&&!defaultCategories.some(d=>d===n)));
+    if(additions.size)try{
+      const saved=await changeLocal(this.storage,key,raw=>{
+        const prefs=readPalette(raw),colors=new Map(prefs.colors);
+        for(const name of additions)if(!colors.has(name)&&!isHidden(prefs,name))colors.set(name,categoryDefault(name));
+        return colors.size===prefs.colors.size?raw:serialize(prefs.mode,colors,new Set(prefs.hidden));
+      });
+      this.paint(readPalette(saved));
+    }catch{/* Never suggest re-creating a successfully written task or project. */}
+    this.changed();
+  }
+  async assign(id:string,next:readonly string[],before:readonly string[]|undefined,current:()=>boolean){
+    const adapter=this.projects;
+    if(!adapter)throw Error('暂时无法读取项目。');
+    await changeLocal(this.storage,key,async raw=>{
+      const prefs=readPalette(raw);
+      for(const tag of next)if(!before?.includes(tag))this.assertAllowed(tag,prefs);
+      await adapter.write(id,next,before,current);
+      this.paint(prefs);
+      return raw;
+    });
+    await this.remember(next.filter(n=>!before?.includes(n)));
   }
   async members(name:string){
     if(!this.todos||this.disposed)throw Error('暂时无法读取任务。');
-    const {items}=await this.todos().read();
-    const ids=new Set<string>();
-    for(const id in items)if(items[id].category===name)ids.add(id);
-    return ids;
+    const [state,rows]=await Promise.all([this.todos().read(),this.projects?.read()]);
+    return new TagImpact(name,state.items,rows);
   }
   async replace(original:TaskPalette,from:string,to:string|undefined,members:ReadonlySet<string>,current:()=>boolean){
     const api=this.todos?.();
     if(!api)throw Error('暂时无法读取任务。');
-    let applied=false;
-    try{
-      const record=await changeLocal(this.storage,key,async raw=>{
-        if(!current()||this.disposed)throw Error('标签窗口已关闭。');
-        const latest=readPalette(raw);
-        if(latest.colors.get(from)!==original.colors.get(from)||latest.hidden?.has(from)!==original.hidden?.has(from)||
-           to&&(latest.colors.has(to)||this.defaults().some(n=>n===to)))throw Error('标签已变化或名称重复，请重新核对。');
-        const colors=new Map(latest.colors),hidden=new Set(latest.hidden);
-        const color=colors.get(from);
-        colors.delete(from);
-        if(defaultCategories.some(n=>n===from))hidden.add(from);
-        if(to){hidden.delete(to);colors.set(to,color??categoryDefault(to));}
-        await api.replaceCategory(from,to,members,()=>current()&&!this.disposed);
-        applied=true;
-        return {schema:1,mode:latest.mode,colors:[...colors],...hidden.size&&{hidden:[...hidden]}};
-      });
-      this.paint(readPalette(record));
-    }catch(err){
-      if(applied)throw Error('任务标签已更新，但配色与建议未保存，请重新打开后核对。');
-      throw err;
-    }
+    const active=()=>current()&&!this.disposed;
+    let result:TaskPalette|undefined;
+    await changeLocal(this.storage,key,async raw=>{
+      if(!active())throw Error('标签窗口已关闭。');
+      const latest=readPalette(raw);
+      if(latest.colors.get(from)!==original.colors.get(from)||isHidden(latest,from)!==isHidden(original,from)||
+         to&&(latest.colors.has(to)||enabledDefault(latest,to)||isHidden(latest,to))){
+        this.paint(latest);
+        throw Error('标签已变化或名称重复，请重新打开后核对。');
+      }
+      const colors=new Map(latest.colors),hidden=new Set(latest.hidden);
+      const color=colors.get(from);
+      colors.delete(from);hidden.add(from);
+      if(to)colors.set(to,color??categoryDefault(from));
+      const next=serialize(latest.mode,colors,hidden);
+      result=readPalette(next);
+      if(!this.projects){
+        await api.replaceCategory(from,to,members,active);
+        return next;
+      }
+      const rows=await this.projects.read(),updates=previewProjects(rows,members,from,to);
+      await tagCommit(this.storage,key,this.projects,rows,updates,from,to,active,raw,next,()=>api.read(),
+        stage=>api.replaceCategory(from,to,members,active,stage));
+      return raw; // tagCommit wrote the palette while both locks were held.
+    });
+    this.paint(result!);
+    this.changed(from,to);
   }
   async save(original:TaskPalette,mode:ColorMode,changes:ReadonlyMap<string,string|undefined>,current:()=>boolean){
     if(!validMode(mode))throw Error('请选择任务配色。');
@@ -135,18 +261,19 @@ export class TaskColors {
       if(mode!==original.mode&&latest.mode!==original.mode&&latest.mode!==mode)conflict();
       for(const [name,color] of changes){
         if(!name||categoryName(name)!==name||color!==undefined&&!validColor(color))throw Error('标签颜色无效。');
-        if(colors.get(name)!==original.colors.get(name)&&colors.get(name)!==color)conflict();
+        if(isHidden(latest,name)!==isHidden(original,name)||
+           colors.get(name)!==original.colors.get(name)&&colors.get(name)!==color)conflict();
         if(color===undefined)colors.delete(name);
         else colors.set(name,color.toLowerCase());
       }
       const hidden=new Set(latest.hidden);
       for(const [name,color] of changes)if(color)hidden.delete(name);
-      return {schema:1,mode:mode===original.mode?latest.mode:mode,colors:[...colors],...hidden.size&&{hidden:[...hidden]}};
+      return serialize(mode===original.mode?latest.mode:mode,colors,hidden);
     });
-    this.paint(readPalette(record));
+    this.paint(readPalette(record));this.changed();
   }
   dispose(){
-    this.disposed=true;
+    this.disposed=true;this.channel?.close();this.listeners.clear();this.references=undefined;
     for(const ref of this.sheets)ref.deref()?.remove();
     this.sheets.clear();this.value=undefined;
   }

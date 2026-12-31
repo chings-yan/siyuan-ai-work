@@ -148,15 +148,26 @@ export class TodoService {
   }
   async read() { return decode(await readLocal(this.store,TODO_KEY)); }
   onChanged?:(state:TodoState)=>void;
+  checkTag?:(name:string)=>Promise<void>;
+  rememberTags?:(names:ReadonlySet<string>)=>Promise<void>;
   onCompleted?:(id:string,old:TodoMeta)=>void;
   // Capture the exact interval at the time of the user's action. The clock
   // runs independently and can change while the native write is pending.
   captureCompletion?:(id:string)=>(()=>Promise<void>)|undefined;
-  private async change(mutator:(s:TodoState)=>TodoState,edited?:string[],undo?:ScheduleUndo,check?:ScheduleCheck) {
+  private async change(mutator:(s:TodoState)=>TodoState,edited?:string[],undo?:ScheduleUndo,check?:ScheduleCheck,
+      stage?:(state:TodoState)=>Promise<void>) {
+    const tags=new Set<string>();
     const state=await changeLocal(this.store,TODO_KEY,async raw=>{
       const stats={linked:false,related:false};
       const before=decode(raw,stats);
       let next=mutator(before);
+      if(edited&&this.checkTag){
+        for(const id of edited){
+          const name=next.items[id]?.category;
+          if(name&&name!==before.items[id]?.category)tags.add(name);
+        }
+        for(const name of tags)await this.checkTag(name);
+      }
       if(edited)for(const id of edited){
         const m=next.items[id];
         if(m?.projectOrder&&m.workId!==before.items[id]?.workId){
@@ -168,14 +179,19 @@ export class TodoService {
         stats.related&&before.items[id]?.workId!==next.items[id]?.workId)))
         await scheduleChanges(this.kernel,before,next,edited,undo);
       if(check)checkSchedule(next,check);
-      return decode(next);
+      const validated=decode(next);
+      if(stage)await stage(before);
+      return validated;
     });
+    // Do not acquire the palette lock inside the todo lock. The committed
+    // references remain discoverable even if the palette cache cannot save.
+    if(tags.size)await this.rememberTags?.(tags);
     this.onChanged?.(state);
     return state;
   }
-  // Category changes affect only the local journal. Recheck membership under
+  // Recheck exact membership before staging shared project and palette writes under
   // its write lock so an old confirmation cannot clear newly assigned tasks.
-  async replaceCategory(from:string,to:string|undefined,expected:ReadonlySet<string>,current:()=>boolean){
+  async replaceCategory(from:string,to:string|undefined,expected:ReadonlySet<string>,current:()=>boolean,stage?:(state:TodoState)=>Promise<void>){
     if(!from||categoryName(from)!==from||to!==undefined&&(!to||categoryName(to)!==to||from===to))
       throw Error('请核对标签名称。');
     return this.change(state=>{
@@ -196,7 +212,7 @@ export class TodoService {
       }
       if(count!==expected.size)throw Error('标签中的任务已变化，请重新核对。');
       return count?{...state,items}:state;
-    });
+    },undefined,undefined,undefined,stage);
   }
   async previewRelation(op:RelationOp,current:()=>boolean=()=>true):Promise<RelationPreview>{
     const request={...op};
@@ -602,10 +618,12 @@ export class TodoService {
       return {...state,items};
     },[task.id],undo,check);
   }
-  async add(input:{title:string;notebook?:string;source?:string;parent?:NativeTodo;parentCurrent?:()=>boolean;fields:TodoFields}) {
+  async add(input:{title:string;notebook?:string;source?:string;parent?:NativeTodo;parentCurrent?:()=>boolean;fields:TodoFields},
+    receipt?:{beforeAppend(target:TodoRef):Promise<void>;appended(task:NativeTodo):Promise<void>}) {
     const title=input.title.replace(/\u200b/g,'').trim();
     if(!title || title.length>500 || /[\x00-\x1f\x7f\u2028\u2029]/.test(title)) throw new Error('请填写不超过 500 字的任务名称。');
     const extra=fields(input.fields);
+    if(extra.category&&this.checkTag)await this.checkTag(extra.category);
     if(extra.dependsOn?.length)throw Error('请先创建任务，再选择前置任务。');
     if(input.source!==undefined && !validId(input.source)) throw invalid();
     if(input.parent){
@@ -616,8 +634,11 @@ export class TodoService {
       if(input.parentCurrent&&(!input.parentCurrent()||parent.done||!native||
           !sameNative({...parent,updated:native.updated},native)||state.items[parent.id]?.workId!==extra.workId))throw Error('父任务已完成、移组或发生变化，请刷新后重试。');
     }
-    const target=input.parent || await this.inbox(input.notebook);
+    const target=input.parent || (receipt ? (await this.read()).inbox : await this.inbox(input.notebook));
+    if(!target)throw Error('请先设置收集箱。');
+    if(receipt)await receipt.beforeAppend(target);
     const task=await this.kernel.create(target.id,title,target.box,input.parent?.rootId ?? target.id);
+    if(receipt)await receipt.appended(task);
     try{
       if(input.parent || input.source || Object.keys(extra).length){
         await this.update(task,extra,{source:input.source,child:!!input.parent});

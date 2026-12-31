@@ -113,8 +113,10 @@ function legacySummary(state) {
   if (!provider) return { ...emptySummary };
   return { revision: state.revision, baseUrl: provider.baseUrl, model: provider.legacyModel, keyPresent: !!provider.apiKey, configured: true };
 }
+const validBilling = value => ['plan', 'metered', 'local'].includes(value);
 function providerSummary(state) {
   const providers = state.providers.map(profile => ({
+    ...(profile.billing ? { billing: profile.billing } : {}),
     id: profile.id, name: profile.name, baseUrl: profile.baseUrl, keyPresent: !!profile.apiKey,
     ...(profile.protocol && profile.protocol !== defaultApiProtocol ? { protocol: profile.protocol } : {}),
     models: profile.models.map(model => ({ model, identity: apiModelTarget(profile, model).identity })),
@@ -123,7 +125,8 @@ function providerSummary(state) {
 }
 
 function validateProvider(profile) {
-  if (!shape(profile, ['id', 'name', 'baseUrl', 'models', 'apiKey'], ['legacyModel', 'protocol']) || !providerId(profile.id) ||
+  if (!shape(profile, ['id', 'name', 'baseUrl', 'models', 'apiKey'], ['legacyModel', 'protocol', 'billing']) ||
+      Object.hasOwn(profile, 'billing') && !validBilling(profile.billing) || !providerId(profile.id) ||
       providerName(profile.name) !== profile.name || endpoint(profile.baseUrl) !== profile.baseUrl ||
       !isDeepStrictEqual(modelsList(profile.models), profile.models)) throw invalid();
   credential(profile.apiKey);
@@ -151,6 +154,7 @@ function validateProviders(providers, protectedKeys, previous = [], rawEndpoint 
     // Validate the whole public catalog, including unchanged providers. A replacement key
     // can already be present in a sibling's label, and an edit can contain a retired key.
     const exposed = [profile.name, profile.baseUrl, ...profile.models];
+    if (profile.billing) exposed.push(profile.billing);
     if (profile.protocol && profile.protocol !== defaultApiProtocol) exposed.push(profile.protocol);
     const host = new URL(profile.baseUrl).host;
     if (secrets.some(secret => exposed.some(field => field.includes(secret)) || host.includes(secret.toLowerCase()))) throw invalid();
@@ -179,10 +183,12 @@ function parseChange(input, legacy) {
   }
   if (legacy) {
     if (!shape(input, ['expectedRevision', 'baseUrl', 'model'], ['apiKey'])) throw invalid();
-  } else if (input.action !== 'save' || !shape(input, ['action', 'expectedRevision', 'name', 'baseUrl', 'models'], ['id', 'apiKey', 'protocol']) ||
+  } else if (input.action !== 'save' || !shape(input, ['action', 'expectedRevision', 'name', 'baseUrl', 'models'], ['id', 'apiKey', 'protocol', 'billing']) ||
+      Object.hasOwn(input, 'billing') && !validBilling(input.billing) ||
       Object.hasOwn(input, 'id') && !providerId(input.id)) throw invalid();
   return {
     action: 'save', legacy, expectedRevision: input.expectedRevision, id: legacy ? 'legacy' : input.id,
+    billing: input.billing,
     baseUrl: endpoint(input.baseUrl), rawEndpoint: input.baseUrl,
     protocol: Object.hasOwn(input, 'protocol') ? checkedProtocol(input.protocol) : undefined,
     models: legacy ? [label(input.model)] : modelsList(input.models),
@@ -203,6 +209,7 @@ function changedProfile(state, change, old) {
   if (!change.legacy) {
     const profile = { id: old?.id ?? randomUUID(), name: change.name, baseUrl, models: change.models, apiKey };
     if (protocol !== defaultApiProtocol) profile.protocol = protocol;
+    if (change.billing) profile.billing = change.billing;
     if (old?.legacyModel && change.models.includes(old.legacyModel)) profile.legacyModel = old.legacyModel;
     return profile;
   }
@@ -211,7 +218,7 @@ function changedProfile(state, change, old) {
   const name = old && (sameEndpoint || old.name !== defaultLegacyName(old.baseUrl)) ? old.name : defaultLegacyName(baseUrl, others);
   if (old?.models.includes(model) && model !== old.legacyModel) throw fault('reader_api_conflict');
   const models = old?.legacyModel ? old.models.map(entry => entry === old.legacyModel ? model : entry) : [...(old?.models ?? []), model];
-  return { id: 'legacy', name, baseUrl, models, apiKey, legacyModel: model };
+  return { id: 'legacy', name, baseUrl, models, apiKey, legacyModel: model, ...(sameEndpoint && old.billing ? { billing: old.billing } : {}) };
 }
 function applyChange(state, change, protectedKeys) {
   const old = state.providers.find(provider => provider.id === change.id);

@@ -1,6 +1,7 @@
 import {test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
+import {assertTaskCreation} from './task-create-contract.ts';
 import {TodoService,type TodoState,type TodoMeta} from '../src/todos/service.ts';
 import type {NativeTodo,TodoKernel} from '../src/todos/types.ts';
 import {ProjectTasks,type ProjectTaskDraft} from '../src/work/project-tasks.ts';
@@ -701,15 +702,19 @@ test('快速添加连续写入直属子任务，预填标签但不复制排期�
   await v.click('quick-child',1);
   const pop='[data-quick-child] ';
   const input=(name:string)=>v.root.querySelector<HTMLInputElement>(pop+'[name='+name+']')!;
+  assertTaskCreation(v.one('[data-quick-child]'));
   assert.equal(input('category').value,'工作');
   assert.equal(input('day').value,'');
+  assert.equal(input('deadlineDay').value,'');
   const add=async(title:string)=>{
     assert.equal(input('title'),v.root.ownerDocument.activeElement);
     input('title').value=title;
     v.one(pop+'[type=submit]').click();await tick();
   };
   await add('接洽');
+  assert.equal(v.one(pop+'[data-view-task]').dataset.viewTask,id(4001));
   input('category').value='';input('day').value='2027-01-01';
+  input('deadlineDay').value='2027-01-04';
   await add('核对资料');
   assert.deepEqual(f.stats.creates,[parent.id,parent.id]);
   assert.equal(f.state.items[id(4001)].workId,work);
@@ -718,6 +723,9 @@ test('快速添加连续写入直属子任务，预填标签但不复制排期�
   assert.equal(f.state.items[id(4001)].note,undefined);
   assert.equal(f.state.items[id(4002)].category,undefined);
   assert.equal(f.state.items[id(4002)].due,'2027-01-01');
+  assert.equal(f.state.items[id(4002)].deadline,'2027-01-04');
+  assert.equal(input('day').value,'');
+  assert.equal(input('deadlineDay').value,'');
   assert.equal(f.rows.get(id(4002))?.parentId,parent.id);
   f.state.items[id(1)].workId=other;
   await add('过期追加');
@@ -760,4 +768,47 @@ test('预览页原地收起和展开子任务，保留内层展开状态，不�
   assert.deepEqual(v.shown(),[id(1),id(2),id(3)]);
   assert.equal(f.stats.reads,reads);
   assert.equal(f.stats.changes,0);
+});
+
+test('项目详情只预填项目，取消不写入，重复确认仅创建一条并保持已完成页',async t=>{
+  const f=fake();f.make(1,{category:'原有标签',due:'2026-12-31'},undefined,true);
+  const v=tab(t,f);await tick();
+  v.ui.compose(work);await tick();
+  assertTaskCreation(v.root);
+  assert.match(v.one('[data-create-owner]').textContent!,/当前项目/);
+  for(const name of ['category','day','clock','endDay','endTime','deadlineDay','deadlineClock'])
+    assert.equal(v.field(name).value,'');
+  v.type('取消本次添加');await v.click('cancel');
+  assert.equal(f.stats.writes,0);assert.deepEqual(f.stats.creates,[]);
+  v.ui.compose(work);await tick();
+  v.type('整理文件');v.type('准备','category');v.type('2027-01-02','day');v.type('11:30','clock');
+  v.type('2027-01-06','deadlineDay');v.type('17:10','deadlineClock');
+  v.one('[name=note]').value='补正副本';v.field('important').checked=true;
+  const submit=v.one('[data-task-submit]');
+  submit.click();submit.click();await tick();
+  assert.deepEqual(f.stats.creates,[rootId]);
+  assert.deepEqual(f.state.items[id(4001)],{box,rootId,workId:work,category:'准备',
+    due:'2027-01-02T11:30',deadline:'2027-01-06T17:10',note:'补正副本',important:true});
+  assert.equal(v.button('done').getAttribute('aria-pressed'),'true');
+  assert.match(v.button('open').textContent!,/1/);
+  assert.deepEqual(v.shown(),[id(1)]);
+  v.one('[data-view-task]').click();await tick();
+  assert.deepEqual(v.edits,[[work,id(4001),'2026-12-30']]);
+  assert.deepEqual(v.shown(),[id(1)]);
+});
+
+test('项目新建写入成功但列表刷新失败时保留回执，查看与重试不会再次写入',async t=>{
+  const f=fake();f.make(1);
+  const v=tab(t,f);await tick();
+  v.ui.compose(work);await tick();
+  const list=f.kernel.list;
+  f.kernel.list=async()=>{throw Error('暂时无法读取');};
+  v.type('整理资料');v.one('[data-task-submit]').click();await tick();
+  assert.match(v.root.textContent!,/无法读取本项目任务/);
+  assert.equal(v.one('[data-view-task]').dataset.viewTask,id(4001));
+  v.one('[data-view-task]').click();await tick();
+  assert.deepEqual(v.edits,[[work,id(4001),'2026-12-30']]);
+  f.kernel.list=list;await v.click('retry');
+  assert.equal(v.shown().length,2);
+  assert.deepEqual(f.stats.creates,[rootId]);
 });

@@ -127,3 +127,23 @@ test('touch dragging starts on the handle only and uses the release position',()
   assert.equal(taps,1);
   assert.deepEqual(moves,[['a','today']]);
 });
+
+test('窄窗口分区纵向排列时，拖到面板边缘只在拖动期间向下滚动',()=>{
+  const {doc,root,card,lane,moves,fire,dispose}=board();
+  const win=doc.defaultView!;
+  let frame:FrameRequestCallback|undefined;
+  win.requestAnimationFrame=fn=>{frame=fn;return 1;};
+  win.cancelAnimationFrame=()=>{frame=undefined;};
+  doc.elementFromPoint=()=>lane;
+  Object.defineProperties(root,{clientHeight:{value:300},scrollHeight:{value:900}});
+  root.getBoundingClientRect=()=>new win.DOMRect(0,0,320,300);
+  fire(card,'dragstart');
+  fire(lane,'dragover',{clientX:150,clientY:285});
+  assert.ok(frame);
+  frame(0);
+  assert.ok(root.scrollTop>0);
+  fire(lane,'drop');
+  assert.equal(frame,undefined);
+  assert.deepEqual(moves,[['a','today']]);
+  dispose();
+});

@@ -139,3 +139,23 @@ test('设置完成前再次检查任务，阻止新加入任务或页面失效�
   await assert.rejects(f.service.setStatus(root,'completed',true,{isCurrent:()=>current,beforeComplete:async()=>{current=false;}}),/变化/);
   assert.equal((await f.service.readWork(root))?.status,'active');
 });
+
+test('只有从书架独立创建才写入主读原文，复用已有项目保留用途',async()=>{
+ const f=fixture();
+ await f.service.createFromDocument({documentId:root,goal:'',approved:true,book:'root'});
+ assert.equal((await f.service.readWork(root))?.bookSourceId,root);
+ const g=fixture();
+ await g.service.createFromDocument({documentId:root,goal:'',approved:true,group:'阅读'});
+ await g.service.createFromDocument({documentId:root,goal:'',approved:true,book:'root'});
+ assert.equal((await g.service.readWork(root))?.bookSourceId,undefined);
+});
+test('导入中断保留文件身份，其他文件和无关项目不能改写主读原文',async()=>{
+ const f=fixture(),file='pdf:'+'a'.repeat(64);
+ await f.service.createFromDocument({documentId:root,goal:'',approved:true,book:file});
+ assert.equal((await f.service.readWork(root))?.bookSourceId,undefined);
+ await assert.rejects(f.service.finishBook(root,external,'pdf:'+'b'.repeat(64)));
+ await f.service.finishBook(root,external,file);
+ await f.service.finishBook(root,external,file);
+ assert.equal((await f.service.readWork(root))?.bookSourceId,external);
+ await assert.rejects(f.service.finishBook(root,root,file));
+});

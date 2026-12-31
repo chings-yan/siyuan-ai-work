@@ -76,7 +76,16 @@ export async function readProviderReasoning(fetchImpl, config, model, secrets, s
   }
 }
 
-async function listModels(fetchImpl, { baseUrl, protocol, apiKey, secrets }, signal, selectedModel) {
+export async function readProviderVision(fetchImpl, {origin:baseUrl, token:apiKey, protocol='openai-chat'}, model, secrets, signal) {
+  try {
+    return await listModels(fetchImpl, {baseUrl, apiKey, protocol, secrets}, signal, model, true);
+  } catch (error) {
+    if (error instanceof DiscoveryFault && error.code === 'reader_api_models_unsupported') return 'unknown';
+    throw error;
+  }
+}
+
+async function listModels(fetchImpl, { baseUrl, protocol, apiKey, secrets }, signal, selectedModel, vision=false) {
   if (restrictedModelApiBase(baseUrl)) throw new DiscoveryFault('reader_api_models_unsupported');
   // The private settings store canonicalized this exact endpoint and bound its key.
   // A provider's pagination metadata never supplies a request destination.
@@ -95,6 +104,18 @@ async function listModels(fetchImpl, { baseUrl, protocol, apiKey, secrets }, sig
       throw error;
     }
     const projected = projectModels(reply, protocol, secrets);
+    if (vision) {
+      const rows = reply.data.filter(row=>row?.id === selectedModel);
+      if (rows.length!==1 || !projected.models.includes(selectedModel)) return 'unknown';
+      const {declaredImageSupport} = await import('./shot/capabilities.mjs');
+      const row=rows[0], caps=row.capabilities;
+      const modes=[caps?.vision,caps?.image_input,row.image_input].filter(v=>typeof v==='boolean')
+        .map(v=>v?'yes':'no');
+      for(const inputs of [row.input_modalities,row.architecture?.input_modalities]){
+        if(inputs!==undefined)modes.push(declaredImageSupport({id:selectedModel,input_modalities:inputs},selectedModel));
+      }
+      return new Set(modes).size===1 ? modes[0] : 'unknown';
+    }
     if (selectedModel !== undefined)
       return projected.models.includes(selectedModel) ? declaredLevels(reply, selectedModel, secrets) : null;
     return projected;

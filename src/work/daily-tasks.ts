@@ -1,3 +1,4 @@
+import {appendTaskView} from '../todos/task-create.ts';
 import {toggleReviewed} from '../todos/completion-review.ts';
 import {prepareNameChange,nameWarning} from '../todos/task-name.ts';
 import {linkWarning} from '../todos/document-picker.ts';
@@ -64,6 +65,7 @@ export class DailyTasks{
   private undo?:Undo;
   private retryLink?:{doc:string;ref:DailyRef;warning?:string};
   private editor?:PlanEditor;
+  private added?:DailyRef;
   private dialog?:HTMLDialogElement;
   private invoker?:HTMLElement;
   private candidates=new Map<string,NativeTodo>();
@@ -97,6 +99,21 @@ export class DailyTasks{
   private status(text:string){
     const result=this.slot('[data-daily-result]');
     result.textContent=text;
+    const added=this.added,doc=this.owner;
+    if(added&&doc)appendTaskView(result,added.id,async id=>{
+      const current=()=>!this.writing&&!this.dialog&&this.here(doc)&&this.added===added;
+      if(!current())return;
+      if(this.options.openBlock)return this.options.openBlock(id);
+      const row=this.visible?.rows.get(id);
+      if(row)return this.edit(row);
+      // A newly linked task may be on a different page. Recheck the link
+      // before fetching that block, without moving the diary's page.
+      const state=await this.links.verify(doc,added,current);
+      const task=await this.options.service.kernel.get(id);
+      if(!current())return;
+      if(!task||task.id!==id||task.box!==added.box||task.rootId!==added.rootId)throw Error('暂时无法查看任务。');
+      await this.edit({task,meta:state.items[id]});
+    });
     if(this.undo)result.insertAdjacentHTML('beforeend',button('undo','撤销'));
     if(this.retryLink)result.insertAdjacentHTML('beforeend',button('relink','重新关联'));
   }
@@ -109,7 +126,7 @@ export class DailyTasks{
     this.dirty=false;
     const version=++this.version,doc=this.options.document(),current=()=>this.live()&&this.version===version&&this.options.document()===doc;
     if(this.owner!==doc){
-      this.owner=doc;
+      this.owner=doc;this.added=undefined;
       this.undo=this.visible=this.retryLink=undefined;
       this.status('');
       this.slot('[data-daily-list]').replaceChildren();
@@ -180,7 +197,7 @@ export class DailyTasks{
   }
   private works=async (only?:string)=>(await this.options.projects?.(only)??[]).filter(w=>!only||only===w.id);
   private async edit(row?:ScheduleRow){
-    const dialog=this.modal(row?taskLabels.edit:'添加任务');
+    const dialog=this.modal(row?taskLabels.edit:taskLabels.create);
     dialog.textContent='正在读取任务…';
     const active=()=>this.live()&&this.dialog===dialog;
     try{
@@ -189,11 +206,10 @@ export class DailyTasks{
       dialog.replaceChildren();
       const slot=row?.meta?.due?fromMeta(row.meta):{day:this.options.day};
       const editor=this.editor=new PlanEditor(dialog,this.options.service,slot,row,undefined,names,undefined,
-        this.options.projects?this.works:undefined,false,undefined,false,true,this.options.taskColors,()=>{this.dirty=true;},row?async()=>{await this.links.verify(this.owner!,row.task,active);}:undefined);
+        this.options.projects?this.works:undefined,false,undefined,false,true,this.options.taskColors,()=>{this.dirty=true;},row?async()=>{await this.links.verify(this.owner!,row.task,active);}:undefined,this.options.openBlock);
       const form=editor.form;
       if(!row){
         const heading=form.querySelector('.plan-heading')!;
-        heading.querySelector('strong')!.textContent='添加任务';
         form.before(heading);
         form.insertAdjacentHTML('beforebegin','<div class="sac-add-modes" role="group" aria-label="添加方式">'+
           button('compose-new','新建任务','aria-pressed="true"')+button('attach','关联已有任务','aria-pressed="false"')+
@@ -248,12 +264,13 @@ export class DailyTasks{
         reminder:v.reminder,repeat:v.repeat,category:v.category,important:v.important,note:v.note}});
       const {id,box,rootId}=result.task;
       return this.attachCreated(doc,{id,box,rootId},result.warning);
-    },true);
+    });
   }
   private async attachCreated(doc:string,ref:DailyRef,warning?:string,retry=false){
     const current=()=>this.here(doc);
     if(!current())return '';
     if(retry)this.status('正在核对关联…');
+    this.added=ref;
     const outcome=await this.links.attachCreated(doc,ref,current);
     if(!current())return '';
     if(outcome==='linked')return warning||(retry?'已关联原任务。':'已新建并关联任务。');
@@ -346,7 +363,7 @@ export class DailyTasks{
   }
   private async write(action:()=>Promise<string|undefined>,first=false){
     if(this.writing||!this.live())return;
-    this.writing=true;this.undo=this.retryLink=undefined;
+    this.writing=true;this.added=undefined;this.undo=this.retryLink=undefined;
     const picking=this.editor?.form.hidden;
     if(picking&&this.dialog)this.dialog.inert=true;
     else this.editor?.setSaving(true);
@@ -382,7 +399,7 @@ export class DailyTasks{
     if(act==='refresh'){this.refresh();return;}
     if(act==='relink'&&doc&&this.here(doc)&&this.retryLink?.doc===doc){
       const {ref,warning}=this.retryLink;
-      this.write(()=>this.attachCreated(doc,ref,warning,true),true);
+      this.write(()=>this.attachCreated(doc,ref,warning,true));
       return;
     }
     if(!page)return;

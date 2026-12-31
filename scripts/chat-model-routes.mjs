@@ -6,9 +6,12 @@ const subscriptionPath = '/model-chat/subscription';
 const reasoningPath = '/model-chat/reasoning';
 const catalogPath = '/model-chat/catalog';
 const turnPath = '/model-chat/turn';
+const imagePath = '/model-chat/image';
+const visionPath = '/model-chat/image-capability';
 const requestLimit = 1024 * 1024;
 const answerLimit = 65_536;
 const errors = {
+  model_chat_image_unsupported: [422, '所选模型明确拒绝图片输入。'],
   model_chat_invalid: [400, '对话请求格式有误、内容超出限制或包含已保存的凭证。'],
   model_chat_local: [403, '模型对话只接受本机配对请求。'],
   model_chat_settings: [503, '无法安全读取模型服务配置，请核对 Bridge 的私有设置目录。'],
@@ -94,7 +97,7 @@ async function savedCatalog(apiSettings, capability) {
       continue;
     }
     if (!Object.values(target).every(field => safeReadingText(field, catalog.secrets))) throw fault('model_chat_settings');
-    entries.push({ target, config });
+    entries.push({ target, config, billing: agent.billing });
   }
   return { entries, secrets: catalog.secrets, notice: [...notices].join(' ') };
 }
@@ -133,12 +136,17 @@ function visibleText(value, secrets) {
   return value;
 }
 
-async function apiTurn(fetchImpl, { target, config }, { system, messages }, secrets, signal) {
+async function apiTurn(fetchImpl, { target, config }, { system, messages }, secrets, signal, image=false) {
   let response;
   try {
     response = await postModelText(fetchImpl, config, target.model, system, messages, signal);
     if (response.redirected) throw fault('model_chat_unavailable');
     if ([401, 403].includes(response.status)) throw fault('model_chat_auth');
+    if (image && [400,415,422].includes(response.status)) {
+      const {isImageUnsupported} = await import('./shot/capabilities.mjs');
+      const rejection=await readModelJson(response,16_384).catch(()=>null);
+      if(isImageUnsupported(rejection?.error?.code)) throw fault('model_chat_image_unsupported');
+    }
     if ([400, 402, 404, 405, 409, 413, 415, 422, 429].includes(response.status)) throw fault('model_chat_rejected');
     if (response.status !== 200) throw fault('model_chat_unavailable');
     let reply;
@@ -166,6 +174,43 @@ export function createModelChatRoutes({ apiSettings, capability, getCodexRuntime
       throw fault(error.code === 'reader_api_models_auth' ? 'model_chat_auth' : 'model_chat_effort_unavailable');
     }
   }
+  async function readVision({target,config},secrets,signal) {
+    if(target.kind!=='api')throw fault('model_chat_target');
+    const {readProviderVision}=await import('./provider-model-discovery.mjs');
+    const active=AbortSignal.any([signal, AbortSignal.timeout(modelDiscoveryTimeoutMs)]);
+    try {
+      active.throwIfAborted();
+      const value=await readProviderVision(fetchImpl,config,target.model,secrets,active);
+      active.throwIfAborted();
+      return value;
+    } catch(error) {
+      throw fault(active.aborted?'model_chat_timeout':error.code==='reader_api_models_auth'?'model_chat_auth':'model_chat_unavailable');
+    }
+  }
+  async function sendImage(req,signal) {
+    const body=await readJson(req,14*1024*1024);
+    if(!shape(body,['target','system','prompt','png']) || !targetShape(body.target) || body.target.kind!=='api' ||
+        !textField(body.system,8192) || !textField(body.prompt,2048) || !body.prompt.trim() ||
+        typeof body.png!=='string' || !body.png.startsWith('iVBORw0KGgo'))throw fault('model_chat_invalid');
+    const {entries,secrets}=await savedCatalog(apiSettings,capability);
+    const entry=entries.find(e=>Object.entries(e.target).every(([k,v])=>body.target[k]===v));
+    if(!entry)throw fault('model_chat_target');
+    if(![body.system,body.prompt].every(v=>safeReadingText(v,secrets)))throw fault('model_chat_invalid');
+    const bytes=Buffer.from(body.png,'base64');
+    if(bytes.toString('base64')!==body.png)throw fault('model_chat_invalid');
+    const {makeMessages}=await import('./shot/wire.mjs');
+    let pieces;
+    try {
+      pieces=makeMessages({protocol:entry.config.protocol||'openai-chat',system:body.system,prompt:body.prompt,
+        kind:'vision',image:{mime:'image/png',bytes}});
+    } catch { throw fault('model_chat_invalid'); }
+    if(await readVision(entry,secrets,signal)!=='yes')throw fault('model_chat_target');
+    const current=await savedCatalog(apiSettings,capability);
+    if(!current.entries.some(e=>e.target.identity===entry.target.identity))throw fault('model_chat_target');
+    signal.throwIfAborted();
+    const messages=pieces.input??pieces.messages.filter(m=>m.role==='user');
+    return {text:await apiTurn(fetchImpl,entry,{system:body.system,messages},secrets,signal,true)};
+  }
   let codexRuntime;
   async function codex(method, args) {
     const { createCodexChatRuntime, CodexChatFault } = await import('./chat-codex.mjs');
@@ -191,19 +236,25 @@ export function createModelChatRoutes({ apiSettings, capability, getCodexRuntime
       if(result?.state!==expected)throw fault('model_chat_incomplete');
       return {state:expected};
     }
+    if(path===imagePath)return sendImage(req,signal);
+    const metadata=path===reasoningPath||path===visionPath;
     const body = path === turnPath ? await readTurn(req) : null;
-    const query = path === reasoningPath ? await readJson(req, 128) : undefined;
-    if (path === reasoningPath && (!shape(query, ['identity']) || typeof query.identity !== 'string' ||
+    const query = metadata ? await readJson(req, 128) : undefined;
+    if (metadata && (!shape(query, ['identity']) || typeof query.identity !== 'string' ||
         !/^[a-f0-9]{64}$/.test(query.identity))) throw fault('model_chat_invalid');
     const { entries, secrets, notice } = await savedCatalog(apiSettings, capability);
     signal.throwIfAborted();
-    if (path === reasoningPath) {
+    if (metadata) {
       const entry = entries.find(e => e.target.identity === query.identity);
       if (!entry) throw fault('model_chat_target');
+      if(path===visionPath)return {identity:query.identity,vision:await readVision(entry,secrets,signal)};
       return {identity:query.identity, reasoning:await readLevels(entry, secrets, signal)};
     }
     if (path === catalogPath) {
-      if (!native) return { choices: entries.map(entry => entry.target), ...(notice ? { notice } : {}) };
+      if (!native) {
+        const billing = entries.filter(e => e.billing).map(e => [e.target.identity, e.billing]);
+        return { choices: entries.map(entry => entry.target), ...(billing.length ? { billing: Object.fromEntries(billing) } : {}), ...(notice ? { notice } : {}) };
+      }
       const result = await codex('catalog', { signal });
       if (!Array.isArray(result?.choices) || result.choices.length>512 || !result.choices.every(target => targetShape(target) && target.kind === 'codex' &&
           Object.values(target).every(field => safeReadingText(field, secrets))) ||

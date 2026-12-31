@@ -16,14 +16,14 @@ export function readEndDay(form:HTMLFormElement,day:string){
   return input.value;
 }
 
-export function scheduleInputs({due,endDay,endTime}:TodoSchedule){
+export function scheduleInputs({due,endDay,endTime}:TodoSchedule,creating=false){
   // A native time input cannot display 24:00. Map the end's midnight to
   // the exclusive day boundary and label it when present.
   const end=endTime==='24:00'?'00:00':endTime;
-  return `<label>开始日期 <input type="date" name="day" value="${due?.slice(0,10) || ''}"></label>
+  return `<label>${creating?'计划日期':'开始日期'} <input type="date" name="day" value="${due?.slice(0,10) || ''}"></label>
     ${endDayInput(due?.slice(0,10),endDay)}
     <label>开始时间 <input type="time" name="clock" value="${due?.slice(11) || ''}"></label>
-    <label>结束时间 <input type="time" name="endTime" title="可选，00:00 表示结束日的 24:00" value="${end || ''}"></label>
+    <label>${creating?'结束时间（可选）':'结束时间'} <input type="time" name="endTime" title="可选，00:00 表示结束日的 24:00" value="${end || ''}"></label>
     <small data-midnight ${end==='00:00'?'':'hidden'}>至结束日 24:00</small>`;
 }
 

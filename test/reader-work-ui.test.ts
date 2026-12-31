@@ -2801,3 +2801,247 @@ test('PDF 页码调整后，模型对话与 Hermes 同步撤下旧页码，重�
  assert.equal(pages.label,'PDF 第 1—2 页');assert.equal(pages.label,label.textContent);
  assert.equal(pages.available!(),true);assert.equal(ai.calls.length,0);
 });
+
+test('书架主动添加先核验原文，沿用同一份项目绑定且不虚报已经阅读',async t=>{
+ const added:ShelfReading[]=[],seen:ShelfReading[]=[];
+ const h=fixture(undefined,{onShelfReading:r=>seen.push(r),bookShelf:{
+  isOnShelf:async()=>false,setOnShelf:async(entry,on)=>{if(on)added.push(entry);}
+ }});t.after(h.dispose);
+ await h.feature.pinWorkBook(W,A,'文档',()=>true);
+ await h.feature.pinWorkBook(W,A,'文档',()=>true);
+ assert.equal(added.length,2);assert.equal(added[0].workId,W);assert.ok(added[0].operationId);
+ assert.equal(added[0].workspaceId,added[1].workspaceId);assert.equal(seen.length,0);
+ await assert.rejects(h.feature.pinWorkBook(W,X,'错误资料',()=>true));
+ assert.equal(added.length,2);
+});
+
+test('阅读项目优先打开主书，另读参考文章后不丢失原书入口与返回位置',async t=>{
+ const h=fixture(),doc=h.dom.window.document,root=doc.createElement('main');doc.body.append(root);
+ const work=h.scopes.get(W)!.work;
+ const works:CatalogWork[]=[{id:W,record:{value:{...work,bookSourceId:A}},tasks:{value:[]},chats:{value:[]},
+   documents:{value:[A,B].map(id=>({id,title:{value:id===A?'主书':'参考'},kind:'child',sourceState:'verified',readerEligible:true}))},resume:{value:null}}];
+ const opens:string[][]=[];
+ const page=new WorkPage(root,{context:null,
+   catalog:{load:async()=>({works,continueWorks:[],recentTasks:{kind:'found',value:[]}})},
+   shelf:{start:()=>({next:async()=>({books:[],loading:false,more:false})}),open:async()=>{},
+    readBook:async(w,d,current)=>{if(current())opens.push([w,d]);},bookPosition:(w,d)=>h.feature.bookPosition(w,d)},
+   actions:{enter:async()=>{},resume:async()=>{},openDocument:async()=>{},task:async()=>{},create:async()=>{},linkDocument:async()=>{}}
+ });
+ t.after(()=>{page.dispose();h.dispose();});
+ const button=()=>root.querySelector<HTMLButtonElement>('[data-page-action=read-book]')!;
+ await page.refresh();await tick();assert.ok(button());assert.match(button().textContent!,/开始阅读/);
+ button().click();await tick();assert.deepEqual(opens,[[W,A]]);
+ await h.feature.openWorkSource(W,A);await tick();await h.feature.openWorkSource(W,B);await tick();
+ page.show({kind:'detail',workId:W,section:'tasks'});await page.refresh();await tick();
+ assert.match(button().textContent!,/继续阅读/);
+ assert.match(root.querySelector('[data-book-summary]')!.textContent!,/阅读项目/);
+ button().click();await tick();assert.deepEqual(opens.at(-1),[W,A]);
+});
+
+test('阅读页选中原文可先预览摘录，保存后从笔记建立当前项目的任务草稿',async t=>{
+ const writes:string[]=[],tasks:string[][]=[];
+ const h=fixture(undefined,{addReadingTask:async(w,draft,block)=>{tasks.push([w,draft,block]);}});t.after(h.dispose);
+ h.library.notesOutline=async()=>[{id:'20261119000000-chap001',text:'第一章',sourceHeadingId:null}];
+ h.library.saveReviewResponse=async(_w,_id,answer,current,verify)=>{
+   await verify?.();assert.ok(current());writes.push(answer.content);
+ };
+ const {element:root}=await h.openReading(W,A),doc=root.ownerDocument;
+ const field=root.querySelector('[data-reader-source-editor] .protyle-content')!;
+ const block='20261119000000-para001',text='先检查实际需要观察的问题。';
+ field.innerHTML='<div class="protyle-wysiwyg"><div data-type="NodeParagraph" data-node-id="'+block+'"><div contenteditable="true">'+text+'</div></div></div>';
+ const select=()=>{const range=doc.createRange();range.selectNodeContents(field.querySelector('[contenteditable]')!);
+  const selection=doc.getSelection()!;selection.removeAllRanges();selection.addRange(range);doc.dispatchEvent(new h.dom.window.Event('selectionchange'));};
+ select();const capture='[data-reader-quote]';
+ assert.ok(root.querySelector(capture+':not([hidden])'));h.click(root,capture);await tick();
+ assert.match(root.querySelector('[data-reader-adopt-preview]')!.textContent!,/检查实际/);
+ h.click(root,'[data-reader-adopt-cancel]');assert.equal(writes.length,0);
+ select();h.click(root,capture);await tick();h.click(root,'[data-reader-adopt-confirm]');await tick();
+ assert.equal(writes.length,1);assert.match(writes[0],/检查实际/);assert.equal(tasks.length,0);
+ h.click(root,'[data-reader-note-task]');await tick();assert.deepEqual(tasks,[[W,text,block]]);
+ const notes=root.querySelector('[data-reader-notes-editor]')!;
+ notes.dispatchEvent(new h.dom.window.Event('input',{bubbles:true}));
+ assert.equal(root.querySelector('[data-reader-note-task]'),null);
+});
+test('阅读页来自项目时保留原返回位置，来自书架时可以直接查看项目',async t=>{
+ const h=fixture(undefined,{openWorkDetail:async()=>{}});t.after(h.dispose);
+ await h.feature.openWorkSource(W,A,{label:'返回项目任务',projectId:W,open:async()=>{}});await tick();
+ const root=h.active(W).element;
+ assert.ok(root.querySelector('[data-reader-return]'));assert.equal(root.querySelector('[data-reader-open-work-detail]'),null);
+ await h.feature.openWorkSource(W,A,{label:'返回书架',showProject:true,open:async()=>{}});await tick();
+ assert.match(root.querySelector('[data-reader-open-work-detail]')!.textContent!,/查看项目/);
+ assert.ok(root.querySelector('.reader-toolbar > [data-reader-open-work-detail]'));
+});
+
+test('closing a notes-only split preserves the other split’s source anchor and chapter on native restore',async t=>{
+ const {h,reader,headings,jump,starts}=await journey(t);
+ const saved=structuredClone(reader.data),second=h.restore(saved);
+ await tick();
+ const workspaceId=[...h.native.keys()][0];
+ await jump(3);
+ const source=reader.element.querySelector<HTMLElement>('[data-reader-source-editor] .protyle-content')!;
+ source.scrollTop=362;
+ h.close(reader);
+ await tick();
+ const position=await h.feature.savedShelfPosition(workspaceId);
+ assert.equal(position.sourceChapterId,headings[3].id);
+ assert.equal(position.sourcePosition.scrollTop,362);
+ second.editors[1].protyle.contentElement!.scrollTop=119;
+ h.close(second);
+ const reopened=h.restore(saved);
+ await tick();
+ assert.equal(reopened.element.querySelector<HTMLSelectElement>('[data-reader-source-outline]')!.value,headings[3].id);
+ assert.deepEqual(reopened.editors.map(editor=>editor.protyle.contentElement!.scrollTop),[362,119]);
+ assert.equal(starts(),0);
+});
+
+test('a recycled native page at the same scroll offset updates the chapter by heading ID before close',async t=>{
+ const {h,reader,headings,jump,starts}=await journey(t);
+ await jump(1);
+ const source=reader.element.querySelector<HTMLElement>('[data-reader-source-editor] .protyle-content')!;
+ Object.defineProperty(source,'clientHeight',{value:420});
+ const heading=headings[3];
+ source.innerHTML='<div class="protyle-wysiwyg"><div data-node-index="842" data-type="NodeHeading" data-node-id="'+heading.id+'"></div></div>';
+ source.querySelector<HTMLElement>('[data-node-id]')!.getBoundingClientRect=()=>new h.dom.window.DOMRect(0,0,280,40);
+ assert.equal(source.scrollTop,0);
+ source.dispatchEvent(new h.dom.window.Event('scroll'));
+ h.close(reader);
+ const saved=await h.feature.savedShelfPosition([...h.native.keys()][0]);
+ assert.equal(saved.sourcePosition.blockId,heading.id);
+ assert.equal(saved.sourceChapterId,heading.id);
+ assert.equal(starts(),0);
+});
+
+test('shelf resume pins the original Work, source, notebook and offline review draft through tab replacement',async t=>{
+ const ai=await aiFixture();await ai.work.registerWork(W);await ai.work.registerWork(V);
+ ai.config={bridgeUrl:'http://127.0.0.1:8782',capabilityToken:''};
+ const events:ShelfReading[]=[];
+ const h=fixture(ai.serviceOptions,{onShelfReading:e=>{events.push(e);}});t.after(h.dispose);
+ const reader=await h.openReading(W,A),first={...events[0],kind:'document' as const};
+ const {workspaceId}=first,workspace=h.native.get(workspaceId)!;
+ const {StudyJournal,advanceStudy,startStudy}=await import('../src/reader/study-session.ts');
+ const article='只有原文 '+A,operationId=crypto.randomUUID();
+ const agent={connectionId:'hermes-a2a-local',installId:null,agentId:'reader',profile:'reading'};
+ const run:import('../src/reader/review-types.ts').StoredReview={
+  state:'ready',workId:W,sourceId:A,workspaceId,sourceTitle:'合成资料',sourceDigest:(await import('node:crypto')).createHash('sha256').update(article).digest('hex'),
+  operationId,reviewVersion:4,pairing:'bridge:'+'a'.repeat(64),
+  generatedBy:{agent,originChatId:'chat',runId:'run',generatedAt:'2026-01-01T00:00:00.000Z'},agent:{...agent,name:'阅读',identity:'b'.repeat(64)},
+  cards:[
+   {kind:'recall',format:'choice',question:'哪篇原文？',choices:['甲','乙','丙'],correctIndex:0,takeaway:'区分资料',answer:'甲',passage:'P1',quote:article},
+   {kind:'apply',format:'brief',question:'如何查阅这篇合成资料？',takeaway:'复查来源',answer:'回到原文',passage:'P1',quote:article}
+  ],ratings:['known',null]};
+ const key='reader-work-review-v1-'+W+'-'+A;
+ h.data.set(key,{schemaVersion:1,workId:W,sourceId:A,run});
+ await new StudyJournal(h.storage,W,workspace,run).save({...advanceStudy(startStudy({...run,ratings:[null,null]},'new')),draft:'切换前的作答原值'});
+ await h.feature.openWorkSource(W,B);h.close(reader);
+ await h.feature.openWorkSource(V,A);
+ const other={...events.at(-1)!,kind:'document' as const};
+ assert.deepEqual(await h.feature.savedShelfReviews(other,()=>true),{reviews:[],unavailable:false});
+ const {reviews,unavailable}=await h.feature.savedShelfReviews(first,()=>true);
+ assert.equal(unavailable,false);assert.equal(reviews[0]?.pending,1);assert.equal(ai.captured.length,0);
+ await assert.rejects(h.feature.reopenShelfReading(other,()=>true,undefined,reviews[0]));
+ assert.equal(h.active(V).element.querySelector('[data-reader-review-panel]'),null);
+ await h.feature.reopenShelfReading(first,()=>true,undefined,reviews[0]);await tick();
+ const root=h.active(W).element;
+ for(let i=0;i<50&&!root.querySelector('[data-reader-review-panel] textarea');i++)await tick();
+ assert.ok(root.querySelector('[data-reader-review-panel] textarea'),root.querySelector('[data-reader-review-panel]')?.textContent??'missing panel');
+ assert.equal(root.querySelector<HTMLTextAreaElement>('[data-reader-review-panel] textarea')!.value,'切换前的作答原值');
+ h.click(root,'[data-reader-review-close]');await tick();
+ assert.deepEqual((await h.feature.savedShelfReviews(first,()=>true)).reviews,reviews);
+ assert.equal(ai.calls.length+ai.creates.length,0);
+ h.data.delete(key);
+ await assert.rejects(h.feature.reopenShelfReading(first,()=>true,undefined,reviews[0]));
+ assert.equal(root.querySelector('[data-reader-review-panel]'),null);
+});
+
+test('a multi-file EPUB restores the exact repeated heading after a keyboard jump and close before native pagination returns',async t=>{
+ const h=fixture();t.after(h.dispose);
+ const {bookFile}=await import('./helpers/reader-epub-fixture.ts');
+ const {readEpub,epubMarkdown}=await import('../src/reader/epub.ts');
+ const file=await bookFile(zip=>{
+   const body=(part:string)=>'<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>'+part+'</h1>'+
+    Array.from({length:44},(_,i)=>'<h2>小节 '+i+'</h2><p>'+part+'正文 '+i+'</p>').join('')+'</body></html>';
+   zip.file('OPS/first.xhtml',body('第一章'));zip.file('OPS/second.xhtml',body('第二章'));
+ });
+ const doc=h.dom.window.document;
+ doc.documentElement.dataset.themeMode='dark';
+ const markdown=epubMarkdown(await readEpub(file,doc),new Map());
+ let parentId:string|null=null;
+ const headings=[...markdown.matchAll(/^(#+) (.+)$/gm)].map(([,level,text],i)=>{
+   const id='20261216000000-h'+String(i).padStart(6,'0');
+   const heading={id,text,level:level.length,parentId:level.length>1?parentId:null};
+   if(level.length===1)parentId=id;
+   return heading;
+ });
+ assert.equal(headings.length,90);
+ const target=headings.at(-1)!;
+ assert.equal(headings.filter(heading=>heading.text===target.text).length,2);
+ h.library.sourceOutline=async()=>structuredClone(headings);
+ const mount=h.sdk.createProtyle,opened:string[]=[];
+ let finish:(()=>void)|undefined;
+ h.sdk.createProtyle=(host,options)=>{
+   if(options.rootId===A)opened.push(options.blockId!);
+   if(options.blockId!==target.id||finish)return mount(host,options);
+   return mount(host,{...options,after:editor=>{finish=()=>options.after?.(editor);}});
+ };
+ const reader=await h.openReading(W,A),saved=structuredClone(reader.data);
+ const select=reader.element.querySelector<HTMLSelectElement>('[data-reader-source-outline]')!;
+ assert.equal(select.options.length,1);
+ select.focus();assert.equal(select.options.length,91);
+ select.value=target.id;select.dispatchEvent(new h.dom.window.Event('change'));await tick();
+ assert.ok(finish);
+ h.close(reader);
+ const next=h.restore(saved);await tick();
+ finish();await tick();
+ assert.deepEqual(opened,[A,target.id,target.id]);
+ assert.equal(next.element.querySelector<HTMLSelectElement>('[data-reader-source-outline]')!.value,target.id);
+ assert.equal(next.editors.length,2);
+ assert.ok(h.editors.every(e=>e.destroyed===Number(!next.editors.includes(e.editor))));
+});
+
+test('repeated narrow PDF and article swaps keep one live frame and release reader listeners and both editors on close',async t=>{
+ const h=fixture();t.after(h.dispose);
+ const win=h.dom.window,doc=win.document;
+ doc.documentElement.dataset.themeMode='dark';
+ const tracked=new Set<EventListenerOrEventListenerObject>();
+ const monitor=(target:EventTarget,names:string[])=>{
+   const add=target.addEventListener.bind(target),remove=target.removeEventListener.bind(target);
+   target.addEventListener=(name,fn,options)=>{
+     if(fn&&names.includes(name))tracked.add(fn);
+     add(name,fn,options);
+   };
+   target.removeEventListener=(name,fn,options)=>{
+     if(fn&&names.includes(name))tracked.delete(fn);
+     remove(name,fn,options);
+   };
+ };
+ monitor(doc,['visibilitychange','selectionchange','pointerdown','focusin']);
+ monitor(win,['focus','blur']);
+ const mount=h.sdk.createProtyle;
+ h.sdk.createProtyle=(host,options)=>{
+   const editor=mount(host,options);
+   monitor(editor.protyle.contentElement!,['scroll']);
+   return editor;
+ };
+ h.library.readPdfAttachment=async id=>id===A?{sourceDocumentId:A,attachmentDocumentId:'20261201000000-attach1',fileName:'长篇讲义.pdf',assetPath:'assets/synthetic.pdf'}:null;
+ let count=0;
+ for(let i=0;i<3;i++){
+   await h.feature.openWorkSource(W,A,undefined,undefined,'pdf');await tick();
+   const reader=h.active(W),root=reader.element;
+   const workspace=root.querySelector<HTMLElement>('[data-reader-workspace]')!;
+   Object.defineProperty(workspace,'clientWidth',{value:460});
+   h.click(root,'[data-reader-tab=materials]');await tick();
+   assert.equal(workspace.dataset.readerLayout,'compact');
+   const page=root.querySelector<HTMLInputElement>('[data-reader-pdf-page]')!;
+   if(i)assert.equal(page.value,'451');
+   page.value='451';root.querySelector('form[data-reader-pdf-jump]')!.dispatchEvent(new win.Event('submit',{cancelable:true}));
+   assert.equal(doc.querySelectorAll('iframe[data-reader-pdf-frame]').length,1);
+   assert.equal(root.querySelector('iframe')?.getAttribute('src'),'/assets/synthetic.pdf#page=451');
+   await h.feature.openWorkSource(W,B);await tick();
+   assert.equal(doc.querySelectorAll('iframe[data-reader-pdf-frame]').length,0);
+   if(!i)count=tracked.size;
+   assert.ok(count>2);assert.equal(tracked.size,count);
+   h.close(reader);await tick();
+   assert.equal(tracked.size,0);
+   assert.ok(h.editors.every(e=>e.destroyed===1));
+ }
+});

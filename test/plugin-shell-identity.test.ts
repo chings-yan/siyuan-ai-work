@@ -265,7 +265,7 @@ test('the SiYuan plugin settings command opens the owning full settings dialog',
  assert.equal(typeof p.openSetting,'function');p.openSetting();
  const dialog=doc.querySelector<HTMLElement>('.sac-settings-overlay');
  assert.equal(dialog?.dataset.hermesPlugin,name);
- assert.ok(dialog?.querySelector('[data-settings-action="hermes"]'));
+ assert.equal(dialog?.querySelector('[data-settings-action="agents"]')?.textContent,'模型与连接');
  assert.equal(dialog?.querySelector('[data-settings-action="ekko"]'),null);
 });
 
@@ -421,7 +421,7 @@ test('plugin settings open reading AI for a chosen Work and return from connecti
   reviewSettings.agentPreference = async () => ({agent:null,inherited:false});
   feature.reviews.generate = forbidden;
   plugin.openSetting();
-  const entry = doc.querySelector<HTMLButtonElement>('[data-settings-action="reading-ai"]');
+  const entry = doc.querySelector<HTMLButtonElement>('nav [data-settings-action="agents"]');
   assert.ok(entry, 'plugin-wide settings expose reading AI');
   entry.click();
   const panel = doc.querySelector<HTMLElement>('[data-reader-generation-settings]');
@@ -437,15 +437,17 @@ test('plugin settings open reading AI for a chosen Work and return from connecti
   assert.equal(panel.querySelector('[data-reader-generation-purpose]'),null);
   assert.ok(panel.querySelector('[data-reader-generation-source="api"]'));
   assert.doesNotMatch(panel.textContent || '',/内置生成规则/);
-  const connection = panel.querySelector<HTMLButtonElement>('[data-reader-generation-connection]')!;
-  connection.click();
-  const hermesPane = doc.querySelector<HTMLElement>('[data-settings-pane="hermes"]')!;
-  assert.equal(hermesPane.hidden, false);
+  assert.ok(panel.querySelector('.dx-trigger'));
+  doc.querySelector<HTMLButtonElement>('[data-model-tab=manage]')!.click();
+  doc.querySelector<HTMLButtonElement>('[data-model-connections] [data-settings-action=hermes]')!.click();
+  const hermesPane=doc.querySelector<HTMLElement>('[data-settings-pane=hermes]')!;
+  assert.equal(hermesPane.hidden,false);
+  hermesPane.querySelector<HTMLButtonElement>('[data-settings-action=agents]')!.click();
+  doc.querySelector<HTMLButtonElement>('[data-model-tab=choose]')!.click();
+  assert.equal(panel.isConnected,true);
+  assert.equal(workPicker.value,work);
   doc.querySelector<HTMLButtonElement>('[data-settings-action="close"]')!.click();
-  assert.equal(panel.isConnected, true);
-  assert.equal(workPicker.value, work);
-  assert.equal(doc.activeElement, connection);
-  panel.querySelector<HTMLButtonElement>('[data-reader-generation-close]')!.click();
+  assert.equal(panel.isConnected,false);
   assert.equal(doc.activeElement, previous);
 });
 
@@ -455,7 +457,10 @@ test('older SiYuan keeps existing settings without the Reader-only generation en
   const plugin = load(name);
   plugin.openSetting();
   assert.equal(doc.querySelector('[data-settings-action="reading-ai"]'), null);
-  assert.ok(doc.querySelector('[data-settings-action="hermes"]'));
+  doc.querySelector<HTMLButtonElement>('nav [data-settings-action=agents]')!.click();
+  assert.equal(doc.querySelector('[data-reader-generation-settings]'), null);
+  doc.querySelector<HTMLButtonElement>('[data-model-tab=manage]')!.click();
+  assert.ok(doc.querySelector('[data-settings-action=hermes]'));
 });
 
 test('shipping Workbench opens documents and chat with the external task module detached', async t=>{

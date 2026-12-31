@@ -197,3 +197,114 @@ test('从标签输入处仅清空本项或核对后删除全局标签，取消�
   assert.equal(input.value,'新标签');assert.deepEqual(changes,['工作']);
   input.click();assert.equal(f.get(remove),null);
 });
+
+test('标签筛选固定新建和管理入口，原名带入搜索并可用回车选中，管理不改变筛选',async t=>{
+  const {root,store,click,get,fill,doc,dom}=fixture(t);
+  const {openTagFilter}=await import('../src/work/task-project-filter.ts');
+  root.classList.add('sac-work-page');
+  root.innerHTML='<button id="trigger">全部标签</button>';
+  const btn=root.querySelector('button')!;
+  const open=()=>openTagFilter(btn,['工作'],'工作',new Map(),()=>assert.fail(),()=>{},
+    (name?:string)=>openTaskColors(btn,store,['工作'],'工作',undefined,false,name));
+  open();fill('[data-task-project-menu] input','面试');
+  click('[data-tag-action=add]');await tick();
+  assert.equal(root.querySelector('[data-task-project-menu]'),null);
+  const input=get('[data-find-tag]') as HTMLInputElement;
+  assert.equal(doc.activeElement,input);assert.equal(input.value,'面试');
+  input.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+  assert.equal(get('[data-tag-title]').textContent,'面试');
+  click('[data-save]');await tick();
+  assert.ok((await store.read()).colors.has('面试'));
+  open();click('[data-tag-action=manage]');await tick();
+  assert.equal(get('[data-tag-title]').textContent,'工作');
+  click('[data-new-label]');
+  assert.equal(doc.activeElement,get('[data-find-tag]'));
+  fill('[data-find-tag]','排期');click('[data-new-label]');
+  assert.equal(get('[data-tag-title]').textContent,'排期');
+  click('[data-dismiss]');
+  assert.equal(doc.activeElement,btn);
+});
+
+function managed(t:test.TestContext){
+  const f=fixture(t);
+  const writes:string[]=[];
+  const make=()=>new TaskColors(f.db,'test',()=>({
+    read:async()=>({schema:1,scopes:[],items:{}}),
+    replaceCategory:async from=>{writes.push(from);return {schema:1,scopes:[],items:{}};}
+  }));
+  const store=make();
+  t.after(()=>store.dispose());
+  return {...f,other:f.store,store,writes,make};
+}
+
+test('删除未设色的默认标签后，另一个旧窗口不能将它带回，其他编辑可合并',async t=>{
+  const {store,other,db}=managed(t);
+  const ok=()=>true,stale=await other.read();
+  await store.replace(await store.read(),'健康',undefined,new Set(),ok);
+  await assert.rejects(other.save(stale,'smart',new Map([['健康','#556677']]),ok),/其他窗口/);
+  assert.equal(db.writes,1);
+  assert.ok(!other.defaults().includes('健康'));
+  await other.save(stale,'smart',new Map([['工作','#112233']]),ok);
+  assert.ok(!other.defaults().includes('健康'));
+  await other.save(await other.read(),'smart',new Map([['健康','#556677']]),ok);
+  assert.ok(other.defaults().includes('健康'));
+});
+
+test('并发移除不同默认标签不互相阻塞，目标已被删除时须重新确认',async t=>{
+  const {store,make,writes}=managed(t);
+  const second=make();
+  t.after(()=>second.dispose());
+  const ok=()=>true,first=await store.read(),stale=await second.read();
+  await store.replace(first,'健康',undefined,new Set(),ok);
+  await second.replace(stale,'学习',undefined,new Set(),ok);
+  await assert.rejects(store.replace(first,'工作','学习',new Set(),ok),/变化/);
+  assert.deepEqual(writes,['健康','学习']);
+  assert.deepEqual(store.defaults(),['工作','生活']);
+});
+
+test('保存后恢复默认色只改变色值，自建标签在任务输入里仍可选，删除确认说明边界',async t=>{
+  const {root,store,click,fill,get,writes}=managed(t);
+  root.innerHTML=colorButton+categoryInput('category');
+  const open=async()=>{openTaskColors(get('[data-color-settings]'),store,[]);await tick();};
+  await open();
+  fill('[data-find-tag]','校对');click('[data-tag="校对"]');fill('[data-hex]','#451287');
+  click('[data-save]');await tick();
+  await open();click('[data-tag="校对"]');click('[data-auto]');click('[data-save]');await tick();
+  assert.equal((await store.read()).colors.get('校对'),categoryDefault('校对'));
+  const input=root.querySelector<HTMLInputElement>('[name=category]')!;
+  bindCategory(input,[],store);input.click();click('[role=option][data-value="校对"]');
+  assert.equal(input.value,'校对');
+  await open();click('[data-tag="校对"]');click('[data-delete]');await tick();
+  assert.match(get('[data-tag-review]').textContent!,/0 项任务.*项目标签.*思源/);
+  click('[data-back]');click('[data-dismiss]');
+  assert.deepEqual(writes,[]);
+});
+
+test('管理和任务输入优先命中第 500 个同前缀标签，候选不扩容',async t=>{
+  const {root,store,click,fill,get}=managed(t);
+  root.innerHTML=colorButton+categoryInput('category');
+  const names=[...Array.from({length:499},(_,i)=>'调研'+i),'调研'];
+  openTaskColors(get('[data-color-settings]'),store,names);await tick();
+  fill('[data-find-tag]','调研');
+  assert.equal(get('[data-tag]').dataset.tag,'调研');
+  assert.equal(root.querySelectorAll('[data-tag]').length,24);
+  click('[data-dismiss]');
+  const input=root.querySelector<HTMLInputElement>('[name=category]')!;
+  bindCategory(input,names,store);fill('[name=category]','调研');
+  assert.ok(get('[role=option][data-value="调研"] [data-delete-tag]'));
+  assert.ok(root.querySelectorAll('[role=option]').length<=25);
+});
+
+test('历史隐藏与已设颜色冲突时，输入名称不会自动恢复，显式恢复保留原色',async t=>{
+  const {root,db,store,get,fill,click}=managed(t);
+  db.data={schema:1,mode:'smart',colors:[['健康','#004499']],hidden:['健康']};
+  root.innerHTML=colorButton;
+  openTaskColors(get('[data-color-settings]'),store,[]);await tick();
+  assert.equal(root.querySelector('[data-tag="健康"]'),null);
+  fill('[data-find-tag]','健康');click('[data-tag="健康"]');
+  click('[data-save]');await tick();
+  assert.equal(db.writes,0);assert.ok(get('[data-hidden-tag]'));
+  click('[data-restore]');click('[data-save]');await tick();
+  assert.equal(db.writes,1);assert.equal(store.tint('健康'),'#004499');
+  assert.ok(store.defaults().includes('健康'));
+});

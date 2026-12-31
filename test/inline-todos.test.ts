@@ -29,7 +29,7 @@ function fixture(t:TestContext,seed:TodoSeed={},holds:{read?:Promise<void>;write
     async notebooks(){return [];},async document(){return null;},async createInbox(){throw Error();},
     async list(q){
       count.queries++;
-      return rows.filter(r=>r.done===q.done&&(!q.search||r.title.includes(q.search))&&
+      return rows.filter(r=>(q.done===undefined||r.done===q.done)&&(!q.search||r.title.includes(q.search))&&
         (q.ids?.includes(r.id)||q.scopes?.some(s=>s.id===rootId))).slice(0,q.limit);
     },
     async get(id){return rows.find(r=>r.id===id)??null;},
@@ -67,7 +67,7 @@ function fixture(t:TestContext,seed:TodoSeed={},holds:{read?:Promise<void>;write
     const ev=new dom.window.KeyboardEvent('keydown',{key,cancelable:true,bubbles:true});
     get(selector).dispatchEvent(ev);return ev.defaultPrevented;
   };
-  return {host,doc,panel,count,get,click,type,idle,press,changed,opened,origin,kernel};
+  return {host,doc,panel,count,get,click,type,idle,press,changed,opened,origin,kernel,api};
 }
 
 test('内嵌任务没有弹窗、焦点陷阱或自动聚焦，打开思源原文后保留列表',async t=>{
@@ -105,7 +105,7 @@ test('内嵌工作组任务保留筛选、分类和本地搜索，收集箱独�
   assert.equal(f.get('[data-heading]').textContent,'读书 · 任务');
   assert.equal(f.get('[data-results]').textContent?.includes('未分配的事项'),false);
   assert.deepEqual(f.panel.snapshot(),{view:'all',category:'写作',keyword:'书摘'});
-  await f.click('[data-to=end-search]');await f.click('[data-tab=done]');
+  await f.click('[data-to=end-search]');await f.click('[data-status=done]');
   assert.equal(f.panel.snapshot().view,'done');
   assert.equal(f.panel.snapshot().keyword,undefined);
   assert.deepEqual(f.changed,[]);
@@ -114,6 +114,7 @@ test('内嵌工作组任务保留筛选、分类和本地搜索，收集箱独�
   assert.equal(inbox.get('[data-heading]').textContent,'收集箱');
   assert.match(inbox.get('[data-results]').textContent!,/未分配/);
   assert.doesNotMatch(inbox.get('[data-results]').textContent!,/书摘讨论/);
+  await inbox.click('[data-to=new-task]');
   inbox.type('[data-title]','已归属精读');
   await inbox.click('[data-to=assign]');
   inbox.type('[data-add-work]',work,'change');
@@ -127,7 +128,8 @@ test('静默回收与用户导航均不丢弃未提交标题、编辑和保存�
   const f=fixture(t,{view:'all'},{write:new Promise<void>(resolve=>{release=resolve;})});
   t.after(()=>release());
   await f.idle();
-  f.type('[data-title]','待保存的标题');
+  await f.click('[data-to=new-task]');
+  f.type('[data-title]','待保存的标题');await f.click('[data-to=dismiss-add]');
   assert.equal(f.panel.canLeave(true),false);assert.equal(f.get('[data-todo-notice]').textContent,'');
   assert.equal(f.panel.canLeave(),false);assert.match(f.get('[data-todo-notice]').textContent!,/添加/);
   assert.equal(f.get('[data-title]').value,'待保存的标题');
@@ -136,6 +138,7 @@ test('静默回收与用户导航均不丢弃未提交标题、编辑和保存�
   await f.click('[data-to=edit]');
   assert.equal(f.panel.canLeave(),false);assert.match(f.get('[data-todo-notice]').textContent!,/保存或取消/);
   await f.click('[data-to=cancel]');assert.equal(f.panel.canLeave(),true);
+  await f.click('[data-to=new-task]');
   f.type('[data-title]','明天 保存后可离开');f.get('.to-submit').click();
   await tick();
   assert.equal(f.panel.canLeave(),false);assert.match(f.get('[data-todo-notice]').textContent!,/保存/);
@@ -191,11 +194,12 @@ test('来源、重要、计划日期切换后恢复，移除的来源或失效�
 
 test('只有备注或星标的输入也会保护草稿，放弃后可立即回收任务面板',async t=>{
   const f=fixture(t);await f.idle();
-  await f.click('[data-to=schedule]');
+  await f.click('[data-to=new-task]');
   f.type('[data-add] [name=note]','只输入了备注');
   assert.equal(f.panel.canLeave(),false);
   await f.click('[data-to=discard-draft]');
   assert.equal(f.panel.canLeave(),true);
+  await f.click('[data-to=new-task]');
   await f.click('[data-add] [name=important]');
   assert.equal(f.panel.canLeave(),false);
   await f.click('[data-to=discard-draft]');
@@ -265,34 +269,37 @@ test('损坏或与列表不兼容的动态日期条件不扩大任务范围',asy
   }
 });
 
-test('在今天新建明天的项目任务，回到未完成列表即可看到，不跳转收集箱',async t=>{
+test('在今天新建明天的项目任务，查看任务后保留原筛选与项目',async t=>{
   const f=fixture(t,{view:'today',layout:'list'});
   await f.idle();
+  await f.click('[data-to=new-task]');
   f.type('[data-title]','明天核对方案');
   await f.click('[data-to=assign]');
   f.type('[data-add-work]',work,'change');
   await f.click('.to-submit');
   assert.deepEqual(f.changed,[]);
-  assert.equal(f.panel.snapshot().view,'all');
-  const task=f.get('[data-id="'+key(98)+'"]');
-  assert.match(task.textContent!,/核对方案/);
-  assert.equal(task.querySelector('[data-item-work]')?.getAttribute('data-item-work'),work);
-  assert.equal(task.querySelector('time')?.dateTime,dayOffset(1));
+  assert.equal(f.panel.snapshot().view,'today');
+  await f.click('[data-to=view-added]');
+  assert.equal(f.panel.snapshot().view,'today');
+  assert.deepEqual(f.changed,[]);
+  assert.deepEqual(f.opened,[key(98)]);
+  assert.equal((await f.kernel.get(key(98)))?.title,'核对方案');
+  assert.equal(f.get('[data-task-project-filter]').textContent,'全部项目');
+  assert.deepEqual((await f.api.read()).items[key(98)],{rootId,box,workId:work,due:dayOffset(1),deadline:''});
 });
 
-test('加号在原页打开浮窗，关闭、取消和 Esc 撤回本次输入并保留原快捷草稿',async t=>{
+test('新建在原页打开浮窗，关闭、取消和 Esc 保留未提交的草稿',async t=>{
   const f=fixture(t,{view:'inbox'});await f.idle();
   const item=f.get('article');
   for(const close of ['[data-to=dismiss-task]','[data-to=dismiss-add]','Escape']){
-    const initial=close==='Escape'?'一条草稿':'';
-    f.type('[data-title]',initial);
-    await f.click(initial?'[data-to=schedule]':'.to-submit');
+    await f.click('[data-to=new-task]');
     assert.ok(f.get('dialog[data-task-window=add][open] [data-title]'));
     assert.equal(f.doc.activeElement,f.get('[data-title]'));
     f.type('[data-title]','仅本次临时内容');
     if(close==='Escape')f.press('[data-title]',close);
     else await f.click(close);
-    assert.equal(f.get('[data-title]').value,initial);
+    assert.equal(f.get('[data-title]').value,'仅本次临时内容');
+    assert.equal(f.doc.activeElement,f.get('[data-to=new-task]'));
     assert.equal(f.get('article'),item);
     assert.equal(f.get('dialog'),null);
     assert.equal(f.count.saved,0);
@@ -344,15 +351,16 @@ test('显示内容独立于筛选，隐藏备注和分类不重读任务，支�
   assert.equal(f.count.queries,reads);assert.equal(f.count.saved,0);
 });
 
-test('收集箱的创建字段在筛选列表之前，改变草稿属性不触发列表查询',async t=>{
+test('收集箱只在浮层中设置归属，改变草稿属性不触发列表查询',async t=>{
   const f=fixture(t,{view:'inbox'});await f.idle();
-  const form=f.get('form[data-add]'),filter=f.get('[data-category-filter]'),count=f.count.queries;
-  assert.equal(form.getAttribute('aria-label'),'新建任务');
-  assert.ok(form.compareDocumentPosition(filter)&4);assert.ok(!form.contains(filter));
-  assert.ok(form.querySelector('[data-assign-controls]'));
+  const count=f.count.queries;
+  assert.equal(f.host.querySelector('[data-main] [data-add]'),null);
+  assert.ok(f.get('[data-task-scope] [data-tag-filter]'));
+  await f.click('[data-to=new-task]');
+  assert.ok(f.get('dialog [data-add] [data-assign-controls]'));
   f.type('[data-title]','开会');f.type('[data-add] [name=category]','工作');
   assert.equal(f.count.queries,count);
-  assert.equal(f.get('[data-list-label]').textContent,'筛选列表');
+  assert.equal(f.get('[data-list-label]').textContent,'筛选');
 });
 
 test('任务页原地切换项目，保留标签和填写中的草稿，不增加订阅',async t=>{
@@ -366,18 +374,23 @@ test('任务页原地切换项目，保留标签和填写中的草稿，不增�
   assert.equal(f.get('[data-task-project-filter]'),picker);
   assert.equal(picker.textContent,'精读');
   assert.equal(f.get('[data-heading]').textContent,'任务');
-  assert.equal(f.get('[data-add-work]').value,work);
+  await f.click('[data-to=new-task]');
+  assert.equal(f.get('[data-add-work]').value,'');
+  assert.equal(f.get('[data-add] [name=category]').value,'');
+  f.type('[data-add-work]',work,'change');
   f.type('[data-add] [data-title]','先写下的草稿');
+  await f.click('[data-to=dismiss-add]');
   assert.ok(f.panel.applyProjectScope(()=>otherGroup));await f.idle();
   assert.equal(picker.textContent,'课程');
-  assert.equal(f.get('[data-category-filter]').value,'写作');
+  assert.equal(f.get('[data-tag-filter]').textContent,'#写作');
   assert.equal(f.get('[data-add] [data-title]').value,'先写下的草稿');
   assert.equal(f.get('[data-add-work]').value,work);
   assert.equal(f.host.querySelectorAll('article[data-id]').length,0);
   assert.equal(f.count.listen,listeners);
   assert.equal(f.count.saved,0);
   assert.deepEqual(f.changed,[]);
-  f.type('[data-add] [data-title]','');
+  await f.click('[data-to=new-task]');f.type('[data-add] [data-title]','');
+  f.type('[data-add-work]','','change');await f.click('[data-to=dismiss-add]');
   assert.ok(f.panel.applyProjectScope(()=>undefined));await f.idle();
   assert.equal(picker.textContent,'全部项目');
   assert.equal(f.get('[data-add-work]').value,'');

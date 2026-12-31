@@ -1,6 +1,7 @@
 import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
+import {assertTaskCreation} from './task-create-contract.ts';
 import {CalendarPanel} from '../src/work/calendar-panel.ts';
 import type {PlanIntent} from '../src/work/calendar-schedule.ts';
 import {TodoService,type TodoState} from '../src/todos/service.ts';
@@ -207,6 +208,8 @@ test('主页快速新增沿用所选日期，不读取排期或活动，取消�
   assert.equal(f.get('.plan-board'),null);
   await tick();
   f.input('title').value='确认议程';
+  assert.equal(f.input('allDay').checked,true);
+  await f.click('[name=allDay]');
   f.change('start','15:15');
   await f.act('save');
   assert.equal(f.stats.history,0);assert.equal(f.queries.length,0);
@@ -215,6 +218,9 @@ test('主页快速新增沿用所选日期，不读取排期或活动，取消�
   assert.equal(f.disk.state.items[key(3)].endTime,'16:15');
   assert.equal(f.stats.closed,1);assert.equal(f.stats.refresh,1);
   assert.equal(f.get('dialog'),null);assert.equal(f.doc.activeElement?.id,'home');
+  assert.equal(f.get('[data-create-receipt] [data-view-task]').dataset.viewTask,key(3));
+  await f.click('[data-view-task]');assert.equal(f.stats.opened,key(3));
+  assert.equal(f.get('[data-create-receipt]'),null);
   const cancelled=fixture(t,true,false,{kind:'new'},day);
   await cancelled.act('cancel');
   assert.equal(cancelled.stats.closed,1);assert.equal(cancelled.stats.refresh,0);
@@ -341,7 +347,7 @@ test('日历新增与快录共享任务详情，归属按需读取并复核，�
   await f.act('save');
   assert.deepEqual(calls,[undefined,workId]);
   assert.equal(f.rows[2].title,'阅读');
-  assert.deepEqual(f.disk.state.items[key(3)],{rootId,box,workId,due:day+'T09:00',endTime:'10:00',deadline:'',important:true,note:'归纳\n两个框架'});
+  assert.deepEqual(f.disk.state.items[key(3)],{rootId,box,workId,due:day,deadline:'',important:true,note:'归纳\n两个框架'});
   const inbox=fixture(t,true,false,{kind:'new'},day,works);await tick();
   inbox.input('title').value='直接添加';
   await inbox.act('save');
@@ -488,7 +494,7 @@ test('日历新建可分别填写计划和截止日期，错误组合保留输�
   assert.equal(f.get<HTMLDetailsElement>('.to-time-options').open,true);
   f.change('deadlineDay',tomorrow);f.change('deadlineClock','17:00');f.change('repeat','monthly');
   await f.act('save');
-  assert.deepEqual(f.disk.state.items[key(3)],{box,rootId,due:day+'T09:00',endTime:'10:00',deadline:tomorrow+'T17:00',reminder:'deadline',repeat:'monthly'});
+  assert.deepEqual(f.disk.state.items[key(3)],{box,rootId,due:day,deadline:tomorrow+'T17:00',reminder:'deadline',repeat:'monthly'});
 });
 
 test('无截止的计划移出并撤销后仍无截止，同时恢复提醒和重复设置',async t=>{
@@ -1330,4 +1336,30 @@ test('日历完成父任务前列出子任务，取消不写入，明确全选�
   assert.equal(f.rows[0].done,true);assert.equal(f.rows[1].done,true);
   await f.act('undo');
   assert.equal(f.rows[0].done,false);assert.equal(f.rows[1].done,false);
+});
+
+test('日历时段只预填计划时间，独立设置截止和标签后保留原日历条件及查看入口',async t=>{
+  const f=fixture(t,true,false,{kind:'day',category:'筛选标签'},day);
+  await tick();
+  const before=f.panel.snapshot();
+  const slot=f.get('[data-slot="'+day+'"]');
+  slot.getBoundingClientRect=()=>new f.dom.window.DOMRect(0,0,150,1440);
+  slot.dispatchEvent(new f.dom.window.MouseEvent('click',{bubbles:true,clientY:706}));await tick();
+  const form=assertTaskCreation(f.doc);
+  assert.equal(f.input('date').value,day);
+  assert.equal(f.input('start').value,'11:45');
+  assert.equal(f.input('end').value,'12:45');
+  assert.equal(f.input('category').value,'');
+  assert.equal(f.input('deadlineDay').value,'');
+  f.change('deadlineDay',tomorrow);f.change('deadlineClock','17:25');
+  f.input('title').value='讨论提纲';f.input('category').value='新标签';
+  form.requestSubmit();form.requestSubmit();await tick();
+  assert.equal(f.stats.creates,1);
+  assert.deepEqual(f.disk.state.items[key(3)],{box,rootId,due:day+'T11:45',endTime:'12:45',
+    deadline:tomorrow+'T17:25',category:'新标签'});
+  assert.deepEqual(f.panel.snapshot(),before);
+  assert.equal(f.get('[data-view-task]').dataset.viewTask,key(3));
+  await f.click('[data-view-task]');
+  assert.equal(f.stats.opened,key(3));
+  assert.equal(f.stats.creates,1);
 });

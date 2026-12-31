@@ -2,7 +2,7 @@ import {toggleReviewed} from '../todos/completion-review.ts';
 import {taskStyle} from './task-tint.ts';
 import {rowTime,rowTimeText,sameOccurrence} from '../todos/timing.ts';
 import {repeatReceipt,scheduleRules,taskLabels} from '../todos/labels.ts';
-import {todayKey} from '../todos/date.ts';
+import {dayOffset,todayKey} from '../todos/date.ts';
 import {projectTodos,scopesOf,within} from '../todos/projection.ts';
 import type {TodoMeta,TodoService} from '../todos/service.ts';
 import type {NativeTodo, TodoSeed, VerifyGroupWork, WorkGroupScope} from '../todos/types.ts';
@@ -10,7 +10,7 @@ import {taskFocusButton,updateTaskFocusButton,taskFocusError,type TaskFocusPort}
 import {projectStyle} from './project-color.ts';
 import {pageIcon} from './page-icons.ts';
 
-const views = {all:'最近', today:taskLabels.today, inbox:taskLabels.inbox};
+const views = {all:'近 7 天新增', today:taskLabels.today, inbox:taskLabels.inbox};
 type View = keyof typeof views;
 type Preview = {task: NativeTodo;meta?:TodoMeta};
 export interface HomeTodoPort {
@@ -24,7 +24,14 @@ export interface HomeTodoPort {
 const limit=3;
 const allTasksLabel='进入任务列表';
 const escape=(s:string)=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]!);
-const empty={all:'暂时没有未完成的任务。',today:taskLabels.emptyToday+'。',inbox:'收集箱已清空。未分配项目的任务会显示在这里。'};
+const empty={all:'近 7 天没有新增的未完成任务。',today:taskLabels.emptyToday+'。',inbox:'收集箱已清空。未分配项目的任务会显示在这里。'};
+
+// SiYuan block IDs start with the local creation time (YYYYMMDDhhmmss).
+function recentTaskIds(){
+  const today=todayKey();
+  const midnight=(offset:number)=>dayOffset(offset,today).replaceAll('-','')+'000000-0000000';
+  return {from:midnight(-6),before:midnight(1)};
+}
 
 // The Home preview is independent of the legacy task integration. It never
 // retains a copy of the journal, or starts a query for each workspace.
@@ -96,7 +103,7 @@ export class HomeTodos {
   }
   markup(compact=false):string {
     const tabs=Object.entries(views).filter(([key])=>!compact||key!=='inbox').map(([key,title])=>
-      `<button type="button" data-page-action="todo-filter" data-todo-view="${key}" aria-pressed="${key===this.view}" title="${key==='all'?'最近创建的未完成任务':key==='today'?taskLabels.todayHint:'未分配项目'}">${title}</button>`).join('');
+      `<button type="button" data-page-action="todo-filter" data-todo-view="${key}" aria-pressed="${key===this.view}" title="${key==='all'?'今天和前 6 天创建的未完成任务，按创建时间从新到旧排列':key==='today'?taskLabels.todayHint:'未分配项目'}">${title}</button>`).join('');
     return `<section data-home-todos aria-label="${taskLabels.tasks}">
       <div class="sac-todo-bar"><h2>${taskLabels.tasks}</h2>
         <div class="sac-todo-views" role="group" aria-label="筛选任务">${tabs}</div>
@@ -114,7 +121,9 @@ export class HomeTodos {
     if(this.failure)return '<div role="status">任务暂时无法读取。<button type="button" data-page-action="todo-retry">重试</button></div>';
     if(this.loading && !this.rows.length)return '<div role="status">正在读取任务…</div>';
     const status=this.status?`<div role="status" class="sac-todo-status">${escape(this.status)}${this.undo?'<button type="button" data-page-action="todo-undo" '+(this.writing?'disabled':'')+'>撤销</button>':''}</div>`:'';
-    const message=this.more?`点「${allTasksLabel}」查找更早的任务。`:this.category!==undefined?'没有符合标签的任务。':this.group&&this.view==='all'?'本组没有未完成的任务。':empty[this.view];
+    const message=this.more?`点「${allTasksLabel}」查找更早的任务。`:
+      this.view==='all'?(this.group?'本组':'')+(this.category!==undefined?'近 7 天没有新增且符合标签的未完成任务。':empty.all):
+      this.category!==undefined?'没有符合标签的任务。':empty[this.view];
     const today=todayKey();
     const rows=this.rows.map(({task,meta})=>{
       const {workId,important,category}=meta??{};
@@ -145,11 +154,6 @@ export class HomeTodos {
     const id=active?.closest<HTMLElement>('[data-home-todo]')?.dataset.homeTodo;
     for(const button of this.root.querySelectorAll<HTMLElement>('[data-todo-view]'))
       button.setAttribute('aria-pressed',String(button.dataset.todoView===this.view));
-    const add=this.root.querySelector<HTMLButtonElement>('[data-home-todos] [data-page-action=todo-add]');
-    if(add){
-      add.disabled=(this.group?.choices??this.group?.works)?.size===0;
-      add.title=add.disabled?'请先新建项目或切换分组':taskLabels.create;
-    }
     const inbox=this.root.querySelector<HTMLButtonElement>('[data-todo-view=inbox]');
     if(inbox){
       inbox.title=this.group?'打开独立收集箱，查看未分配项目的任务':'未分配项目';
@@ -172,7 +176,7 @@ export class HomeTodos {
 
   refresh(added=false):void {
     if(this.disposed)return;
-    if(added){this.view='all';this.rows=[];this.clearReceipt();}
+    if(added)this.clearReceipt();
     this.version++;
     if(!this.visible())return;
     this.loading=true;this.failure=false;
@@ -187,7 +191,8 @@ export class HomeTodos {
       const state=await this.port.service.read();
       if(!current())return;
       const size=this.expanded?limit+20:limit;
-      const page=await projectTodos(this.port.service.kernel,state,{view,limit:size+1,category:this.category,group:this.group},current);
+      const page=await projectTodos(this.port.service.kernel,state,{view,limit:size+1,category:this.category,group:this.group,
+        idRange:view==='all'?recentTaskIds():undefined},current);
       if(!current())return;
       if(this.undo){
         const {task,workId}=this.undo,meta=state.items[task.id];
@@ -227,9 +232,10 @@ export class HomeTodos {
       return true;
     }
     if(!target.closest('[data-home-todos]'))return false;
-    if(action==='todos'||action==='todo-add'){
-      if(action==='todo-add'&&(this.group?.choices??this.group?.works)?.size===0)return true;
-      this.port.open({view:this.view==='inbox'?undefined:this.view,compose:action==='todo-add',workNames:this.names(),...this.group&&{group:this.group},...this.category!==undefined&&{category:this.category}});
+    if(action==='todo-add'){
+      this.port.open({compose:true,workNames:this.names()});
+    }else if(action==='todos'){
+      this.port.open({view:this.view==='inbox'?undefined:this.view,compose:false,workNames:this.names(),...this.group&&{group:this.group},...this.category!==undefined&&{category:this.category}});
     }else if(action==='todo-filter'){
       const key=target.dataset.todoView;
       // The inbox has no workspace owner. Keep the linked preview in place

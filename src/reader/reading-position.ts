@@ -1,6 +1,10 @@
 import type {ReaderHeading} from './contracts.ts';
 import type {ReaderScrollAnchor} from './ui-state.ts';
 
+export function sameReadingAnchor(a:ReaderScrollAnchor,b:ReaderScrollAnchor){
+  return a.blockId===b.blockId&&a.offset===b.offset&&a.scrollTop===b.scrollTop;
+}
+
 // SiYuan can restore an editor while the tab is hidden or still narrow.
 // Keep the paragraph and offset through reflow, but never override a newer
 // scroll. Store only coordinates, never a reference to a recycled block.

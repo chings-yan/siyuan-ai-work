@@ -92,7 +92,7 @@ test('放大日历的日周月、待安排、使用记录的待办随组和分�
   assert.deepEqual(f.stats.verified,[]);
 });
 
-test('快速新增仅列组内工作区，需要明确选择，保留时间和分类，保存前核对一次',async t=>{
+test('快速新增仅列组内工作区，归属和标签留空，保留明确选择的日期和标签，保存前核对一次',async t=>{
   const f=await mount(t,{kind:'new',group:reading,category:'整理'});
   assert.equal(f.stats.reads,1);assert.equal(f.queries.length,0);
   assert.equal(f.get('img'),null);
@@ -102,10 +102,9 @@ test('快速新增仅列组内工作区，需要明确选择，保留时间和�
   f.input('category').click();
   const work=f.doc.querySelector<HTMLSelectElement>('[name=work]')!;
   assert.deepEqual([...work.options].map(o=>o.value),['',a,b]);
-  f.input('title').value='整理第二章';
-  await f.click('[data-plan=save]');
-  assert.equal(f.stats.creates,0);
-  assert.equal(f.doc.activeElement,work);
+  assert.equal(work.value,'');
+  assert.equal(f.input('category').value,'');
+  f.input('title').value='整理第二章';f.input('category').value='整理';
   work.append(new f.doc.defaultView!.Option('外部',other));work.value=other;
   await f.click('[data-plan=save]');
   assert.equal(f.stats.creates,0);assert.deepEqual(f.stats.verified,[]);
@@ -114,22 +113,29 @@ test('快速新增仅列组内工作区，需要明确选择，保留时间和�
   assert.equal(f.stats.creates,1);assert.deepEqual(f.stats.verified,[b]);
   const saved=f.stats.state.items[key(9)];
   assert.equal(saved.workId,b);assert.equal(saved.category,'整理');
-  assert.equal(saved.due,date+'T09:00');assert.equal(saved.endTime,'10:00');
+  assert.equal(saved.due,date);assert.equal(saved.endTime,undefined);assert.equal(saved.deadline,'');
   assert.equal(f.get('dialog'),null);
 });
 
-test('唯一未分组工作区自动带入，保留新增项，空组不写入收集箱',async t=>{
+test('唯一项目和空组都不自动分配，回执可查看任务且日历保持分组筛选',async t=>{
   const f=await mount(t,{kind:'day',group:solo});
   await f.click('[data-plan=new]');
-  assert.equal(f.input('work').value,a);
+  assert.equal(f.input('work').value,'');
   f.input('title').value='新安排';
   await f.click('[data-plan=save]');
-  assert.deepEqual(f.ids(),[key(1),key(9)]);
-  assert.equal(f.stats.state.items[key(9)].workId,a);
+  assert.deepEqual(f.ids(),[key(1)]);
+  assert.equal(f.stats.state.items[key(9)].workId,undefined);
+  assert.deepEqual(f.stats.verified,[]);
+  assert.match(f.get('.plan-bottom').textContent!,/当前筛选未显示.*查看任务/);
+  assert.equal(f.get('[data-view-task]').dataset.viewTask,key(9));
   const empty=await mount(t,{kind:'new',group:{name:'空组',works:new Map()}});
-  assert.match(empty.get('.plan-editor').textContent!,/没有可用项目/);
-  assert.equal((empty.get('[data-plan=save]') as HTMLButtonElement).disabled,true);
-  assert.equal(empty.stats.creates,0);assert.equal(empty.stats.reads,0);
+  assert.match(empty.get('.plan-editor').textContent!,/收集箱（未分配）/);
+  assert.equal((empty.get('[data-plan=save]') as HTMLButtonElement).disabled,false);
+  assert.equal(empty.stats.creates,0);assert.equal(empty.stats.reads,1);
+  empty.input('title').value='空组日程';
+  await empty.click('[data-plan=save]');
+  assert.equal(empty.stats.creates,1);
+  assert.equal(empty.stats.state.items[key(9)].workId,undefined);
 });
 
 test('组外和已移组的工作区不写入，异步核对期间关闭页面不会新建日程',async t=>{
@@ -137,13 +143,13 @@ test('组外和已移组的工作区不写入，异步核对期间关闭页面�
   assert.equal(stale.queries.length,0);
   assert.equal(stale.get('.plan-editor'),null);
   const moved=await mount(t,{kind:'new',group:solo},async()=>false);
-  moved.input('title').value='保留输入';
+  moved.input('work').value=a;moved.input('title').value='保留输入';
   await moved.click('[data-plan=save]');
   assert.equal(moved.stats.creates,0);assert.equal(moved.input('title').value,'保留输入');
   assert.match(moved.get('.plan-error').textContent!,/项目/);
   let release!:(value:boolean)=>void;
   const waiting=await mount(t,{kind:'new',group:solo},()=>new Promise(resolve=>{release=resolve;}));
-  waiting.input('title').value='不应添加';
+  waiting.input('work').value=a;waiting.input('title').value='不应添加';
   await waiting.click('[data-plan=save]');
   waiting.panel.dispose();release(true);await tick();
   assert.equal(waiting.stats.creates,0);

@@ -88,11 +88,11 @@ test('排期过滤在读取前完成，切换视图与记录后保留，待安�
   assert.equal(f.stats.writes,0);
 });
 
-test('快速新增带入当前分类，复用收集箱读取提供建议，保留自定义分类并拦截保留名',async t=>{
+test('快速新增不带入当前分类，复用收集箱读取提供建议，保留自定义分类并拦截保留名',async t=>{
   const f=await create(t,{kind:'new',category:'采购'});
   assert.equal(f.stats.reads,1);
   assert.equal(f.queries.length,0);
-  assert.equal(f.input('category').value,'采购');
+  assert.equal(f.input('category').value,'');
   f.input('category').click();
   const list=f.get('[role=listbox]');
   assert.ok(Array.from(list.querySelectorAll('[role=option]')).some(o=>o.textContent===category));
@@ -121,7 +121,7 @@ test('快速编辑仅读目标一次，可单独清空分类，保留分钟、�
   assert.deepEqual(f.stats.state.items[id],{...origin,due:day+'T09:13',endTime:'10:25',workId,important:true});
 });
 
-test('更改时间及分类后一次撤销，筛选下新建带入分类，取消排期与撤销均保留其他窗口的新分类',async t=>{
+test('更改时间及分类后一次撤销，筛选下新建不带入分类，取消排期与撤销均保留其他窗口的新分类',async t=>{
   const f=await create(t,{kind:'day',category});
   await f.click('[data-event]');
   f.input('date').value=other;f.input('category').value='开会';
@@ -133,7 +133,7 @@ test('更改时间及分类后一次撤销，筛选下新建带入分类，取�
   assert.equal(f.stats.state.items[id].category,category);
   assert.equal(f.stats.state.items[id].due,day+'T09:13');
   await f.click('[data-plan=new]');
-  assert.equal(f.input('category').value,category);
+  assert.equal(f.input('category').value,'');
   await f.click('[data-plan=cancel]');
   await f.click('[data-event]');
   await f.click('[data-plan=unschedule]');

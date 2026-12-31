@@ -19,12 +19,17 @@ export function sameNative(a:NativeTodo,b?:NativeTodo|null){
     a.done===b.done && a.marker===b.marker && a.parentId===b.parentId && a.updated===b.updated;
 }
 export type TodoLink=Pick<NativeTodo,'id'|'box'|'rootId'|'parentId'|'done'>;
-export interface TodoQuery { ids?:string[]; scopes?:TodoScope[]; cursor?:string; limit:number; done?:boolean; search?:string }
+export interface TodoIdRange {from:string;before:string}
+export function inTodoIdRange(id:string,range?:TodoIdRange){
+  return !range || (id>=range.from && id<range.before);
+}
+export interface TodoQuery { ids?:string[]; scopes?:TodoScope[]; idRange?:TodoIdRange; cursor?:string; limit:number; done?:boolean; search?:string }
 export interface TodoKernel {
   notebooks():Promise<TodoRef[]>;
   document(id:string):Promise<TodoRef|null>;
   createInbox(notebook:string,reservedId?:string,reservedTitle?:string):Promise<TodoRef>;
   list(query:TodoQuery):Promise<NativeTodo[]>;
+  scan?(query:TodoQuery):Promise<TodoLink[]>;
   links?(ids:readonly string[]):Promise<TodoLink[]>;
   openChildren?(task:NativeTodo):Promise<string[]>;
   openBranches?(task:NativeTodo,parents:string[]):Promise<{id:string;parentId:string}[]>;
@@ -47,4 +52,11 @@ export function inWorkGroup(group:WorkGroupScope|undefined,workId?:string):boole
   return !group || (!!workId && group.works.has(workId));
 }
 export interface TodoFilters { period?:TodoPeriod; hasReminder?:boolean; repeating?:boolean; source?:string; important?:boolean; day?:string }
-export interface TodoSeed { layout?:'board'|'list'; filters?:TodoFilters; group?:WorkGroupScope; category?:string; dueDay?:string; draft?:string; aiText?:string; view?:'inbox'|'today'|'later'|'unscheduled'|'all'|'done'; keyword?:string; compose?:boolean; workNames?:ReadonlyMap<string,string>; hiddenWorks?:ReadonlySet<string>; workId?:string; documentId?:string; blockId?:string; text?:string; bind?:boolean }
+export type TaskStatus='open'|'done'|'all';
+export interface TodoSeed {
+  layout?:'board'|'list'|'plan';
+  status?:TaskStatus;
+  includeDone?:boolean;
+  unassigned?:boolean;
+  selectScope?:(workId?:string,unassigned?:boolean)=>WorkGroupScope|undefined|false;
+  filters?:TodoFilters; group?:WorkGroupScope; category?:string; dueDay?:string; draft?:string; aiText?:string; view?:'inbox'|'today'|'later'|'unscheduled'|'all'|'done'; keyword?:string; compose?:boolean; workNames?:ReadonlyMap<string,string>; hiddenWorks?:ReadonlySet<string>; workId?:string; documentId?:string; blockId?:string; text?:string; bind?:boolean }

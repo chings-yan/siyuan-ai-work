@@ -8,6 +8,18 @@ export class ProjectVisibility {
   private value?:boolean;
   private filter?:ProjectFilter;
   private compactValue?:boolean;
+  private books?:boolean;
+  get showBooks(){
+    if(this.books===undefined){
+      try{this.books=localStorage.getItem(this.scope+'-show-reading-projects')!=='0';}
+      catch{this.books=true;}
+    }
+    return this.books;
+  }
+  set showBooks(value:boolean){
+    this.books=value;
+    try{localStorage.setItem(this.scope+'-show-reading-projects',value?'1':'0');}catch{/* session only */}
+  }
   get compact(){
     if(this.compactValue===undefined){
       try{this.compactValue=localStorage.getItem(this.scope+'-compact-projects')==='1';}

@@ -423,3 +423,71 @@ test('模型 API 按需读取服务声明的思考强度，保存选择并验证
   assert.equal(f.calls.length,readCount+1);
   assert.equal(f.calls.at(-1)?.body.reasoning_effort,undefined);
 });
+
+test('screenshot validates paired identity, document, declared modality and image before disclosure', async t => {
+  const f=await fixture(t);
+  await f.save('示例',f.remote+'/v1',['alias'],'');
+  const [target]=await f.options();
+  const png=(await import('node:fs')).readFileSync('test/fixtures/shot-ocr.png','base64');
+  const input={target,png,system:'仅提取',prompt:'请识别'};
+  let rows:object[]=[{id:'alias'},{id:'other',capabilities:{vision:true}}];
+  let status=200;
+  f.peer.respond=(res,c)=>{
+    if(c.path==='/v1/models')return send(res,{data:rows});
+    if(status===200)return send(res,completion('alias'));
+    res.writeHead(status,{'content-type':'application/json'});
+    res.end(JSON.stringify({error:{code:'unsupported_image_input'}}));
+  };
+  const image=(body:object=input)=>f.request('/model-chat/image',body,{'X-Siyuan-Document-Root':WORK});
+  const meta=async()=>(await (await f.request('/model-chat/image-capability',{identity:target.identity})).json()).data;
+  assert.deepEqual(await meta(),{identity:target.identity,vision:'unknown'});
+  assert.equal((await f.request('/model-chat/image',input)).status,403);
+  assert.equal((await image()).status,409);
+  rows=[{id:'alias',capabilities:{vision:true}},{id:'alias'}];
+  assert.equal((await meta()).vision,'unknown');
+  rows=[{id:'alias',capabilities:{vision:true}}];
+  assert.equal((await meta()).vision,'yes');
+  assert.equal((await image({...input,png:'AAAA'})).status,400);
+  assert.equal((await image({...input,target:{...target,identity:'d'.repeat(64)}})).status,409);
+  assert.ok(f.calls.every(c=>c.path==='/v1/models'));
+  assert.deepEqual(await (await image()).json(),{data:{text:answer}});
+  assert.equal(f.calls.at(-1)!.body.messages[1].content[1].image_url.url,'data:image/png;base64,'+png);
+  for(const code of [400,403,429,500]){
+    status=code;
+    const {error}=await (await image()).json();
+    assert.equal(error.code==='model_chat_image_unsupported',code===400);
+  }
+});
+
+test('screenshot assistant through the live loopback Bridge sends only approved modality to the exact model and fails closed on replacement',async t=>{
+  const {TodoAssistant}=await import('../src/todos/assistant.ts');
+  const f=await fixture(t);
+  const service=await f.save('服务',f.remote+'/v1',['relay'],'');
+  const signal=new AbortController().signal;
+  const assistant=new TodoAssistant(()=>({bridgeUrl:f.request.base,documentRootId:WORK,capabilityToken:CAP}));
+  const [choice]=await assistant.catalog('api',signal);
+  const png=(await import('node:fs')).readFileSync('test/fixtures/shot-ocr.png','base64');
+  const msg={system:'仅提取',prompt:'请识别'};
+  const image={...msg,kind:'vision' as const};
+  f.peer.respond=(res,c)=>{
+    if(c.path==='/v1/models')return send(res,{data:[{id:'relay',input_modalities:['image','text']}]});
+    if(Array.isArray(c.body.messages[1].content)){
+      res.writeHead(415,{'content-type':'application/json'});
+      res.end(JSON.stringify({error:{code:'vision_not_supported'}}));return;
+    }
+    send(res,completion('relay','{"tasks":[]}'));
+  };
+  assert.equal((await assistant.screenshotModel(choice,signal)).vision,'yes');
+  await assert.rejects(assistant.screenshotTurn(choice,image,png,signal),{code:'VISION_UNSUPPORTED'});
+  const result=await assistant.screenshotTurn(choice,{...msg,kind:'ocr',ocrText:'整理文件'},'',signal);
+  assert.equal(result,'{"tasks":[]}');
+  const sent=f.calls.filter(c=>c.path==='/v1/chat/completions');
+  assert.equal(sent.length,2);
+  assert.equal(sent[0].body.model,'relay');
+  assert.equal(sent[1].body.model,'relay');
+  assert.match(sent[1].body.messages[1].content,/整理文件/);
+  assert.ok(!JSON.stringify(sent[1].body).includes(png));
+  await f.save('服务',f.remote+'/v1',['relay'],'rotated-key',service.id);
+  await assert.rejects(assistant.screenshotTurn(choice,image,png,signal),/已变化/);
+  assert.equal(f.calls.filter(c=>c.path==='/v1/chat/completions').length,2);
+});

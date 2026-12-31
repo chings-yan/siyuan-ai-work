@@ -76,10 +76,12 @@ export class SiYuanWorkHost implements WorkHost {
   }
   /** Only the already registered IDs are eligible. Older kernels may lack
    * batch attrs, so degrade per item with a bounded number of requests. */
-  async selectableWorks(ids:readonly string[], signal?:AbortSignal) {
-    type Choice={id:string;title:string;unavailable?:boolean;completed?:boolean};
-    const choice=(id:string,title:string,attrs?:Record<string,string>):Choice=>
-      attrs?.['custom-ai-work-status']==='completed'?{id,title,completed:true}:{id,title};
+  async selectableWorks(ids:readonly string[], signal?:AbortSignal, details=false) {
+    type Choice={id:string;title:string;unavailable?:boolean;completed?:boolean;closed?:boolean;group?:string};
+    const choice=(id:string,title:string,attrs?:Record<string,string>):Choice=>({
+      id,title,...attrs?.['custom-ai-work-status']==='completed'&&{completed:true},
+      ...details&&{closed:attrs?.['custom-ai-work-status']==='closed',group:attrs?.['custom-ai-work-group']||''}
+    });
     const choices:Choice[]=[];
     const unavailable=(id:string):Choice=>({id,title:'暂不可读取的项目 · '+id,unavailable:true});
     const single=async(id:string):Promise<Choice>=>{

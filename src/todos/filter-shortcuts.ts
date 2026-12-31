@@ -1,10 +1,10 @@
 import {journalId} from '../work/local-journal.ts';
-import {filterName,type FilterSnapshot,type SavedFilter,type SavedFilters} from './saved-filters.ts';
+import {filterName,filterStatus,type FilterSnapshot,type SavedFilter,type SavedFilters} from './saved-filters.ts';
 
 // Compare only the conditions, never the cursor, draft or task results.
 function equal(a:FilterSnapshot,b:FilterSnapshot){
   const x=a.filters,y=b.filters;
-  return a.view===b.view && a.category===b.category && (a.keyword||'')===(b.keyword||'') &&
+  return a.view===b.view && filterStatus(a)===filterStatus(b) && a.category===b.category && (a.keyword||'')===(b.keyword||'') &&
     x?.source===y?.source && x?.day===y?.day && x?.period===y?.period &&
     !!x?.important===!!y?.important && !!x?.hasReminder===!!y?.hasReminder && !!x?.repeating===!!y?.repeating;
 }

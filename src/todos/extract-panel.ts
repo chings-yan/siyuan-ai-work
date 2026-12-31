@@ -1,5 +1,5 @@
 import {bindDates} from '../work/date-menu.ts';
-import {CodexConnection} from '../model-chat/subscription.ts';
+import {textModelPicker} from './text-model-picker.ts';
 import {taskDestination,taskLabels} from './labels.ts';
 import {isValidDocumentRootId} from '../core.ts';
 import type {AiChoice,TodoAssistant} from './assistant.ts';
@@ -40,9 +40,7 @@ export const EXTRACT_CSS=`
  * passed to TodoService. Acknowledgements belong to this one preview. */
 export class ExtractPanel {
   private readonly host:HTMLElement;
-  private models:AiChoice[]=[];
-  private subscription?:CodexConnection;
-  private catalog?:AbortController;
+  private choice?:AiChoice;
   private writing=false;
   private extracting=false;
   private saved=0;
@@ -52,12 +50,7 @@ export class ExtractPanel {
     if(opts.signal.aborted)return;
     host.className='to-extract';
     host.innerHTML=`<fieldset data-input>
-      <div class="to-line">
-        <select data-kind aria-label="接入方式"><option value="">选择接入方式</option><option value="api">API</option><option value="codex">Codex</option></select>
-        <select class="to-spacer" data-model aria-label="提取任务的模型" disabled><option>选择模型</option></select>
-        <button type="button" data-reload disabled>刷新</button>
-      </div>
-      <div data-subscription hidden></div>
+      <div data-model></div>
       <textarea rows="4" aria-label="将发送的文本" placeholder="写下安排，或粘贴要整理的对话片段"></textarea>
       <div class="to-line"><small class="to-spacer">仅发送框内文字和今天的日期，预览后再添加。<br><span data-count></span></small>
         <button type="button" class="to-primary" data-generate disabled>提取任务</button></div>
@@ -77,17 +70,13 @@ export class ExtractPanel {
         <button type="button" data-save class="to-primary" disabled>确认添加</button></div>
     </fieldset>
     <output tabindex="-1" aria-live="polite"></output>`;
-    this.subscription=new CodexConnection(this.get('[data-subscription]'),assistant,()=>void this.loadModels(),
-      busy=>{this.get('[data-reload]').disabled=busy;});
-    opts.signal.addEventListener('abort',()=>this.subscription?.hide(),{once:true});
+    const models=textModelPicker(this.get('[data-model]'),'提取任务的模型',assistant,next=>{this.choice=next;this.sync();});
     this.get('[data-work-title]').textContent='关联项目「'+(opts.workTitle||'未命名')+'」';
     root.append(host);
-    opts.signal.addEventListener('abort',()=>{this.catalog?.abort();this.models=[];host.remove();},{once:true});
+    opts.signal.addEventListener('abort',()=>{models.dispose();this.choice=undefined;host.remove();},{once:true});
     const text=this.get('textarea');
     text.value=opts.draft;
     text.oninput=()=>this.sync();
-    this.get('[data-kind]').onchange=this.get('[data-reload]').onclick=()=>void this.loadModels();
-    this.get('[data-model]').onchange=()=>this.sync();
     this.get('[data-generate]').onclick=()=>void this.extract();
     this.get('[data-adjust]').onclick=()=>{
       if(this.writing||this.saved||this.caution)return;
@@ -118,41 +107,13 @@ export class ExtractPanel {
   private option(label:string,value:string){
     const o=this.host.ownerDocument.createElement('option');o.textContent=label;o.value=value;return o;
   }
-  private selected(){
-    return this.models[this.get<HTMLSelectElement>('[data-model]').selectedIndex];
-  }
   private sync(){
     const text=this.get('textarea').value;
     this.get('[data-count]').textContent=text.length>8000?'内容过长，请精简至 8000 字以内。':text.length+' / 8000';
-    this.get('[data-generate]').disabled=!this.selected()||!text.trim()||text.length>8000||this.extracting;
-  }
-  private async loadModels(){
-    this.subscription?.hide();
-    this.catalog?.abort();
-    const kind=this.get('[data-kind]').value;
-    const select=this.get<HTMLSelectElement>('[data-model]');
-    this.models=[];select.disabled=true;this.get('[data-reload]').disabled=!kind;
-    select.replaceChildren(this.option(kind?'正在读取…':'选择模型',''));this.notice('');this.sync();
-    if(kind!=='api'&&kind!=='codex')return;
-    const request=this.catalog=new AbortController();
-    try{
-      const list=await this.assistant.catalog(kind,request.signal);
-      if(request.signal.aborted)return;
-      this.models=list.filter(m=>m.kind===kind);
-      select.replaceChildren(...this.models.map((m,i)=>this.option(m.label,String(i))));
-      if(!this.models.length){
-        select.append(this.option('无可用模型',''));
-        if(kind==='codex')this.subscription?.show();
-        else this.notice('请先在模型对话中配置可用模型，再点刷新。');
-      }else select.disabled=false;
-    }catch(error){
-      if(request.signal.aborted)return;
-      select.replaceChildren(this.option('模型暂不可用',''));this.notice(message(error));
-    }
-    this.sync();
+    this.get('[data-generate]').disabled=!this.choice||!text.trim()||text.length>8000||this.extracting;
   }
   private async extract(){
-    const choice=this.selected(),{signal}=this.opts,text=this.get('textarea').value;
+    const choice=this.choice,{signal}=this.opts,text=this.get('textarea').value;
     if(this.extracting||this.writing||signal.aborted||!choice||!text.trim()||text.length>8000||this.get('[data-input]').hidden)return;
     this.extracting=true;
     const resume=this.pending(this.get('[data-input]'));

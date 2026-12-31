@@ -1,4 +1,5 @@
 import type { StoragePort } from '../work/store.ts';
+import {changeLocal,readLocal} from '../work/local-journal.ts';
 import {parseNotesView,type ReaderViewMode,defaultReaderViewPreferences,parseReaderViewPreferences,type ReaderViewPreferences} from './view-mode.ts';
 export type ReaderRightTab = 'ai' | 'maps' | 'materials';
 // Store the last ordinary tool separately. Previous versions strictly validate both
@@ -90,7 +91,7 @@ function readOrders(value:unknown):PaneOrders{
   };
 }
 class SharedReaderUi {
-  readonly workspaces=new Map<string,ReaderWorkspaceUi>();
+  readonly anchors=new Map<string,string[]>();
   readonly workspaceLoads=new Map<string,Promise<ReaderWorkspaceUi>>();
   readonly writes=new Map<string,Promise<void>>();
   readonly updates=new Map<Promise<void>,string|undefined>();
@@ -152,8 +153,11 @@ export class ReaderUiStore {
   subscribe(listener:()=>void):()=>void{this.listeners.add(listener);return()=>this.listeners.delete(listener);}
   private write(key:string,value:unknown):Promise<void>{
     const snapshot=structuredClone(value);
+    return this.queueWrite(key,async()=>{await this.storage.saveData(key,snapshot);});
+  }
+  private queueWrite(key:string,write:()=>Promise<void>):Promise<void>{
     // A failed verification fences later writes to this key, including the unload flush.
-    const pending=(this.shared.writes.get(key)??Promise.resolve()).then(async()=>{await this.storage.saveData(key,snapshot);});
+    const pending=(this.shared.writes.get(key)??Promise.resolve()).then(write);
     this.shared.writes.set(key,pending);
     void pending.then(()=>{if(this.shared.writes.get(key)===pending)this.shared.writes.delete(key);},()=>{/* retain failed fence */});
     return pending;
@@ -248,18 +252,22 @@ export class ReaderUiStore {
   }
   // An optional hint for batching fresh ownership checks on a warm reopen.
   positionIds(workspaceId:string){
-    const ui=this.shared.workspaces.get(workspaceId);
-    if(!ui)return [];
-    return [ui.sourcePosition.blockId,ui.notesPosition.blockId].filter(id);
+    return this.shared.anchors.get(workspaceId)?.slice()??[];
+  }
+  private rememberAnchors(ui:ReaderWorkspaceUi){
+    const recent=this.shared.anchors;
+    recent.delete(ui.workspaceId);
+    recent.set(ui.workspaceId,[ui.sourcePosition.blockId,ui.notesPosition.blockId].filter(id));
+    if(recent.size>24)recent.delete(recent.keys().next().value!);
   }
   loadWorkspace(workspaceId:string):Promise<ReaderWorkspaceUi>{
     if(!id(workspaceId))return Promise.reject(invalid());
-    const current=this.shared.workspaces.get(workspaceId);if(current)return Promise.resolve(structuredClone(current));
+    const writing=this.shared.writes.get('reader-v1-ui-'+workspaceId);
+    if(writing)return writing.then(()=>this.loadWorkspace(workspaceId));
     let pending=this.shared.workspaceLoads.get(workspaceId);
     if(!pending){
-      pending=Promise.resolve().then(()=>this.storage.loadData('reader-v1-ui-'+workspaceId)).then(value=>{
-        const result=workspaceValue(value,workspaceId);
-        this.shared.workspaces.set(workspaceId,result);
+      pending=this.savedWorkspace(workspaceId).then(result=>{
+        this.rememberAnchors(result);
         return result;
       });
       this.shared.workspaceLoads.set(workspaceId,pending);
@@ -272,12 +280,20 @@ export class ReaderUiStore {
     const key='reader-v1-ui-'+workspaceId;
     // Another window can save a new position. A failed local write never confirms its optimistic page.
     await this.shared.writes.get(key);
-    return workspaceValue(await this.storage.loadData(key),workspaceId);
+    return workspaceValue(await readLocal(this.storage,key),workspaceId);
   }
   updateWorkspace(workspaceId:string,patch:Partial<ReaderWorkspaceUi>):Promise<void>{
-    return this.track(this.loadWorkspace(workspaceId).then(()=>{
-      const value=workspaceValue({...this.shared.workspaces.get(workspaceId),...patch},workspaceId);this.shared.workspaces.set(workspaceId,value);
-      return this.write('reader-v1-ui-'+workspaceId,value);
+    if(!id(workspaceId))return Promise.reject(invalid());
+    const key='reader-v1-ui-'+workspaceId,loading=this.shared.workspaceLoads.get(workspaceId);
+    if(!Object.keys(patch).length)return this.shared.writes.get(key)??Promise.resolve();
+    const snapshot=structuredClone(patch);
+    // Register the pending save synchronously for close/reopen. Another native
+    // window may have moved either editor since this tab last read the file.
+    return this.track(this.queueWrite(key,async()=>{
+      if(loading)await loading;
+      const saved=await changeLocal(this.storage,key,raw=>
+        workspaceValue({...workspaceValue(raw,workspaceId),...snapshot},workspaceId));
+      this.rememberAnchors(saved);
     }));
   }
   async flush():Promise<void>{

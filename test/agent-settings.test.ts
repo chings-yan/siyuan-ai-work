@@ -19,7 +19,7 @@ test('global entry keeps Hermes and Agent choices reachable, resolves the real m
  let probes=0,changed=0;
  const actions={bridgeUrl:()=> 'http://127.0.0.1:8782',bridgeStatus:()=>'',save:async()=>{},openModelProviders:()=>{},
   mountAgents:(host:HTMLElement)=>mountAgentSettings(host,{preferences,context,hermesStatus:()=>'',changed:()=>changed++,service:{
-   catalog:async(kind,signal)=>{probes++;return {choices:[model],reasoning:{[model.identity]:{efforts:['minimal','high','ultra'],defaultEffort:'minimal'}}};},
+   catalog:async(kind,signal)=>{probes++;return {choices:kind==='codex'?[model]:[],reasoning:{[model.identity]:{efforts:['minimal','high','ultra'],defaultEffort:'minimal'}}};},
    reasoning:async()=>undefined,codexSubscription:async()=>{}
   }})};
  const settings=new SettingsDialog(doc,actions),button=(k:string)=>doc.querySelector<HTMLButtonElement>('[data-settings-action="'+k+'"]')!;
@@ -29,9 +29,10 @@ test('global entry keeps Hermes and Agent choices reachable, resolves the real m
   for(const id of ['hermes','agents','model-providers'])assert.ok(button(id));
   button('hermes').click();assert.equal(doc.querySelector<HTMLElement>('[data-settings-pane=hermes]')!.hidden,false);
   button('agents').click();await next();assert.equal(probes,0);
-  assert.match(doc.querySelector('[data-agent-mode]')!.closest('label')!.parentElement!.textContent!,/默认助手[\s\S]*保存[\s\S]*新对话/);
-  choose('[data-agent-mode]','codex');await next();
-  assert.equal(doc.querySelector<HTMLSelectElement>('[data-agent-model]')!.value,model.identity);
+  const pick=doc.querySelector<HTMLButtonElement>('[data-agent-picker] button')!;
+  assert.ok(pick);pick.click();await next();
+  doc.querySelector<HTMLButtonElement>('.dx-menu [role=option]')!.click();
+  assert.match(pick.textContent!,/returned-model.*ChatGPT/);
   const effort=doc.querySelector<HTMLSelectElement>('[data-agent-effort] select')!;
   assert.deepEqual(Array.from(effort.options,o=>o.value),['','minimal','high','ultra']);
   choose('[data-agent-effort] select','high');
@@ -39,11 +40,11 @@ test('global entry keeps Hermes and Agent choices reachable, resolves the real m
   assert.ok(refresh.querySelector('svg'));assert.equal(refresh.title,'刷新可用模型和思考强度');
   refresh.click();refresh.click();assert.equal(refresh.disabled,true);await next();
   assert.equal(refresh.disabled,false);
-  assert.equal(probes,2);assert.equal(effort.value,'high');
+  assert.equal(probes,3);assert.equal(effort.value,'high');
   doc.querySelector<HTMLButtonElement>('[data-agent-save]')!.click();await next();
   const global={kind:'codex',identity:model.identity,reasoningEffort:'high'};
   assert.deepEqual(preferences.resolve(context),global);
-  doc.querySelector<HTMLButtonElement>('[data-agent-local]')!.click();choose('[data-agent-mode]','hermes');
+  doc.querySelector<HTMLButtonElement>('[data-agent-local]')!.click();pick.click();doc.querySelector<HTMLButtonElement>('[data-dx-key=hermes]')!.click();
   doc.querySelector<HTMLButtonElement>('[data-agent-save]')!.click();await next();
   assert.equal(changed,2);const loaded=new ChatPreferences(store);await loaded.load();
   assert.equal(loaded.mode({...context,kind:'reader'}),'hermes');
@@ -61,10 +62,29 @@ test('late responses cannot replace an agent, close aborts outstanding reads and
  const dispose=mountAgentSettings(root,{preferences,hermesStatus:()=>'',changed:()=>{},service:{
   catalog:(kind,signal)=>{request=signal;return new Promise<ModelChatCatalog>(done=>resolve=done);},reasoning:async()=>undefined,codexSubscription:async()=>{}
  }});
- const change=(value:string)=>{const s=root.querySelector('select')!;s.value=value;s.dispatchEvent(new dom.window.Event('change'));};
- await next();change('codex');change('hermes');assert.ok(request?.aborted);
+ const pick=root.querySelector<HTMLButtonElement>('.dx-trigger')!;
+ await next();pick.click();root.querySelector<HTMLButtonElement>('[data-dx-key=hermes]')!.click();assert.ok(request?.aborted);
  resolve({choices:[model]});await next();assert.doesNotMatch(root.textContent!,/returned-model/);
- change('api');dispose();assert.ok(request?.aborted);assert.equal(root.childElementCount,0);
+ pick.click();dispose();assert.ok(request?.aborted);assert.equal(root.childElementCount,0);
  store.map.set('chat-preferences-v1',{schema:2});await assert.rejects(preferences.save(context,{kind:'hermes'}));
  assert.deepEqual(store.map.get('chat-preferences-v1'),{schema:2});dom.window.close();
+});
+
+test('one settings entry keeps both drafts when managing connections, and Hermes returns in place',async()=>{
+ const dom=new JSDOM('<button>设置</button>'),doc=dom.window.document;
+ let opened=0,closed=0;
+ const dialog=new SettingsDialog(doc,{bridgeUrl:()=>'',bridgeStatus:()=>'',save:async()=>{},mountModels(host:HTMLElement){
+   opened++;host.innerHTML='<input value="草稿"><button data-settings-action="hermes">接入助手</button>';
+   return ()=>{closed++;host.replaceChildren();};
+ }});
+ try{
+   dialog.open(doc.body);
+   assert.deepEqual([...doc.querySelectorAll('nav button')].map(item=>item.textContent),['默认保存位置','模型与连接']);
+   const entry=doc.querySelector<HTMLButtonElement>('nav [data-settings-action=agents]')!;
+   entry.click();const draft=doc.querySelector('[data-settings-pane=agents] input');
+   doc.querySelector<HTMLButtonElement>('[data-settings-pane=agents] button')!.click();
+   assert.equal(doc.querySelector<HTMLElement>('[data-settings-pane=hermes]')!.hidden,false);
+   entry.click();assert.equal(opened,1);assert.equal(draft,doc.querySelector('[data-settings-pane=agents] input'));
+   dialog.dispose();assert.equal(closed,1);
+ }finally{dialog.dispose();dom.window.close();}
 });

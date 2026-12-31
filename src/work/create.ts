@@ -2,7 +2,7 @@ import {groupName} from './work-group.ts';
 import {normalizePeriod,type WorkPeriod} from './work-period.ts';
 import { isValidDocumentRootId } from '../core.ts';
 import type { NativeTaskReader, TaskView } from '../task/reader.ts';
-import { WorkService, WorkGoalError, type WorkRecord } from './service.ts';
+import { validBookImport, WorkService, WorkGoalError, type WorkRecord } from './service.ts';
 import { WorkStore, type PendingOperation } from './store.ts';
 import { assertWorkTemplateSnapshot, type WorkTemplateSnapshot } from './templates.ts';
 
@@ -10,7 +10,7 @@ export type Notebook = { id: string; name: string };
 export type ExistingDocument = { id: string; title: string; notebookId: string };
 export type CreateContext = { documentId: string; title: string; focusBlockId?: string | null };
 export type TaskSelection = Pick<TaskView, 'id' | 'title' | 'documentId' | 'projectId'>;
-export type CreateInput = { group?:string; period?:WorkPeriod; mode: 'blank' | 'current'; title: string; goal: string; notebookId: string; documentId: string | null; taskId: string | null; taskSelection?: TaskSelection; template?: WorkTemplateSnapshot };
+export type CreateInput = { book?:string; group?:string; period?:WorkPeriod; mode: 'blank' | 'current'; title: string; goal: string; notebookId: string; documentId: string | null; taskId: string | null; taskSelection?: TaskSelection; template?: WorkTemplateSnapshot };
 export type CreationHost = {
   listNotebooks(): Promise<Notebook[]>;
   getDocumentNotebook(id: string): Promise<string>;
@@ -34,6 +34,10 @@ function createdMessage(text:string,work:WorkRecord,input:CreateInput):string{
   if(input.group&&input.group!==work.group)missing.push('分组');
   if(periodDiffers(input,work))missing.push('计划周期');
   return missing.length?text+'。'+missing.join('和')+'未能确认，已保留文档现有属性，请在项目核对。':text;
+}
+function checkBook(input:CreateInput){
+  if(input.book!==undefined&&(input.mode==='current'?input.book!=='root':!validBookImport(input.book)))
+    throw Error('阅读项目与选择的原文不一致');
 }
 const prefix = 'work-create:';
 const goalPrefix = 'work-goal:';
@@ -177,6 +181,7 @@ export class WorkCreator {
       (value.templateVerified === true && (!i.template || !value.documentId)) ||
       !(i.taskSelection === undefined || (validTaskSelection(i.taskSelection) && i.taskSelection.id === i.taskId)) ||
       (i.mode === 'current' && value.documentId !== i.documentId)) throw new Error('创建恢复记录格式错误，请人工核对');
+    checkBook(i);
     if(i.group!==undefined && groupName(i.group)!==i.group)throw Error('创建记录中的分组名称无法核对。');
     if(i.period!==undefined){
       const period=normalizePeriod(i.period);
@@ -197,6 +202,7 @@ export class WorkCreator {
   async submit(input: CreateInput): Promise<CreateResult> {
     // Capture before the first await: callers/editor changes cannot retarget a submitted operation.
     if (!this.taskIntegration && (input.taskId || input.taskSelection)) throw new Error('任务接入已暂停');
+    checkBook(input);
     const captured = { ...input, period:normalizePeriod(input.period), taskSelection:input.taskSelection === undefined ? undefined : {...input.taskSelection}, template:input.template === undefined ? undefined : {...input.template} };
     return this.exclusive(async () => {
       if(captured.group!==undefined)captured.group=groupName(captured.group)||undefined;
@@ -371,7 +377,7 @@ export class WorkCreator {
           if(existing&&!existing.goal)throw new Error('旧记录仍有上次填写的目标；请明确选择“补写目标”或“跳过目标，继续创建”');
         }
         const {goal,group,period}=intent.input;
-        work = await this.service.createFromDocument({documentId:intent.documentId,goal,...group&&{group},...period&&{period},approved:true});
+        work = await this.service.createFromDocument({documentId:intent.documentId,goal,...intent.input.book&&{book:intent.input.book},...group&&{group},...period&&{period},approved:true});
         intent.workReady = true;
         await this.save(id,intent);
       }

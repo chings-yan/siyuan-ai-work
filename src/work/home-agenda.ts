@@ -146,11 +146,11 @@ export class HomeAgenda {
           ${dateText}</button>
         <div class="ha-slots">${cards}
           ${more?`<button type="button" data-agenda-action="day" aria-label="${moreLabel(more)}，查看${label(day)}全部 ${total} 项日程">${moreLabel(more)}</button>`:''}
-          ${(!month&&rows.length)||(this.group?.choices??this.group?.works)?.size===0?'':`<button type="button" data-agenda-action="add" aria-label="${label(day)} ${taskLabels.create}" title="${label(day)} ${taskLabels.create}">+</button>`}
+          ${!month&&rows.length?'':`<button type="button" data-agenda-action="add" aria-label="${label(day)} ${taskLabels.create}" title="${label(day)} ${taskLabels.create}">+</button>`}
         </div></div>`;
     });
     const period=month?'本月':daily?'当天':'本周';
-    const tip=this.days.size?'':this.group?.works.size===0?'本组暂无项目。请先新建项目或切换分组。':this.category!==undefined?period+'没有符合标签的日程。':this.group?'本组'+period+'暂无日程，可点空白处新建任务。':'点空白处新建任务，或把下方的任务拖到日期上';
+    const tip=this.days.size?'':this.group?.works.size===0?'本组暂无项目，可点空白处添加任务到收集箱。':this.category!==undefined?period+'没有符合标签的日程。':this.group?'本组'+period+'暂无日程，可点空白处新建任务。':'点空白处新建任务，或把下方的任务拖到日期上';
     const overview=month&&!status?`<div data-month-overview>${monthOverview(this.selected,this.days)}</div>`:'';
     board.innerHTML=`${overview}${axis}<div class="ha-days${month?' ha-month':daily?' ha-day':''}" style="--first:${offset+1}">${cells.join('')}</div>
       <div class="ha-note" role="status"><span>${safe(status||this.message||tip)}</span>${failed?
@@ -210,10 +210,9 @@ export class HomeAgenda {
       if(this.view==='day')this.port.open(this.selected,true,{kind:'browse',view:'day'});
       return;
     }
-    if(this.group?.works.size===0)return;
     if(cmd==='day')this.port.open(this.selected,true,{kind:'day'});
     else if(cmd==='new'||cmd==='add'||(day&&!button&&!source)){
-      if((this.group?.choices??this.group?.works)?.size!==0)this.port.open(this.selected,true,{kind:'new'});
+      this.port.open(this.selected,true,{kind:'new'});
     }
     else if(source&&!this.loading){
       const row=this.row(source);

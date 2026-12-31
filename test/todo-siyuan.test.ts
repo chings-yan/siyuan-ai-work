@@ -65,6 +65,18 @@ test('任务按文档、笔记本和精确块 ID 取并集，原生标记筛选�
   assert.deepEqual((await kernel.list({ids,limit:48})).map(x=>x.id), [task]);
 });
 
+test('原生任务按创建时间在分页前限定块 ID 范围，手动收集和文档范围共用边界',async t=>{
+  const {kernel,add,requests}=fixture(t);
+  const from='20261227000000-0000000',before='20270103000000-0000000',latest='20270102235959-zzzzzzz';
+  add(from,list,'i','第一天','- [ ] 第一天');
+  add(latest,list,'i','进行中','- [/] 进行中',uid(21),other);
+  add(before,list,'i','明天','- [ ] 明天');
+  const query={scopes:[scope],ids:[uid(11),latest],idRange:{from,before},done:false,limit:2};
+  assert.deepEqual((await kernel.list(query)).map(t=>t.id),[latest,from]);
+  assert.deepEqual((await kernel.list({...query,cursor:latest})).map(t=>t.id),[from]);
+  assert.equal(requests.length,2);
+});
+
 test('空范围不访问内核，异常 ID、游标或页大小在发起请求前拒绝', async t => {
   const {kernel, requests} = fixture(t);
   const bogus = "x' or 1=1 --";
@@ -73,6 +85,8 @@ test('空范围不访问内核，异常 ID、游标或页大小在发起请求�
   await assert.rejects(kernel.list({limit:1,ids:[task,bogus]}));
   await assert.rejects(kernel.list({limit:1,scopes:[{...scope,id:bogus}]}));
   await assert.rejects(kernel.list({limit:1,scopes:[scope],cursor:bogus}));
+  await assert.rejects(kernel.list({limit:1,scopes:[scope],idRange:{from:bogus,before:task}}));
+  await assert.rejects(kernel.list({limit:1,scopes:[scope],idRange:{from:task,before:bogus}}));
   await assert.rejects(kernel.document(bogus));
   await assert.rejects(kernel.get(bogus));
   await assert.rejects(kernel.createInbox(bogus));
@@ -460,4 +474,21 @@ test('无项目的原生任务按层级核对，略过其他项目分支，子�
   items[uid(34)]=items[uid(32)];
   await assert.rejects(completeSelection(source,subject,snapshot,new Set(ids),
     new Map(rows.map(t=>[t.id,t])),live,()=>{}),/已变化/);
+});
+
+test('筛选计数只读取授权的任务标记和位置，先搜索再分页，保留无属性的原生任务',async t=>{
+  const {kernel,handlers}=fixture(t);
+  const run=handlers['/api/query/sql'];
+  handlers['/api/query/sql']=q=>{
+    assert.doesNotMatch(q.stmt.split(' from ')[0],/fcontent|as title|updated/);
+    assert.doesNotMatch(q.stmt,/join blocks/i);
+    return run(q);
+  };
+  const query={scopes:[scope],ids:[uid(11),task],limit:2};
+  const first=await kernel.scan(query);
+  assert.deepEqual(first.map(t=>[t.id,t.done]),[[uid(11),false],[uid(10),false]]);
+  assert.equal('title' in first[0],false);
+  assert.deepEqual((await kernel.scan({...query,cursor:first[1].id})).map(t=>[t.id,t.done]),[[uid(8),true],[task,false]]);
+  assert.deepEqual((await kernel.scan({...query,search:'原任务',limit:1})).map(t=>t.id),[task]);
+  assert.deepEqual(await kernel.scan({...query,search:'未授权'}),[]);
 });

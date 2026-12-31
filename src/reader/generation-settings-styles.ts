@@ -18,6 +18,12 @@ export const READER_GENERATION_SETTINGS_CSS = `
   position:fixed;inset:0;z-index:10002;box-sizing:border-box;display:grid;grid-template:minmax(0,1fr)/minmax(0,1fr);place-items:center;padding:12px;
   background:var(--b3-mask-background,color-mix(in srgb,var(--b3-theme-on-background) 24%,transparent))
 }
+.reader-generation-overlay[data-embedded]{display:block;position:static;padding:0;background:transparent}
+.reader-generation-overlay[data-embedded] .reader-generation-dialog{border:none;width:100%;box-shadow:none;border-radius:0}
+.reader-generation-overlay[data-embedded] .reader-generation-body{padding:0;overflow:visible}
+.reader-generation-overlay[data-embedded] .reader-generation-dialog>header{padding:0 0 8px;border:0}
+.reader-generation-overlay[data-embedded] .reader-generation-dialog h2{font-size:15px}
+.reader-generation-overlay[data-embedded] .reader-generation-dialog p:empty{display:none}
 .reader-generation-overlay[hidden],.reader-generation-dialog [hidden]{display:none!important}
 .reader-generation-dialog,.reader-generation-dialog *{box-sizing:border-box}
 .reader-generation-dialog{

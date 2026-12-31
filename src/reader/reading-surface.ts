@@ -198,7 +198,9 @@ export const READING_SURFACE_CSS=String.raw`
 }
 .hermes-reader .reader-notes-tools [data-reader-notes-outline-toggle] {flex:1 1 0;min-width:60px;}
 .hermes-reader .reader-chapter-field [data-reader-source-navigation-refresh] {color:var(--b3-theme-on-surface);font-size:16px;padding-inline:5px;}
-.hermes-reader .reader-chapter-field [data-reader-use-selection] {max-width:100%;white-space:normal;}
+.hermes-reader .reader-chapter-field :is([data-reader-use-selection],[data-reader-quote]) {max-width:100%;white-space:normal;}
+.hermes-reader [data-reader-first-quote] {font-size:12px;color:var(--b3-theme-on-surface);padding:4px 16px;}
+.hermes-reader [data-reader-note-task],.hermes-reader [data-reader-quote] {background:var(--reading-soft);font-weight:600;}
 .hermes-reader .reader-column .reader-source-actions {padding:0;gap:3px;flex-wrap:nowrap;border:0;margin-left:auto;}
 .hermes-reader .reader-source-actions [data-reader-finish-review],
 .hermes-reader [data-inline-study] :is([data-study-next],[data-study-reveal],[data-study-done]),

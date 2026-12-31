@@ -3,14 +3,14 @@ import {trapDialogKey} from './dialog-focus.ts';
 import {showProjectDialog} from './viewport.ts';
 import {validColor} from './project-color.ts';
 import {palette} from './project-color-dialog.ts';
-import {categoryDefault} from './task-tint.ts';
+import {categoryDefault,defaultCategories} from './task-tint.ts';
 import {colorModes,type ColorMode,type TaskColors,type TaskPalette} from './task-color.ts';
 import {paletteCss} from './task-color-styles.ts';
 
-export const colorButton='<button type="button" data-color-settings title="管理任务标签与配色" aria-label="标签与配色" aria-haspopup="dialog">'+
+export const colorButton='<button type="button" data-color-settings title="标签与配色（项目、任务共用）" aria-label="管理标签与配色" aria-haspopup="dialog">'+
   '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" width="16" height="16">'+
   '<path d="M12 3a9 9 0 1 0 0 18c1.8 0 2.5-1.4 1.8-2.8-1-1.9 0-3.2 1.6-3.2H18c5.9 0 3.2-12-6-12Z"/>'+
-  '<circle cx="7" cy="12" r=".8"/><circle cx="10" cy="8" r=".8"/><circle cx="15" cy="8" r=".8"/></svg><span>标签与配色</span></button>';
+  '<circle cx="7" cy="12" r=".8"/><circle cx="10" cy="8" r=".8"/><circle cx="15" cy="8" r=".8"/></svg><span>管理标签</span></button>';
 const help={
   smart:'优先使用项目色。没有项目时使用标签色。',
   project:'只看项目颜色。未分配项目的任务显示灰色。',
@@ -29,22 +29,24 @@ export function bindColorButton(host:HTMLElement,store?:TaskColors,changed?:Chan
   };
 }
 
-export function openTaskColors(trigger:HTMLElement,store:TaskColors,names:readonly string[],initial?:string,changed?:Changed,removeOnly=false){
+export function openTaskColors(trigger:HTMLElement,store:TaskColors,names:readonly string[],initial?:string,changed?:Changed,removeOnly=false,newName?:string,closed?:()=>void){
   const host=trigger.closest<HTMLElement>('[data-hermes-plugin]')??trigger.closest<HTMLElement>('dialog');
-  if(!host||host.querySelector('[data-task-palette]'))return;
+  if(!host||host.querySelector('[data-task-palette]')){closed?.();return;}
   const doc=host.ownerDocument,dialog=doc.createElement('dialog');
-  dialog.setAttribute('aria-label',removeOnly?'删除任务标签':'标签与配色');
+  dialog.setAttribute('aria-label',removeOnly?'全局删除标签':'标签与配色');
   dialog.dataset.taskPalette='';
   dialog.innerHTML=`<style>${paletteCss}</style>
-    <div class="tc-top"><strong>标签与配色</strong><button type="button" data-dismiss aria-label="关闭任务配色">×</button></div>
+    <div class="tc-top"><strong>${newName===undefined?'管理标签与配色':'新建标签'}</strong><button type="button" data-dismiss aria-label="关闭任务配色">×</button></div>
     <fieldset disabled>
       <div class="tc-modes" role="group" aria-label="配色方式">${Object.entries(colorModes).map(([id,name])=>
         '<button type="button" data-color-mode="'+id+'">'+name+'</button>').join('')}</div>
       <div class="tc-hint" aria-live="polite"></div>
-      <div class="tc-top"><b>标签颜色</b><input data-find-tag type="search" placeholder="查找或新建标签" maxlength="24" aria-label="查找或新建标签"></div>
+      <div class="tc-top"><input data-find-tag type="search" placeholder="输入名称，回车新建" maxlength="24" aria-label="查找或新建标签">
+        <button type="button" data-new-label>＋ 新建标签</button></div>
       <div class="tc-tags" role="group" aria-label="选择标签"></div>
       <div data-tag-fields>
-      <div class="tc-top"><b data-tag-title></b>${store.canManage?'<button type="button" data-rename>改名</button><button type="button" data-delete>删除标签</button>':''}<button type="button" data-auto>恢复默认色</button></div>
+      <div data-hidden-tag hidden>此名称已隐藏，现有关联保留。<button type="button" data-restore>恢复到共用目录</button></div>
+      <div class="tc-top"><b data-tag-title></b>${store.canManage?'<button type="button" data-rename>改名</button><button type="button" data-delete>全局删除</button>':''}<button type="button" data-auto>恢复默认色</button></div>
       <div class="tc-swatches">${palette.map(([label,value])=>'<button type="button" title="'+label+'" aria-label="'+label+'" data-tint="'+value+'" style="--tc-color:'+value+'"></button>').join('')}</div>
       <div class="tc-custom"><label>自选颜色<input type="color" aria-label="选择标签颜色"></label>
         <input data-hex maxlength="7" aria-label="标签色值" placeholder="#4779df" spellcheck="false" autocomplete="off"></div>
@@ -70,7 +72,7 @@ export function openTaskColors(trigger:HTMLElement,store:TaskColors,names:readon
   const live=()=>dialog.isConnected;
   const close=()=>{
     if(busy)return;
-    dialog.close?.();dialog.remove();
+    dialog.close?.();dialog.remove();closed?.();
     if(trigger.isConnected)trigger.focus({preventScroll:true});
   };
   const value=(name:string)=>edits.has(name)?edits.get(name):original.colors.get(name);
@@ -88,25 +90,27 @@ export function openTaskColors(trigger:HTMLElement,store:TaskColors,names:readon
     function add(name:string){
       const b=doc.createElement('button');
       b.type='button';b.dataset.tag=name;b.title=name;
-      b.textContent=(all.has(name)?'':'+ ')+name;
+      b.textContent=original.hidden?.has(name)?name+' · 已隐藏':all.has(name)?name:'＋ 新建「'+name+'」';
       b.setAttribute('aria-pressed',String(selected===name));
       b.style.setProperty('--tc-color',color(name));fragment.append(b);
     }
-    if(!query&&selected)add(selected);
+    if(query||selected)add(query||selected);
     for(const name of all){
       if(fragment.childElementCount>=24)break;
-      if(query?name.toLocaleLowerCase().includes(lower):name!==selected)add(name);
+      if(name!==(query||selected)&&(!query||name.toLocaleLowerCase().includes(lower)))add(name);
     }
-    if(query&&!all.has(query))add(query);
     tags.replaceChildren(fragment);
   }
   function display(){
     get('[data-tag-fields]').hidden=!selected;
     if(!selected)return;
+    const retired=!!original.hidden?.has(selected)&&!edits.get(selected);
+    get('[data-hidden-tag]').hidden=!retired;
+    for(const el of dialog.querySelectorAll<HTMLInputElement>('[data-tint],[data-hex],[type=color],[data-rename]'))el.disabled=retired;
     const tint=color(selected);
     get('[data-tag-title]').textContent=selected;
     get('[data-tag-title]').style.setProperty('--tc-color',tint);
-    auto.disabled=!value(selected);
+    auto.disabled=retired||!value(selected)||tint===resetColor();
     picker.value=tint;
     if(doc.activeElement!==hex)hex.value=tint;
     for(const el of dialog.querySelectorAll<HTMLElement>('[data-tint]'))
@@ -114,14 +118,19 @@ export function openTaskColors(trigger:HTMLElement,store:TaskColors,names:readon
     for(const el of tags.querySelectorAll<HTMLElement>('[data-tag]'))
       el.style.setProperty('--tc-color',color(el.dataset.tag!));
   }
+  // A custom entry in the managed palette is also a saved tag, even if
+  // nothing uses it yet. Only explicit deletion may drop that entry.
+  function resetColor(){
+    return store.canManage&&!defaultCategories.some(n=>n===selected)?categoryDefault(selected):undefined;
+  }
   function change(next?:string){
-    if(next===original.colors.get(selected))edits.delete(selected);
+    if(next===original.colors.get(selected)&&!original.hidden?.has(selected))edits.delete(selected);
     else edits.set(selected,next);
     display();error.textContent='';
   }
   function select(name:string){
     selected=name;find.value='';
-    if(!all.has(name)){all.add(name);edits.set(name,categoryDefault(name));}
+    if(!all.has(name)){all.add(name);if(!original.hidden?.has(name))edits.set(name,categoryDefault(name));}
     showTags();display();error.textContent='';
     tags.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.focus({preventScroll:true});
     tags.scrollTop=0;
@@ -142,16 +151,17 @@ export function openTaskColors(trigger:HTMLElement,store:TaskColors,names:readon
     confirm.disabled=true;members=undefined;error.textContent='';
     nextName.hidden=!rename;nextName.value=selected;
     confirm.textContent=rename?'确认改名':'确认删除';
-    get('[data-tag-review] strong').textContent=(rename?'重命名':'删除')+'「'+selected+'」';
+    get('[data-tag-review] strong').textContent=(rename?'改名':'删除')+'共用标签「'+selected+'」';
     const info=get('[data-tag-review] p');
-    info.textContent='正在核对任务…';
+    info.textContent='正在核对项目和任务…';
     const request=++ticket;
     try{
       const ids=await store.members(selected);
       if(!live()||review.hidden||request!==ticket)return;
       members=ids;
-      info.textContent='所有项目和收集箱中共有 '+ids.size+' 项任务使用此标签。'+
-        (rename?'将统一更新标签名称。':'删除后将移除这些任务上的标签，任务和排期保留。');
+      info.textContent='影响 '+ids.projects.size+' 个项目、'+ids.size+' 项任务。'+
+        (rename?'将同步修改项目标签和任务标签，保留颜色。':'将移除项目标签和任务标签中的此名称及配色，保留项目、任务和排期。')+
+        '同名关联会一起变更，请核对含义。项目分组和思源文档标签不变。';
       confirm.disabled=false;
       if(rename){nextName.focus();nextName.select();}
       else get('[data-back]').focus();
@@ -173,6 +183,16 @@ export function openTaskColors(trigger:HTMLElement,store:TaskColors,names:readon
   }
   async function submit(){
     if(busy||save.disabled||!validHex())return;
+    if(newName!==undefined&&find.value.trim()){
+      try{
+        const name=categoryName(find.value);
+        if(name)select(name);
+      }catch{error.textContent='请换一个标签名称。';find.focus();return;}
+    }
+    if(newName!==undefined&&!selected){error.textContent='请输入标签名称。';find.focus();return;}
+    if(original.hidden?.has(selected)&&!edits.get(selected)){
+      error.textContent='请先确认恢复到共用目录，或取消。';return;
+    }
     if(!edits.size&&mode===original.mode){close();return;}
     busy=true;group.disabled=save.disabled=true;
     try{
@@ -194,13 +214,22 @@ export function openTaskColors(trigger:HTMLElement,store:TaskColors,names:readon
     if(!b||busy)return;
     const d=b.dataset;
     if('dismiss' in d)close();
+    else if('newLabel' in d){
+      if(!validHex())return;
+      try{
+        const name=categoryName(find.value);
+        if(name)select(name);
+        else{find.focus();error.textContent='输入名称后按回车，再点保存。';}
+      }catch{error.textContent='请换一个标签名称。';find.focus();}
+    }
+    else if('restore' in d)change(original.colors.get(selected)??categoryDefault(selected));
     else if('rename' in d||'delete' in d)void inspect('rename' in d);
     else if('back' in d)removeOnly?close():back();
     else if('confirm' in d)void apply();
     else if(d.colorMode)showMode(d.colorMode as ColorMode);
     else if(d.tag&&validHex())select(d.tag);
     else if(d.tint)change(d.tint);
-    else if('auto' in d)change();
+    else if('auto' in d)change(resetColor());
     else if('save' in d)void submit();
   };
   dialog.onkeydown=e=>{
@@ -216,13 +245,14 @@ export function openTaskColors(trigger:HTMLElement,store:TaskColors,names:readon
   };
   dialog.oncancel=e=>{e.preventDefault();e.stopPropagation();close();};
   if(removeOnly){
-    get('.tc-top strong').textContent='删除任务标签';
+    get('.tc-top strong').textContent='全局删除标签';
     get('[data-dismiss]').setAttribute('aria-label','关闭删除确认');
     group.hidden=save.parentElement!.hidden=true;
   }
   host.append(dialog);showProjectDialog(dialog);
   get('[data-dismiss]').focus();
-  void store.read().then(async prefs=>{
+  void store.directory().then(async directory=>{
+    const prefs=await store.read();
     if(!live()){close();return;}
     original=prefs;
     if(removeOnly&&initial){
@@ -230,11 +260,13 @@ export function openTaskColors(trigger:HTMLElement,store:TaskColors,names:readon
       await inspect(false);
       return;
     }
-    for(const name of await store.usedNames())all.add(name);
-    if(!live())return;
-    for(const source of [names,prefs.colors.keys(),store.defaults()])for(const name of source)all.add(name);
-    selected=initial&&all.has(initial)?initial:all.values().next().value??'';
+    for(const source of [names,directory])for(const name of source)if(!prefs.hidden?.has(name))all.add(name);
+    selected=newName!==undefined?'':initial&&all.has(initial)?initial:all.values().next().value??'';
     showMode(prefs.mode);showTags();display();group.disabled=save.disabled=false;
-    get('.tc-modes [aria-pressed=true]').focus();
-  }).catch(()=>{error.textContent='无法读取任务配色，请稍后重试。';});
+    if(newName!==undefined){
+      find.value=newName;
+      try{showTags();}catch{error.textContent='请换一个标签名称。';}
+      find.focus();find.select();
+    }else get('.tc-modes [aria-pressed=true]').focus();
+  }).catch(()=>{error.textContent='无法完整读取项目和任务标签，请刷新后重试。';});
 }

@@ -1,6 +1,7 @@
 import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
+import {assertTaskCreation} from './task-create-contract.ts';
 import {DailyTasks} from '../src/work/daily-tasks.ts';
 import {DailyLinks,dailyPageSize} from '../src/work/daily-tasks-links.ts';
 import {TodoService,TODO_KEY,type TodoMeta,type TodoState} from '../src/todos/service.ts';
@@ -106,6 +107,7 @@ test('打开空日记不创建文档或查询任务，确认新建才创建并�
   assert.deepEqual(f.counts,{ensures:0,creates:0,reads:0,books:0});
   await f.click('add');
   assert.equal(f.ui.editing,true);
+  assertTaskCreation(f.host);
   assert.equal(f.one('[name=date]').value,day);
   f.one('[name=title]').value='未提交的任务';f.ui.refresh();
   assert.equal(f.one('[name=title]').value,'未提交的任务');
@@ -123,6 +125,13 @@ test('打开空日记不创建文档或查询任务，确认新建才创建并�
   const m=(await f.service.read()).items[ref.id];
   assert.equal(m.note,'只写任务备注');assert.equal(m.due,day);
   assert.equal(m.source,undefined);
+  assert.equal(m.deadline,'');
+  assert.equal(f.one('[data-daily-count]').textContent,'1');
+  assert.equal(f.one('[data-view-task]').dataset.viewTask,ref.id);
+  f.one('[data-view-task]').click();await tick();
+  assert.ok(f.ui.editing);
+  f.one('[data-plan=cancel]').click();await tick();
+  assert.equal(f.counts.creates,1);
   assert.deepEqual([...f.map.keys()],[TODO_KEY,key]);
   assert.doesNotMatch(JSON.stringify(f.map.get(key)),/完成采访|只写任务备注/);
   f.ui.dispose();
@@ -466,4 +475,25 @@ test('日记编辑已关联任务可以分配项目或改回收集箱，保留�
     assert.equal(saved.due,undefined);assert.equal(saved.source,id(88));assert.equal(saved.category,'生活');
     assert.equal(f.host.querySelectorAll('[data-daily-item]').length,1);
   }
+});
+
+test('从日记任务第二页创建，回执可打开第一页的新任务，原分页与来源保留',async t=>{
+  const f=fixture(t);
+  for(let i=1;i<=dailyPageSize+1;i++)await f.links.change(diary,f.native(i),true,()=>true);
+  f.ui.refresh();await tick();await f.click('next');
+  await f.click('add');
+  f.one('[name=title]').value='讨论进展';
+  await f.save();
+  assert.equal(f.one('[data-daily-count]').textContent,String(dailyPageSize+2));
+  assert.equal(f.one('[data-daily-action=next]').disabled,true);
+  assert.equal(f.host.querySelector('[data-daily-item="'+id(701)+'"]'),null);
+  assert.deepEqual((await f.links.read(diary))[0],{id:id(701),rootId:inbox,box});
+  const reads=f.queries.length;
+  f.one('[data-view-task]').click();await tick();
+  assert.ok(f.ui.editing);
+  assert.match(f.one('dialog').textContent!,/讨论进展/);
+  f.one('[data-plan=cancel]').click();await tick();
+  assert.equal(f.one('[data-daily-action=next]').disabled,true);
+  assert.equal(f.queries.length,reads);
+  assert.equal(f.counts.creates,1);
 });

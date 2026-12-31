@@ -17,10 +17,13 @@ import {workbenchName, workbenchSubtitle} from '../plugin-identity.ts';
 import { createProjectLabel, globalSettingsLabel, projectLabel, hermesGroupLabel, manageHermesGroupsLabel, workListLabel, workPlanLabel, workPlanRoute } from './destinations.ts';
 import {periodLabel,type WorkPeriod} from './work-period.ts';
 import {categoryFilter,categoryOptions} from '../category.ts';
-import {categoryTint} from './task-tint.ts';
+import {categoryTint,defaultCategories} from './task-tint.ts';
+import {openTaskColors} from './task-color-dialog.ts';
 import {editWorkTags} from './work-tags-dialog.ts';
 import {editPeriod} from './work-period-fields.ts';
+import {showBookDialog} from './book-intake.ts';
 import type {ShelfPort,ShelfState} from './shelf.ts';
+import {shelfPageSize} from './shelf.ts';
 import {ShelfView,type ShelfCursor} from './shelf-view.ts';
 import {WorkScenes,isArea,isPanel,navigation,type WorkArea,type ScenePorts} from './work-scenes.ts';
 import type {NativeTodo,WorkGroupScope} from '../todos/types.ts';
@@ -30,6 +33,7 @@ import {openTaskProjectFilter} from './task-project-filter.ts';
 import {chooseWorkGroup} from './work-group-dialog.ts';
 import {HomeCalendar,type HomeCalendarPort,type OpenCalendar} from './home-calendar.ts';
 import {HomeTodos, type HomeTodoPort} from './home-todos.ts';
+import {clearSearch,searchField} from './search-field.ts';
 import { pageIcon, type PageIcon } from './page-icons.ts';
 export { WORK_PAGE_CSS } from './page-styles.ts';
 import { mountHermesBotRooms, type HermesBotRoomPort } from './hermes-bot-room-panel.ts';
@@ -132,6 +136,7 @@ export class WorkPage {
   private readonly scenes?:WorkScenes;
   private readonly areaScroll={home:0,works:0,shelf:0};
   private shelf?:ShelfView;
+  private closeBookDialog?:()=>void;
   private catalogDeferred=false;
   private shelfCursor?:ShelfCursor;
   private readerPosition?:{route:WorkPageRoute;position:ReadingPosition};
@@ -143,6 +148,7 @@ export class WorkPage {
   private openScope?:string;
   private scopeLimit=workBatchSize;
   private taskGroup?:WorkGroupScope;
+  private tasksUnassigned=false;
   private closeProjectFilter?:()=>void;
   private foldedGroups=new Set<string>();
   private status: WorkStatus | 'all' = 'all';
@@ -183,6 +189,7 @@ export class WorkPage {
   private taskRefresh:Promise<void>|null=null;
   private taskRefreshRequest:{route:WorkPageRoute;generation:number}|null=null;
   private tasksInvalidatedDuringLoad=false;
+  private bookPositions=new Map<string,string|null>();
   private readingProgress = new Map<string, boolean>();
   private recentReadings = new Map<string, RecentWorkReading|null>();
   private homeResumes?:Map<string,ResumeState>;
@@ -229,7 +236,7 @@ export class WorkPage {
   constructor(private readonly root: HTMLElement, private readonly options: {
     pluginName?:string;
     projectColors?:ProjectColors;
-    projectVisibility?:{hidden:boolean;compact?:boolean;status?:WorkStatus|'all'};
+    projectVisibility?:{hidden:boolean;showBooks?:boolean;compact?:boolean;status?:WorkStatus|'all'};
     scenes?:ScenePorts;
     shelf?:ShelfPort;
     taskIntegration?:boolean;
@@ -257,7 +264,20 @@ export class WorkPage {
       this.compactProjects=!!options.projectVisibility?.compact;
     }
     options.projectColors?.attach(root.ownerDocument);
-    options.homeCalendar?.taskColors?.attach(root.ownerDocument);
+    const colors=options.homeCalendar?.taskColors;
+    colors?.attach(root.ownerDocument);
+    this.stopTags=colors?.observe((from,to)=>{
+      const snapshot=this.snapshot;
+      if(!snapshot||this.disposed||!from)return;
+      for(const row of snapshot.works){
+        const tags=row.record.value?.tags;
+        if(!tags?.includes(from))continue;
+        const next=to?tags.map(n=>n===from?to:n):tags.filter(n=>n!==from);
+        this.patchMetadata(snapshot,row.id,{tags:next.length?next:undefined});
+      }
+      if(this.homeCalendar?.cursor().category===from)this.homeCalendar.adopt({category:to});
+      if(!this.panelArea)this.refreshHomeTodos(false,true);
+    });
     if(options.scenes&&options.taskIntegration===false&&options.homeCalendar?.agenda&&options.homeTodos){
       this.scenes=new WorkScenes(options.scenes,state=>this.homeCalendar?.adopt(state));
     }
@@ -298,6 +318,8 @@ export class WorkPage {
     root.addEventListener('scroll',this.onPageScroll,true);
     this.render();
   }
+  private get hideBooks(){return this.options.projectVisibility?.showBooks===false;}
+  private visibleProject(row:CatalogWork){return !this.hideBooks||!row.record.value?.bookSourceId;}
   private get hideCompleted(){return !!this.options.projectVisibility?.hidden;}
   private hiddenWorks(){
     if(!this.hideCompleted)return;
@@ -481,6 +503,7 @@ export class WorkPage {
   }
   private get panelArea(){return this.route.kind==='home'&&isPanel(this.area);}
   private releaseShelf(){
+    this.closeBookDialog?.();this.closeBookDialog=undefined;
     if(this.shelf&&this.root.querySelector('[data-shelf-view=full]'))this.shelfCursor=this.shelf.snapshot();
     this.shelf?.dispose();
     this.shelf=undefined;
@@ -492,28 +515,49 @@ export class WorkPage {
     this.releaseShelf();
     const home=this.area==='home',session=port.start(snapshot,home);
     const position=this.readerPosition?.route===route?this.readerPosition.position:undefined;
-    const restored=(result:ShelfState)=>{
-      view.update(result,this.readerPosition?.position===position?position:undefined);
-      this.restoreReadingPosition(true);
-    };
+    const cursor=home?undefined:this.shelfCursor;
     const current=()=>!this.disposed&&this.shelf===view&&isWorkPageVisible(this.root);
     const view:ShelfView=this.shelf=new ShelfView(host,home,{
+      add:!home&&port.intake&&port.readBook?trigger=>{
+        if(!current())return;
+        this.closeBookDialog?.();
+        this.closeBookDialog=showBookDialog(trigger,port.intake!,current,async(workId,sourceId)=>{
+          if(!current())return;
+          this.releaseShelf();
+          this.shelfCursor={mode:'books',page:0,query:''};
+          await this.refresh();
+          const here=()=>!this.disposed&&this.route===route;
+          if(!here())return;
+          try{await port.readBook!(workId,sourceId,here);}
+          catch(e){if(here())this.updateNotice('已加入书架，打开阅读失败。'+(e instanceof Error?e.message:''));}
+        },()=>{this.closeBookDialog=undefined;});
+      }:undefined,
       setOnShelf:port.setOnShelf,choose:port.choose,all:()=>this.navigate('shelf'),works:()=>this.navigate('works'),
       work:workId=>this.show({kind:'detail',workId}),
       // Activating Reader hides this page before the native tab finishes opening.
-      open:entry=>port.open(entry,()=>!this.disposed&&this.route===route),
+      open:(entry,review)=>port.open(entry,()=>!this.disposed&&this.route===route,review),
+      review:port.review,search:session.search?.bind(session),current,ready:()=>this.restoreReadingPosition(true),
       more:()=>void next(),refresh:()=>void this.refresh()
-    },home?undefined:this.shelfCursor);
+    },cursor);
     let state:ShelfState={books:[],more:true,loading:false};
-    async function next(){
-      if(!current()||state.loading||!state.more)return;
+    const next=async(restorePage=0)=>{
+      if(!current()||state.loading||!(state.more||state.moreBooks))return;
       state={...state,loading:true};
       view.loading();
-      try{state=await session.next(current);}
+      try{
+        do{
+          state=await session.next(current);
+          if(!current())return;
+          const library=cursor?.mode==='books';
+          const count=state.books.filter(book=>library?book.onShelf:!book.shelfOnly).length;
+          if(!restorePage||count>restorePage*shelfPageSize||state.warning||state.shelfUnavailable||
+             !(library?state.moreBooks:state.more))break;
+        }while(current());
+      }
       catch{state={...state,loading:false,warning:'暂时无法读取书架，请重试。'};}
-      if(current())restored(state);
-    }
-    void next();
+      if(current())view.update(state,this.readerPosition?.position===position?position:undefined);
+    };
+    void next(cursor?.query?cursor.beforeSearch?.page:cursor?.page);
   }
   // Explicit navigation opens the collection. Back and Reader resume restore the previous filter.
   private enterShelf(){
@@ -535,6 +579,9 @@ export class WorkPage {
     const fromReader:ReadingPosition={scroll:this.sourceScroll(),sourceId,workspaceId,
       query:this.query,group:this.group,scopeWork:this.scopeWork,status:this.status,limit:this.limit,
       shelf:area==='shelf'?this.shelf?.snapshot()??this.shelfCursor:undefined};
+    if(route.kind==='detail'&&route.section!=='documents'&&sourceId&&
+       this.snapshot?.works.find(row=>row.id===route.workId)?.record.value?.bookSourceId===sourceId)
+      return {label:'返回'+this.sourceLabel(route,area),route:{...route,fromReader}};
     if(route.kind==='detail')return {label:'返回项目资料',route:{
       kind:'detail',section:'documents',workId:route.workId,documentId:sourceId??route.documentId,fromReader}};
     return {label:'返回'+this.sourceLabel(route,area),route:{kind:'home',
@@ -569,7 +616,7 @@ export class WorkPage {
     }
     // Preserve the source route and its history, but release its heavy views.
     this.beforeDiary=this.sourceScroll();
-    this.scenes.release();this.homeCalendar?.unmount();this.homeTodos?.park();
+    this.scenes.park();this.homeCalendar?.unmount();this.homeTodos?.park();
     this.stopProjectTasks();this.releaseProjectViews();this.releaseShelf();
     this.clearReadingQueue();this.clearStatusFeedback();this.parkedRows=undefined;
     this.closeBotRooms();this.closeMaterialMap?.();this.closeMaterialMap=undefined;
@@ -686,7 +733,8 @@ export class WorkPage {
       host.textContent='正在读取分组…';return;
     }
     const scope=this.homeCalendar.cursor();
-    scenes.mount(area,host,{...scope,hiddenWorks:this.hiddenWorks(),workNames:area==='calendar'?undefined:this.workNames()},next=>{
+    scenes.mount(area,host,{...scope,unassigned:this.tasksUnassigned,
+      selectScope:this.selectTaskProject,hiddenWorks:this.hiddenWorks(),workNames:area==='calendar'?undefined:this.workNames()},next=>{
       if(this.disposed||this.area===next)return;
       this.area=next;
       this.root.querySelector<HTMLElement>('[data-scene]')!.dataset.scene=next;
@@ -724,7 +772,7 @@ export class WorkPage {
       void this.leaveDiary(()=>{if(!this.show(route,origin,area))void this.refresh();});
       return true;
     }
-    if(this.scenes?.mounted){
+    if(this.scenes){
       if(!this.scenes.canLeave())return true;
       this.scenes.release();
     }
@@ -823,21 +871,35 @@ export class WorkPage {
     this.homeCalendar?.setGroup(next);
     return true;
   }
-  private applyTaskScope(name?:string,id?:string){
-    if(name===this.group&&id===this.scopeWork)return true;
-    const applied=this.scenes?.applyProjectScope(()=>{
-      this.selectGroup(name,id);
-      return this.taskGroup;
-    });
+  private readonly selectTaskProject=(id?:string,unassigned?:boolean)=>{
+    if(this.disposed||this.pending||this.loading||!this.snapshot||!this.scenes?.mounted)return false as const;
+    const row=id&&this.snapshot.works.find(r=>r.id===id);
+    if(id&&(!row||groupOf(row)===undefined))return false as const;
+    return this.setTaskScope(row?groupOf(row):undefined,id,unassigned);
+  };
+  private setTaskScope(name?:string,id?:string,unassigned=false){
+    const changed=this.tasksUnassigned!==unassigned;
+    this.tasksUnassigned=unassigned;
+    if(this.group!==name||this.scopeWork!==id)this.selectGroup(name,id);
+    else if(changed){
+      const control=this.root.querySelector<HTMLElement>('[data-work-group-filter]');
+      if(control)this.syncGroupFilter(control);
+    }
+    return this.taskGroup;
+  }
+  private applyTaskScope(name?:string,id?:string,unassigned=false){
+    if(name===this.group&&id===this.scopeWork&&unassigned===this.tasksUnassigned)return true;
+    const applied=this.scenes?.applyProjectScope(()=>this.setTaskScope(name,id,unassigned),unassigned);
     if(applied!==undefined)return applied;
     if(!this.scenes?.canLeave())return false;
-    this.scenes.release();
-    this.selectGroup(name,id);
+    this.scenes.park();
+    this.setTaskScope(name,id,unassigned);
     this.renderScene();
     return true;
   }
   private selectGroup(name?:string,id?:string){
     if(this.group===name&&this.scopeWork===id)return;
+    if(name!==undefined)this.tasksUnassigned=false;
     this.scopeWork=id;this.openScope=name;this.scopeLimit=workBatchSize;
     this.group=name;this.scenes?.forgetFilter();
     this.newWorkId=undefined;
@@ -851,8 +913,9 @@ export class WorkPage {
     if(this.diary){this.diary.refreshTasks();return;}
     if(this.route.kind==='home'&&this.area==='shelf')return;
     if(this.panelArea){
+      if(tasksOnly&&this.scenes?.refreshTasks())return;
       if(this.scenes?.mounted&&this.scenes.canLeave(true)){
-        this.scenes.release();this.renderScene();
+        this.scenes.park();this.renderScene();
       }
       return;
     }
@@ -892,7 +955,7 @@ export class WorkPage {
       // chats or tasks. Load the normal catalog when returning to those pages.
       this.generation++;this.loading=false;this.loadingWorkId=undefined;
       this.snapshot=null;this.snapshotWorkId=undefined;this.catalogDeferred=true;
-      this.recentReadings.clear();this.readingProgress.clear();this.homeResumes=undefined;
+      this.recentReadings.clear();this.bookPositions.clear();this.readingProgress.clear();this.homeResumes=undefined;
       this.render();return;
     }
     this.catalogDeferred=false;
@@ -901,6 +964,7 @@ export class WorkPage {
     const workId = this.route.kind === 'detail' ? this.route.workId : undefined;
     this.loadingWorkId = workId;
     if (this.snapshotWorkId !== undefined && this.snapshotWorkId !== workId) this.snapshot = null;
+    this.bookPositions=new Map();
     this.readingProgress = new Map();
     this.recentReadings = new Map();
     this.homeResumes=undefined;
@@ -929,7 +993,7 @@ export class WorkPage {
       const created=this.newWorkId&&this.snapshot.works.find(row=>row.id===this.newWorkId);
       if(created){this.scopeWork=undefined;if(groupOf(created)!==this.group)this.group=undefined;}
       const changed=this.syncTaskGroup();
-      if(changed&&this.panelArea&&this.area!=='inbox'&&this.scenes?.canLeave(true))this.scenes.release();
+      if(changed&&this.panelArea&&this.area!=='inbox'&&this.scenes?.canLeave(true))this.scenes.park();
     }
     this.loading = false; this.render();
     if(this.diary)this.syncDiaryGroups();
@@ -955,7 +1019,7 @@ export class WorkPage {
       if(host&&!this.root.querySelector('dialog[open]')){
         this.releaseTimeline();host.replaceChildren();
       }
-      if(this.scenes?.canLeave(true))this.scenes.release();
+      if(this.scenes?.canLeave(true))this.scenes.park();
       this.clearStatusFeedback();
     }
     if(this.disposed||this.loading||this.pending||this.parkedRows||this.botPanel||this.closeMaterialMap||
@@ -1002,6 +1066,7 @@ export class WorkPage {
     if(this.shelf&&this.area==='shelf')return;
     this.refreshHomeTodos();
     void this.focusPanel?.refresh(true);
+    this.bookPositions=new Map();
     this.readingProgress = new Map();
     this.recentReadings = new Map();
     this.scheduleReadingLabels();
@@ -1036,7 +1101,7 @@ export class WorkPage {
   private scheduleReadingLabels(): void {
     this.clearReadingQueue();
     if (this.loading || !isWorkPageVisible(this.root)) return;
-    const buttons = this.root.querySelectorAll<HTMLButtonElement>('[data-page-action="open-reader"], [data-page-action="resume-reading"]');
+    const buttons = this.root.querySelectorAll<HTMLButtonElement>('[data-page-action="open-reader"], [data-page-action="resume-reading"], [data-page-action="read-book"]');
     const Observer = this.root.ownerDocument.defaultView?.IntersectionObserver;
     // A resume label can need several storage reads, including PDF metadata.
     // Observe the row, since the label itself stays hidden until verified.
@@ -1047,7 +1112,7 @@ export class WorkPage {
           if (!entry.isIntersecting) continue;
           observer.unobserve(entry.target);
           const id = (entry.target as HTMLElement).dataset.workCard;
-          if (id && !this.recentReadings.has(id)) this.readingQueue.unshift(id);
+          if (id && !this.recentReadings.has(id)&&!this.bookPositions.has(id)) this.readingQueue.unshift(id);
         }
         this.startReadingChecks();
       }, {root:this.root.firstElementChild,rootMargin:'160px 0px'});
@@ -1055,7 +1120,12 @@ export class WorkPage {
     for (const button of buttons) {
       const id = button.dataset.workId!;
       this.readingButtons.set(id, button);
-      if(button.dataset.pageAction==='resume-reading'){
+      if(button.dataset.pageAction==='read-book'){
+        const row=button.closest('[data-work-card]');
+        if(this.bookPositions.has(id))this.paintBook(button,this.bookPositions.get(id)??null);
+        else if(this.readingObserver&&row)this.readingObserver.observe(row);
+        else this.readingQueue.push(id);
+      }else if(button.dataset.pageAction==='resume-reading'){
         const row = button.closest('[data-work-card]');
         if(this.recentReadings.has(id))this.setReadingEntry(button,this.recentReadings.get(id)??null);
         else if(this.readingObserver && row)this.readingObserver.observe(row);
@@ -1087,6 +1157,18 @@ export class WorkPage {
     try {
       while (!this.disposed && this.readingQueue.length && isWorkPageVisible(this.root)) {
         const id = this.readingQueue.pop()!;
+        const book=this.readingButtons.get(id);
+        if(book?.dataset.pageAction==='read-book'){
+          const positions=this.bookPositions,sourceId=book.dataset.documentId!;
+          positions.set(id,null);
+          let position:string|null=null;
+          try{position=await this.options.shelf?.bookPosition?.(id,sourceId)??null;}catch{/* Still allow opening the verified source. */}
+          if(this.disposed||positions!==this.bookPositions)continue;
+          positions.set(id,position);
+          const button=this.readingButtons.get(id);
+          if(button?.dataset.pageAction==='read-book'&&button.dataset.documentId===sourceId)this.paintBook(button,position);
+          continue;
+        }
         if(this.readingButtons.get(id)?.dataset.pageAction==='resume-reading'){
           const readings=this.recentReadings,row=this.snapshot?.works.find(work=>work.id===id);
           if(!row||!this.options.recentReading)continue;
@@ -1217,7 +1299,9 @@ export class WorkPage {
         pluginName:this.options.pluginName,invoker,onClose:close});
     }catch(error){close();this.updateNotice(error instanceof Error?error.message:'无法打开 Hermes 群聊');}
   }
+  private stopTags?:()=>void;
   dispose(): void {
+    this.stopTags?.();
     this.closeProjectFilter?.();
     this.diary?.dispose();this.diary=undefined;
     this.stopProjectTasks();this.projectDrafts.clear();
@@ -1235,7 +1319,7 @@ export class WorkPage {
     this.pdfPicker?.input.remove();this.pdfPicker=undefined;this.pdfRetry=undefined;
     this.epubPicker?.input.remove();this.epubPicker=undefined;this.epubRetry=undefined;
     delete this.root.dataset.workTasksId;delete this.root.dataset.modelChatWork;
-    this.clearReadingQueue(); this.readingProgress.clear();this.recentReadings.clear();this.homeResumes=undefined;
+    this.clearReadingQueue(); this.bookPositions.clear();this.readingProgress.clear();this.recentReadings.clear();this.homeResumes=undefined;
     this.taskGeneration++;if(this.taskTimer)clearTimeout(this.taskTimer);
     this.root.removeEventListener('click',this.click);this.root.removeEventListener('input',this.filter);this.root.removeEventListener('change',this.filter);
     this.root.removeEventListener('scroll',this.onPageScroll,true);
@@ -1666,6 +1750,7 @@ export class WorkPage {
     if (!target || this.disposed || target.matches(':disabled')) return;
     const action = target.dataset.pageAction, id = target.dataset.workId || '';
     if (!this.tasksEnabled && action?.split('-').includes('task')) return;
+    if(action==='clear-search')return clearSearch(target);
     if(action==='today-note'){
       if(this.options.diary)this.openDiary({day:todayKey()});else this.options.actions.todayNote?.();return;
     }
@@ -1723,10 +1808,10 @@ export class WorkPage {
         return;
       }
       const snapshot=this.snapshot;
-      this.closeProjectFilter=openTaskProjectFilter(target,snapshot.works,this.taskGroup,this.hideCompleted,(name,id)=>{
+      this.closeProjectFilter=openTaskProjectFilter(target,snapshot.works,this.taskGroup,this.hideCompleted,(name,id,unassigned)=>{
         if(!target.isConnected||this.snapshot!==snapshot||this.loading||this.pending||this.area!=='tasks')return;
-        this.applyTaskScope(name,id);
-      },()=>{this.closeProjectFilter=undefined;});
+        this.applyTaskScope(name,id,unassigned);
+      },()=>{this.closeProjectFilter=undefined;},this.scenes?.projectCounts,this.tasksUnassigned);
       return;
     }
     if(action==='filter-group'){
@@ -1747,10 +1832,15 @@ export class WorkPage {
       target.closest<HTMLElement>('.sac-scope-list[popover]')?.hidePopover();
       const id=target.dataset.scopeWork;
       if(id&&!this.snapshot?.works.some(row=>row.id===id&&groupOf(row)===value))return;
-      if(value===this.group&&id===this.scopeWork)return;
+      // In Projects a named row is a destination. Tasks and Calendar use the
+      // same tree to narrow the current view without abandoning its draft.
+      if(id&&this.area==='works'){
+        this.show({kind:'detail',workId:id});return;
+      }
       if(this.area==='tasks'){
-        if(!this.applyTaskScope(value,id))return;
-      }else if(this.panelArea){
+        if(!this.applyTaskScope(value,id,target.hasAttribute('data-unassigned')))return;
+      }else if(value===this.group&&id===this.scopeWork)return;
+      else if(this.panelArea){
         if(!this.scenes?.canLeave())return;
         this.scenes.release();
         this.selectGroup(value,id);
@@ -1863,7 +1953,7 @@ export class WorkPage {
       }
       return;
     }
-    if(action==='work-tags'){this.changeTags(target,id);return;}
+    if(action==='work-tags'){void this.changeTags(target,id);return;}
     if(action==='edit-period'){
       this.changePeriod(target,id);return;
     }
@@ -1898,6 +1988,15 @@ export class WorkPage {
       this.syncSummaryAction();
       return;
     }
+    if(action==='show-books'&&this.route.kind==='home'&&this.options.projectVisibility){
+      if(this.pending||this.loading)return;
+      this.options.projectVisibility.showBooks=this.hideBooks;
+      target.setAttribute('aria-checked',String(!this.hideBooks));
+      const groups=this.root.querySelector<HTMLElement>('[data-work-group-filter]');
+      if(groups)this.syncGroupFilter(groups);
+      this.updateHomeResults(true,true);
+      return;
+    }
     if(action==='hide-completed'&&this.route.kind==='home'&&this.options.projectVisibility){
       this.options.projectVisibility.hidden=!this.hideCompleted;
       target.setAttribute('aria-checked',String(this.hideCompleted));
@@ -1911,9 +2010,8 @@ export class WorkPage {
     if (action === 'home-filter' && this.route.kind === 'home') {
       const status = target.dataset.homeStatus as typeof this.status | undefined;
       if (!status || !Object.hasOwn(homeStatusLabels, status) || status === this.status) return;
-      const changingCompleted=this.hideCompleted&&(this.status==='completed'||status==='completed');
       this.chooseStatus(status);
-      const groups=changingCompleted&&this.root.querySelector<HTMLElement>('[data-work-group-filter]');
+      const groups=this.area==='works'&&this.root.querySelector<HTMLElement>('[data-work-group-filter]');
       if(groups)this.syncGroupFilter(groups);
       this.updateHomeResults();
       return;
@@ -1924,6 +2022,8 @@ export class WorkPage {
     }
     if (action === 'clear-filters' && this.route.kind === 'home') {
       this.chooseStatus('all');
+      const groups=this.root.querySelector<HTMLElement>('[data-work-group-filter]');
+      if(groups)this.syncGroupFilter(groups);
       this.query = '';
       this.foldedGroups.clear();
       this.selectGroup();
@@ -2052,6 +2152,16 @@ export class WorkPage {
            target.closest<HTMLElement>('[data-work-card]')?.dataset.workCard!==id||!isWorkPageVisible(target))return;
         const row=this.snapshot?.works.find(work=>work.id===id),link=row&&this.homeChat(row);
         if(link)await actions.openChat?.(id,link);
+      }
+      else if(action==='read-book'){
+        const route=this.route,source=target.dataset.documentId;
+        const current=()=>{
+          const row=this.snapshot?.works.find(w=>w.id===id);
+          return !!source&&!!row&&row.record.value?.bookSourceId===source&&!!this.homeMaterial(row,source,true)&&
+            !this.disposed&&!this.loading&&this.route===route&&this.root.contains(target)&&isWorkPageVisible(target)&&
+            (route.kind==='detail'?route.workId===id:route.kind==='home'&&target.closest<HTMLElement>('[data-work-card]')?.dataset.workCard===id);
+        };
+        if(source&&current())await this.options.shelf?.readBook?.(id,source,current);
       }
       else if(action==='resume-reading'||action==='resume-document'){
         const route=this.route,sourceId=target.dataset.documentId;
@@ -2182,14 +2292,19 @@ export class WorkPage {
       if(work)header.innerHTML=this.metadataControls(work);
     }else if(this.route.kind==='detail'&&this.route.section==='settings')this.render();
   }
-  private changeTags(trigger:HTMLButtonElement,id:string){
+  private async changeTags(trigger:HTMLButtonElement,id:string){
     const {route,snapshot}=this,write=this.options.actions.setTags;
     const work=snapshot?.works.find(row=>row.id===id)?.record.value;
     if(!snapshot||!write||!work||work.id!==id||this.pending||this.loading||!isValidDocumentRootId(id)||!this.ownsMetadata(trigger,id))return;
     const current=()=>!this.disposed&&this.route===route&&snapshot===this.snapshot&&!this.loading&&
       this.root.contains(trigger)&&isWorkPageVisible(this.root)&&trigger.dataset.workId===id&&this.ownsMetadata(trigger,id);
-    const names=new Set(this.options.homeCalendar?.taskColors?.names());
-    for(const row of snapshot.works)if(row.record.value?.tags)for(const name of row.record.value.tags)names.add(name);
+    const colors=this.options.homeCalendar?.taskColors;
+    let names:Set<string>|undefined;
+    try{
+      names=new Set<string>(colors?await colors.directory():defaultCategories);
+      if(!colors)for(const row of snapshot.works)for(const name of row.record.value?.tags??[])names.add(name);
+    }catch{/* Keep editing available without suggesting unverified names. */}
+    if(!current()||this.pending||this.root.querySelector('.sac-tags-dialog'))return;
     editWorkTags(trigger,work.title,work.tags??[],names,async next=>{
       if(!current()||this.pending)throw Error('项目已变化，请刷新后再修改标签。');
       this.setPending(true);
@@ -2199,7 +2314,7 @@ export class WorkPage {
         this.patchMetadata(snapshot,id,{tags:next.length?next:undefined});
         return isWorkPageVisible(this.root)?this.root.querySelector<HTMLElement>('[data-page-action=work-tags]'):null;
       }finally{this.setPending(false);}
-    });
+    },colors?.canManage?()=>openTaskColors(trigger,colors,[],work.tags?.[0]):undefined);
   }
   private changePeriod(trigger:HTMLButtonElement,id:string){
     const {route,snapshot}=this,write=this.options.actions.setPeriod;
@@ -2303,10 +2418,12 @@ export class WorkPage {
   private syncGroupFilter(select:HTMLElement,diaryGroups?:readonly string[]){
     if(select.hasAttribute('data-inbox-projects')){this.renderInboxProjects(select);return;}
     const rows=this.snapshot?.works??[];
-    const narrow=this.hideCompleted&&!(this.area==='works'&&this.status==='completed'&&!this.diary);
-    const visible=narrow&&!diaryGroups?rows.filter(row=>row.record.value?.status!=='completed'):rows;
+    const projectList=this.area==='works'&&!this.diary;
+    const narrow=this.hideCompleted&&!diaryGroups;
+    const visible=projectList?this.byStatus(this.hideBooks?rows.filter(row=>this.visibleProject(row)):rows):
+      narrow?rows.filter(row=>row.record.value?.status!=='completed'):rows;
     const names=diaryGroups?sortedGroups(new Set(diaryGroups.filter(Boolean))):groupsOf(visible);
-    if(!diaryGroups&&!narrow&&this.foldedGroups.size&&!this.loading){
+    if(!diaryGroups&&!narrow&&(!projectList||this.status==='all'&&!this.hideBooks)&&this.foldedGroups.size&&!this.loading){
       const seen=new Set([...names,'']);
       for(const name of this.foldedGroups)if(!seen.has(name))this.foldedGroups.delete(name);
     }
@@ -2338,12 +2455,16 @@ export class WorkPage {
           'value="'+esc(expanded)+'" data-scope-work="'+row.id+'" aria-pressed="'+(this.scopeWork===row.id)+'" title="'+title+'"'+projectStyle(row.id));
       }
       if(seen>this.scopeLimit)members+=button('more-scope','更多项目','value="'+esc(expanded!)+'"');
-      const markup='<span class="sac-nav-caption">项目范围</span>'+keys.map(key=>{
-        const label=esc(key==='*'?(this.area==='works'||this.diary?'全部项目':'全部任务'):key||'未分组');
+      const tasks=this.area==='tasks'&&!this.diary;
+      const caption=tasks?'按项目筛选任务':projectList&&this.status!=='all'?'项目范围 · '+homeStatusLabels[this.status]:'项目范围';
+      const markup='<span class="sac-nav-caption">'+caption+'</span>'+keys.map(key=>{
+        const label=esc(key==='*'?(this.area==='works'||this.diary||tasks?'全部项目':'全部任务'):key||'未分组');
         const count=key==='*'?total:counts.get(key)??0;
-        const active=(this.group??'*')===key&&(!this.scopeWork||expanded!==key);
+        const active=!(tasks&&this.tasksUnassigned)&&(this.group??'*')===key&&(!this.scopeWork||expanded!==key);
         const pick=button('filter-group','<span>'+label+'</span><small>'+count+' 个项目</small>',
           'value="'+esc(key)+'" aria-pressed="'+active+'" title="'+label+' · '+count+' 个项目"'+(this.loading?' disabled':''));
+        if(key==='*'&&tasks)return pick+button('filter-group','<span>收集箱（未分配）</span>',
+          'value="*" data-unassigned aria-pressed="'+this.tasksUnassigned+'"'+(this.loading?' disabled':''));
         if(key==='*'||this.diary||!count)return pick;
         return '<div class="sac-scope-row">'+button('expand-scope',expanded===key?'⌄':'›',
           'value="'+esc(key)+'" aria-label="展开或收起「'+label+'」项目" aria-expanded="'+(expanded===key)+'"')+pick+'</div>'+
@@ -2358,7 +2479,7 @@ export class WorkPage {
       list.innerHTML=markup;
       const current=this.scopeWork?visible.find(row=>row.id===this.scopeWork)?.record.value?.title:undefined;
       select.querySelector<HTMLElement>('[data-page-action=show-scope] span')!.textContent=
-        current||(this.group===undefined?'项目范围':this.group||'未分组');
+        current||(tasks&&this.tasksUnassigned?'收集箱（未分配）':this.group===undefined?'项目范围':this.group||'未分组');
       return;
     }
     this.fillGroupChoices(select as HTMLSelectElement,names);
@@ -2495,8 +2616,9 @@ export class WorkPage {
       }
       const field=this.root.querySelector<HTMLSelectElement>('[data-quick-work-status][data-work-id="'+id+'"]');
       if(field){field.dataset.currentStatus=next;field.value=next;}
-      if(this.hideCompleted&&(before==='completed'||next==='completed')){
-        this.syncTaskGroup();
+      const completionChanged=this.hideCompleted&&(before==='completed'||next==='completed');
+      if(completionChanged)this.syncTaskGroup();
+      if(completionChanged||route.kind==='home'&&this.area==='works'&&this.status!=='all'){
         const groups=this.root.querySelector<HTMLElement>('[data-work-group-filter]');
         if(groups)this.syncGroupFilter(groups);
       }
@@ -2553,6 +2675,18 @@ export class WorkPage {
       }
     }
   }
+  private bookButton(row:CatalogWork,detail=false){
+    const source=row.record.value?.bookSourceId;
+    if(!source||!this.options.shelf?.readBook||!this.homeMaterial(row,source,true))return '';
+    const read=button('read-book','开始阅读','data-work-id="'+esc(row.id)+'" data-document-id="'+esc(source)+'"');
+    return detail?'<div data-book-summary>'+pageIcon('book')+'阅读项目<small></small>'+read+'</div>':read;
+  }
+  private paintBook(button:HTMLButtonElement,position:string|null){
+    button.textContent=position===null?'开始阅读':'继续阅读';
+    const detail=button.closest('[data-book-summary]')?.querySelector('small');
+    if(detail)detail.textContent=position||'';
+    if(position)button.title='上次阅读 · '+position;
+  }
   private readerButton(row: CatalogWork): string {
     if (!this.options.actions.openReader || row.record.value?.id !== row.id) return '';
     return button('open-reader', pageIcon('book')+'<span data-read-label>'+readingHint(this.readingProgress.get(row.id) === true)+'</span>', `data-work-id="${esc(row.id)}"`);
@@ -2593,8 +2727,9 @@ export class WorkPage {
         ?button(action,full?short:'',attrs+extra+` data-short="${short}" title="${label}" aria-label="${label}"`)
         :button(action,label,attrs+extra);
     };
-    const reading=!(this.scenes&&this.options.shelf&&this.area==='home')&&this.options.recentReading&&this.options.actions.resumeReading&&row.documents.value?.some(doc=>doc.sourceState==='verified'&&doc.readerEligible)
-      ?shortcut('resume-reading','阅读','',' hidden'):'';
+    const book=this.bookButton(row);
+    const reading=book||(!(this.scenes&&this.options.shelf&&this.area==='home')&&this.options.recentReading&&this.options.actions.resumeReading&&row.documents.value?.some(doc=>doc.sourceState==='verified'&&doc.readerEligible)
+      ?shortcut('resume-reading','阅读','',' hidden'):'');
     const doc=this.homeResumeDocument(row);
     const collab=this.options.actions.resumeDocument&&row.record.value.status==='active'&&row.documents.value?.some(item=>item.sourceState==='verified'&&item.title.value?.trim())
       ?shortcut('resume-document','协作',doc?'继续文档协作《'+doc.title.value+'》':'',doc?' data-document-id="'+esc(doc.id)+'"':' hidden'):'';
@@ -2683,6 +2818,7 @@ export class WorkPage {
   }
   private colorButton(work:WorkRecord|undefined,icon=''){
     if(!this.options.projectColors||!work||!isValidDocumentRootId(work.id))return '';
+    if(work.bookSourceId)return button('project-color',pageIcon('book'),`data-reading-project data-work-id="${work.id}" aria-haspopup="dialog" title="阅读项目 · 更改颜色" aria-label="更改阅读项目「${esc(work.title)}」的颜色"`);
     return button('project-color',icon||pageIcon('down'),`data-work-id="${work.id}" aria-haspopup="dialog" title="更改项目颜色" aria-label="更改「${esc(work.title)}」的项目颜色"`);
   }
   private card(row: CatalogWork): string {
@@ -2737,7 +2873,7 @@ export class WorkPage {
     return rows.map(row=>this.card(row)).join('')||`<p class="sac-page-empty">${this.snapshot?.error?'列表暂不可读取，请重试':this.query||this.status!=='all'?'没有符合条件的项目':'还没有项目，可新建项目或使用已有文档'}</p>`;
   }
   private filters(): string {
-    return `<div class="sac-page-filters"><input data-work-search aria-label="搜索项目名称、标签或目标" placeholder="搜索名称、分组、标签、目标或状态" value="${esc(this.query)}"><select data-work-status aria-label="筛选项目状态"><option value="all">全部状态</option>${Object.entries(statuses).map(([value,label])=>`<option value="${value}" ${value===this.status?'selected':''}>${label}</option>`).join('')}</select></div><div class="sac-page-grid" data-work-results>${this.cards()}</div>`;
+    return `<div class="sac-page-filters">${searchField('work',this.query)}<select data-work-status aria-label="筛选项目状态"><option value="all">全部状态</option>${Object.entries(statuses).map(([value,label])=>`<option value="${value}" ${value===this.status?'selected':''}>${label}</option>`).join('')}</select></div><div class="sac-page-grid" data-work-results>${this.cards()}</div>`;
   }
   private periodCaption(work?:WorkRecord){
     return work?.period?`<span class="sac-work-period">${pageIcon('planned')}${esc(periodLabel(work.period))}</span>`:'';
@@ -2839,7 +2975,7 @@ export class WorkPage {
       ? button('add-epub','添加 EPUB',attrs+' title="保留电子书原件，按章节导入思源正文，无需 OCR"')+
         button('retry-epub','继续导入 EPUB',attrs+' hidden')+
         button('reimport-epub','修复 EPUB 目录（副本）',attrs+' title="选择原文件，按书中目录导入副本。原资料、笔记和导图会保留，副本使用新笔记。"') : '';
-    const tools = native+resume+this.readerButton(row)+link+pdf+epub;
+    const tools = native+resume+(this.bookButton(row)?'':this.readerButton(row))+link+pdf+epub;
     return (tools?`<div class="sac-page-actions sac-material-tools">${tools}</div>`:'')+
       (row.resume.error ? errorMarkup(row.resume.error) : '');
   }
@@ -2951,7 +3087,7 @@ export class WorkPage {
       ${controls?`<div data-work-meta="${esc(id)}" role="group" aria-label="项目属性">${controls}</div>`:''}</div>
       ${work.goal&&!planning ? `<p>${esc(work.goal)}</p>` : ''}</div>
       <div class="sac-page-actions">${status}${toggle}${model}${add}</div></div>
-      ${focus}
+      ${this.bookButton(row,true)}${focus}
       <nav class="sac-page-actions sac-page-tabs" aria-label="工作内容分类">${tabs}</nav>`;
     let content: string;
     if(planning)content=this.workPlan(work);
@@ -2981,7 +3117,7 @@ export class WorkPage {
     if(this.scenes&&this.area==='home'){
       const latest=new Map<string,CatalogWork>();
       const add=(row:CatalogWork)=>{
-        if(!row.record.value||this.scopeWork&&this.scopeWork!==row.id||this.group!==undefined&&groupOf(row)!==this.group)return;
+        if(!this.visibleProject(row)||!row.record.value||this.scopeWork&&this.scopeWork!==row.id||this.group!==undefined&&groupOf(row)!==this.group)return;
         if(this.hideCompleted&&row.record.value.status==='completed')return;
         if(row.id===this.newWorkId||row.record.value.status==='active')latest.set(row.id,row);
       };
@@ -2996,7 +3132,7 @@ export class WorkPage {
     if(created)ordered.set(created.id,created);
     for (const row of data.continueWorks) ordered.set(row.id, row);
     for (const row of data.works) ordered.set(row.id, row);
-    return byGroup(this.searchWorks([...ordered.values()]),this.group,this.newWorkId).filter(row=>!this.scopeWork||row.id===this.scopeWork);
+    return byGroup(this.searchWorks([...ordered.values()].filter(row=>this.visibleProject(row))),this.group,this.newWorkId).filter(row=>!this.scopeWork||row.id===this.scopeWork);
   }
   private workCounts(works: CatalogWork[]) {
     const counts = new Map<WorkStatus | 'all', number>([['all', works.length]]);
@@ -3016,8 +3152,11 @@ export class WorkPage {
     });
     const visibility=this.options.projectVisibility?button('hide-completed','隐藏已完成项目',
       'role="checkbox" aria-checked="'+this.hideCompleted+'" title="同时从任务归属和收集箱的项目选项中隐藏，仍可在「已完成」中查看"'):'';
+    const display=visibility&&(this.options.shelf||this.snapshot?.works.some(row=>row.record.value?.bookSourceId))
+      ?'<details class="sac-project-display"><summary>显示内容</summary>'+button('show-books','显示阅读项目',
+        'role="checkbox" aria-checked="'+!this.hideBooks+'" title="控制项目列表、时间线和最近项目。书架与任务保留。"')+visibility+'</details>':visibility;
     const disclosure=this.canTimeline&&this.options.projectService?button('toggle-summaries','','hidden'):'';
-    return `<div class="sac-home-statuses" role="group" aria-label="按项目状态筛选">${choices.join('')}${disclosure}${visibility}</div>`;
+    return `<div class="sac-home-statuses" role="group" aria-label="按项目状态筛选">${choices.join('')}${disclosure}${display}</div>`;
   }
   // Reconcile cards only if a status edit actually affects the search,
   // order or membership. Keep the other cards, progress and task pages alive.
@@ -3169,6 +3308,8 @@ export class WorkPage {
     const unreadable = works.filter(row => !row.record.value).length;
     const warning = unreadable ? `<p class="sac-page-error" role="status">${unreadable} 个项目的状态暂不可读取。${button('refresh', '重试读取')}</p>` : '';
     if (!matches.length) {
+      if(this.hideBooks&&!works.length&&this.snapshot?.works.some(row=>row.record.value?.bookSourceId)&&!this.query.trim())
+        return '<p class="sac-page-empty">没有可显示的项目。可在「显示内容」中勾选「显示阅读项目」。</p>';
       if(this.status==='all'&&this.hideCompleted&&works.length)
         return '<p class="sac-page-empty">符合条件的项目均已完成。可在「已完成」中查看，或取消隐藏。</p>';
       const empty = this.query.trim() || this.group!==undefined ? '没有符合条件的项目。' : `暂无「${homeStatusLabels[this.status]}」项目。`;
@@ -3193,7 +3334,7 @@ export class WorkPage {
     const shelf=this.options.shelf?'<section data-reading-shelf aria-label="阅读书架"></section>':'';
     if(this.scenes&&this.area==='shelf')return `<main class="sac-home-main" aria-label="书架">${feedback}${shelf}</main>`;
     const works = this.homeWorks();
-    const search = this.snapshot?.works.length || this.query ? `<label class="sac-work-search">${pageIcon('search')}<input type="search" data-work-search aria-label="搜索项目名称、分组、标签、目标或状态" placeholder="搜索名称、分组、标签、目标或状态" value="${esc(this.query)}"></label>` : '';
+    const search = this.snapshot?.works.length || this.query ? searchField('work',this.query) : '';
     const context = this.context && isValidDocumentRootId(this.context.documentId) ? this.context : null;
     const document = context ? `<section class="sac-home-document" aria-label="当前文档">
       ${pageIcon('document')}<div><span class="sac-home-eyebrow">当前文档</span><h3>${esc(context.title || '未命名文档')}</h3></div>

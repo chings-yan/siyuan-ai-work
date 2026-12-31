@@ -383,7 +383,7 @@ export function createBridgeServer({ localGateway, codexRuntime, fetchImpl = fet
       const u = new URL(req.url, 'http://bridge'); const p = u.pathname; const documentRootId = String(req.headers['x-siyuan-document-root'] || '');
       if (await handleReaderApiSettings(req, u, apiSettings, (status, body) => json(res, status, body, origin, origins))) return;
       if (p.startsWith('/reader/api-') && await providerModelDiscovery(req, res, u, (status, body) => json(res, status, body, origin, origins))) return;
-      if (p === '/model-chat/catalog' || p === '/model-chat/subscription' || p === '/model-chat/reasoning') { await modelChatRoutes(req, res, p, (status, body) => json(res, status, body, origin, origins)); return; }
+      if (p === '/model-chat/catalog' || p === '/model-chat/subscription' || p === '/model-chat/reasoning' || p === '/model-chat/image-capability') { await modelChatRoutes(req, res, p, (status, body) => json(res, status, body, origin, origins)); return; }
       if (p.startsWith('/hermes-bots/') && await botRoomRoutes(req, res, u, (status, body) => json(res, status, body, origin, origins))) return;
       if (p === '/connections' && req.method === 'GET') {
         const data = await Promise.all(registry().map(connectionStatus));
@@ -391,7 +391,7 @@ export function createBridgeServer({ localGateway, codexRuntime, fetchImpl = fet
       }
       if (!documentRootId) { json(res, 403, { error: { code: 'document_scope_required', message: 'Document scope required' } }, origin, origins); return; }
       if (!/^\d{14}-[a-z0-9]{7}$/.test(documentRootId)) { json(res, 403, { error: { code: 'invalid_document_root', message: 'Invalid document root' } }, origin, origins); return; }
-      if (p === '/model-chat/turn') { await modelChatRoutes(req, res, p, (status, body) => json(res, status, body, origin, origins)); return; }
+      if (p === '/model-chat/turn' || p === '/model-chat/image') { await modelChatRoutes(req, res, p, (status, body) => json(res, status, body, origin, origins)); return; }
       if (p.startsWith('/reader/') && await readerRunRoutes(req, u, documentRootId, (status, body) => json(res, status, body, origin, origins), res)) return;
       const forward = async (path, init = {}) => {
         const headers = { 'Content-Type': 'application/json', ...(init.headers || {}) };

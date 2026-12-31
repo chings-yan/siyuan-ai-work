@@ -4,7 +4,7 @@ import { trapDialogKey } from '../work/dialog-focus.ts';
 interface Options {
   document:Document; title:string; noteTitle?:string; headings:ReaderNotesHeading[]; selected:string|null;
   content:string; save:(headingId:string)=>Promise<void>; close:()=>void;
-  purpose?:'guide'|'memory';
+  purpose?:'guide'|'memory'|'excerpt';
 }
 export function readerAnswerDialog(options:Options):HTMLElement {
   const doc=options.document,overlay=doc.createElement('div');
@@ -18,6 +18,12 @@ export function readerAnswerDialog(options:Options):HTMLElement {
     overlay.querySelector('section')!.setAttribute('aria-label','写入阅读笔记');
     overlay.querySelector('h3')!.textContent='写入阅读笔记';
     overlay.querySelector('[data-reader-adopt-preview]')!.setAttribute('aria-label','将追加的回顾记录');
+  }
+  if(options.purpose==='excerpt'){
+    overlay.querySelector('section')!.setAttribute('aria-label','摘录到笔记');
+    overlay.querySelector('h3')!.textContent='摘录到笔记';
+    overlay.querySelector('[data-reader-adopt-preview]')!.setAttribute('aria-label','将追加的原文');
+    overlay.querySelector('[data-reader-adopt-confirm]')!.textContent='确认摘录';
   }
   if(options.purpose==='guide'){
     overlay.querySelector('section')!.setAttribute('aria-label','插入导读底稿');overlay.querySelector('h3')!.textContent='插入导读底稿';
@@ -37,7 +43,7 @@ export function readerAnswerDialog(options:Options):HTMLElement {
   controls();chooser.onchange=controls;cancel.onclick=options.close;
   confirm.onclick=async()=>{
     if(busy || !chooser.value)return;
-    const id=chooser.value;busy=true;controls();status.textContent=options.purpose==='guide'?'正在核对导读与目标笔记…':'正在核对回答和目标章节…';
+    const id=chooser.value;busy=true;controls();status.textContent=options.purpose==='excerpt'?'正在核对原文和目标笔记…':options.purpose==='guide'?'正在核对导读与目标笔记…':'正在核对回答和目标章节…';
     try{await options.save(id);}catch(e){status.textContent=e instanceof Error?e.message:'保存结果待核对，请重试同一条回答。';}
     finally{busy=false;controls();}
   };

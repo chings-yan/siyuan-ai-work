@@ -66,6 +66,9 @@ const fields = `
     <p class="reader-provider-guide"><span data-reader-provider-preset-help></span>
       <a data-reader-provider-doc hidden target="_blank" rel="noopener noreferrer" tabindex="0">官方接入文档 ↗</a></p>
     <label>服务商名称<input type="text" maxlength="128" data-reader-provider-name autocomplete="off" placeholder="我的本地模型"></label>
+    <label>额度来源<select data-reader-provider-billing>
+      <option value="">待核对 · API 可能单独计费</option><option value="plan">订阅计划 · 含已部署的 GPU</option>
+      <option value="metered">按量计费</option><option value="local">本地运行</option></select></label>
     <label>接口协议<select data-reader-provider-protocol>
       <option value="openai-chat">OpenAI Chat Completions</option><option value="openai-responses">OpenAI Responses</option>
       <option value="anthropic-messages">Anthropic Messages</option></select></label>
@@ -164,12 +167,16 @@ export class ReaderProviderEditor {
     const changeDestination=()=>{
       this.picker.reset();
       this.input('key').value='';
+      this.field<HTMLSelectElement>('billing').value='';
       if(this.editing==='new'&&this.preset!==customPreset){
         this.input('search').value='';this.describePreset(customPreset);this.renderPresets();
       }
       this.keyHint();this.status('');
     };
-    this.input('url').oninput=changeDestination;
+    this.input('url').oninput=()=>{
+      if(this.preset!==customPreset||this.editing!=='new')changeDestination();
+      else{this.picker.reset();this.input('key').value='';this.keyHint();this.status('');}
+    };
     this.field<HTMLSelectElement>('protocol').onchange=changeDestination;
     this.input('key').oninput=()=>this.picker.reset();
     select.onchange=()=>{
@@ -284,6 +291,7 @@ export class ReaderProviderEditor {
     this.input('key').value='';this.input('url').value=preset.baseUrl;
     this.input('name').value=preset.name??preset.label;this.models().value=preset.model??'';
     this.field<HTMLSelectElement>('protocol').value=preset.protocol??'openai-chat';
+    this.field<HTMLSelectElement>('billing').value=preset.group==='订阅套餐'?'plan':preset.group==='本地运行'?'local':preset.group==='云端 API'?'metered':'';
     this.describePreset(preset);
   }
   private resetForm(){
@@ -306,7 +314,7 @@ export class ReaderProviderEditor {
         <div class="reader-provider-row-actions"><button type="button" data-reader-provider-edit>编辑</button>
           <button type="button" data-reader-provider-remove>移除</button></div>`;
       row.querySelector('strong')!.textContent=provider.name;
-      const [url,models]=row.querySelectorAll('p');url.textContent=provider.baseUrl;
+      const [url,models]=row.querySelectorAll('p');url.textContent=(provider.billing==='plan'?'订阅计划':provider.billing==='metered'?'按量计费':provider.billing==='local'?'本地运行':'API 连接')+' · '+provider.baseUrl;
       models.textContent=provider.models.map(item=>item.model).join('、');
       const [edit,remove]=row.querySelectorAll('button');
       edit.setAttribute('aria-label','编辑 '+provider.name);remove.setAttribute('aria-label','移除 '+provider.name);
@@ -317,6 +325,16 @@ export class ReaderProviderEditor {
     this.button('reload').disabled=!this.port || this.writing;
     this.status(this.message || (this.snapshot?.providers.length===0?'尚未添加 API 服务商。':''));
   }
+  startPlan(label?:string){
+    if(!this.visible()||this.writing||this.editing||this.removing)return;
+    this.edit('new',!label);
+    if(!this.editing)return;
+    if(!label){this.choosePreset(codexPreset);void this.openCodex();return;}
+    this.input('name').value=label;
+    this.field<HTMLSelectElement>('billing').value='plan';
+    this.input('url').focus();
+  }
+  get busy(){return this.writing;}
   open(){
     this.root.hidden=false;this.resetForm();this.renderList();
     (this.button('add').disabled?this.button('back'):this.button('add')).focus();
@@ -345,13 +363,14 @@ export class ReaderProviderEditor {
       this.renderList();this.updated();
     }
   }
-  private edit(provider:ReaderApiProvider|'new'){
+  private edit(provider:ReaderApiProvider|'new',checkingSubscription=false){
     if(!this.visible() || !this.snapshot || this.writing)return;
     if(provider!=='new'&&!this.snapshot.providers.includes(provider))return;
-    if(provider==='new'&&this.snapshot.providers.length>=16)return;
+    if(provider==='new'&&!checkingSubscription&&this.snapshot.providers.length>=16)return;
     this.resetForm();this.editing=provider;this.field('list').hidden=true;this.field('form').hidden=false;this.button('reload').hidden=true;
     this.field('directory').hidden=provider!=='new';
     if(provider!=='new'){
+      this.field<HTMLSelectElement>('billing').value=provider.billing??'';
       this.input('name').value=provider.name;this.input('url').value=provider.baseUrl;
       this.field<HTMLSelectElement>('protocol').value=provider.protocol??'openai-chat';
       this.models().value=provider.models.map(item=>item.model).join('\n');
@@ -405,6 +424,7 @@ export class ReaderProviderEditor {
     const snapshot=this.snapshot!,old=this.editing!=='new'?this.editing:undefined;
     const name=this.input('name').value.trim(),baseUrl=this.baseUrl();
     const normalized=(text:string)=>text.normalize('NFKC').toLowerCase();
+    if(!old&&snapshot.providers.length>=16)throw Error('最多保存 16 个服务商。');
     if(!name || name.length>128 || /[\p{Cc}\p{Cs}\p{Cf}\p{Zl}\p{Zp}]/u.test(name))throw Error('请填写有效的服务商名称。');
     if(snapshot.providers.some(item=>item.id!==old?.id&&normalized(item.name)===normalized(name)))throw Error('此服务商名称已被使用，请换一个名称。');
     const models=this.picker.selected();
@@ -414,7 +434,8 @@ export class ReaderProviderEditor {
     const credentials=this.credentials(baseUrl),protocol=this.protocol();
     if(credentials.apiKey&&[name,...models].some(field=>field.includes(credentials.apiKey!)))throw Error('请仅在 API 密钥栏填写密钥。');
     const includeProtocol=protocol!=='openai-chat'||old?.protocol!==undefined;
-    return {action:'save',expectedRevision:snapshot.revision,...(old?{id:old.id}:{}),name,baseUrl,models,...(includeProtocol?{protocol}:{}),...credentials};
+    const billing=this.field<HTMLSelectElement>('billing').value;
+    return {action:'save',expectedRevision:snapshot.revision,...(billing==='plan'||billing==='local'||billing==='metered'?{billing}:{}),...(old?{id:old.id}:{}),name,baseUrl,models,...(includeProtocol?{protocol}:{}),...credentials};
   }
   private async write(input:ReaderApiProviderChange){
     if(!this.visible()||this.writing||!this.port||!this.snapshot)return;

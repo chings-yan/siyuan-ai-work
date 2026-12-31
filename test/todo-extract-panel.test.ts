@@ -26,12 +26,13 @@ function setup(t:TestContext,inbox=true,proposals?:Awaited<ReturnType<TodoAssist
  const get=(q:string)=>root.querySelector<HTMLInputElement>(q)!;
  const set=(q:string,value:string)=>{get(q).value=value;get(q).dispatchEvent(new dom.window.Event('change',{bubbles:true}));};
  const click=(q:string)=>get(q).click();
- const load=async()=>{set('[data-kind]','codex');await tick();click('[data-generate]');await tick();};
- return {assistant,api,root,ctl,sends,writes,busy,saved,click,set,get,load,get notebooks(){return notebooks;}};
+ const pick=async(kind:string)=>{click('.dx-trigger');await tick();click('[data-dx-key="'+kind+':'+kind+'"]');};
+ const load=async()=>{await pick('codex');click('[data-generate]');await tick();};
+ return {pick,assistant,api,root,ctl,sends,writes,busy,saved,click,set,get,load,get notebooks(){return notebooks;}};
 }
 test('nothing sent on mount or selection, sends only edited preview, saves selected fields once to independent inbox',async t=>{
  const h=setup(t);
- assert.equal(h.get('textarea').value,'选中原话');h.set('[data-kind]','api');await tick();
+ assert.equal(h.get('textarea').value,'选中原话');await h.pick('api');
  assert.deepEqual(h.sends,[]);assert.match(h.root.textContent!,/api model/);
  h.set('textarea','只发送这句');h.click('[data-generate]');h.click('[data-generate]');await tick();
  assert.deepEqual(h.sends,['api 只发送这句']);assert.equal(h.notebooks,0);assert.equal(h.root.querySelector('img'),null);
@@ -65,7 +66,7 @@ test('stale catalogs and late responses are ignored, switching panels never subm
  const h=setup(t);const load=h.assistant.catalog;
  let done!:()=>void;const gate=new Promise<void>(r=>done=r);
  h.assistant.catalog=async k=>{if(k==='api')await gate;return load(k);};
- h.set('[data-kind]','api');h.set('[data-kind]','codex');await tick();done();await tick();
+ await h.pick('codex');done();await tick();
  assert.match(h.root.textContent!,/codex model/);assert.doesNotMatch(h.root.textContent!,/api model/);
  h.click('[data-generate]');h.ctl.abort();await tick();assert.deepEqual(h.writes,[]);assert.equal(h.root.textContent,'');
 });
@@ -114,7 +115,7 @@ test('interrupting a batch never starts the next item or marks the result comple
 
 test('keyboard focus survives hiding input and disabling completed proposals',async t=>{
  const f=setup(t);
- f.set('[data-kind]','api');await tick();
+ await f.pick('api');
  f.get('[data-generate]').focus();f.click('[data-generate]');await tick();
  assert.equal(f.root.ownerDocument.activeElement,f.get('[data-choose]'));
  f.click('[data-all]');f.get('[data-save]').focus();f.click('[data-save]');await tick();
@@ -158,8 +159,23 @@ test('提取任务可直接连接订阅，授权成功仅刷新模型，保留�
  const f=setup(t);let ready=false;
  f.assistant.catalog=async kind=>ready?[{kind,key:'key',label:'chatgpt text'}]:[];
  Object.assign(f.assistant,{codexSubscription:async(action:string)=>{if(action==='login')ready=true;}});
- f.set('[data-kind]','codex');await tick();
+ f.click('.dx-trigger');await tick();f.click('[data-model-manage]');await tick();
  assert.ok(f.get('[data-codex-connect]'));f.click('[data-codex-connect]');await tick();
  assert.equal(f.get('textarea').value,'选中原话');
  assert.match(f.get('[data-model]').textContent!,/chatgpt text/);assert.deepEqual(f.sends,[]);assert.deepEqual(f.writes,[]);
+});
+
+test('提取模型失效后停用生成，同名 API 须主动选择，重新打开也不恢复旧授权',async t=>{
+ const f=setup(t);
+ await f.pick('codex');
+ assert.equal(f.get('[data-generate]').disabled,false);
+ f.assistant.catalog=async kind=>kind==='api'?[{kind,key:'api',label:'codex model'}]:[];
+ f.click('.dx-trigger');await tick();
+ assert.equal(f.get('[data-generate]').disabled,true);
+ assert.match(f.get('.dx-warning').textContent!,/不可用/);
+ f.click('[data-generate]');assert.deepEqual(f.sends,[]);
+ f.click('[data-dx-key="api:api"]');
+ assert.equal(f.get('[data-generate]').disabled,false);
+ f.click('[data-generate]');await tick();
+ assert.deepEqual(f.sends,['api 选中原话']);
 });

@@ -135,3 +135,26 @@ test('无法获得多窗口写入权限时保留原记录，无 Web Locks 时同
     else Reflect.deleteProperty(globalThis,'navigator');
   }
 });
+
+test('全部状态和未完成的常用筛选分别恢复，收集箱不允许包含完成项',async()=>{
+  const {store}=fixture();
+  await store.put(first,item('所有研究',{view:'all',category:'研究',includeDone:true}));
+  await store.put(first,item('未完成研究',{view:'all',category:'研究'}));
+  const saved=store.list(first);
+  assert.equal(saved.find(x=>x.name==='所有研究')?.state.includeDone,true);
+  assert.equal(saved.find(x=>x.name==='未完成研究')?.state.includeDone,undefined);
+  await assert.rejects(store.put(first,item('错误',{view:'inbox',includeDone:true})),/筛选条件/);
+});
+
+test('日期范围可组合历史或全部，拒绝冲突状态和扩展收集箱范围的条件',async()=>{
+  const {store}=fixture();
+  const history=item('本周历史',{view:'all',status:'done',filters:{period:'week'}});
+  const all=item('全部未来事项',{view:'later',status:'all',filters:{day:'2030-01-01'}});
+  await store.put(first,history);
+  await store.put(first,all);
+  assert.deepEqual(store.list(first),[history,all]);
+  for(const state of [
+    {view:'done',status:'all'},{view:'inbox',status:'done'},
+    {view:'all',status:'done',includeDone:true},{view:'later',status:'invalid'}
+  ])await assert.rejects(store.put(first,item('冲突',state as FilterSnapshot)),/筛选条件/);
+});

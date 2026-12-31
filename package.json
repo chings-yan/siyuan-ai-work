@@ -1,6 +1,6 @@
 {
   "name": "siyuan-ai-collab",
-  "version": "0.4.87",
+  "version": "0.4.95",
   "private": true,
   "type": "module",
   "scripts": {
@@ -20,9 +20,10 @@
   },
   "dependencies": {
     "@noble/hashes": "1.8.0",
+    "jszip": "3.10.1",
     "simple-mind-map": "0.14.0-fix.3",
     "socket.io-client": "^4.8.3",
-    "jszip": "3.10.1"
+    "tesseract.js": "7.0.0"
   },
   "license": "AGPL-3.0-only"
 }

@@ -2,7 +2,7 @@ import {isTodoPeriod,periodDate,periodWindow} from './period.ts';
 import {inPlan,laterTime,todayTime} from './timing.ts';
 import {todayKey} from './date.ts';
 import type {TodoState} from './service.ts';
-import {inWorkGroup,type WorkGroupScope,type NativeTodo,type TodoFilters,type TodoKernel,type TodoScope} from './types.ts';
+import {inTodoIdRange,inWorkGroup,type WorkGroupScope,type NativeTodo,type TodoFilters,type TodoIdRange,type TodoKernel,type TodoScope} from './types.ts';
 
 export type TodoView = 'inbox' | 'today' | 'later' | 'unscheduled' | 'all' | 'done';
 // Missing filter includes all categories. The empty string includes native
@@ -11,6 +11,7 @@ export interface TodoFilter extends TodoFilters {group?:WorkGroupScope; category
 export interface TodoPage {rows:NativeTodo[]; next?:string}
 export interface TodoRequest extends TodoFilter {
   view:TodoView;
+  idRange?:TodoIdRange;
   // Board columns partition by plan date only, with one local day across all queries.
   planAsOf?:string;
   limit?:number;
@@ -35,7 +36,7 @@ export const sourceKey=(scope:TodoScope)=>scope.kind+':'+scope.id;
 // This is a view over the latest explicitly collected sources. Never turn a
 // stale filter into a broader query and never let it grant a new scope.
 export async function projectTodos(kernel:TodoKernel,state:TodoState,request:TodoRequest,current?:()=>boolean):Promise<TodoPage>{
-  const {view,workId,cursor,search,source,important,day,category,group,hasReminder,repeating,period}=request;
+  const {view,workId,cursor,search,source,important,day,category,group,hasReminder,repeating,period,idRange}=request;
   const size=request.limit??PAGE;
   if(!Number.isSafeInteger(size)||size<1||size>PAGE)throw Error("无效的任务页大小");
   if(current&&!current())return {rows:[]};
@@ -78,6 +79,7 @@ export async function projectTodos(kernel:TodoKernel,state:TodoState,request:Tod
     const trim=()=>{candidates.sort(compare);if(candidates.length>cap)candidates.length=cap;};
     let worst:Candidate|undefined;
     for(const id in items){
+      if(!inTodoIdRange(id,idRange))continue;
       const m=items[id];
       if(!inWorkGroup(group,m.workId) || (workId && m.workId!==workId) || (view==='inbox' && m.workId) ||
           (category!==undefined && (m.category??'')!==category) ||
@@ -109,16 +111,17 @@ export async function projectTodos(kernel:TodoKernel,state:TodoState,request:Tod
   }
 
   const ids:string[]=[];
-  if(manual)for(const id in items)if(items[id].manual)ids.push(id);
+  if(manual)for(const id in items)if(items[id].manual&&inTodoIdRange(id,idRange))ids.push(id);
   if(!scopes.length && !ids.length)return {rows};
   let next=cursor;
   for(let i=0;i<BATCHES && rows.length<size;i++){
     const limit=size-rows.length;
-    const batch=await kernel.list({ids,scopes,cursor:next,limit,done,search});
+    const batch=await kernel.list({ids,scopes,cursor:next,limit,done,search,...idRange&&{idRange}});
     if(current&&!current())return {rows:[]};
-    for(const t of batch)if(t.done===done && accepts(t) && (!pending||!items[t.id]?.due) && (view!=='inbox' || !items[t.id]?.workId)
+    for(const t of batch)if(t.done===done && inTodoIdRange(t.id,idRange) && accepts(t) && (!pending||!items[t.id]?.due) && (view!=='inbox' || !items[t.id]?.workId)
       && (category===undefined || !items[t.id]?.category))rows.push(t);
     next=batch.length===limit ? batch.at(-1)?.id : undefined;
+    if(next&&idRange&&next<=idRange.from)next=undefined;
     if(!next)break;
   }
   return {rows,next};

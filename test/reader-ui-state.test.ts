@@ -177,3 +177,45 @@ test('failed layout writes affect only that Work and a saved layout no longer re
   await assert.rejects(after.forLayout('work',a).ready());
   assert.deepEqual(disk.data.get('reader-v1-layout'),{schemaVersion:999});
 });
+
+test('two reading windows merge independent positions and tool choices, then reopen the latest saved chapter',async()=>{
+  const disk=storage(),first=new ReaderUiStore(disk),second=new ReaderUiStore(disk);
+  const workspace='20261115090000-work001',chapter='20261115090000-head029',pdf='20261115090000-pdf0001';
+  const sourcePosition={blockId:'20261115090000-blk0092',offset:-19,scrollTop:2381};
+  const notesPosition={blockId:'20261115090000-nt00007',offset:7,scrollTop:115};
+  await Promise.all([first.loadWorkspace(workspace),second.loadWorkspace(workspace)]);
+  await first.updateWorkspace(workspace,{sourceChapterId:chapter,sourcePosition});
+  await second.updateWorkspace(workspace,{activeResource:{kind:'pdf',attachmentDocumentId:pdf},pdfPosition:{attachmentDocumentId:pdf,page:1763}});
+  await Promise.all([first.updateWorkspace(workspace,{notesPosition}),second.updateWorkspace(workspace,{rightTab:'maps'})]);
+  const saved=await new ReaderUiStore(disk).loadWorkspace(workspace);
+  assert.equal(saved.sourceChapterId,chapter);
+  assert.deepEqual(saved.sourcePosition,sourcePosition);
+  assert.deepEqual(saved.notesPosition,notesPosition);
+  assert.equal(saved.pdfPosition?.page,1763);
+  assert.equal(saved.rightTab,'maps');
+  for(const store of [first,second]){
+    assert.deepEqual(await store.loadWorkspace(workspace),saved);
+    assert.deepEqual(store.positionIds(workspace),[sourcePosition.blockId,notesPosition.blockId]);
+  }
+});
+
+test('immediate reopen and shelf reads wait for pending position writes, even before a first read',async()=>{
+  const disk=storage(),owner=new ReaderUiStore(disk),workspace='20261115090000-work001';
+  const patch={sourcePosition:{blockId:'20261115090000-blk0032',offset:-13,scrollTop:629}};
+  const saving=owner.updateWorkspace(workspace,patch);
+  const reopening=owner.forLayout('article',workspace).loadWorkspace(workspace);
+  const shelf=owner.savedWorkspace(workspace);
+  patch.sourcePosition.scrollTop=0;
+  const [,active,confirmed]=await Promise.all([saving,reopening,shelf]);
+  assert.equal(active.sourcePosition.scrollTop,629);
+  assert.deepEqual(confirmed,active);
+});
+
+test('a warm window refuses to overwrite a changed, invalid position record',async()=>{
+  const disk=storage(),owner=new ReaderUiStore(disk),workspace='20261115090000-work001';
+  const key='reader-v1-ui-'+workspace;
+  const damaged={...await owner.loadWorkspace(workspace),workspaceId:'20261115090000-work002'};
+  disk.data.set(key,structuredClone(damaged));
+  await assert.rejects(owner.updateWorkspace(workspace,{rightTab:'maps'}),/阅读位置/);
+  assert.deepEqual(disk.data.get(key),damaged);
+});

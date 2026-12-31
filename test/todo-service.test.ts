@@ -845,3 +845,60 @@ test('月末重复的跨夜任务按相同天数平移，可撤销且旧窗口�
   await service.reschedule(row,base,{due:base.due,endDay:'2028-02-03',endTime:base.endTime});
   await assert.rejects(service.toggle(row,undefined,base),/变化/);
 });
+
+test('截图由原生服务创建，回读项目、标签、计划和截止。跨重启、重复截图和未知回执不补写',async()=>{
+  const {review,submit}=await import('../src/screenshot/commit.ts');
+  const {service,calls}=fixture();
+  const data=new Map<string,string>();
+  const journal={
+    async load(k:string){return data.get(k)??null},
+    async reserve(k:string,v:string){if(data.has(k))throw Error();data.set(k,v)}
+  };
+  const projects=[{id:workId,name:'示例项目',group:'工作'}];
+  const result={batchId:'first',drafts:[{id:'crop-1'},{id:'crop-2'}]};
+  const row={id:'crop-1',approved:true,title:'交付清单',projectId:workId,category:'工作',
+    plannedDate:'2026-12-30',plannedTime:'10:20',dueDate:'2026-12-31',dueTime:'12:00'};
+  const rows=[row,{...row,id:'crop-2',title:'确认清单'}];
+  const plan=review(result,rows,projects,['工作']);
+  const options={service,journal,inbox:{id:rootId,box,title:'收集箱'},projects:async()=>projects,signal:new AbortController().signal};
+  assert.equal((await submit(plan,options)).complete,false);
+  assert.ok(!calls.includes('create')&&!calls.includes('inbox'));
+  await service.inbox(box);
+  assert.equal((await submit(plan,{...options,projects:async()=>[]})).results[0].status,'project-changed');
+  const saved=await submit(plan,options);
+  assert.equal(saved.complete,true);
+  assert.equal(calls.filter(c=>c==='create').length,2);
+  const first=(await service.read()).items[id(1)];
+  assert.deepEqual([first.workId,first.category,first.due,first.deadline],[workId,'工作','2026-12-30T10:20','2026-12-31T12:00']);
+  assert.equal((await submit(plan,options)).results[0].status,'already-created');
+  assert.ok(!JSON.stringify([...data]).includes('交付清单'));
+  const again=review({...result,batchId:'second'},rows,projects,['工作']);
+  assert.equal((await submit(again,options)).results[0].status,'duplicate');
+  const failed=review({...result,batchId:'third'},rows.map(x=>({...x,title:x.title+'修改'})),projects,['工作']);
+  service.kernel.create=async()=>{calls.push('create');throw Error('unknown')};
+  assert.deepEqual((await submit(failed,options)).results.map(r=>r.status),['unknown','not-attempted']);
+  assert.equal((await submit(failed,options)).results[0].status,'blocked');
+  assert.equal(calls.filter(c=>c==='create').length,3);
+  assert.throws(()=>review(result,[{...row,approved:false}],projects,['工作']));
+  assert.throws(()=>review(result,[{...row,category:'外部'}],projects,['工作']));
+});
+
+test('截图只安排计划时不派生截止，附加字段写入失败后只保留一次原生追加',async()=>{
+  const {review,submit}=await import('../src/screenshot/commit.ts');
+  const {service,calls,disk}=fixture();
+  const inbox=await service.inbox(box);
+  const records=new Map<string,string>();
+  const journal={async load(k:string){return records.get(k)??null},
+    async reserve(k:string,v:string){if(records.has(k))throw Error();records.set(k,v)}};
+  const opts={service,journal,inbox,projects:async()=>[],signal:new AbortController().signal};
+  const plan=(title:string,batchId:string)=>review({batchId,drafts:[{id:'item'}]},
+    [{id:'item',approved:true,projectId:null,title,plannedDate:'2026-12-30'}],[],[]);
+  assert.ok((await submit(plan('写总结','a'),opts)).complete);
+  assert.equal((await service.read()).items[id(1)].deadline,'');
+  disk.failAt=disk.saves+1;
+  const request=plan('整理材料','b');
+  assert.equal((await submit(request,opts)).results[0].status,'unknown');
+  assert.equal((await submit(request,opts)).results[0].status,'blocked');
+  assert.equal((await submit(plan('整理材料','c'),opts)).results[0].status,'blocked');
+  assert.equal(calls.filter(v=>v==='create').length,2);
+});

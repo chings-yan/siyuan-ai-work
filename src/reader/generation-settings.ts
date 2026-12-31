@@ -1,3 +1,4 @@
+import {ModelPicker,modelDisplay,type ShowModels,type ModelRow} from '../model-chat/model-picker.ts';
 import {CodexConnection} from '../model-chat/subscription.ts';
 import {hermesConnectionLabel} from '../work/destinations.ts';
 import {mountModelDialog} from './generation-settings-styles.ts';
@@ -23,6 +24,8 @@ export interface GenerationAgentSettingsPort {
 export interface ReaderGenerationSettingsOptions {
   source:HTMLElement;
   host?:HTMLElement;
+  embedded?:boolean;
+  manageConnections?():void;
   pluginName?:string;
   workId?:string;
   workTitle?:string;
@@ -107,6 +110,8 @@ const dialog=`<section class="reader-generation-dialog" role="dialog" aria-modal
       </div>
       <p data-reader-generation-work-status role="status"></p>
       <form data-reader-generation-choice novalidate>
+        <div data-reader-generation-picker></div>
+        <div hidden>
         <fieldset class="reader-generation-methods"><legend>接入方式</legend><div>
           <label><input type="radio" name="reader-generation-source" value="hermes" checked data-reader-generation-source="hermes">Hermes</label>
           <label><input type="radio" name="reader-generation-source" value="codex" data-reader-generation-source="codex">Codex</label>
@@ -118,6 +123,7 @@ const dialog=`<section class="reader-generation-dialog" role="dialog" aria-modal
             <button type="button" data-reader-provider-manage>管理服务商</button></div>
           <label>模型<select data-reader-generation-model></select></label>
         </div>
+        </div>
         <label data-reader-generation-effort-field hidden>思考强度<select data-reader-generation-effort><option value="">模型默认</option></select></label>
         <div data-reader-generation-effort-panel hidden>
           <button type="button" data-reader-generation-effort-info aria-expanded="false">
@@ -126,7 +132,7 @@ const dialog=`<section class="reader-generation-dialog" role="dialog" aria-modal
           <div data-reader-generation-effort-details hidden>
             <p data-reader-generation-effort-levels></p>
             <p>本机 Hermes 共用阅读任务设置，不支持单次切换。要单独调整此项目，可选择支持调整思考强度的 Studio 模型或直接 API。</p>
-            <button type="button" data-reader-generation-effort-api>查看直接 API</button>
+            <button type="button" data-reader-generation-effort-api>查看其他模型</button>
           </div>
         </div>
         <p data-reader-generation-effort-hint></p>
@@ -139,7 +145,7 @@ const dialog=`<section class="reader-generation-dialog" role="dialog" aria-modal
         <p data-reader-generation-status role="status" tabindex="-1"></p>
         <div class="reader-generation-source-actions" data-reader-generation-hermes-actions hidden>
           <button type="button" aria-expanded="false" data-reader-generation-hermes-help>Hermes 接入说明</button>
-          <button type="button" data-reader-generation-use-api>改用直接 API</button>
+          <button type="button" data-reader-generation-use-api>查看可用模型</button>
         </div>
         <div class="reader-generation-help" data-reader-generation-help hidden></div>
         <div class="reader-generation-footer">
@@ -162,6 +168,7 @@ export class ReaderGenerationSettings {
   private readonly unconfirmed=new Map<string,WorkMapChoice>();
   private work?:WorkSelection;
   private source:GenerationSource='hermes';
+  private readonly picker:ModelPicker;
   private probe?:AbortController;
   private providerId='';
   private draft:WorkMapChoice|null=null;
@@ -189,6 +196,14 @@ export class ReaderGenerationSettings {
     this.root=doc.createElement('div');this.root.dataset.readerGenerationSettings='';
     this.root.innerHTML=dialog;
     this.unmount=mountModelDialog(this.root,options.pluginName,options.host);
+    if(options.embedded){
+      this.root.dataset.embedded='';
+      const section=this.root.querySelector('section')!;
+      section.removeAttribute('role');section.removeAttribute('aria-modal');
+      this.button('close').hidden=true;
+    }
+    this.picker=new ModelPicker(this.field('picker'),'阅读模型',(signal,show)=>this.menu(signal,show),
+      options.manageConnections??(()=>this.manage().click()));
     const manager=this.root.querySelector<HTMLElement>('[data-reader-provider-manager]')!;
     this.subscription=new CodexConnection(this.field('subscription'),options.modelProviders,()=>{
       if(this.home()&&this.work&&this.source==='codex')void this.load(this.work);
@@ -197,7 +212,7 @@ export class ReaderGenerationSettings {
       if(this.work&&this.source!=='codex')void this.load(this.work);
       this.options.onModelApiSaved?.();
     },()=>this.closeProviders(),()=>{
-      this.closeProviders();this.changeSource('codex');this.radio('codex').focus();
+      this.closeProviders();this.changeSource('codex');this.picker.trigger.focus();
     },'在阅读模型中使用');
     for(const source of ['hermes','codex','api'] as const){
       this.radio(source).onchange=()=>{if(this.radio(source).checked)this.changeSource(source);};
@@ -212,8 +227,7 @@ export class ReaderGenerationSettings {
     this.button('effort-info').onclick=()=>this.showEffortDetails(this.field('effort-details').hidden);
     this.button('effort-api').onclick=()=>{
       if(!this.home()||this.field('effort-details').hidden||this.radio('api').disabled)return;
-      this.changeSource('api');
-      (this.select('provider').disabled?this.manage():this.select('provider')).focus();
+      this.picker.open();
     };
     this.select('effort').onchange=()=>{
       if(!this.home()||this.select('effort').disabled)return;
@@ -248,27 +262,28 @@ export class ReaderGenerationSettings {
     };
     this.button('use-api').onclick=()=>{
       if(!this.home()||this.field('hermes-actions').hidden)return;
-      this.changeSource('api');
-      (this.select('provider').disabled?this.manage():this.select('provider')).focus();
+      this.picker.open();
     };
     this.manage().onclick=()=>{
       if(!this.home())return;
-      this.field('home').hidden=true;this.field('title').textContent='API 服务商';this.editor.open();
+      this.field('home').hidden=true;this.field('title').textContent='订阅与连接';this.editor.open();
     };
     const connection=this.button('connection');connection.hidden=!options.openConnectionSettings;
     connection.onclick=()=>this.openConnection(connection);
+    if(!options.embedded){
     this.root.onkeydown=event=>this.dialogKey(event);
     doc.addEventListener('keydown',this.bodyKey,true);
     doc.defaultView?.addEventListener('blur',this.onBlur);
     doc.defaultView?.addEventListener('focus',this.onFocus);
     this.root.onclick=event=>{if(event.target===this.root)this.dispose();};
+    }
     this.field('work-field').hidden=!!options.workId;
     if(options.workId && options.workTitle?.trim()){
       this.workName(options.workTitle);this.chooseWork(options.workId);
     }else{
       this.chooseWork('');void this.list();
     }
-    void this.editor.reload();this.focus();
+    void this.editor.reload();if(!options.embedded)this.focus();
   }
   private field<T extends HTMLElement=HTMLElement>(name:string):T {return this.root.querySelector<T>('[data-reader-generation-'+name+']')!;}
   private select(name:string){return this.field<HTMLSelectElement>(name);}
@@ -316,7 +331,7 @@ export class ReaderGenerationSettings {
     }catch{if(this.active()&&ticket===this.listing)status.textContent='未能读取项目，请刷新后重试。';}
   }
   private chooseWork(id:string){
-    this.subscription.hide();
+    this.picker.close(false);this.subscription.hide();
     this.probe?.abort();
     if(this.work||!this.touched){this.source='hermes';this.touched=false;}
     this.draft=null;this.providerId='';
@@ -334,6 +349,7 @@ export class ReaderGenerationSettings {
     if(writing){await writing.catch(()=>{});if(!current())return;}
     // On initial open the saved Work decides. A deliberate source change
     // reads only the requested directory, with no implicit subscription use.
+    const initialFocus=!this.options.embedded&&this.options.workId&&work.ticket===1;
     const codex=this.touched||work.preference||justSaved?this.source==='codex':undefined;
     const {catalog,catalogIssue,preference,preferenceIssue}=await readSettings(service,work.id,codex,probe.signal,!!justSaved);
     if(!current())return;
@@ -362,9 +378,8 @@ export class ReaderGenerationSettings {
     }
     const focusSelection=!!justSaved&&this.home()&&this.root.ownerDocument.activeElement===this.field('status');
     this.render();
-    if(focusSelection){
-      const select=this.select(this.source==='api'?'model':'agent');
-      (select.disabled?this.radio(this.source):select).focus();
+    if(focusSelection||initialFocus&&this.button('close')===this.root.ownerDocument.activeElement){
+      this.picker.trigger.focus();
     }
   }
   private clearMessage(){if(this.work)this.work.message='';}
@@ -376,6 +391,46 @@ export class ReaderGenerationSettings {
     this.clearMessage();
     if(this.work&&(switchCatalog||this.work.loading))void this.load(this.work);
     else this.render();
+  }
+  private display(agent:WorkMapChoice,catalog:ReadingModelCatalog|undefined=this.work){
+    const kind=generationSource(agent),provider=kind==='api'?this.providerFor(agent):undefined;
+    const local=catalog?.localAgentIdentity===agent.identity?catalog.localModel?.model:undefined;
+    return {key:this.modelIdentity(agent),...modelDisplay(kind,kind==='hermes'?local||agent.name:agent.profile,
+      kind==='hermes'?local?'Hermes':'Hermes · '+agent.profile:provider?.name||agent.name,provider?.billing)};
+  }
+  private async menu(signal:AbortSignal,show:ShowModels){
+    const work=this.work,service=this.options.models;
+    if(!work||!service||!this.home()){show([],'先选择项目。');return;}
+    const rows:ModelRow[]=[],seen=new Set<string>();
+    const add=(catalog:ReadingModelCatalog,other?:SettingsRead)=>{
+      const variants=new Set(catalog.reasoning?.filter(item=>item.modelIdentity!==item.identity).map(item=>item.identity));
+      for(const choice of catalog.agents){
+        const source=generationSource(choice);
+        if(seen.has(choice.identity)||variants.has(choice.identity)||source==='api'&&!this.providerFor(choice))continue;
+        seen.add(choice.identity);
+        const label=this.display(choice,catalog);
+        rows.push({...label,choose:()=>{
+          if(!this.current(work)||!this.home()||work.loading||this.pending.has(work.id))return;
+          if(other){
+            // Switch snapshots as a unit. Each offer carries the revision and
+            // pairing seen by its own lookup, checked again by setPreferredAgent.
+            work.agents=catalog.agents;work.sources=catalog.sources;work.diagnostics=catalog.diagnostics;
+            work.reasoning=catalog.reasoning;work.localModel=catalog.localModel;work.localAgentIdentity=catalog.localAgentIdentity;
+            work.catalogReady=true;work.catalogIssue=other.catalogIssue;
+            work.preference=other.preference;work.preferenceIssue=other.preferenceIssue;
+          }
+          this.draft=choice;this.source=source;this.touched=true;this.providerId=this.providerFor(choice)?.id??'';
+          this.clearMessage();this.render();
+        }});
+      }
+    };
+    add(work);
+    if(!service.settingsSnapshot){show(rows);return;}
+    show(rows,'',true);
+    const other=await readSettings(service,work.id,this.source!=='codex',signal,false);
+    if(signal.aborted||!this.current(work))return;
+    if(other.catalog)add(other.catalog,other);
+    show(rows,other.catalogIssue?'部分连接未能读取，请检查连接。':'');
   }
   private providerFor(agent:WorkMapChoice){
     return this.editor.snapshot?.providers.find(p=>p.models.some(model=>model.identity===this.modelIdentity(agent)&&model.model===agent.profile));
@@ -482,10 +537,12 @@ export class ReaderGenerationSettings {
     agentSelect.disabled=api||!canChoose||!available.length;
     providerSelect.disabled=!api||!work||busy||!providers.length;
     modelSelect.disabled=!api||!canChoose||!targets.some(item=>item.agent);
+    const displayed=choice??(!this.touched?previously:undefined);
+    this.picker.set(displayed?{...this.display(displayed),unavailable:!choice&&!work?.loading}:undefined,busy||!!work?.loading);
     this.renderEffort(work,choice,canChoose);
     this.manage().disabled=busy;
     const applied=canChoose&&!!choice&&!!pref?.agent&&sameReviewChoice(pref.agent,choice)&&!this.unconfirmed.has(work.id);
-    this.button('done').hidden=!applied;this.button('save').hidden=applied;
+    this.button('done').hidden=!!this.options.embedded||!applied;this.button('save').hidden=applied;
     this.button('save').disabled=!canChoose||!work?.preference||!this.options.models?.setPreferredAgent||!choice||
       !this.touched||!!this.unconfirmed.get(work.id)||applied;
     this.field('current').textContent=work?this.currentLabel(work):'';
@@ -497,16 +554,16 @@ export class ReaderGenerationSettings {
     const sourceState=work?.sources?.[this.source],issue=work?.catalogIssue;
     const offerLogin=codex&&!!this.options.modelProviders?.codexSubscription&&!!work&&!work.loading&&!issue&&
       !available.length&&['unauthorized','unconfigured','unsupported','empty'].includes(sourceState??'');
-    if(offerLogin)this.subscription.show();
+    if(offerLogin&&!this.options.embedded&&this.touched)this.subscription.show();
     else this.subscription.hide();
     if(offerLogin){this.field('hermes').hidden=true;this.button('save').hidden=true;}
     this.field('apply-hint').hidden=this.button('save').hidden||this.button('save').disabled;
     const connectionIssue=this.source==='hermes'&&work?readingConnectionIssue(work,work.preference?.unavailable):undefined;
     const blockedHermes=!!work&&this.source==='hermes'&&!busy&&!work.loading&&!available.length&&(!issue||issue.source==='hermes');
-    this.field('hermes-actions').hidden=!blockedHermes;
+    this.field('hermes-actions').hidden=!blockedHermes||!!this.options.embedded;
     if(!blockedHermes&&!this.field('help').hidden)this.hideHelp();
     this.button('connection').disabled=busy;
-    this.button('connection').hidden=!this.options.openConnectionSettings||(codex&&!issue);
+    this.button('connection').hidden=!!this.options.embedded||!this.options.openConnectionSettings||(codex&&!issue);
     const status=this.field('status');
     if(busy)status.textContent='正在保存模型选择…';
     else if(work&&this.unconfirmed.has(work.id))status.textContent='保存结果尚未确认，请刷新核对。';
@@ -517,7 +574,7 @@ export class ReaderGenerationSettings {
     else if(work?.preferenceIssue)status.textContent=work.preferenceIssue;
     else if(api&&this.editor.state!=='ready')status.textContent=this.editor.availabilityMessage;
     else if(connectionIssue)status.textContent=connectionIssue.message;
-    else if(offerLogin)status.textContent=sourceState==='empty'?'当前账号未列出文本模型，请核对订阅。':'';
+    else if(offerLogin)status.textContent=sourceState==='empty'?'当前账号未列出文本模型，请核对订阅。':'请在「订阅与连接」中用 ChatGPT 登录。';
     else if(sourceState&&sourceState!=='ready')status.textContent=sourceIssueMessage(this.source,sourceState);
     else if(api&&!providers.length)status.textContent=sourceIssueMessage('api','unconfigured');
     else if(!work)status.textContent='先选择要设置阅读模型的项目。';
@@ -527,7 +584,7 @@ export class ReaderGenerationSettings {
     else if(!work.preference)status.textContent='未能核实本项目当前的模型选择。请刷新后再保存。';
     else if(work.preference.needsSelection)status.textContent='当前连接与原连接不同。请选择模型，点击「使用此模型」后仅对当前连接和项目生效。';
     else if(!choice&&codex)status.textContent='选择模型后，生成将使用 Codex 订阅额度。';
-    else if(!choice)status.textContent=api?(provider?'请选择模型，再点「使用此模型」。':'请选择 API 服务商和模型，再点「使用此模型」。'):'请选择一个 Agent 或模型，再点「使用此模型」。';
+    else if(!choice)status.textContent=api?(provider?'请选择模型，再点「使用此模型」。':'请选择模型，再点「使用此模型」。'):'请选择一个 Agent 或模型，再点「使用此模型」。';
     else status.textContent='';
   }
   private async save(){
@@ -565,11 +622,13 @@ export class ReaderGenerationSettings {
     if(!this.active())return;
     // Keep a visible editor and its revision intact until the person leaves it.
     if(!this.home()){this.refreshAfterEditing=true;return;}
+    this.picker.close(false);
+    if(this.work&&this.source==='codex')void this.load(this.work);
     void this.editor.reload();
   }
   private closeProviders(){
     this.editor.hide();this.field('home').hidden=false;this.field('title').textContent='阅读模型';
-    this.render();this.manage().focus();
+    this.render();this.picker.trigger.focus();
     if(this.refreshAfterEditing){this.refreshAfterEditing=false;void this.editor.reload();}
   }
   private openConnection(button:HTMLElement){
@@ -589,7 +648,7 @@ export class ReaderGenerationSettings {
     if(!this.active())return;
     if(this.field('home').hidden){this.root.querySelector<HTMLElement>('[data-reader-provider-back]')!.focus();return;}
     if(!this.options.workId)this.select('work').focus();
-    else if(this.work)this.radio(this.source).focus();
+    else if(this.work&&!this.picker.trigger.disabled)this.picker.trigger.focus();
     else this.button('close').focus();
   }
   dispose(restoreFocus=true){
@@ -597,7 +656,7 @@ export class ReaderGenerationSettings {
     this.disposed=true;this.connection=undefined;this.root.ownerDocument.removeEventListener('keydown',this.bodyKey,true);
     this.root.ownerDocument.defaultView?.removeEventListener('blur',this.onBlur);
     this.root.ownerDocument.defaultView?.removeEventListener('focus',this.onFocus);
-    this.subscription.hide();this.probe?.abort();this.editor.suspend();this.unmount();this.work=undefined;
+    this.picker.dispose();this.subscription.hide();this.probe?.abort();this.editor.suspend();this.unmount();this.work=undefined;
     if(restoreFocus&&this.options.source.isConnected)this.options.source.focus();
     this.options.onClose?.();
   }

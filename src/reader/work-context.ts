@@ -10,10 +10,14 @@ export interface ReaderWorkTask {id:string;title:string;completed:boolean;availa
 export interface ReaderWorkScope {work:WorkRecord;materials:ReaderWorkMaterial[];tasks:ReaderWorkTask[];issues:string[]}
 export interface ReaderWorkSummary {id:string;title:string;goal:string;internalCount:number|null;referenceCount:number|null;taskCount:number|null;error?:string}
 export interface ReaderReturnAction {
+ projectId?:string;
+ /** Book entry points expose the project beside the return control. */
+ showProject?:boolean;
  label:string;
  open:(isCurrent:()=>boolean)=>Promise<void>;
 }
 export interface ReaderWorkActions {
+ addReadingTask?(workId:string,draft:string,blockId:string,current:()=>boolean):Promise<void>;
  openWorkChat?(workId:string,isCurrent:()=>boolean):Promise<void>;
  openWorkDetail?(workId:string,isCurrent:()=>boolean):Promise<void>;
  openWorkTasks?(workId:string,isCurrent:()=>boolean):Promise<void>;

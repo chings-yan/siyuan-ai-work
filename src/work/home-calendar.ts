@@ -2,7 +2,7 @@ import {bindColorButton,colorButton} from './task-color-dialog.ts';
 import type {TaskColors} from './task-color.ts';
 import {taskLabels} from '../todos/labels.ts';
 import type {WorkGroupScope} from '../todos/types.ts';
-import {categoryOptions,categoryFilter} from '../category.ts';
+import {fillCategoryFilter,categoryFilter} from '../category.ts';
 import {HomeAgenda,type AgendaService,type AgendaHost} from './home-agenda.ts';
 import {calendarViewNames,checkDay,defaultCalendarView,type PlanIntent,type PlanView} from './calendar-schedule.ts';
 import {dayOffset,todayKey} from '../todos/date.ts';
@@ -174,7 +174,7 @@ export class HomeCalendar {
     field.toggleAttribute('data-filtered',this.category!==undefined);
     field.title=this.category===undefined?'筛选日历和任务':'日历和任务 · '+(this.category||'无标签');
     if(field.hidden){field.replaceChildren();return;}
-    field.innerHTML=categoryOptions(names,this.category,counts);
+    fillCategoryFilter(field,names,this.category,counts,this.port.taskColors);
     field.value=this.category??'*';
   };
   refresh(tasksOnly=false,scheduledDay?:string){
@@ -191,11 +191,6 @@ export class HomeCalendar {
       const {start,end}=periodBounds(this.agendaView,day);
       if(!el.querySelector('[data-agenda-body]')||el.dataset.interval!==this.agendaView+start){
         this.header();
-      }
-      const add=el.querySelector<HTMLButtonElement>('[data-agenda-action=new]');
-      if(add){
-        add.disabled=(this.group?.choices??this.group?.works)?.size===0;
-        add.title=add.disabled?'请先新建项目或切换分组':'为选中日期'+taskLabels.create;
       }
       this.agenda??=new HomeAgenda(el,this.port.agenda,{...this.host,open:this.openPlan,visible:this.visible,
         select:selected=>{this.anchor=selected===this.today?undefined:selected;}});

@@ -98,16 +98,16 @@ function fixture(extra:Partial<ReaderGenerationSettingsOptions>={}) {
     writes,reads,stored,changes,providerWrites,view,get closed(){return closed;},get providerChanges(){return providerChanges;},dispose(){view.dispose(false);dom.window.close();}};
 }
 
-test('the home offers three access methods and one explicitly applied model for a named Work',async()=>{
+test('the home offers one model picker and one explicitly applied model for a named Work',async()=>{
   const f=fixture();try{
     await tick();assert.equal(f.doc.activeElement,f.select('work'));assert.deepEqual(f.reads,[]);
     assert.equal(f.doc.querySelectorAll('[data-reader-generation-save]').length,1,'one Work has one model selection');
     assert.equal(f.button('save').textContent,'使用此模型');
     assert.equal(f.sourceType('hermes').type,'radio');assert.equal(f.sourceType('api').name,f.sourceType('hermes').name);
-    assert.ok(f.visible(f.sourceType('hermes')) && f.visible(f.sourceType('api')));
+    assert.ok(!f.visible(f.sourceType('hermes')) && !f.visible(f.sourceType('api')));
     assert.doesNotMatch(f.el('[role=dialog]').textContent!,/提示词|[Ss]kill|内置生成规则|HERMES_READER_|A2A|gateway setup/);
     f.change('work',A);await tick();assert.deepEqual(f.reads,[A]);assert.equal(f.select('agent').value,'');assert.ok(f.button('save').disabled);
-    assert.ok(f.visible(f.select('agent')));assert.equal(f.visible(f.select('model')),false);
+    assert.ok(f.visible(f.el('.dx-trigger')));assert.equal(f.visible(f.select('model')),false);
     f.change('agent',alpha.identity);assert.deepEqual(f.writes,[]);
     assert.match(f.control('destination').textContent!,/原文.*阅读笔记.*Hermes.*精读助手/);
     assert.doesNotMatch(f.control('destination').textContent!,/阅读重点/);
@@ -122,7 +122,7 @@ test('a saved API opens directly on its provider and model and switching same-na
   const f=fixture({workId:A,workTitle:'工作甲',initialPurpose:'review',pluginName:'reader-test',listWorks:async()=>assert.fail('a named entry is already scoped')});
   try{
     f.stored.set(A,second);await tick();assert.match(f.control('work-name').textContent!,/工作甲/);
-    assert.equal(f.doc.activeElement,f.sourceType('api'),'a directly opened Work focuses its selected access method');
+    assert.equal(f.doc.activeElement,f.el('.dx-trigger'),'a directly opened Work focuses the model picker');
     assert.equal(f.control('settings').dataset.hermesPlugin,'reader-test');assert.ok(f.sourceType('api').checked);
     assert.equal(f.visible(f.select('agent')),false);assert.equal(f.select('provider').value,lakeId);assert.equal(f.select('model').value,second.identity);
     assert.ok(f.button('save').disabled);assert.match(f.control('destination').textContent!,/127\.0\.0\.1:9100/);
@@ -218,7 +218,7 @@ test('adding a first API provider sends only the confirmed revision and leaves t
     assert.deepEqual(writes,[]);f.action('save').click();f.action('save').click();assert.equal(key.value,'');await tick();
     assert.deepEqual(writes,[{action:'save',expectedRevision:0,name:'松林',baseUrl:'https://pine.example/v1',models:['small','large'],apiKey:'synthetic-private'}]);
     assert.deepEqual(f.writes,[]);assert.deepEqual(f.reads,[]);assert.equal(f.providerChanges,1);assert.doesNotMatch(f.el('body').outerHTML,/synthetic-private/);
-    assert.match(f.provider('entry').textContent!,/松林/);f.action('back').click();assert.equal(f.doc.activeElement,f.action('manage'));
+    assert.match(f.provider('entry').textContent!,/松林/);f.action('back').click();assert.equal(f.doc.activeElement,f.el('.dx-trigger'));
     assert.equal(f.select('provider').value,'');assert.equal(f.select('model').value,'');assert.ok(f.button('save').disabled);
     f.change('work',A);await tick();assert.ok(f.sourceType('api').checked,'selecting a first Work keeps the access method the reader just configured');
   }finally{f.dispose();}
@@ -244,7 +244,7 @@ test('new provider presets stage official URLs and discard typed credentials bef
     assert.match(f.provider('preset-help').textContent!,/OpenClaw.*Coding Plan|Coding Plan.*OpenClaw/);
     assert.deepEqual(f.providerWrites,[]);
     f.enter('key','synthetic-gateway-bearer');f.action('save').click();await tick();
-    assert.deepEqual(f.providerWrites,[{action:'save',expectedRevision:7,name:'本机 OpenClaw',
+    assert.deepEqual(f.providerWrites,[{action:'save',expectedRevision:7,name:'本机 OpenClaw',billing:'local',
       baseUrl:'http://127.0.0.1:18789/v1',models:['openclaw/default'],apiKey:'synthetic-gateway-bearer'}]);
     f.entryAction(pineId,'edit');assert.equal(f.visible(select),false);
     assert.equal(f.field('url').value,'https://pine.example/v1');assert.equal(f.field('key').value,'');
@@ -300,7 +300,7 @@ test('cancel, Back, nested connection, Escape and disposal release secrets and r
   try{await tick();f.navigateToProviders();f.entryAction(pineId,'edit');let key=f.enter('key','only-in-input');
     f.action('cancel').click();assert.equal(key.value,'');assert.equal(f.doc.activeElement,f.el('[data-provider-id="'+pineId+'"] [data-reader-provider-edit]'));
     f.entryAction(pineId,'edit');key=f.enter('key','only-in-input');key.dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
-    assert.equal(key.value,'');f.action('back').click();assert.equal(f.doc.activeElement,f.action('manage'));
+    assert.equal(key.value,'');f.action('back').click();assert.equal(f.doc.activeElement,f.el('.dx-trigger'));
     f.button('connection').click();assert.ok(f.control('settings').hidden);back[0]();assert.equal(f.doc.activeElement,f.button('connection'));await tick();
     f.button('connection').click();back[0]();assert.ok(f.control('settings').hidden);back[1]();await tick();
     f.navigateToProviders();f.entryAction(pineId,'edit');key=f.enter('key','only-in-input');f.button('close').click();
@@ -351,7 +351,7 @@ test('consecutive API model switches in one Work use fresh offers from the real 
     await tick();f.sourceType('api').click();f.change('provider',pineId);
     f.change('model',first.identity);f.button('save').focus();f.button('save').click();
     assert.ok(f.control('choice').contains(f.doc.activeElement)&&!f.doc.activeElement!.matches(':disabled'),'the modal retains usable focus while Apply is disabled');
-    await tick();assert.equal(f.doc.activeElement,f.select('model'));
+    await tick();assert.equal(f.doc.activeElement,f.el('.dx-trigger'));
     assert.equal((await models.preferredAgent(A))?.identity,first.identity);
     f.change('model',large.identity);assert.equal(f.button('save').disabled,false);f.button('save').click();await tick();
     assert.equal((await models.preferredAgent(A))?.identity,large.identity);
@@ -430,9 +430,9 @@ test('the reading catalog distinguishes an unavailable Hermes from a usable API 
     await tick();assert.ok(f.sourceType('hermes').checked);assert.ok(f.select('agent').disabled);
     assert.match(f.control('status').textContent!,/无法连接.*Hermes.*阅读|Hermes.*阅读.*无法连接/);
     assert.equal(f.button('save').disabled,true);assert.deepEqual(saved,[]);
-    f.button('use-api').click();assert.ok(f.sourceType('api').checked);
-    assert.equal(f.select('provider').value,'');assert.equal(f.select('model').value,'');
-    f.change('provider',lakeId);f.change('model',second.identity);assert.deepEqual(saved,[]);
+    f.button('use-api').click();
+    f.el<HTMLButtonElement>('[data-dx-key="'+second.identity+'"]').click();
+    assert.equal(f.select('provider').value,lakeId);assert.deepEqual(saved,[]);
     f.button('save').click();await tick();assert.deepEqual(saved,[second]);
   }finally{f.dispose();}
 });
@@ -467,7 +467,7 @@ test('an older catalog can offer a named model without implying an absent Hermes
   try{
     await tick();assert.match(f.control('status').textContent!,/Bridge.*(未提供|未报告|未返回).*状态|更新.*Bridge/);
     assert.doesNotMatch(f.control('status').textContent!,/尚未配置.*Agent|未连接.*阅读服务/);
-    f.button('use-api').click();f.change('provider',pineId);f.change('model',first.identity);
+    f.button('use-api').click();f.el<HTMLButtonElement>('[data-dx-key="'+first.identity+'"]').click();
     assert.equal(f.button('save').disabled,false);assert.deepEqual(f.changes,[]);
   }finally{f.dispose();}
 });
@@ -726,7 +726,7 @@ test('订阅模型从阅读设置保存、切换工作区和重新打开都与�
  try{
   await tick();f.change('work',A);await tick();assert.equal(calls.length,0);
   f.sourceType('codex').click();await tick();
-  assert.deepEqual(calls,[true]);assert.ok(f.visible(f.select('agent')));assert.ok(!f.visible(f.select('provider')));
+  assert.deepEqual(calls,[true]);assert.ok(f.visible(f.el('.dx-trigger')));assert.ok(!f.visible(f.select('provider')));
   assert.equal(f.select('agent').options[1].textContent,'model-a');
   assert.ok(f.button('save').disabled);f.change('agent',subId);
   assert.match(f.control('destination').textContent!,/Codex · model-a/);
@@ -808,5 +808,26 @@ test('阅读模型明确不支持推理时不显示选择器和只读强度入�
   assert.equal(f.visible(f.button('effort-info')),false);
   assert.equal(f.visible(f.select('effort')),false);
   assert.equal(f.select('agent').value,localReader.identity);
+ }finally{f.dispose();}
+});
+
+test('one in-place picker shows Codex and API budgets, saves only the exact chosen reading target',async()=>{
+ const saved:WorkMapChoice[]=[],calls:(boolean|undefined)[]=[];
+ const plan={...subscription,profile:'small'};
+ const f=fixture({workId:A,workTitle:'工作甲',models:{agents:async()=>[],settingsSnapshot:async(_,codex)=>{
+   calls.push(codex);
+   return {catalog:{agents:codex?[plan]:[first,second]},preference:{agent:saved[0]??null,inherited:false}};
+ },setPreferredAgent:async(_,target)=>{saved.push(target);}}});
+ try{
+   await tick();assert.deepEqual(calls,[undefined]);
+   const picker=f.doc.querySelector<HTMLButtonElement>('.dx-trigger')!;
+   picker.click();await tick();
+   assert.deepEqual(calls,[undefined,true]);
+   const entries=Array.from(f.doc.querySelectorAll<HTMLButtonElement>('.dx-menu [role=option]'));
+   assert.equal(entries.length,3);
+   assert.match(entries[0].textContent!,/small.*ChatGPT/);
+   entries[0].click();await tick();
+   assert.match(picker.textContent!,/ChatGPT/);assert.equal(saved.length,0);
+   f.button('save').click();await tick();assert.deepEqual(saved,[plan]);
  }finally{f.dispose();}
 });

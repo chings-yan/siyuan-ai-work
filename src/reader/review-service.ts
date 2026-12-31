@@ -9,9 +9,13 @@ import {pairedBridgeNamespace} from '../work/reply-sync.ts';
 import type {StoragePort} from '../work/store.ts';
 import type {ReaderAiContextPort} from './ai-context.ts';
 import {readerNoteId,type ReaderWorkspace} from './contracts.ts';
+import {assertNoteWorkspace} from './note-selection.ts';
 import {ReaderGenerationModelService} from './generation-model-service.ts';
 import {parseReviewCards} from './review-cards.ts';
-import {decodeReview,hermesTaskId,isRating,isStoredReady,reviewAgentMatches,reviewUsesNotes,sameReviewChoice,type ReviewCaptureOptions,type ReviewNotesBinding,type ReviewPort,type ReviewRating,type ReviewRun,type ReviewSelection,type ReviewVersion,type StoredReview} from './review-types.ts';
+import {decodeReview,hermesTaskId,isRating,isStoredReady,matchesShelfReview,reviewAgentMatches,reviewUsesNotes,sameReviewChoice,
+  type ReviewBinding,type ReviewCaptureOptions,type ReviewNotesBinding,type ReviewPort,type ReviewRating,type ReviewRun,
+  type ReviewSelection,type ReviewVersion,type ShelfReview,type StoredReview} from './review-types.ts';
+import {resumeStudy,StudyJournal} from './study-session.ts';
 import {hash,label,operation,generationFailure,usesBridgeReceipt,readerRunSource,record,validateChoice,type WorkMapChoice} from './work-map-types.ts';
 
 type Client=Pick<ReturnType<typeof createBridgeClient>,'mapAgents'|'startReviewRun'|'inspectReviewRun'>;
@@ -26,7 +30,7 @@ export interface ReviewServiceOptions {
   config:()=>Config;
   context:ReaderAiContextPort;
   checkWork:(workId:string)=>Promise<void>;
-  workspace:(workId:string,sourceId:string,workspaceId:string)=>Promise<ReaderWorkspace>;
+  workspace:(workId:string,sourceId:string,workspaceId:string,expectedOperationId?:string)=>Promise<ReaderWorkspace>;
   captureMaterial?:(workId:string,sourceId:string,pdf:boolean,query?:string)=>Promise<{title:string;text:string;documentContext?:string}>;
   captureNotes?:(workspace:ReaderWorkspace)=>Promise<string>;
   client?:(config:BridgeConfig,root:string)=>Client;
@@ -57,11 +61,21 @@ function rejectRun(run:StoredReview,issue:string):StoredReview {
   const {receipt:_,...base}=run;
   return {...base,state:'rejected',cards:[],ratings:[],issue};
 }
+function selectedNotes(workId:string,workspace:ReaderWorkspace):SelectedNotes {
+  const {workspaceId,notesDocumentId:canonicalNotesDocumentId,sourceDocumentId:sourceId}=workspace;
+  const notesDocumentId=readerNoteId(workspace);
+  if(![workspaceId,canonicalNotesDocumentId,notesDocumentId].every(isValidDocumentRootId))throw wrongNotes();
+  return {workId,sourceId,workspaceId,notesDocumentId,canonicalNotesDocumentId};
+}
+function checkBinding({workId,sourceId,workspaceId,operationId,kind}:ReviewBinding){
+  if(![workId,sourceId,workspaceId].every(isValidDocumentRootId)||!operation(operationId)||
+     !['document','epub','pdf'].includes(kind))throw staleOperation();
+}
 
 /** The local Work/article reservation is written before the only POST that may start a Hermes task. */
 class ScopedReviews implements ReviewPort {
   private readonly models:ReaderGenerationModelService<Session>;
-  constructor(private readonly options:ReviewServiceOptions,private readonly runtime:ReviewRuntime,private readonly notes?:SelectedNotes,private readonly pdf=false){
+  constructor(private readonly options:ReviewServiceOptions,private readonly runtime:ReviewRuntime,private readonly notes?:SelectedNotes,private readonly pdf=false,private readonly saved?:ShelfReview){
     this.models=this.modelSettings(this.newVersion);
   }
   forMaterial(pdf:boolean):ReviewPort{return new ScopedReviews(this.options,this.runtime,this.notes,pdf);}
@@ -95,8 +109,9 @@ class ScopedReviews implements ReviewPort {
     if(this.notes){await this.options.context.revalidate(workId,sourceId);this.current(isCurrent);}
     let workspace:ReaderWorkspace|undefined;
     if(id!==undefined){
-      workspace=await this.options.workspace(workId,sourceId,id);this.current(isCurrent);
+      workspace=await this.options.workspace(workId,sourceId,id,this.saved?.operationId);this.current(isCurrent);
       if(workspace.workspaceId!==id||workspace.sourceDocumentId!==sourceId||workspace.state!=='ready')throw Error('原生阅读记录与当前项目或原文不符');
+      if(this.saved&&readerNoteId(workspace)!==(this.saved.notesDocumentId??this.saved.studyNotesDocumentId))throw wrongNotes();
       if(this.notes){
         const selected=readerNoteId(workspace),reserved=[workId,sourceId,id,workspace.containerId,workspace.outlineMapDocumentId];
         if(workspace.notesDocumentId!==this.notes.canonicalNotesDocumentId||selected!==this.notes.notesDocumentId||
@@ -119,10 +134,8 @@ class ScopedReviews implements ReviewPort {
   }
   protected async selectReading(workId:string,workspace:ReaderWorkspace,isCurrent?:Current):Promise<ReviewSelection>{
     this.current(isCurrent);
-    const {workspaceId,notesDocumentId:canonicalNotesDocumentId,sourceDocumentId:sourceId}=workspace;
-    const notesDocumentId=readerNoteId(workspace);
-    if(![workspaceId,canonicalNotesDocumentId,notesDocumentId].every(isValidDocumentRootId))throw wrongNotes();
-    const mixed=new ScopedReviews(this.options,this.runtime,{workId,sourceId,workspaceId,notesDocumentId,canonicalNotesDocumentId},this.pdf);
+    const {workspaceId,sourceDocumentId:sourceId}=workspace;
+    const mixed=new ScopedReviews(this.options,this.runtime,selectedNotes(workId,workspace),this.pdf);
     const native=await mixed.scope(workId,sourceId,workspaceId,isCurrent);
     const saved=await mixed.entry(workId,sourceId);this.current(isCurrent);
     // Existing mixed cards and pending receipts can open without reading the notes body again.
@@ -189,7 +202,9 @@ class ScopedReviews implements ReviewPort {
   setPreferredAgent(workId:string,agent:WorkMapChoice,isCurrent?:Current){return this.models.setPreferredAgent(workId,agent,isCurrent);}
 
   private async entry(workId:string,sourceId:string){
-    return decodeReview(await this.options.storage.loadData(this.key(workId,sourceId)),workId,sourceId,this.notes);
+    const run=decodeReview(await this.options.storage.loadData(this.key(workId,sourceId)),workId,sourceId,this.notes);
+    if(this.saved&&(!run||!matchesShelfReview(this.saved,run)))throw staleOperation();
+    return run;
   }
   private async expected(workId:string,sourceId:string,id:string){
     if(!operation(id))throw staleOperation();
@@ -198,9 +213,81 @@ class ScopedReviews implements ReviewPort {
   async read(workId:string,sourceId:string){
     const run=await this.entry(workId,sourceId);
     await this.scope(workId,sourceId,run?.workspaceId);
-    if(run)this.options.aiTasks?.review(run,this.pdf);
+    if(run&&!this.saved)this.options.aiTasks?.review(run,this.pdf);
     return run?visible(run):null;
   }
+
+  private async savedWorkspace(binding:ReviewBinding,isCurrent?:Current) {
+    this.current(isCurrent);checkBinding(binding);
+    const {workId,sourceId,workspaceId,operationId}=binding;
+    const workspace=await this.options.workspace(workId,sourceId,workspaceId,operationId);
+    this.current(isCurrent);
+    if(workspace.workspaceId!==workspaceId||workspace.sourceDocumentId!==sourceId||workspace.state!=='ready')throw staleOperation();
+    return workspace;
+  }
+  private async summary(binding:ReviewBinding,workspace:ReaderWorkspace,isCurrent?:Current):Promise<ShelfReview|null> {
+    const {workId,sourceId,workspaceId,operationId,kind}=binding;
+    const run=await this.entry(workId,sourceId);this.current(isCurrent);
+    if(!run||!isStoredReady(run))return null;
+    if(run.workspaceId!==workspaceId)throw staleOperation();
+    const saved=await new StudyJournal(this.options.storage,workId,workspace,run).load();
+    const study=saved&&resumeStudy(saved,run);
+    const total=run.cards.length,known=run.ratings.filter(r=>r==='known').length,again=run.ratings.filter(r=>r==='again').length;
+    const answered=known+again;
+    // A repeat preserves the old grades until the reader confirms each new one.
+    const pending=study&&study.mode!=='new'?study.indices.length-study.position:total-answered;
+    const hasDraft=!!(study?.draft||study?.revealed);
+    return {workId,sourceId,workspaceId,operationId,kind,reviewOperationId:run.operationId,reviewVersion:versionOf(run),
+      ...(run.notesDocumentId?{notesDocumentId:run.notesDocumentId}:{studyNotesDocumentId:readerNoteId(workspace)}),
+      generatedAt:run.generatedBy.generatedAt,total,known,again,answered,pending,hasDraft,
+      status:pending===0?'completed':answered||hasDraft?'in-progress':'unstarted'};
+  }
+  /** A shelf read never resolves model preferences, registers an AI task or opens either body. */
+  async savedReviews(binding:ReviewBinding,isCurrent?:Current):Promise<{reviews:ShelfReview[];unavailable:boolean}> {
+    const reviews:ShelfReview[]=[];
+    let workspace:ReaderWorkspace;
+    try{workspace=await this.savedWorkspace(binding,isCurrent);}
+    catch{this.current(isCurrent);return {reviews,unavailable:true};}
+    const results=await Promise.allSettled([false,true].map(async combined=>{
+      const notes=combined?selectedNotes(binding.workId,workspace):undefined;
+      return new ScopedReviews(this.options,this.runtime,notes,binding.kind==='pdf').summary(binding,workspace,isCurrent);
+    }));
+    this.current(isCurrent);
+    for(const result of results)if(result.status==='fulfilled'&&result.value)reviews.push(result.value);
+    return {reviews,unavailable:results.some(result=>result.status==='rejected')};
+  }
+  private savedScope(review:ShelfReview,workspace:ReaderWorkspace) {
+    checkBinding(review);
+    if(workspace.workspaceId!==review.workspaceId||workspace.sourceDocumentId!==review.sourceId||
+       reviewUsesNotes(review.reviewVersion)!==(review.notesDocumentId!==undefined))throw staleOperation();
+    if(readerNoteId(workspace)!==(review.notesDocumentId??review.studyNotesDocumentId))throw wrongNotes();
+    const notes=review.notesDocumentId?selectedNotes(review.workId,workspace):undefined;
+    return new ScopedReviews(this.options,this.runtime,notes,review.kind==='pdf',{...review});
+  }
+  async validateSaved(review:ShelfReview,isCurrent?:Current):Promise<void> {
+    const workspace=await this.savedWorkspace(review,isCurrent);
+    await this.savedScope(review,workspace).expected(review.workId,review.sourceId,review.reviewOperationId);
+    this.current(isCurrent);
+  }
+  /** Only the explicit open verifies the material against the stored digests. No generation or receipt lookup. */
+  async resumeSaved(review:ShelfReview,workspace:ReaderWorkspace,isCurrent?:Current):Promise<ReviewSelection> {
+    this.current(isCurrent);
+    const service=this.savedScope(review,workspace);
+    const {workId,sourceId,workspaceId,reviewOperationId}=review;
+    const original=await service.expected(workId,sourceId,reviewOperationId);
+    const native=await service.scope(workId,sourceId,workspaceId,isCurrent);
+    assertNoteWorkspace(workspace,native!);
+    const notes=service.notes?await service.notesText(native,isCurrent):undefined;
+    if(notes!==undefined&&await sha256Text(notes)!==original.notesDigest)throw Error('阅读笔记已变化，请从当前原文核对复习范围。');
+    this.current(isCurrent);
+    const source=await service.snapshot(workId,sourceId,versionOf(original),notes);
+    if(source.digest!==original.sourceDigest)throw Error('原文已变化，请从当前资料核对复习范围。');
+    assertNoteWorkspace(workspace,(await service.scope(workId,sourceId,workspaceId,isCurrent))!);
+    const latest=await service.expected(workId,sourceId,reviewOperationId);this.current(isCurrent);
+    if(latest.sourceDigest!==original.sourceDigest||latest.notesDigest!==original.notesDigest)throw staleOperation();
+    return {service,includesNotes:!!service.notes,saved:visible(latest)};
+  }
+
   private async write(workId:string,sourceId:string,run:StoredReview|null){
     const key=this.key(workId,sourceId),value={schemaVersion:1,workId,sourceId,run};
     const checked=decodeReview(value,workId,sourceId,this.notes);

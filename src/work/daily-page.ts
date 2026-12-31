@@ -7,6 +7,7 @@ import {todayKey} from '../todos/date.ts';
 import {safe} from './calendar-plan-view.ts';
 import {pageIcon} from './page-icons.ts';
 import type {DailyNotes} from './daily-notes.ts';
+import {mountDiaryPanel,type DiaryPanelPort} from './diary-panel.ts';
 import {DailyTasks} from './daily-tasks.ts';
 
 export type DiaryRequest={day:string;existing?:boolean};
@@ -15,6 +16,7 @@ export type DiaryPort={
   tasks:Pick<ConstructorParameters<typeof DailyTasks>[1],'service'|'storage'|'taskColors'|'openBlock'|'projects'|'projectNames'>;
   create:(el:HTMLElement,id:string,ready:()=>void)=>Protyle;
   editors?:Protyle[];
+  related?:DiaryPanelPort;
   openWindow:(id:string)=>void;
   report:(text:string)=>void;
 };
@@ -43,13 +45,14 @@ export class DailyPage {
   private observer?:ResizeObserver;
   private scroll=0;
   private tasks?:DailyTasks;
+  private related?:ReturnType<typeof mountDiaryPanel>;
   private readonly sheet:HTMLElement;
   private readonly feedback:HTMLElement;
   private leaving=false;
   private opening=false;
   private composing=false;
   private revision=0;
-  private readonly changed=()=>{this.revision++;};
+  private readonly changed=()=>{this.revision++;this.related?.changed();};
   private readonly windowButton:HTMLButtonElement;
   private refreshing=false;
   constructor(private host:HTMLElement,readonly request:DiaryRequest,private port:DiaryPort,private nav:Nav){
@@ -58,7 +61,7 @@ export class DailyPage {
       '返回'+safe(nav.back)+'</button><button type="button" data-diary="window" disabled>'+pageIcon('expand')+'<span>在新窗口打开</span></button></div>'+
       '<div class="sac-diary-heading"><h2>'+y+'年'+Number(m)+'月'+Number(d)+'日</h2>'+
       (request.day===todayKey()?'<span>今天</span>':'')+'<button type="button" data-diary="calendar">'+pageIcon('planned')+'在日历中查看</button></div>'+
-      '<div role="status" data-diary-status></div><div data-diary-sheet></div><div data-diary-tasks></div>';
+      '<div role="status" data-diary-status></div><div data-diary-sheet></div><div data-diary-links></div><div data-diary-tasks></div>';
     this.sheet=host.querySelector('[data-diary-sheet]')!;
     this.feedback=host.querySelector('[data-diary-status]')!;
     this.windowButton=host.querySelector<HTMLButtonElement>('[data-diary=window]')!;
@@ -162,6 +165,8 @@ export class DailyPage {
       this.editor=editor;
       this.detach=ready.detach;
       this.port.editors?.push(editor as Protyle);
+      if(this.port.related&&this.book)this.related=mountDiaryPanel(this.host.querySelector<HTMLElement>('[data-diary-links]')!,
+        this.port.related,{id,book:this.book,day:this.request.day},()=>this.flush(),this.port.report);
       const Observer=el.ownerDocument.defaultView?.ResizeObserver;
       if(Observer){
         this.observer=new Observer(()=>{if(this.live()&&this.editor===editor)editor.resize?.();});
@@ -174,6 +179,7 @@ export class DailyPage {
     }
   }
   private release(flushed:boolean){
+    this.related?.dispose(flushed);this.related=undefined;
     this.detach?.();this.detach=undefined;
     this.observer?.disconnect();this.observer=undefined;
     const editor=this.editor;

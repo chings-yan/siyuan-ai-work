@@ -8,7 +8,21 @@ import { describeArchive, prepareDistribution, safeArchivePath, sha256, verifyPr
 
 const scriptRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const json = value => Buffer.from(JSON.stringify(value, null, 2) + '\n');
+const reviewedBinary = new Map([
+  ['assets/ocr/chi_sim.traineddata', 'a5fcb6f0db1e1d6d8522f39db4e848f05984669172e584e8d76b6b3141e1f730'],
+  ['assets/ocr/eng.traineddata', '7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2'],
+  ['test/fixtures/shot-ocr.png', '39c8481507f67c2c948b8bdb0857a6de0b908c1bf60a60d4b23f26b245c72eca'],
+]);
+const shotSource = [
+  'scripts/shot/build.mjs', 'scripts/shot/capabilities.mjs', 'scripts/shot/capture.mjs',
+  'scripts/shot/core.mjs', 'scripts/shot/desktop.cjs', 'scripts/shot/duxing-mapping.mjs',
+  'scripts/shot/ocr-entry.mjs', 'scripts/shot/ocr-node.mjs', 'scripts/shot/surface.cjs',
+  'scripts/shot/wire.mjs', 'assets/ocr/LICENSE-tessdata-fast', 'assets/ocr/README.md',
+  'assets/ocr/SHA256SUMS', 'src/screenshot/commit.ts', 'src/screenshot/controller.ts',
+  'test/task-create-contract.ts', ...reviewedBinary.keys(),
+];
 const publicFiles = new Set([
+  ...shotSource,
   '.gitignore', 'README.md', 'LICENSE', 'LICENSE-LEGACY.md', 'PRIVACY.md', 'THIRD-PARTY-NOTICES.md', 'CHANGELOG.md', 'RELEASE.md', 'package.json', 'package-lock.json',
   'plugin.json', 'tsconfig.json', 'icon.png', 'preview.png', 'assets/icon.svg', 'docs/BRIDGE-SETUP.md', 'docs/WORKBENCH-GUIDE.md', 'src/work/local-journal.ts',
   'licenses/simple-mind-map-MIT.txt', 'licenses/epub-ZIP-notices.txt', 'test/fixtures/reader-map-quality-samples.json', 'test/fixtures/reader-map-quality-holdout.json',
@@ -25,7 +39,7 @@ const publicFiles = new Set([
   'test/fixtures/desktop-monitor.mjs', 'test/fixtures/release-copy-0437.md', 'test/fixtures/release-manifest-0437.json',
   'test/helpers/decision.ts', 'test/helpers/desktop-entry.ts', 'test/helpers/reader-a2a-fixture.ts', 'test/helpers/reader-ai-fixture.ts', 'test/helpers/reader-native-fixture.ts', 'test/helpers/reader-pdf-fixture.ts', 'test/helpers/reader-epub-fixture.ts',
   ...['publish-0.3.25', 'publish-0.3.26', 'publish-0.3.27', 'refresh-release-copy-0.3.27',
-    'publish-0.3.28', 'publish-0.3.29', 'publish-0.4.0', 'publish-0.4.8', 'publish-0.4.9', 'publish-0.4.10', 'publish-0.4.11', 'publish-0.4.12', 'publish-0.4.13', 'publish-0.4.21', 'publish-0.4.25', 'publish-0.4.30', 'publish-0.4.31', 'publish-0.4.32', 'publish-0.4.33', 'publish-0.4.37', 'publish-0.4.43', 'publish-0.4.51', 'publish-0.4.52', 'publish-0.4.54', 'publish-0.4.58', 'publish-0.4.60', 'publish-0.4.61', 'publish-0.4.71', 'publish-0.4.80', 'publish-0.4.84', 'publish-0.4.86', 'publish-0.4.87'].map(name => '.github/workflows/' + name + '.yml'),
+    'publish-0.3.28', 'publish-0.3.29', 'publish-0.4.0', 'publish-0.4.8', 'publish-0.4.9', 'publish-0.4.10', 'publish-0.4.11', 'publish-0.4.12', 'publish-0.4.13', 'publish-0.4.21', 'publish-0.4.25', 'publish-0.4.30', 'publish-0.4.31', 'publish-0.4.32', 'publish-0.4.33', 'publish-0.4.37', 'publish-0.4.43', 'publish-0.4.51', 'publish-0.4.52', 'publish-0.4.54', 'publish-0.4.58', 'publish-0.4.60', 'publish-0.4.61', 'publish-0.4.71', 'publish-0.4.80', 'publish-0.4.84', 'publish-0.4.86', 'publish-0.4.87', 'publish-0.4.95'].map(name => '.github/workflows/' + name + '.yml'),
   ...['bridge.env.example', 'hermes-serve.env.example', 'prepare-bridge.cmd', 'start-bridge.cmd', 'reader-map-eval.ts',
     'bridge-supervisor.mjs.d.mts', 'bridge-supervisor.mjs.d.ts', 'bridge.mjs.d.mts', 'bridge.mjs.d.ts',
     'diagnose-task-read.d.mts', 'reader-document-analysis.d.mts', 'reader-map-a2a-protocol.d.mts', 'reader-map-passages.d.mts',
@@ -54,6 +68,10 @@ async function regularFile(path) {
   return readFile(path);
 }
 function checkText(path, bytes) {
+  if (reviewedBinary.has(path)) {
+    if (sha256(bytes) !== reviewedBinary.get(path)) throw Error('Unreviewed binary resource: ' + path);
+    return;
+  }
   if (path === 'preview.png') {
     if (bytes.length > 512 * 1024 || sha256(bytes) !== 'd9e37f9ea0895c3a0390d1cc1b1bd8c0d68489bdacc98f0f4706bbb474194489') throw new Error('Unreviewed marketplace preview');
     return;
@@ -143,12 +161,15 @@ export async function createReleaseArtifacts(root = scriptRoot) {
   if (!entries.get('README.md').equals(entries.get('RELEASE.md'))) throw new Error('README.md and RELEASE.md must be byte-identical');
   const pkg = JSON.parse(entries.get('package.json'));
   const plugin = JSON.parse(entries.get('plugin.json'));
-  if (pkg.name !== 'siyuan-ai-collab' || !['0.4.84','0.4.86','0.4.87'].includes(pkg.version) || plugin.name !== pkg.name || plugin.version !== pkg.version || plugin.preview !== 'preview.png' ||
+  if (pkg.name !== 'siyuan-ai-collab' || !['0.4.84','0.4.86','0.4.87','0.4.95'].includes(pkg.version) || plugin.name !== pkg.name || plugin.version !== pkg.version || plugin.preview !== 'preview.png' ||
       plugin.author !== 'chings-yan' || plugin.url !== 'https://github.com/chings-yan/siyuan-ai-work' || pkg.license !== 'AGPL-3.0-only') {
     throw new Error('Official release identity, version or license differs from public source');
   }
-  if (['0.4.86', '0.4.87'].includes(pkg.version)) for (const name of ['LICENSE-LEGACY.md', 'PRIVACY.md', 'THIRD-PARTY-NOTICES.md', '.github/workflows/publish-' + pkg.version + '.yml']) {
+  if (['0.4.86', '0.4.87', '0.4.95'].includes(pkg.version)) for (const name of ['LICENSE-LEGACY.md', 'PRIVACY.md', 'THIRD-PARTY-NOTICES.md', '.github/workflows/publish-' + pkg.version + '.yml']) {
     if (!entries.has(name)) throw new Error('Required public license and privacy file not tracked: ' + name);
+  }
+  if (pkg.version === '0.4.95') for (const name of shotSource) {
+    if (!entries.has(name)) throw Error('Required public screenshot source not tracked: ' + name);
   }
   const dist = join(root, 'dist');
   if (!(await lstat(dist)).isDirectory()) throw new Error('Release dist must be a regular project directory');

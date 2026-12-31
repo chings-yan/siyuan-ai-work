@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, mkdir, readFile, writeFile, copyFile, rm, symlink, unlink, stat } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, writeFile, copyFile, rm, symlink, unlink, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -54,7 +54,7 @@ test('marketplace manifests identify the complete Windows desktop upgrade', asyn
   const [plugin, pkg, lock] = await Promise.all(['plugin.json', 'package.json', 'package-lock.json'].map(load));
   for (const item of [plugin, pkg, lock, lock.packages['']]) {
     assert.equal(item.name, 'siyuan-ai-collab');
-    assert.equal(item.version, '0.4.87');
+    assert.equal(item.version, '0.4.95');
   }
   assert.equal(plugin.author, 'chings-yan');
   assert.deepEqual(plugin.displayName, {default: '读 · 行', 'zh-CN': '读 · 行 阅读与任务'});
@@ -62,14 +62,24 @@ test('marketplace manifests identify the complete Windows desktop upgrade', asyn
   assert.equal(plugin.preview, 'preview.png');
   const readme = await readFile(join(project, 'README.md'), 'utf8');
   assert.equal(readme, await readFile(join(project, 'RELEASE.md'), 'utf8'));
+  const guides=await Promise.all(['WORKBENCH-GUIDE.md','BRIDGE-SETUP.md'].map(name=>readFile(join(project,'docs',name),'utf8')));
+  const assets=plugin.url+'/releases/download/v'+plugin.version+'/';
+  assert.ok(guides[0].includes(assets+'package.zip'));
+  for(const guide of guides){
+    assert.ok(guide.includes(assets+'bridge-companion.zip'));
+    for(const link of guide.matchAll(/https:\/\/github\.com\/[^)\s]+\/releases\/download\/[^)\s]+/g))
+      assert.ok(link[0].startsWith(assets));
+  }
+  const log=await readFile(join(project,'CHANGELOG.md'),'utf8');
+  assert.ok(log.split('## ')[1].startsWith(plugin.version+' '));
   // Keep the approved listing and detail opening fixed. Add release notes below them.
   const card = "边读边记，与 AI 深度对话，用思维导图梳理知识，把想法变成任务，把任务排进日程。";
   const opening = "# 读 · 行\n\n**让阅读有下文，让想法有着落。**\n\n从阅读一篇文章、读懂一本书，到推进一个项目，在思源里完成从思考到行动的全过程。\n\n- **阅读**　原文与笔记并排，支持思源文档、PDF、EPUB，随时继续上次的阅读。\n- **思考**　AI 导读、多视角讨论、思维导图、抽卡复习，把读过的内容变成自己的知识。\n- **行动**　收集灵感、提取待办、日历排期、番茄专注，让每一个想法都有下一步。\n\n**阅读、笔记、任务与日程，一个工作台就够了。**";
   assert.equal(plugin.description['zh-CN'], card);
   assert.ok(readme.startsWith('# ' + plugin.displayName.default + '\n\n'));
   assert.ok(readme.startsWith(opening + '\n\n## 试着安排一次阅读\n'));
-  assert.ok(readme.indexOf('\n## 版本更新\n\n### 0.4.87 ') > readme.indexOf('## 试着安排一次阅读'));
-  assert.ok(readme.endsWith("[完整使用指南](https://github.com/chings-yan/siyuan-ai-work/blob/v0.4.87/docs/WORKBENCH-GUIDE.md) · [链滴反馈帖](https://ld246.com/article/1794189009556)\n"));
+  assert.ok(readme.indexOf('\n## 版本更新\n\n### 0.4.95 ') > readme.indexOf('## 试着安排一次阅读'));
+  assert.ok(readme.endsWith("[完整使用指南](https://github.com/chings-yan/siyuan-ai-work/blob/v0.4.95/docs/WORKBENCH-GUIDE.md) · [链滴反馈帖](https://ld246.com/article/1794189009556)\n"));
   assert.ok(!readme.includes(card));
   assert.equal(plugin.url, 'https://github.com/chings-yan/siyuan-ai-work');
   assert.doesNotMatch(Object.values(plugin.displayName).join(' '), /local test|本地测试/i);
@@ -100,10 +110,10 @@ async function assertCompanionIdentity(root: string, plugin: JSZip, companion: J
   assert.ok(publicFile, 'Companion must identify its plugin version and release track inside the ZIP');
   const identity = JSON.parse(await publicFile.async('string'));
   assert.deepEqual(identity, { schemaVersion: 1, pluginName: pluginInfo.name, pluginVersion: pluginInfo.version, track });
-  const guideName = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84', '0.4.86', '0.4.87'].includes(pluginInfo.version) ? 'BRIDGE-SETUP.md' : 'README.md';
+  const guideName = ['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84', '0.4.86', '0.4.87', '0.4.88', '0.4.89', '0.4.90', '0.4.91', '0.4.92', '0.4.93', '0.4.94', '0.4.95'].includes(pluginInfo.version) ? 'BRIDGE-SETUP.md' : 'README.md';
   const guideFile = companion.file(guideName);
   assert.ok(guideFile, 'Companion must preserve its complete setup guide');
-  if (['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84', '0.4.86', '0.4.87'].includes(pluginInfo.version)) {
+  if (['0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.21', '0.4.25', '0.4.30', '0.4.31', '0.4.32', '0.4.33', '0.4.37', '0.4.43', '0.4.51', '0.4.52', '0.4.54', '0.4.58', '0.4.60', '0.4.61', '0.4.71', '0.4.80', '0.4.84', '0.4.86', '0.4.87', '0.4.88', '0.4.89', '0.4.90', '0.4.91', '0.4.92', '0.4.93', '0.4.94', '0.4.95'].includes(pluginInfo.version)) {
     const readme = await readFile(join(root, 'README.md'));
     assert.deepEqual(await companion.file('README.md')!.async('nodebuffer'), readme);
     assert.deepEqual(await plugin.file('README.md')!.async('nodebuffer'), readme);
@@ -127,7 +137,7 @@ async function assertCompanionIdentity(root: string, plugin: JSZip, companion: J
   const entries = Object.keys(companion.files).filter(name => /^scripts\/[^/]+\.mjs$/.test(name)).sort();
   const expected = ['scripts/bridge-supervisor.mjs', 'scripts/bridge.mjs', 'scripts/pair.mjs'];
   if (track === 'shared-service') expected.push('scripts/hermes-serve-launcher.mjs');
-  if (['0.4.86', '0.4.87'].includes(pluginInfo.version)) expected.push('scripts/desktop-bridge.mjs');
+  if (['0.4.86', '0.4.87', '0.4.88', '0.4.89', '0.4.90', '0.4.91', '0.4.92', '0.4.93', '0.4.94', '0.4.95'].includes(pluginInfo.version)) expected.push('scripts/desktop-bridge.mjs');
   assert.deepEqual(entries, expected.sort());
   assert.equal(Boolean(companion.file('scripts/hermes-serve.env.example')), track === 'shared-service');
   return identity;
@@ -298,6 +308,7 @@ test('extracted actual companion imports without side effects and serves control
     await copyFile(join(project,'licenses/simple-mind-map-MIT.txt'),join(root,'licenses/simple-mind-map-MIT.txt'));
     await copyFile(join(project,'licenses/epub-ZIP-notices.txt'),join(root,'licenses/epub-ZIP-notices.txt'));
     await copyFile(join(project, 'LICENSE'), join(root, 'LICENSE'));
+    for(const path of ['scripts/shot','assets/ocr'])await cp(join(project,path),join(root,path),{recursive:true});
     for (const name of runtimeSources) await copyFile(join(project, 'scripts', name), join(root, 'scripts', name));
     for (const entry of windowsEntries) await copyFile(join(project, 'scripts', entry), join(root, 'scripts', entry));
     for (const name of ['bridge-chat-store.mjs', 'hermes-connections.mjs', 'hermes-gateway-client.mjs', 'hermes-local-gateway.mjs', 'hermes-native-channel.mjs']) {
@@ -321,6 +332,9 @@ test('extracted actual companion imports without side effects and serves control
       await unlink(modules);
     }
     const frontend = await JSZip.loadAsync(await readFile(join(root, 'dist/package.zip')), { checkCRC32: true });
+    for(const name of ['desktop.cjs','ocr.cjs','worker.cjs','tesseract-core-lstm.wasm','ocr/chi_sim.traineddata','ocr/eng.traineddata']){
+      assert.ok(frontend.file('screenshot/'+name),'missing '+name);
+    }
     assert.equal(frontend.file(/^reader-map-[a-f0-9]{64}\.cjs$/).length, 1);
     assert.equal(frontend.file(/^reader-epub-[a-f0-9]{64}\.cjs$/).length, 1);
     assert.deepEqual(await frontend.file('LICENSES/_noble_hashes-LICENSE')!.async('nodebuffer'),

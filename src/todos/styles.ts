@@ -71,6 +71,9 @@ dialog.hwb-inbox{top:var(--sac-safe-top,0px);max-height:calc(100dvh - var(--sac-
 .hwb-inbox :is([data-add],[data-search])>.to-line{border:1px solid transparent;padding:4px 5px 4px 11px;border-radius:11px;flex-wrap:nowrap;background:var(--mist)}
 .hwb-inbox :is([data-add],[data-search])>.to-line:focus-within{border-color:color-mix(in srgb,var(--to-accent) 55%,transparent);box-shadow:0 0 0 2px color-mix(in srgb,var(--to-accent) 12%,transparent);background:var(--paper)}
 .hwb-inbox input:is([data-title],[data-query]){flex:1;padding:4px 0;box-shadow:none;outline:0}
+.hwb-inbox [data-search-clear]{width:26px;height:26px;min-height:0;padding:0;border-radius:50%;font-size:18px;line-height:1}
+.hwb-inbox [data-query]:placeholder-shown ~ [data-search-clear],
+.hwb-inbox [data-query][readonly] ~ [data-search-clear]{display:none}
 .hwb-inbox input::placeholder,.hwb-inbox textarea::placeholder{color:var(--hint)}
 .hwb-inbox :is(.to-submit,.to-primary){background:var(--to-accent);color:var(--b3-theme-on-primary,var(--paper));font-weight:550;padding:6px 16px}
 .hwb-inbox :is(.to-submit,.to-primary):enabled:hover{background-color:color-mix(in srgb,var(--to-accent) 88%,var(--ink))}
@@ -399,17 +402,6 @@ export const INLINE_TODO_CSS=`
 }
 .hwb-inbox[data-inline] .to-symbol{display:none}
 .hwb-inbox[data-inline] [data-category-filter]{margin:0 0 0 auto}
-.hwb-inbox[data-inline] [data-task-project-filter]{
-  position:relative;margin-inline-start:auto;max-width:min(158px,46%);padding:4px 24px 4px 9px;
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 13px/1.4 var(--hwb-font,sans-serif);
-  color:var(--hint);background:var(--mist);border-radius:8px
-}
-.hwb-inbox[data-inline] [data-task-project-filter]::after{
-  content:"";position:absolute;right:10px;top:calc(50% - 5px);width:6px;height:6px;
-  border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)
-}
-.hwb-inbox[data-inline] [data-task-project-filter]:is(.to-selected,:hover,[aria-expanded=true]){color:var(--to-accent)}
-.hwb-inbox[data-inline] [data-task-project-filter]:not([hidden])+[data-category-filter]{margin-inline-start:0}
 .hwb-inbox[data-inline] [data-add]>.to-line{padding-block:6px}
 .hwb-inbox[data-inline] [data-assignment]{margin-top:9px}
 .hwb-inbox[data-inline] [data-todo-notice],

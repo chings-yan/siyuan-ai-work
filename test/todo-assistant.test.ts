@@ -10,7 +10,7 @@ const token='synthetic-local-token-for-tests';
 function fixture(t:TestContext){
   const config={bridgeUrl:'http://127.0.0.1:8782',capabilityToken:token,documentRootId:root};
   const calls:{url:string;init:RequestInit}[]=[];
-  const state={models:[api,gateway],answer:'[]',afterCatalog:()=>{},afterTurn:()=>{}};
+  const state={models:[api,gateway],billing:undefined as Record<string,string>|undefined,answer:'[]',afterCatalog:()=>{},afterTurn:()=>{}};
   const cancel=new AbortController();
   t.mock.method(globalThis,'fetch',async(input:RequestInfo|URL, init:RequestInit={})=>{
     const url=String(input);calls.push({url,init});
@@ -19,10 +19,21 @@ function fixture(t:TestContext){
       return Response.json({data:{text:state.answer}});
     }
     state.afterCatalog();
-    return Response.json({data:{choices:url.endsWith('?kind=codex')?[codex]:state.models}});
+    return Response.json({data:{billing:state.billing,choices:url.endsWith('?kind=codex')?[codex]:state.models}});
   });
   return {config,calls,state,cancel,signal:cancel.signal,ai:new TodoAssistant(()=>config)};
 }
+
+test('同名同连接的订阅变为按量时，截图及任务助手都在请求前停止',async t=>{
+  const {ai,signal,state,calls}=fixture(t);
+  state.billing={[api.identity]:'plan'};
+  const [choice]=await ai.catalog('api',signal);
+  state.billing={[api.identity]:'metered'};
+  await assert.rejects(ai.screenshotModel(choice,signal));
+  await assert.rejects(ai.extract(choice,'虚构片段',today,signal));
+  assert.equal(calls.length,3);
+  assert.ok(calls.every(c=>!c.url.endsWith('/turn')&&!c.url.includes('vision')));
+});
 
 test('catalog is explicit, filters agent gateways and exposes only a paired model key and caption',async t=>{
   const {ai,signal,config,calls}=fixture(t);
@@ -166,4 +177,20 @@ test('AI 可分开提取计划和截止，简报仍只接收当天要展示的�
   await ai.brief(choice,[planned],today,signal);
   const brief=JSON.parse(String(calls.at(-1)!.init.body));
   assert.deepEqual(JSON.parse(brief.messages[0].content),{today,tasks:[{title:'起草报告',due:'2026-03-01',planned:true}]});
+});
+
+test('diary turns send only changed paragraphs, reject mismatched rows and never fall back on another connection',async t=>{
+  const {ai,state,signal,calls}=fixture(t);
+  const [choice]=await ai.catalog('api',signal);
+  state.answer='[["写作"],["阅读","计划"]]';
+  const rows=['第一段改动','第二段改动'];
+  assert.deepEqual(await ai.diaryTags(choice,rows,signal),[['写作'],['阅读','计划']]);
+  const payload=JSON.parse(String(calls.at(-1)?.init.body));
+  assert.deepEqual(payload.messages,[{role:'user',content:JSON.stringify(rows)}]);
+  assert.ok(!JSON.stringify(payload).includes(root));
+  state.answer='[["唯一一行"]]';
+  await assert.rejects(ai.diaryTags(choice,rows,signal));
+  state.models=[];
+  await assert.rejects(ai.diaryTags(choice,rows,signal));
+  assert.equal(calls.filter(x=>x.url.endsWith('/turn')).length,2);
 });

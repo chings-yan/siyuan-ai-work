@@ -1,8 +1,9 @@
 import {askDecision} from '../decision.ts';
 import type {StoragePort} from '../work/store.ts';
+import {changeLocal,readLocal} from '../work/local-journal.ts';
 import type {ReaderTreeNode} from './contracts.ts';
 import type {AnnotatableMap,WorkMapPort} from './work-map-types.ts';
-import {annotationProjection,checkedMapNote,mapNodeIndex,type MapNote,type MapNoteChange} from './map-annotations.ts';
+import {annotationProjection,checkedMapNote,mapNodeIndex,type MapNote,type MapNoteChange,type MapNoteSnapshot} from './map-annotations.ts';
 import {marked,markForReview,recallCards,RecallOverlay} from './map-review.ts';
 import type {ReaderMapEditing} from './mindmap.ts';
 import {canvasStorageKey,canvasViewsKey,readCanvasViews,readCanvasRecord,type CanvasViews,type CanvasMode,type CanvasRecord,type CanvasLayout,type CanvasPoint,type CanvasPresentation} from './map-canvas-state.ts';
@@ -24,12 +25,44 @@ function readUi(raw:unknown,map:AnnotatableMap):Ui{
   if(!object(raw)||Object.keys(raw).length!==6||raw.schemaVersion!==1||raw.workId!==map.workId||raw.mapId!==map.mapDocumentId||raw.operationId!==map.operationId||typeof raw.showNotes!=='boolean')throw Error('图上笔记草稿尚不能核验，已停止覆盖。');
   if(raw.draft!==null){const d=raw.draft;
     if(!object(d)||Object.keys(d).length!==4||typeof d.text!=='string'||d.text.length>4000)throw Error('图上笔记草稿无效，原记录已保留。');
-    checkedMapNote({id:d.id,parentId:d.parentId,text:d.text||'草稿',revision:1});
+    // A draft may start with indentation or blank lines before its first word.
+    checkedMapNote({id:d.id,parentId:d.parentId,text:/^[ \t\r\n\u3000]*$/.test(d.text)?'草稿':d.text,revision:1});
     if(d.previous!==null){const previous=checkedMapNote(d.previous);if(previous.id!==d.id||previous.parentId!==d.parentId)throw Error('笔记草稿与原节点不符。');}
   }
   return structuredClone(raw) as unknown as Ui;
 }
+
+// A view preference must never replace a draft. Hold the same per-map lock
+// through a branch commit and its draft clear, including during tab teardown.
+class MapDraftJournal {
+  private expected:Draft|null;
+  constructor(private readonly storage:StoragePort,private readonly map:AnnotatableMap,draft:Draft|null){
+    this.expected=structuredClone(draft);
+  }
+  async write(value:Ui,commit?:()=>Promise<MapNoteSnapshot>){
+    const name=key(value.mapId);
+    readUi(value,this.map);
+    let result:MapNoteSnapshot|undefined;
+    const saved=await changeLocal(this.storage,name,async raw=>{
+      const current=readUi(raw,this.map);
+      if(!commit&&JSON.stringify(value.draft)===JSON.stringify(this.expected)){
+        return {...current,showNotes:value.showNotes};
+      }
+      if(JSON.stringify(current.draft)!==JSON.stringify(this.expected)){
+        // Discarding this window's stale text leaves the other copy intact.
+        if(!commit&&!value.draft)return raw;
+        throw Error('图上草稿已在其他窗口变化，请保留当前文字并重新打开导图。');
+      }
+      if(commit)result=await commit();
+      return value;
+    });
+    if(saved===value)this.expected=value.draft;
+    if(JSON.stringify(await this.storage.loadData(name))!==JSON.stringify(saved))throw Error('草稿尚未读回，请暂勿关闭编辑。');
+    return result;
+  }
+}
 export class MapAnnotationsPanel {
+  private journal?:MapDraftJournal;
   private readonly bar:HTMLElement;private readonly modes:HTMLElement;private readonly editor:HTMLElement;private readonly text:HTMLTextAreaElement;
   private map?:AnnotatableMap;private ui?:Ui;private notes:MapNote[]=[];private selected?:string;private revision=0;
   private canvas?:CanvasRecord;private editorOpen=false;
@@ -110,10 +143,8 @@ export class MapAnnotationsPanel {
   notice(text:string){this.bar.hidden=false;this.say(text,true);}
   private draftStatus(text:string){this.editor.querySelector('[data-map-note-draft-state]')!.textContent=text;}
   private writeUi(){
-    if(!this.ui)return;const value=structuredClone(this.ui),version=this.revision;
-    this.writes=this.writes.catch(()=>{}).then(async()=>{
-      await this.options.storage.saveData(key(value.mapId),value);
-      if(JSON.stringify(await this.options.storage.loadData(key(value.mapId)))!==JSON.stringify(value))throw Error('草稿尚未读回，请暂勿关闭编辑。');
+    if(!this.ui||!this.journal)return;const value=structuredClone(this.ui),version=this.revision;
+    this.writes=Promise.all([this.writes.catch(()=>{}),this.journal.write(value)]).then(()=>{
       if(!this.disposed&&version===this.revision){this.draftError=undefined;this.draftStatus(value.draft?'草稿已保留':'');}
     });
     void this.writes.catch(e=>{if(!this.disposed&&version===this.revision){this.draftError=e;this.say(reason(e),true);this.draftStatus('草稿保存失败，请保留当前文字');}});
@@ -142,7 +173,7 @@ export class MapAnnotationsPanel {
   }
   get composingText(){return this.composing;}
   async flush(){if(this.composing)throw Error('请先完成当前中文输入，再切换导图。');await this.writes;await this.pending;await this.reviewTask;await this.writes;if(this.draftError)throw this.draftError;if(this.layoutError)throw this.layoutError;if(this.viewsError)throw this.viewsError;}
-  hide(){this.recall.close(false);this.deck.hidden=true;this.marks.clear();this.notes=[];this.nodes.clear();this.personal=new Set();this.projection=undefined;this.reviewError=undefined;this.options.element.classList.remove('reader-has-canvas-notes');++this.revision;this.bar.hidden=true;this.modes.hidden=true;this.editor.hidden=true;this.map=undefined;this.ui=undefined;this.canvas=undefined;this.views=undefined;this.selected=undefined;this.editorOpen=false;this.draftError=undefined;this.layoutError=undefined;this.viewsError=undefined;}
+  hide(){this.recall.close(false);this.deck.hidden=true;this.marks.clear();this.notes=[];this.nodes.clear();this.personal=new Set();this.projection=undefined;this.reviewError=undefined;this.options.element.classList.remove('reader-has-canvas-notes');++this.revision;this.bar.hidden=true;this.modes.hidden=true;this.editor.hidden=true;this.map=undefined;this.ui=undefined;this.journal=undefined;this.canvas=undefined;this.views=undefined;this.selected=undefined;this.editorOpen=false;this.draftError=undefined;this.layoutError=undefined;this.viewsError=undefined;}
   preview(){this.hide();this.bar.hidden=false;this.modes.querySelectorAll<HTMLButtonElement>('button').forEach(b=>b.disabled=true);this.bar.querySelector<HTMLElement>('.reader-annotation-actions')!.hidden=true;this.say('保存 AI 导图后，即可从任意观点拉出自己的笔记分支。');}
   async show(map:AnnotatableMap){
     this.hide();const version=this.revision;this.bar.hidden=false;this.say('正在读取图上笔记…');
@@ -150,12 +181,23 @@ export class MapAnnotationsPanel {
     this.bar.querySelectorAll<HTMLButtonElement>('button').forEach(b=>b.disabled=true);this.modes.querySelectorAll<HTMLButtonElement>('button').forEach(b=>b.disabled=true);
     if(map.workId!==this.options.workId||map.sourceDocumentId!==this.options.sourceId){this.say('这张图属于其他资料，请先打开它的原文，再写图上笔记。');return;}
     try{
-      await this.writes;const [snapshot,raw,canvas,views,choices]=await Promise.all([this.options.service.loadNotes!(map.workId,map.mapDocumentId),this.options.storage.loadData(key(map.mapDocumentId)),this.options.storage.loadData(canvasStorageKey(map.mapDocumentId)),this.options.storage.loadData(canvasViewsKey(map.mapDocumentId)),marked(this.options.storage,map).then(ids=>({ids,error:undefined}),error=>({ids:[],error}))]);
+      await this.writes;
+      // A pending branch commit clears its draft only after the native save.
+      // Read the note list after that barrier so a fast reopen sees the branch.
+      const raw=await readLocal(this.options.storage,key(map.mapDocumentId));
+      if(this.disposed||version!==this.revision)return;
+      const [snapshot,canvas,views,choices]=await Promise.all([
+        this.options.service.loadNotes!(map.workId,map.mapDocumentId),
+        this.options.storage.loadData(canvasStorageKey(map.mapDocumentId)),
+        this.options.storage.loadData(canvasViewsKey(map.mapDocumentId)),
+        marked(this.options.storage,map).then(ids=>({ids,error:undefined}),error=>({ids:[],error}))
+      ]);
       if(this.disposed||version!==this.revision)return;
       if(snapshot.workId!==map.workId||snapshot.mapDocumentId!==map.mapDocumentId||snapshot.sourceDocumentId!==map.sourceDocumentId)throw Error('笔记与当前导图不符。');
       this.project(map,snapshot.notes);this.canvas=readCanvasRecord(canvas,map);this.views=readCanvasViews(views,map,canvas!==undefined);
       if(this.options.localGuide&&views===undefined&&canvas===undefined)this.views.mode='outline';
       this.ui=readUi(raw,map);this.map=map;this.marks=new Set(choices.ids);this.reviewError=choices.error;this.options.element.classList.add('reader-has-canvas-notes');
+      this.journal=new MapDraftJournal(this.options.storage,map,this.ui.draft);
       this.modes.hidden=false;
       // A confirmed native write with a lost UI acknowledgement must not resurrect its draft.
       if(this.ui.draft){const d=this.ui.draft,n=this.notes.find(n=>n.id===d.id);if(n&&n.text===d.text&&n.revision===(d.previous?.revision??0)+1){this.ui.draft=null;this.writeUi();}}
@@ -270,17 +312,22 @@ export class MapAnnotationsPanel {
   }
   private closeEditor(){if(this.composing||this.busy)return;this.writeUi();this.editorOpen=false;this.paint();}
   private save(){
-    if(this.busy||this.composing||!this.ui?.draft||!this.map)return;
+    if(this.busy||this.composing||!this.ui?.draft||!this.map||!this.journal)return;
+    const journal=this.journal,ready=this.writes;
     const draft=structuredClone(this.ui.draft);if(!draft.text.trim()){this.draftStatus('先写一点想法再保存');return;}
     const map=this.map,version=this.revision,change:MapNoteChange={note:{id:draft.id,parentId:draft.parentId,text:draft.text,revision:(draft.previous?.revision??0)+1},previous:draft.previous};
     this.busy=true;this.selection();this.text.disabled=true;this.draftStatus('正在保存到这张导图…');
     this.pending=(async()=>{
       try{
-        await this.writes;const snapshot=await this.options.service.saveNote!(map.workId,map.mapDocumentId,change);
-        const found=snapshot.notes.find(n=>n.id===change.note.id);if(JSON.stringify(found)!==JSON.stringify(change.note))throw Error('笔记尚未完整读回。');
         const value:Ui={schemaVersion:1,workId:map.workId,mapId:map.mapDocumentId,operationId:map.operationId,showNotes:true,draft:null};
-        await this.options.storage.saveData(key(map.mapDocumentId),value);
-        if(this.disposed||version!==this.revision)return;
+        const snapshot=await journal.write(value,async()=>{
+          await ready;
+          const saved=await this.options.service.saveNote!(map.workId,map.mapDocumentId,change);
+          const found=saved.notes.find(n=>n.id===change.note.id);
+          if(JSON.stringify(found)!==JSON.stringify(change.note))throw Error('笔记尚未完整读回。');
+          return saved;
+        });
+        if(!snapshot||this.disposed||version!==this.revision)return;
         this.project(map,snapshot.notes);this.ui=value;this.selected=change.note.id;this.editorOpen=false;this.editor.hidden=true;this.paint(change.note.id);this.say('✓ 笔记已保存');
       }catch(e){if(!this.disposed&&version===this.revision){this.say(reason(e),true);this.draftStatus('未确认保存，文字和草稿已保留，可重试');}}
       finally{this.busy=false;this.text.disabled=false;if(!this.disposed&&version===this.revision){this.selection();this.modes.querySelectorAll<HTMLButtonElement>('button').forEach(b=>b.disabled=false);}}

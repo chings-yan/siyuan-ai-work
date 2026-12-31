@@ -26,10 +26,20 @@ interface Options {storage:StoragePort;context:Pick<ReaderWorkContextPort,'asser
 export class ReaderEpubImports {
   private kernel:ReaderKernelPort;private nextId:()=>string;
   constructor(private options:Options){this.kernel=options.kernel??new ReaderKernel();this.nextId=options.makeId??makeReaderNodeId;}
+  // Parse before creating an empty project. The dialog owns this one prepared
+  // import until it is confirmed or dismissed, never a global cache of books.
+  async prepare(file:File){
+    const book=await readEpub(file,this.options.dom);
+    const title=book.title.replace(/[\\/]/g,'／').trim()||file.name.slice(0,-5).trim();
+    return {title,file:{key:'epub:'+book.sha256,import:(id:string,current:()=>boolean)=>this.importBook(id,file,current,{},book)}};
+  }
   async add(workId:string,file:File,current:()=>boolean,options:{navigationCopy?:boolean}={}):Promise<string> {
+    return this.importBook(workId,file,current,options);
+  }
+  private async importBook(workId:string,file:File,current:()=>boolean,options:{navigationCopy?:boolean},prepared?:Awaited<ReturnType<typeof readEpub>>):Promise<string> {
     if(!isValidDocumentRootId(workId))throw invalid();
     const check=()=>{if(!current())throw Error('项目已变化，EPUB 导入已暂停。返回原项目后选择同一文件可继续。');};
-    check();const book=await readEpub(file,this.options.dom);check();
+    check();const book=prepared??await readEpub(file,this.options.dom);check();
     const copy=options.navigationCopy===true,edition='custom-hermes-epub-edition';
     const key=(copy?'reader-epub-copy-v2-':'reader-epub-import-v1-')+workId+'-'+book.sha256,k=this.kernel;
     const run=async()=>{

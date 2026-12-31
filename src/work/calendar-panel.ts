@@ -1,3 +1,4 @@
+import {showTaskReceipt} from '../todos/task-create.ts';
 import type {TaskColors} from './task-color.ts';
 import {canDismiss} from './dismissible-menu.ts';
 import {trapDialogKey} from './dialog-focus.ts';
@@ -214,6 +215,10 @@ export class CalendarPanel {
         // the view chosen on Home or explicitly selected inside this dialog.
         selectView:view=>{this.planView=view;},
         close:()=>this.dispose(),
+        quickReceipt:(message,id)=>{
+          const {name,doc,openTask}=this.port;
+          showTaskReceipt(doc,name,message,id,key=>openTask(key,()=>true));
+        },
         changed:()=>{if(this.disposed)this.port.tasksChanged?.(false);else this.tasksDirty=true;},
         open:async id=>{await this.port.openTask(id,()=>!this.disposed);if(!this.port.host)this.dispose(false);},
         openSource:this.port.openSource?async id=>{await this.port.openSource!(id,()=>!this.disposed);if(!this.port.host)this.dispose(false);}:undefined,

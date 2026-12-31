@@ -47,6 +47,19 @@ export function reconcileStudy(session: StudySession, run: ReviewRun): StudySess
 }
 
 const invalid = () => Error('本轮复习草稿与当前题卡不符，原记录已保留。');
+/** An article-only deck shares grades across notebooks, but each notebook has
+ * a private cursor. Another notebook may have finished several rounds. */
+export function resumeStudy(session: StudySession, run: ReviewRun): StudySession {
+  const next = reconcileStudy(session,run);
+  if (next.mode === 'new') {
+    if (!run.ratings.includes(null)) return startStudy(run,'new',next.noted);
+    const remaining = next.indices.slice(next.position);
+    if (run.ratings.some((rating,i) => rating === null && !remaining.includes(i))) throw invalid();
+  } else if (run.ratings.includes(null) || !next.indices.length ||
+      next.mode === 'all' && next.indices.length !== run.cards.length) throw invalid();
+  return next;
+}
+
 const changed = () => Error('本轮复习草稿已在其他窗口变化，请重新读取进度。');
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const exact = (value: Record<string, unknown>, keys: string[]) =>

@@ -1,6 +1,6 @@
 import {interruptedRead} from './transport.ts';
 import type {PdfMapScope,PdfPageSpan} from '../scripts/reader-map-passages.mjs';
-import {isModelChatTarget,isModelChatReasoning,type ModelChatTarget,type ModelChatReasoning,type ModelChatCatalog} from './model-chat/contracts.ts';
+import {isModelChatTarget,isModelChatReasoning,type ModelChatTarget,type ModelChatReasoning,type ModelChatCatalog,type ModelBilling} from './model-chat/contracts.ts';
 import { isValidDocumentRootId } from './core.ts';
 import type { ChatThread } from './chat.ts';
 import {boundedModelSettings,MODEL_SETTINGS_MESSAGES,type SessionModelChange,type ModelSettingsTimers} from './session-model-settings.ts';
@@ -24,11 +24,11 @@ export interface ReaderApiSettings {revision:number;baseUrl:string;model:string;
 export interface ReaderApiSettingsInput {expectedRevision:number;baseUrl:string;model:string;apiKey?:string}
 export type ReaderApiProtocol = 'openai-chat' | 'openai-responses' | 'anthropic-messages';
 export interface ReaderApiProvider {
-  id:string; name:string; baseUrl:string; protocol?:ReaderApiProtocol; keyPresent:boolean; models:{model:string;identity:string}[];
+  id:string; name:string; baseUrl:string; billing?:ModelBilling; protocol?:ReaderApiProtocol; keyPresent:boolean; models:{model:string;identity:string}[];
 }
 export interface ReaderApiProviders {revision:number;providers:ReaderApiProvider[]}
 export type ReaderApiProviderChange =
-  | {action:'save';expectedRevision:number;id?:string;name:string;baseUrl:string;protocol?:ReaderApiProtocol;models:string[];apiKey?:string}
+  | {action:'save';expectedRevision:number;id?:string;name:string;baseUrl:string;billing?:ModelBilling;protocol?:ReaderApiProtocol;models:string[];apiKey?:string}
   | {action:'remove';expectedRevision:number;id:string};
 export interface ReaderModelsQuery {expectedRevision:number;baseUrl:string;protocol?:ReaderApiProtocol;id?:string;apiKey?:string}
 export interface ReaderDiscoveredModels {models:string[];truncated:boolean}
@@ -136,6 +136,7 @@ const safeNewError:Record<string,string> = {
   model_chat_local:'模型服务仅接受已配对的本机请求。',model_chat_settings:'模型连接记录暂时无法核验。',
   model_chat_target:'这段对话绑定的服务商、账号或模型已变更。请按新连接新建对话。',
   model_chat_auth:'服务商拒绝了认证，请核对所选服务的登录、密钥与模型权限。',
+  model_chat_image_unsupported:'模型不支持图片输入。',
   model_chat_rejected:'服务商拒绝了请求，请核对模型、输入与当前额度。',
   model_chat_timeout:'等待模型答复超时，请核对本轮状态。',model_chat_unavailable:'模型服务或本机 Bridge 暂不可用。',
   model_chat_incomplete:'未能核对完整的文字答复。请在服务商设置中确认模型 ID，并选用支持文本对话的模型。',model_chat_unsupported:'请先更新本机配套 Bridge。',
@@ -328,6 +329,7 @@ export function canonicalProviderBase(raw:unknown,edit?:{protocol:ReaderApiProto
      (canonical!==edit.existing?.baseUrl||edit.protocol!==(edit.existing?.protocol??'openai-chat')))return;
   return canonical.length<=2048?canonical:undefined;
 }
+const validBilling=(item:unknown):item is ModelBilling=>item==='plan'||item==='metered'||item==='local';
 function readerProviderSummary(value:unknown,protectedKeys:readonly (string|undefined)[]):ReaderApiProviders {
   if(!providerFields(value,['data'])||!providerFields(value.data,['revision','providers']))throw invalidProviderSummary();
   const {revision,providers}=value.data;
@@ -336,8 +338,9 @@ function readerProviderSummary(value:unknown,protectedKeys:readonly (string|unde
   const ids=new Set<string>(),names=new Set<string>(),identities=new Set<string>();
   const rows:ReaderApiProvider[]=[];
   for(const provider of providers){
-    if(!providerFields(provider,['id','name','baseUrl','models','keyPresent'],['protocol']))throw invalidProviderSummary();
-    const {id,name,baseUrl,models,keyPresent,protocol}=provider;
+    if(!providerFields(provider,['id','name','baseUrl','models','keyPresent'],['protocol','billing']))throw invalidProviderSummary();
+    const {id,name,baseUrl,models,keyPresent,protocol,billing}=provider;
+    if(Object.hasOwn(provider,'billing')&&(!validBilling(billing)||protectedKeys.some(key=>key&&billing.includes(key))))throw invalidProviderSummary();
     if(!validProviderId(id)||protectedKeys.some(key=>key&&id.includes(key))||ids.has(id)||
        !safeProviderText(name,128,protectedKeys)||/\p{Cf}/u.test(name)||!safeProviderText(baseUrl,2048,protectedKeys)||
        canonicalProviderBase(baseUrl)!==baseUrl||typeof keyPresent!=='boolean'||!Array.isArray(models)||models.length<1||models.length>32||
@@ -354,7 +357,7 @@ function readerProviderSummary(value:unknown,protectedKeys:readonly (string|unde
       return {model:target.model,identity:target.identity};
     });
     readerApiSummary({data:{revision,configured:true,baseUrl,keyPresent,model:targets[0].model}});
-    rows.push({id,name,baseUrl,keyPresent,models:targets,...(validApiProtocol(protocol)&&protocol!=='openai-chat'?{protocol}:{})});
+    rows.push({id,name,baseUrl,keyPresent,models:targets,...(validBilling(billing)?{billing}:{}),...(validApiProtocol(protocol)&&protocol!=='openai-chat'?{protocol}:{})});
   }
   return {revision,providers:rows};
 }
@@ -503,7 +506,14 @@ export class HermesBridgeClient {
           Object.entries(reasoning).some(([id,metadata])=>!identities.has(id)||!isModelChatReasoning(metadata)))
         throw new BridgeError('模型的思考强度无法核验，请重新读取。',502,'model_chat_incomplete');
     }
-    return {choices,...(reasoning?{reasoning}:{}),...(kind==='codex'&&response?.data?.managed===true?{managed:true}:{}),...(known?{issue:known,notice:safeNewError[known]}:typeof notice==='string'?{notice}:{})};
+    const billing=response?.data?.billing;
+    if(billing!==undefined){
+      const identities=new Set(choices.filter(t=>t.kind!=='codex').map(t=>t.identity));
+      if(!billing||typeof billing!=='object'||Array.isArray(billing)||
+        Object.entries(billing).some(([id,value])=>!identities.has(id)||!validBilling(value)))
+        throw new BridgeError('模型的额度来源无法核验，请重新读取。',502,'model_chat_incomplete');
+    }
+    return {choices,...(billing?{billing}:{}),...(reasoning?{reasoning}:{}),...(kind==='codex'&&response?.data?.managed===true?{managed:true}:{}),...(known?{issue:known,notice:safeNewError[known]}:typeof notice==='string'?{notice}:{})};
   }
   async modelChatReasoning(target:ModelChatTarget,signal?:AbortSignal):Promise<ModelChatReasoning|undefined>{
     if(target.kind!=='api'||!isModelChatTarget(target))return;
@@ -517,6 +527,17 @@ export class HermesBridgeClient {
     if(data?.identity!==target.identity||data.reasoning!==null&&!isModelChatReasoning(data.reasoning))
       throw new BridgeError('模型的思考强度无法核验，请刷新后重试。',502,'model_chat_incomplete');
     return data.reasoning??undefined;
+  }
+  async imageCapability(target:ModelChatTarget,signal:AbortSignal):Promise<'yes'|'no'|'unknown'>{
+    const data=(await this.modelChatRequest('/model-chat/image-capability',signal,{identity:target.identity}))?.data;
+    if(data?.identity!==target.identity||!['yes','no','unknown'].includes(data?.vision))
+      throw new BridgeError('无法核对图片能力。',502,'model_chat_incomplete');
+    return data.vision;
+  }
+  async modelImage(input:{target:ModelChatTarget;system:string;prompt:string;png:string},signal:AbortSignal):Promise<string>{
+    const data=(await this.modelChatRequest('/model-chat/image',signal,input))?.data;
+    if(typeof data?.text!=='string'||!data.text.trim()||data.text.length>65536)throw new BridgeError('未收到完整的模型答复。',502,'model_chat_incomplete');
+    return data.text;
   }
   async modelChatTurn(input:{target:ModelChatTarget;system:string;messages:{role:'user'|'assistant';content:string}[]},signal?:AbortSignal):Promise<string>{
     const data=(await this.modelChatRequest('/model-chat/turn',signal,input))?.data;

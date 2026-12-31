@@ -1,6 +1,7 @@
 import {isValidDocumentRootId as id} from '../core.ts';
 import {READER_ATTRS as attrs} from '../reader/types.ts';
 import {parseWorkReadingState} from '../reader/work-reading.ts';
+import type {ShelfReview} from '../reader/review-types.ts';
 import type {ReaderWorkspaceUi} from '../reader/ui-state.ts';
 import type {ShelfReading} from '../reader/workspace.ts';
 import type {CatalogSnapshot,CatalogWork,CatalogDocument} from './catalog.ts';
@@ -10,26 +11,36 @@ import type {StoragePort} from './store.ts';
 
 type Recent=ShelfReading&{at:number};
 type BookMark=ShelfReading&{material:'document'|'pdf'};
+type ShelfMode='books'|'recent';
+type ShelfPages=Pick<ShelfSession,'next'>;
 export type ShelfEntry=Omit<Recent,'material'>&{
-  kind:'document'|'pdf'|'epub';workTitle:string;position?:string;unavailable?:string;workMissing?:true;
+  kind:'document'|'pdf'|'epub';workTitle:string;bookProject?:true;position?:string;unavailable?:string;workMissing?:true;
+  documentTitle?:string;bookTitle?:string;
 };
 export type ShelfBook={sourceId:string;entries:ShelfEntry[];ambiguous:boolean;onShelf?:boolean;shelfOnly?:true};
 export type ShelfState={books:ShelfBook[];loading:boolean;more:boolean;moreBooks?:boolean;warning?:string;shelfUnavailable?:true};
 export type ShelfPort={
+  intake?:import('./book-intake.ts').BookIntake;
+  bookPosition?:(workId:string,sourceId:string)=>Promise<string|null>;
+  readBook?:(workId:string,sourceId:string,current:()=>boolean)=>Promise<void>;
   choose?:()=>void;
   setOnShelf?:(entry:ShelfEntry,onShelf:boolean)=>Promise<void>;
-  start:(snapshot:CatalogSnapshot|null,home:boolean)=>Pick<ShelfSession,'next'>;
-  open:(entry:ShelfEntry,current:()=>boolean)=>Promise<void>;
+  start:(snapshot:CatalogSnapshot|null,home:boolean)=>ShelfPages&Partial<Pick<ShelfSession,'search'>>;
+  review?:(entry:ShelfEntry,current:()=>boolean)=>Promise<{reviews:ShelfReview[];unavailable:boolean}>;
+  open:(entry:ShelfEntry,current:()=>boolean,review?:ShelfReview)=>Promise<void>;
 };
 type Directory={
   works:()=>Promise<string[]>;
-  names:(ids:string[])=>Promise<ReadonlyMap<string,{title?:string}>>;
+  names:(ids:string[])=>Promise<ReadonlyMap<string,{title?:string;bookSourceId?:string}>>;
 };
 type Positions=(workspaceId:string)=>Promise<ReaderWorkspaceUi>;
 type Metadata=(ids:string[])=>Promise<Record<string,Record<string,string>>>;
 const key='reader-shelf-v1';
 const booksKey='reader-books-v1';
 const capacity=96;
+export const shelfPageSize=18;
+const empty=():ShelfState=>({books:[],loading:false,more:false,moreBooks:false});
+const yieldSearch=()=>new Promise<void>(resolve=>setTimeout(resolve,0));
 const operation=/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/;
 const invalid=()=>Error('部分阅读记录暂时无法读取');
 const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
@@ -89,6 +100,7 @@ function group(entries:ShelfEntry[]):ShelfBook[]{
 /** A bounded recency hint. Reader owns the actual positions, notes and bindings.
  * A damaged or newer index is never repaired by overwriting it. */
 export class ReadingShelf {
+  private markRevision=0;
   constructor(private storage:StoragePort,private position:Positions,private metadata:Metadata,private directory?:Directory){}
   async isOnShelf(sourceId:string){
     if(!id(sourceId))throw invalid();
@@ -107,6 +119,7 @@ export class ReadingShelf {
       else marks.delete(sourceId);
       return {schemaVersion:1,items:[...marks.values()]};
     });
+    ++this.markRevision;
   }
   async remember(reading:ShelfReading){
     const {workId,operationId,workspaceId,sourceId,material='document'}=reading;
@@ -118,7 +131,7 @@ export class ReadingShelf {
     });
   }
   start(snapshot:CatalogSnapshot|null,home:boolean){
-    return new ShelfSession(this.storage,this.position,this.metadata,snapshot,home,this.directory);
+    return new ShelfSession(this.storage,this.position,this.metadata,snapshot,home,()=>this.markRevision,this.directory);
   }
   // Only legacy single-article records lack a Work operation. Match the old
   // chooser's ownership checks even if another Work is on an unloaded page.
@@ -137,6 +150,7 @@ export class ReadingShelf {
 /** Sessions live only while a shelf is visible. Old work bindings have no global
  * index. Read small batches on demand, never enumerate the SiYuan notebook. */
 class ShelfSession {
+  private directory?:Directory;
   private works:Map<string,CatalogWork>;
   private backlog:string[];
   private registered?:Set<string>;
@@ -151,10 +165,11 @@ class ShelfSession {
   private initial=true;
   private warning?:string;
   constructor(private storage:StoragePort,private position:Positions,private metadata:Metadata,
-    snapshot:CatalogSnapshot|null,private home:boolean,private directory?:Directory){
+    private snapshot:CatalogSnapshot|null,private home:boolean,private markRevision:()=>number,
+    private lookup?:Directory,private mode?:ShelfMode){
     this.works=new Map(snapshot?.works.map(row=>[row.id,row]));
     this.backlog=snapshot?[...new Set([...snapshot.continueWorks.map(row=>row.id),...this.works.keys()])].filter(id):[];
-    if(snapshot)this.directory=undefined;
+    if(!snapshot)this.directory=lookup;
   }
   private warn(){this.warning='部分阅读记录暂时无法读取，其他资料仍可继续阅读。';}
   private add(item:Recent,documents?:Map<string,CatalogDocument>){
@@ -166,7 +181,10 @@ class ShelfSession {
     const entry:ShelfEntry={sourceId,workspaceId,workId,operationId,at,title,
       workTitle:workId?row?.record.value?.title||'原项目':'独立阅读',
       kind:item.material==='pdf'?'pdf':kindOf(title)};
+    if(this.mode&&doc?.title.value&&doc.title.value!==title)entry.documentTitle=doc.title.value;
+    if(this.mode&&(row?.record.error||row?.documents.error||doc?.title.error))this.warn();
     if(workId){
+      if(row?.record.value?.bookSourceId===sourceId)entry.bookProject=true;
       this.bound.add(workspaceId);
       if(this.directory&&this.registered?.has(workId))this.pendingTitles.set(entry,item.material==='pdf');
       else if(!row?.record.value||row.record.value.id!==workId){entry.unavailable='找不到原项目';entry.workMissing=true;}
@@ -178,22 +196,32 @@ class ShelfSession {
   // materials on the shelf, without enumerating children, chats or tasks.
   private async titles(current:()=>boolean){
     if(!this.directory||!this.pendingTitles.size||!current())return;
-    const ids=new Set<string>();
-    for(const entry of this.pendingTitles.keys()){ids.add(entry.workId!);ids.add(entry.sourceId);}
-    try{
-      const names=await this.directory.names([...ids]);
-      for(const [entry,keepTitle] of this.pendingTitles){
+    const pending=[...this.pendingTitles],size=this.mode?50:pending.length;
+    this.pendingTitles.clear();
+    // One project can have hundreds of bindings. Stop between title batches.
+    for(let offset=0;offset<pending.length&&current();offset+=size){
+      if(offset)await yieldSearch();
+      if(!current())return;
+      const batch=pending.slice(offset,offset+size);
+      const ids=new Set(batch.flatMap(([entry])=>[entry.workId!,entry.sourceId]));
+      let names;
+      try{names=await this.directory.names([...ids]);}
+      catch{this.warn();continue;}
+      if(!current())return;
+      for(const [entry,keepTitle] of batch){
         const work=names.get(entry.workId!),source=names.get(entry.sourceId);
+        if(this.mode&&(!work?.title||!source?.title))this.warn();
         if(!work?.title){entry.unavailable='找不到原项目';entry.workMissing=true;continue;}
         entry.workTitle=work.title;
+        if(work.bookSourceId===entry.sourceId)entry.bookProject=true;
         if(!source?.title)entry.unavailable='暂时找不到原文';
         else if(!keepTitle){
           entry.title=label(source.title);
           entry.kind=kindOf(entry.title);
         }
+        if(this.mode&&source?.title&&source.title!==entry.title)entry.documentTitle=source.title;
       }
-    }catch{this.warn();}
-    finally{this.pendingTitles.clear();}
+    }
   }
   private async priorWork(workId:string,current:()=>boolean,marks:Map<string,BookMark>){
     try{
@@ -206,6 +234,7 @@ class ShelfSession {
         if(!workspaceId){this.pendingSources.add(sourceId);continue;}
         const at=sourceId===state.activeSourceId&&state.updatedAt?Date.parse(state.updatedAt):0;
         const mark=marks.get(sourceId);
+        if(this.mode==='books'&&!mark){this.bound.add(workspaceId);continue;}
         const saved=mark?.workId===workId&&mark.workspaceId===workspaceId&&mark.operationId===operationId?mark:undefined;
         this.add({workId,sourceId,workspaceId,operationId,at,title:saved?.title??'原文',material:saved?.material},documents);
       }
@@ -219,6 +248,7 @@ class ShelfSession {
     if(!ids.length||!current())return;
     try{
       const docs=await this.metadata(ids);
+      if(!current())return;
       for(const workspaceId of ids){
         const a=docs[workspaceId],sourceId=a?.[attrs.source];
         if(!a||a.id!==workspaceId||a[attrs.schema]!=='1'||a[attrs.role]!=='reader-workspace'||
@@ -245,6 +275,7 @@ class ShelfSession {
       if(known.has(mark.workspaceId))continue;
       if(mark.workId)works.add(mark.workId);
       else{
+        if(this.mode==='recent'&&!legacy.has(mark.workspaceId))continue;
         articles.add(mark.workspaceId);
         if(!legacy.has(mark.workspaceId))this.savedArticles.set(mark.workspaceId,undefined);
       }
@@ -259,7 +290,7 @@ class ShelfSession {
     for(const book of books)if(marks.has(book.sourceId)){
       book.onShelf=true;present.add(book.sourceId);
     }
-    if(present.size===marks.size)return books;
+    if(present.size===marks.size||this.mode==='recent')return books;
     const pending=new Set([...this.backlog,...this.articles]);
     for(const mark of marks.values()){
       const {sourceId,workspaceId,workId,operationId,title,material}=mark;
@@ -269,20 +300,28 @@ class ShelfSession {
       let entry:ShelfEntry;
       if(article?.sourceId===sourceId){
         entry=article;
-        if(material==='pdf'){entry.title=title;entry.kind='pdf';}
+        if(material==='pdf'){
+          if(this.mode&&entry.title!==title)entry.documentTitle=entry.title;
+          entry.title=title;entry.kind='pdf';
+        }
       }else{
-        const work=workId?this.works.get(workId)?.record.value:undefined;
+        const row=workId?this.works.get(workId):undefined,work=row?.record.value;
         entry={sourceId,workspaceId,workId,operationId,title,at:0,kind:material==='pdf'?'pdf':kindOf(title),
           workTitle:workId?work?.title||'原项目':'独立阅读',unavailable:'暂时找不到原来的阅读记录'};
         if(workId&&!work&&!this.registered?.has(workId))entry.workMissing=true;
+        if(this.mode&&workId){
+          const document=row?.documents.value?.find(doc=>doc.id===sourceId)?.title.value;
+          if(document&&document!==title)entry.documentTitle=document;
+          if(this.registered?.has(workId))this.pendingTitles.set(entry,true);
+        }
       }
       books.push({sourceId,entries:[entry],ambiguous:false,onShelf:true,shelfOnly:true});
     }
     return books;
   }
-  private async describe(entry:ShelfEntry){
-    if(entry.unavailable||this.checked.has(entry.workspaceId))return;
-    this.checked.add(entry.workspaceId);
+  private async describe(entry:ShelfEntry,checked=this.checked){
+    if(entry.unavailable||checked.has(entry.workspaceId))return;
+    checked.add(entry.workspaceId);
     try{
       const {activeResource,pdfPosition,sourcePosition,sourceChapterId}=await this.position(entry.workspaceId);
       if(activeResource.kind==='pdf'||activeResource.kind==='auto'&&entry.kind==='pdf'){
@@ -292,16 +331,16 @@ class ShelfSession {
       }else if(sourceChapterId||sourcePosition.blockId||sourcePosition.scrollTop>0)entry.position='已保存位置';
     }catch{entry.unavailable='暂时读不到上次的位置';}
   }
-  async next(current:()=>boolean):Promise<ShelfState>{
+  private async indexes(current:()=>boolean){
     const [saved,index,legacy,ids]=await Promise.allSettled([
       this.home?undefined:readLocal(this.storage,booksKey).then(bookMarks),
       this.initial?readLocal(this.storage,key).then(recents):undefined,
       this.initial?readLocal(this.storage,'reader-v1-recent').then(standalone):undefined,
       this.initial?this.directory?.works():undefined
     ]);
-    if(!current())return {books:[],more:false,loading:false};
+    if(!current())return;
     const marks=saved.status==='fulfilled'&&saved.value||new Map<string,BookMark>();
-    const shelfUnavailable=saved.status==='rejected'?true:undefined;
+    const shelfUnavailable=saved.status==='rejected'?true as const:undefined;
     if(this.initial){
       this.initial=false;
       if(ids.status==='fulfilled'&&ids.value){
@@ -309,6 +348,10 @@ class ShelfSession {
         this.backlog=[...this.registered];
       }else if(ids.status==='rejected')this.warn();
       if(index.status==='fulfilled'&&index.value)for(const item of index.value){
+        if(this.mode==='books'&&!marks.has(item.sourceId)){
+          if(item.workId)this.bound.add(item.workspaceId);
+          continue;
+        }
         this.add(item);
         if(item.workId){
           const entries=this.indexed.get(item.workId)??[];
@@ -323,18 +366,30 @@ class ShelfSession {
       }else this.warn();
       this.prioritize(marks);
     }
+    return {marks,shelfUnavailable};
+  }
+  private async batch(current:()=>boolean,marks:Map<string,BookMark>){
     const fill=!this.home||new Set([...this.entries.values()].filter(e=>!e.unavailable).map(e=>e.sourceId)).size<3;
     if(fill&&current()){
-      const workIds=this.backlog.splice(0,this.home?6:18);
+      const workIds=this.backlog.splice(0,this.home?6:shelfPageSize);
       await Promise.all([readWorkRows(workIds,3,async w=>{if(current())await this.priorWork(w,current,marks);}),
         this.priorArticles(this.articles.splice(0,this.home?3:12),current)]);
     }
+    await this.titles(current);
+  }
+  private discardOwnedArticles(){
     for(const [key,entry] of this.entries){
       if(!entry.workId&&(this.bound.has(entry.workspaceId)||this.pendingSources.has(entry.sourceId)))this.entries.delete(key);
     }
-    await this.titles(current);
+  }
+  async next(current:()=>boolean):Promise<ShelfState>{
+    const indexes=await this.indexes(current);
+    if(!indexes)return empty();
+    const {marks,shelfUnavailable}=indexes;
+    await this.batch(current,marks);
+    this.discardOwnedArticles();
     const books=this.books(marks),marked=marks.size?books.filter(b=>b.onShelf):[];
-    const limit=this.home?3:18,visible=marked.slice(0,limit);
+    const limit=this.home?3:shelfPageSize,visible=marked.slice(0,limit);
     for(const book of books){
       if(visible.length>=limit)break;
       if(!book.onShelf)visible.push(book);
@@ -347,5 +402,101 @@ class ShelfSession {
     });
     return {books:reorder?this.books(marks):books,loading:false,more:!!(this.backlog.length||this.articles.length),
       moreBooks:marked.length<marks.size,warning:this.warning,shelfUnavailable};
+  }
+  // Standalone history stores the reading title, which for a PDF can differ
+  // from the source document name. Resolve it only for a deliberate search.
+  private async articleTitles(books:ShelfBook[],current:()=>boolean){
+    if(!this.lookup)return;
+    const articles=books.flatMap(book=>book.entries.filter(entry=>!entry.workId));
+    for(let i=0;i<articles.length&&current();i+=100){
+      const batch=articles.slice(i,i+100);
+      try{
+        const names=await this.lookup.names([...new Set(batch.map(e=>e.sourceId))]);
+        if(!current())return;
+        for(const entry of batch){
+          const title=names.get(entry.sourceId)?.title;
+          if(title&&title!==entry.title)entry.documentTitle=title;
+        }
+      }catch{this.warn();}
+    }
+  }
+  // An unvisited project can still own a legacy workspace or contain a
+  // different reading of the same source. Resolve ownership before filtering.
+  private async find(query:string,current:()=>boolean):Promise<ShelfState>{
+    const indexes=await this.indexes(current);
+    if(!indexes)return empty();
+    const {marks,shelfUnavailable}=indexes;
+    if(this.mode==='books'&&!marks.size)return {...empty(),shelfUnavailable,warning:this.warning};
+    while(current()){
+      await this.batch(current,marks);
+      if(!current())return empty();
+      if(!this.backlog.length&&!this.articles.length)break;
+      // Cached storage can resolve entirely in microtasks. Let input and
+      // disposal cancel the query before starting the next group of reads.
+      await yieldSearch();
+    }
+    if(!current())return empty();
+    this.discardOwnedArticles();
+    const books=this.books(marks).filter(b=>this.mode==='books'?b.onShelf:!b.shelfOnly);
+    await this.titles(current);
+    await this.articleTitles(books,current);
+    if(!current())return empty();
+    const hits:ShelfBook[]=[];
+    for(const book of books){
+      const mark=marks.get(book.sourceId);
+      const entries=book.entries.filter(e=>{
+        if(mark&&identity(mark)===identity(e)&&mark.title!==e.title)e.bookTitle=mark.title;
+        return [e.title,e.documentTitle,e.bookTitle,e.workTitle].some(name=>name?.toLowerCase().includes(query));
+      });
+      if(entries.length)hits.push({...book,entries});
+    }
+    return {...empty(),books:hits,warning:this.warning,shelfUnavailable};
+  }
+  // A search has its own cursor. Only matching metadata survives the scan,
+  // and positions are fetched as pages are requested.
+  search(query:string,mode:ShelfMode,active:()=>boolean):ShelfPages{
+    const needle=query.trim().toLowerCase(),checked=new Set<string>();
+    let matches:ShelfState|undefined,count=0,revision=this.markRevision();
+    return {next:async current=>{
+      const live=()=>active()&&current();
+      if(!needle||this.home||!live())return empty();
+      if(!matches){
+        const scan=new ShelfSession(this.storage,this.position,this.metadata,this.snapshot,false,this.markRevision,this.lookup,mode);
+        const result=await scan.find(needle,live);
+        if(!live())return empty();
+        matches=result;
+      }
+      let start=count;
+      // A shelf action can change membership between pages. Refresh only the
+      // mark index, keeping previous pages and their positions intact.
+      if(revision!==this.markRevision()){
+        const version=this.markRevision();
+        try{
+          const marks=bookMarks(await readLocal(this.storage,booksKey));
+          if(!live())return empty();
+          if(mode==='books'){
+            const kept=(book:ShelfBook)=>marks.has(book.sourceId);
+            start=matches.books.slice(0,count).filter(kept).length;
+            matches.books=matches.books.filter(kept);
+          }else matches.books=matches.books.map(book=>({...book,onShelf:marks.has(book.sourceId)}));
+          revision=version;
+        }catch{
+          if(mode==='books')return {...empty(),shelfUnavailable:true};
+          matches.shelfUnavailable=true;
+        }
+      }
+      const page=matches.books.slice(start,count+shelfPageSize);
+      await readWorkRows(page.flatMap(book=>book.entries.slice(0,2)),3,async entry=>{
+        if(live())await this.describe(entry,checked);
+      });
+      if(!live())return empty();
+      for(const book of page){
+        const [first,second]=book.entries.sort(byTime);
+        book.ambiguous=!!second&&!second.unavailable&&first.at===second.at;
+      }
+      count=start+page.length;
+      const more=count<matches.books.length;
+      return {...matches,books:matches.books.slice(0,count),more,moreBooks:mode==='books'&&more};
+    }};
   }
 }

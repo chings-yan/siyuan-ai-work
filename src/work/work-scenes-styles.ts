@@ -1,5 +1,8 @@
 export const sceneStyles=`
 .sac-work-page [data-task-project-menu]{scroll-padding-top:44px}
+.sac-work-page [data-task-project-menu=tag]{scroll-padding-bottom:44px}
+.sac-work-page [data-tag-actions]{display:flex;position:sticky;bottom:-4px;border-top:1px solid var(--hwb-line);padding-top:4px;background:var(--b3-theme-background);color:var(--hwb-accent)}
+.sac-work-page [data-task-project-menu] [data-tag-actions] button{justify-content:center;padding-inline:4px}
 .sac-work-page [data-task-project-menu] input{
   position:sticky;top:-4px;width:100%;padding:8px 10px;box-sizing:border-box;font:inherit;
   background:var(--b3-theme-background);color:inherit;border:0;border-bottom:1px solid var(--hwb-line);border-radius:7px
@@ -13,8 +16,9 @@ export const sceneStyles=`
   background:color-mix(in srgb,var(--b3-theme-primary) 12%,transparent)
 }
 .sac-work-page [data-task-project-menu] button[aria-pressed=true]{font-weight:600;color:var(--b3-theme-primary)}
-.sac-work-page [data-project-choice] :is(small,span){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.sac-work-page [data-project-choice] small{max-width:40%;opacity:.78}
+.sac-work-page [data-task-project-menu] button[data-child]{padding-inline-start:24px}
+.sac-work-page [data-task-project-menu] button :is(small,span){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sac-work-page [data-task-project-menu] button small{max-width:42%;flex:none;opacity:.78}
 .sac-work-page [data-page-action=toggle-summaries][hidden]{display:none}
 .sac-work-page[data-scene]{container-type:size;isolation:isolate}
 .sac-desk{
@@ -126,6 +130,7 @@ export const sceneStyles=`
   .sac-work-nav:has(.sac-nav-groups:not([hidden])) .sac-nav-pages{flex-basis:100%}
   .sac-nav-actions{order:2;flex-shrink:0;margin:0 0 0 auto}
   .sac-work-nav button{gap:5px;min-height:32px;padding:4px 8px;font-size:13px;justify-content:center}
+  .sac-work-page[data-scene=tasks] .sac-nav-groups{display:none}
   .sac-nav-groups{flex:1 1 0%;min-width:0;order:1;min-height:0;align-items:start;max-width:100%}
   @supports selector(:popover-open){
     .sac-scope-list:not(:popover-open){display:none}

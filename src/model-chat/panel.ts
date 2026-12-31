@@ -8,7 +8,8 @@ import {CodexConnection,type SubscriptionPort} from './subscription.ts';
 import {BridgeError} from '../bridge.ts';
 import {connectionHint} from '../connection-hint.ts';
 import {markPluginRoot} from '../plugin-identity.ts';
-import type {ModelChatMountContext, ModelChatTarget} from './contracts.ts';
+import {ModelPicker,chatDisplay,chatMenu} from './model-picker.ts';
+import type {ModelChatCatalog,ModelChatMountContext, ModelChatTarget} from './contracts.ts';
 import type {ModelChatService} from './service.ts';
 import {pdfQuestionEvidence,pdfQuestionCitationSource,renderPdfQuestionAnswer,type ReaderPdfQuestionEvidence} from '../reader/pdf-question.ts';
 
@@ -49,19 +50,21 @@ const layout=`<header class="mc-toolbar">
   <section class="mc-confirm" data-mc-confirm hidden aria-label="确认删除本地对话"><p data-mc-question></p>
     <div class="mc-actions"><button type="button" data-mc-cancel-delete>取消</button><button type="button" data-mc-confirm-delete>确认删除</button></div></section>
   <section class="mc-picker" data-mc-picker aria-label="新对话的服务商与模型">
-    <div class="mc-routes" role="group" aria-label="接入方式">
+    <div data-mc-choice></div>
+    <div hidden><div class="mc-routes" role="group" aria-label="接入方式">
       <button type="button" data-mc-api aria-pressed="true">已配置服务商</button>
       <button type="button" data-mc-accounts aria-pressed="false">本机账户</button>
     </div>
     <div class="mc-account-logins" data-mc-local-logins hidden>
       <button type="button" data-mc-codex aria-pressed="false">Codex · ChatGPT 订阅</button>
     </div>
-    <div class="mc-note" data-mc-subscription hidden></div>
+
     <div class="mc-fields" data-mc-fields><label>服务商<select data-mc-provider></select></label><label data-mc-auth-field>认证方式<select data-mc-auth></select></label>
-      <label>模型或 Agent<select data-mc-model></select></label><div data-mc-effort hidden></div></div>
+      <label>模型或 Agent<select data-mc-model></select></label></div></div>
+    <div class="mc-note" data-mc-subscription hidden></div><div data-mc-effort hidden></div>
     <p class="mc-note" data-mc-method-hint></p><p class="mc-notice" data-mc-catalog-status role="status"></p>
     <details class="mc-plans" data-mc-plans><summary>我的订阅如何接入？</summary>
-      <p>MiniMax M Plan 可在「管理服务商」中用套餐专用密钥添加。GLM Coding Plan 和阿里云编程套餐可在套餐允许的交互场景使用已获授权的本机 OpenClaw。使用 ChatGPT 登录的 Codex 可在「订阅套餐」或「本机账户」中选择。</p></details>
+      <p>MiniMax M Plan 可在「管理服务商」中用套餐专用密钥添加。GLM Coding Plan 和阿里云编程套餐可在套餐允许的交互场景使用已获授权的本机 OpenClaw。使用 ChatGPT 登录的 Codex 在「订阅计划」中选择。</p></details>
     <div class="mc-actions"><button type="button" data-mc-manage>管理服务商</button><button type="button" data-mc-refresh></button>
       <button type="button" data-mc-create class="mc-primary" disabled>开始对话</button><button type="button" data-mc-cancel-picker hidden>返回对话</button></div>
   </section>
@@ -106,6 +109,8 @@ export class ModelChatPanel {
   private route:PickerRoute='api';
   private catalog:ModelChatTarget[]=[];
   private readonly effort:EffortField;
+  private readonly modelPicker:ModelPicker;
+  private billing?:ModelChatCatalog['billing'];
   private readonly pinnedEffort:EffortField;
   private levels?:Record<string,ReasoningOptions>;
   private levelRead?:AbortController;
@@ -152,6 +157,16 @@ export class ModelChatPanel {
     },busy=>{this.button('refresh').disabled=busy;});
     const reader=options.service.reasoning?.bind(options.service);
     this.effort=new EffortField(this.field('effort'),reader,()=>this.controls());
+    this.modelPicker=new ModelPicker(this.field('choice'),'新对话模型',(signal,show)=>chatMenu(signal,show,
+      (kind,s)=>this.options.service.catalog(kind,s),(target,directory)=>{
+        if(!this.live()||!this.picker||this.actionBusy)return;
+        this.probe?.abort();this.probe=undefined;this.subscription.hide();
+        this.route=target.kind==='codex'?'codex':'api';
+        this.billing=directory.billing;this.levels=directory.reasoning;
+        this.catalogRead=true;this.catalog=directory.choices;this.catalogNotice=directory.notice||'';this.checkConnection=false;
+        this.knownCatalog.set(this.route,{choices:this.catalog,notice:this.catalogNotice,checkConnection:false});
+        this.picked[this.route]=target;this.renderCatalog(true);
+      }),options.manageProviders?()=>void this.manage():undefined);
     this.pinnedEffort=new EffortField(this.field('current-level'),undefined,()=>this.controls());
     this.button('read-level').onclick=()=>void this.readLevel();
     this.button('save-level').onclick=()=>void this.saveLevel();
@@ -232,7 +247,7 @@ export class ModelChatPanel {
     const visible=this.live();if(visible===this.wasVisible)return;
     this.wasVisible=visible;this.viewVersion++;this.readTicket++;
     if(!visible){
-      this.closeMenu();this.subscription.hide();this.probe?.abort();this.probe=undefined;this.cancelLevel();this.effort.cancel();return;
+      this.modelPicker.close(false);this.closeMenu();this.subscription.hide();this.probe?.abort();this.probe=undefined;this.cancelLevel();this.effort.cancel();return;
     }
     if(this.route==='api'){void this.refresh();return;}
     this.catalog=[];this.catalogRead=false;this.knownCatalog.delete('codex');
@@ -290,7 +305,7 @@ export class ModelChatPanel {
       this.input().value=chat.draft;this.editor.saved=chat.draft;this.editor.value=chat.draft;
     }
     this.field('picker').hidden=!showPicker;
-    if(!showPicker)this.subscription.hide();
+    if(!showPicker){this.modelPicker.close(false);this.subscription.hide();}
     this.button('new').setAttribute('aria-expanded',String(showPicker));
     this.button('cancel-picker').hidden=!chat;
     this.field('confirm').hidden=!this.deleting||this.deleting!==chat?.id;
@@ -462,7 +477,7 @@ export class ModelChatPanel {
   private prepareDefaults(){
     const preferred=this.options.defaultTarget?.();
     this.preferred=preferred;this.applyDefault=!!preferred&&preferred.kind!=='hermes';
-    if(this.applyDefault){this.route=preferred?.kind==='codex'?'codex':'api';this.catalogRead=false;}
+    if(this.applyDefault){this.route=preferred?.kind==='codex'?'codex':'api';delete this.picked[this.route];this.catalogRead=false;}
     else if(preferred?.kind==='hermes'){this.route='api';this.picked={};this.catalogRead=false;}
   }
   private async switchRoute(kind:PickerRoute){
@@ -472,7 +487,7 @@ export class ModelChatPanel {
   private async readCatalog(){
     this.subscription.hide();
     this.checkConnection=false;
-    this.levels=undefined;this.renderedTarget=undefined;this.effort.cancel();
+    this.modelPicker.close(false);this.billing=undefined;this.levels=undefined;this.renderedTarget=undefined;this.effort.cancel();
     this.probe?.abort();this.probe=undefined;
     const kind=this.route;
     if(kind==='accounts'){
@@ -483,13 +498,13 @@ export class ModelChatPanel {
     try {
       const result=await this.options.service.catalog(kind,probe.signal);
       if(!this.live()||this.probe!==probe)return;
-      this.levels=result.reasoning;
+      this.billing=result.billing;this.levels=result.reasoning;
       this.catalogRead=true;this.catalog=result.choices.filter(t=>(t.kind==='codex')===(kind==='codex'));
-      if(kind==='codex'&&!this.catalog.length&&this.picker&&this.options.service.codexSubscription&&
+      if(kind==='codex'&&!this.applyDefault&&!this.catalog.length&&this.picker&&this.options.service.codexSubscription&&
          ['chat_codex_unavailable','chat_codex_login','chat_codex_unsupported'].includes(result.issue??'')){
         this.subscription.show(result.managed);this.catalogNotice=result.managed?'登录已失效，请退出后重新登录。':'';
       }else this.catalogNotice=result.notice||(!this.catalog.length?(kind==='codex'?'本机 Codex 尚未列出可用模型。请在本机登录后刷新。':
-        this.options.manageProviders?'还没有可选模型。请点「管理服务商」添加模型。':'还没有可选模型。请在「全局设置 → 模型服务商」添加模型。'):'');
+        this.options.manageProviders?'展开模型列表可选择其他来源或添加连接。':'还没有可选模型。请在「设置 → 模型与连接」添加连接。'):'');
     } catch(error) {
       if(!this.live()||this.probe!==probe)return;
       const hint=connectionHint(error);
@@ -513,10 +528,13 @@ export class ModelChatPanel {
     this.field('fields').hidden=this.catalog.length===0;
     if(explicit)this.applyDefault=false;
     const preferred=this.preferred;
-    const applying=this.applyDefault&&preferred&&preferred.kind!=='hermes'&&!this.probe&&!!this.catalog.length;
+    const applying=this.applyDefault&&preferred&&preferred.kind!=='hermes';
     const saved=applying?preferred:this.picked[this.route];
     const target=saved?this.catalog.find(t=>t.identity===saved.identity):this.catalog[0];
-    if(applying&&target)this.applyDefault=false;
+    const visible=target??this.picked[this.route];
+    this.modelPicker.set(visible?{...chatDisplay(visible,this.billing?.[visible.identity]),unavailable:!target&&!this.probe}:
+      saved?{key:saved.identity,name:'原模型',origin:this.route==='codex'?'ChatGPT 订阅':'API',unavailable:!this.probe}:undefined,this.actionBusy);
+    if(applying&&target&&!this.probe)this.applyDefault=false;
     const remembered=preferred&&preferred.kind!=='hermes'&&preferred.identity===target?.identity?preferred.reasoningEffort:'';
     // Catalog refreshes briefly empty the list. Retain even an explicit
     // "service default" for the same identity, and leave in-flight reads alone
@@ -541,7 +559,7 @@ export class ModelChatPanel {
     this.field('auth-field').hidden=methods.length<=1;
     setText(this.field('method-hint'),target?methodHint[kind]:'');setText(this.field('catalog-status'),this.catalogNotice||(!target&&groups.length?'先前选择的模型已变化，请重新选择服务商。':''));
     this.button('refresh').hidden=this.route==='accounts';modelRefreshState(this.button('refresh'),!!this.probe);
-    this.button('manage').hidden=!this.options.manageProviders||this.route!=='api';this.field('plans').hidden=this.route!=='api';this.controls();
+    this.button('manage').hidden=true;this.field('plans').hidden=!!target;this.controls();
   }
   private async action(operation:()=>Promise<void>,notify=false){
     if(!this.live()||this.actionBusy)return false;
@@ -566,8 +584,7 @@ export class ModelChatPanel {
       this.prepareDefaults();
       if(this.applyDefault||this.route==='api'&&!this.catalogRead&&!this.probe)await this.readCatalog();
       if(this.live()&&this.picker){
-        if(this.catalog.length)this.select('provider').focus();
-        else this.button(this.route==='api'?'api':'accounts').focus();
+        this.modelPicker.trigger.focus();
       }
     }
   }
@@ -658,16 +675,16 @@ export class ModelChatPanel {
     const version=this.viewVersion;
     let used=false;
     const useCodex=()=>{
-      if(used||!this.live()||version!==this.viewVersion||!this.picker||this.route!=='api')return;
+      if(used||!this.live()||version!==this.viewVersion||!this.picker)return;
       used=true;
-      void this.switchRoute('codex');
-      this.button('codex').focus({preventScroll:true});
+      void (this.route==='codex'?this.readCatalog():this.switchRoute('codex'));
+      this.modelPicker.trigger.focus({preventScroll:true});
     };
-    try{await this.options.manageProviders?.(this.button('manage'),useCodex);}
+    try{await this.options.manageProviders?.(this.modelPicker.trigger,useCodex);}
     catch{if(this.live()){this.catalogNotice='未能打开服务商设置。请核对本机 Bridge 连接。';this.renderCatalog();}}
   }
   dispose(){
-    if(this.disposed)return;this.disposed=true;this.releaseMenu();this.subscription.hide();this.levelRead?.abort();this.effort.cancel();this.probe?.abort();clearTimeout(this.timer);this.unsubscribe?.();this.renderer.dispose();
+    if(this.disposed)return;this.disposed=true;this.modelPicker.dispose();this.releaseMenu();this.subscription.hide();this.levelRead?.abort();this.effort.cancel();this.probe?.abort();clearTimeout(this.timer);this.unsubscribe?.();this.renderer.dispose();
     void this.flushDraft().catch(()=>{});
   }
 }

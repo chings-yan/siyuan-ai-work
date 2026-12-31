@@ -10,7 +10,7 @@ const entry=(id:number,fields:Partial<ShelfEntry>={}):ShelfEntry=>({
 });
 const book=(...entries:ShelfEntry[]):ShelfBook=>({sourceId:entries[0].sourceId,entries,ambiguous:false});
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-function fixture(t:TestContext,home=false,cursor?:ShelfCursor,setOnShelf?:(e:ShelfEntry,on:boolean)=>Promise<void>){
+function fixture(t:TestContext,home=false,cursor?:ShelfCursor,setOnShelf?:(e:ShelfEntry,on:boolean)=>Promise<void>,extra:Partial<ConstructorParameters<typeof ShelfView>[2]>={}){
   const dom=new JSDOM('<main><section></section></main>');
   const doc=dom.window.document,host=doc.querySelector('section')!;
   const actions:string[]=[],opened:ShelfEntry[]=[];
@@ -18,7 +18,7 @@ function fixture(t:TestContext,home=false,cursor?:ShelfCursor,setOnShelf?:(e:She
   const view=new ShelfView(host,home,{
     setOnShelf,all:()=>actions.push('all'),choose:()=>actions.push('choose'),works:()=>actions.push('works'),work:id=>actions.push(id),
     more:()=>actions.push('more'),refresh:()=>actions.push('refresh'),
-    open:async e=>{opened.push(e);await open();}
+    open:async e=>{opened.push(e);await open();},...extra
   },cursor);
   host.parentElement!.addEventListener('click',()=>actions.push('bubbled'));
   const find=(selector:string)=>{const el=host.querySelector<HTMLElement>(selector);assert.ok(el,selector);return el;};
@@ -269,4 +269,120 @@ test('阅读返回时按实际工作区定位到重排后的页和同名资料�
   assert.ok(f.find('[data-shelf-context="second"]'));
   f.click('[data-shelf-next]');
   assert.equal(f.view.snapshot().page,1);
+});
+
+test('书架首次使用直接添加，已有书后仍只有一个添加入口，可选择项目接着读',t=>{
+ const dom=new JSDOM('<main></main>');t.after(()=>dom.window.close());
+ const host=dom.window.document.querySelector('main')!;
+ let adds=0;
+ const view=new ShelfView(host,false,{add:()=>{adds++;},setOnShelf:async()=>{},choose(){},works(){},all(){},refresh(){},more(){},open:async()=>{},work(){}});
+ t.after(()=>view.dispose());
+ view.update({books:[],loading:false,more:false});
+ assert.match(host.textContent!,/同名阅读项目/);
+ assert.equal(host.querySelector('[data-shelf-works]'),null);
+ const add=()=>{const buttons=host.querySelectorAll<HTMLButtonElement>('[data-shelf-add]');assert.equal(buttons.length,1);buttons[0].click();};
+ add();
+ view.update({books:[{...book(entry(1),entry(2,{sourceId:'source1'})),onShelf:true}],loading:false,more:false});
+ add();assert.equal(adds,2);
+ assert.match(host.querySelector('[data-shelf-toggle]')!.textContent!,/2 个项目/);
+ assert.match(host.querySelector('[data-shelf-work]')!.textContent!,/项目 1/);
+});
+
+test('仅主书显示阅读项目入口，普通同名资料仍指向普通项目',t=>{
+ const f=fixture(t);
+ const e=entry(1,{workTitle:'书 1'});
+ f.show([book({...e,bookProject:true})]);
+ assert.match(f.find('[data-shelf-work]').textContent!,/查看阅读项目/);
+ f.show([book(e)]);
+ assert.doesNotMatch(f.find('[data-shelf-work]').textContent!,/阅读项目/);
+});
+
+test('全书架查询防抖、慢响应隔离，按原分页返回，重试不重置筛选',async t=>{
+  const queries:string[]=[];
+  const initial=Array.from({length:24},(_,i)=>({...book(entry(i)),onShelf:true}));
+  const matches=initial.map((_,i)=>({...book(entry(i+201,{documentTitle:'深处原稿'})),onShelf:true}));
+  let release!:()=>void;
+  const old=new Promise<void>(resolve=>{release=resolve;});
+  const wait=()=>new Promise(resolve=>setTimeout(resolve,210));
+  let failed=true;
+  const f=fixture(t,false,undefined,async()=>{},{
+    search:(query,mode,current)=>{
+      queries.push(query+'/'+mode);let n=0;
+      return {next:async()=>{
+        if(query==='先查'){await old;assert.equal(current(),false);}
+        if(query==='失败'&&failed){failed=false;throw Error('模拟读取失败');}
+        const books=query==='先查'||query==='空'?[]:matches.slice(0,++n*18);
+        return {books,more:false,moreBooks:books.length===18,loading:false};
+      }};
+    }
+  });
+  f.show(initial);f.click('[data-shelf-next]');f.search('先');f.search('先查');await wait();
+  f.search('深处');await wait();release();await tick();
+  assert.deepEqual(queries,['先查/books','深处/books']);
+  assert.match(f.find('[data-shelf-open]').textContent!,/深处原稿/);
+  f.click('[data-shelf-more]');await tick();f.click('[data-shelf-open]');await tick();
+  assert.equal(f.opened[0].workspaceId,'reader219');
+  f.show(initial);assert.equal(f.view.snapshot().page,1);
+  f.click('[data-search-clear]');assert.equal(f.find('[data-shelf-open]').dataset.shelfOpen,'source18');
+  f.search('失败');await wait();f.click('[data-shelf-results] [data-shelf-refresh]');await wait();
+  assert.equal(f.find('[data-shelf-open]').dataset.shelfOpen,'source201');
+  f.search('空');await wait();assert.match(f.host.textContent!,/没有找到/);
+  f.search('未发送');f.view.dispose();await wait();assert.ok(!queries.includes('未发送/books'));
+});
+
+for(const home of [true,false])test('仅可见项目加载已有复习，不把失败当零，按具体范围和工作区打开 '+(home?'首页':'书架'),async t=>{
+  let retry=false;
+  const seen:string[]=[],opened:string[]=[];
+  const f=fixture(t,home,undefined,undefined,{
+    review:async e=>{
+      seen.push(e.workspaceId);
+      if(e.workspaceId==='reader2'&&!retry)throw Error('暂不可读');
+      const binding={workId:e.workId!,sourceId:e.sourceId,workspaceId:e.workspaceId,operationId:e.operationId!,kind:e.kind,studyNotesDocumentId:'n',
+        generatedAt:'',total:6,known:3,again:1,answered:4,hasDraft:true,pending:2,status:'in-progress' as const};
+      return {reviews:e.workspaceId==='reader3'?[]:[
+        {...binding,reviewVersion:4 as const,reviewOperationId:'a'},
+        {...binding,reviewVersion:5 as const,reviewOperationId:'b',notesDocumentId:'n',status:'completed' as const,pending:0,answered:6}
+      ],unavailable:false};
+    },open:async(e,target)=>{opened.push(e.workspaceId+'/'+target?.reviewOperationId);}
+  });
+  f.show(Array.from({length:30},(_,i)=>book(entry(i+1,{operationId:'op'}))));
+  await tick();
+  assert.equal(seen.length,home?3:18);
+  const first='[data-shelf-book=source1] ',second='[data-shelf-book=source2] ';
+  assert.match(f.find(first+'[data-shelf-review]').textContent!,/继续复习.*2/);
+  assert.equal(f.host.querySelector('[data-shelf-book=source3] [data-shelf-review]'),null);
+  assert.doesNotMatch(f.find(second+'[data-shelf-review-retry]').textContent!,/0/);
+  retry=true;f.click(second+'[data-shelf-review-retry]');await tick();
+  f.click(second+'[data-shelf-review="1"]');await tick();assert.deepEqual(opened,['reader2/b']);
+});
+
+test('从匹配项返回重建搜索页，清空后仍回到原来浏览的分页',async t=>{
+  const rows=Array.from({length:50},(_,i)=>book(entry(i+1)));
+  const filtered=rows.slice(6);
+  let ready=0,loads=0;
+  const cursor={query:'文档别名',mode:'recent' as const,page:1,beforeSearch:{page:2}};
+  const f=fixture(t,false,cursor,undefined,{
+    ready:()=>{ready++;},
+    search:()=>({next:async()=>({books:filtered.slice(0,18*++loads),loading:false,more:loads<3})})
+  });
+  f.view.update({books:rows,more:false,loading:false},{sourceId:'source32',workspaceId:'reader32'});
+  await new Promise(r=>setTimeout(r,20));
+  assert.equal(ready,1);assert.equal(loads,2);
+  assert.equal(f.find('[data-shelf-open]').dataset.shelfOpen,'source25');
+  f.click('[data-search-clear]');
+  assert.equal(f.find('[data-shelf-open]').dataset.shelfOpen,'source37');
+  assert.equal(f.view.snapshot().mode,'recent');
+});
+
+test('同名同项目的不同来源使用阅读位置标识区分，并打开所选记录',async t=>{
+  const f=fixture(t);
+  const a=entry(1,{title:'同名读本',workTitle:'研读',workspaceId:'20260417090000-origin1'});
+  const b=entry(2,{title:a.title,workTitle:a.workTitle,workspaceId:'20260417090000-origin2'});
+  f.show([book(a),book(b)]);
+  assert.match(f.find('[data-shelf-open=source1]').textContent!,/阅读位置 origin1/);
+  assert.match(f.find('[data-shelf-open=source2]').textContent!,/阅读位置 origin2/);
+  f.click('[data-shelf-open=source2]');await tick();
+  assert.deepEqual(f.opened,[b]);
+  f.show([book(a)]);
+  assert.doesNotMatch(f.find('[data-shelf-open=source1]').textContent!,/origin1/);
 });

@@ -8,18 +8,20 @@ import type {TodoState,TodoSchedule,TodoMeta} from '../src/todos/service.ts';
 import type {NativeTodo,TodoKernel,TodoQuery} from '../src/todos/types.ts';
 
 const today='2028-03-01',next='2028-03-02',leap='2028-02-29';
+const [taskA,taskB,taskC,taskD]=Array.from('dcba',key=>'20280301000000-000000'+key);
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const noop=async()=>{};
 function fixture(t:TestContext,withScenes=false,dailyNotes?:import('../src/work/daily-notes.ts').DailyNoteLinks){
+  t.mock.timers.enable({apis:['Date'],now:new Date(2028,2,1,12)});
   const dom=new JSDOM('<main></main>',{pretendToBeVisual:true});
   const doc=dom.window.document;
   const root=doc.querySelector('main')!;
   const normal={rootId:'doc',box:'box'};
   const data:TodoState={schema:1,scopes:[{kind:'document',id:'doc',title:'待办'}],items:{
-    a:{...normal,due:today+'T09:17',endTime:'10:59',important:true},
-    b:{...normal,due:leap},d:{...normal,due:'2028-03-08'}
+    [taskA]:{...normal,due:today+'T09:17',endTime:'10:59',important:true},
+    [taskB]:{...normal,due:leap},[taskD]:{...normal,due:'2028-03-08'}
   }};
-  const tasks:NativeTodo[]=['a','b','c','d'].map(id=>({...normal,id,title:'<b>任务</b> '+id,done:false,updated:'v1'}));
+  const tasks:NativeTodo[]=[taskA,taskB,taskC,taskD].map(id=>({...normal,id,title:'<b>任务</b> '+id,done:false,updated:'v1'}));
   const opens:[string|undefined,boolean|undefined,PlanIntent|undefined][]=[];
   const counts={history:0,journal:0,queries:[] as TodoQuery[],catalog:0};
   const writes:TodoSchedule[]=[];
@@ -73,7 +75,7 @@ function fixture(t:TestContext,withScenes=false,dailyNotes?:import('../src/work/
 test('首页默认展示当月，和任务共用一次设置读取。空白、新增、编辑及完整日历均带上所选日期',async t=>{
   const f=fixture(t);await f.show();
   assert.equal(f.counts.history,0);assert.equal(f.counts.journal,1);
-  assert.deepEqual(f.counts.queries.find(q=>!q.scopes)?.ids,['a','d']);
+  assert.deepEqual(f.counts.queries.find(q=>!q.scopes)?.ids,[taskA,taskD]);
   assert.ok(f.el('[data-agenda-view=month][aria-pressed=true]'));
   assert.equal(f.el('.hc-date b').textContent,'2028年3月');
   const mode=f.el('.hc-views + [data-calendar-mode=heat][aria-pressed=false]');
@@ -86,17 +88,17 @@ test('首页默认展示当月，和任务共用一次设置读取。空白、�
   assert.equal(f.root.querySelectorAll('[data-trend-action=expand]').length,1);
   assert.equal(f.root.querySelectorAll('[data-month-day]').length,31);
   assert.equal(f.root.querySelector('[data-trend-day],[data-metric]'),null);
-  assert.match(f.el('[data-event=a]').textContent!,/09:17–10:59.*<b>任务/);
-  assert.equal(f.root.querySelector('[data-event=a] b b'),null);
+  assert.match(f.el('[data-event="'+taskA+'"]').textContent!,/09:17–10:59.*<b>任务/);
+  assert.equal(f.root.querySelector('[data-event="'+taskA+'"] b b'),null);
   await f.click('[data-agenda-action=new]');
-  await f.click('[data-event=d]');
+  await f.click('[data-event="'+taskD+'"]');
   await f.click('[data-trend-action=expand]');
   await f.click(f.column(next)+' .ha-slots');
-  assert.deepEqual(f.opens,[[today,true,{kind:'new'}],['2028-03-08',true,{kind:'edit',id:'d'}],
+  assert.deepEqual(f.opens,[[today,true,{kind:'new'}],['2028-03-08',true,{kind:'edit',id:taskD}],
     ['2028-03-08',true,{kind:'browse',view:'month'}],[next,true,{kind:'new'}]]);
   assert.equal(f.counts.journal,1);
   f.page.refreshHomeTodos(false,true,'2028-03-08');await tick();
-  assert.ok(f.el('[data-selected] [data-event=d]'));
+  assert.ok(f.el('[data-selected] [data-event="'+taskD+'"]'));
   await f.click('[data-trend-action=today]');
   assert.ok(f.el('[data-selected][data-today]'));
   assert.equal(f.counts.history,0);
@@ -126,7 +128,7 @@ test('使用记录按需读取，来回切换不遗留年图、监听器，保�
   assert.equal(f.counts.journal,journal);
   assert.equal(f.root.querySelector('[data-month-day]'),null);
   await f.click('[data-trend-action=fold]');
-  const before=f.el('[data-event=b]');
+  const before=f.el('[data-event="'+taskB+'"]');
   f.root.hidden=true;f.page.releaseHiddenRows();before.click();
   assert.equal(f.root.querySelector('[data-event]'),null);
   assert.equal(f.opens.length,1);
@@ -134,14 +136,14 @@ test('使用记录按需读取，来回切换不遗留年图、监听器，保�
 
 test('拖动带时间待办保留起止分钟，可取消和撤销。拖入无日期待办按全天安排，撤销移除日程',async t=>{
   const f=fixture(t);await f.show();
-  await f.drag('[data-event=a]',next,true);
+  await f.drag('[data-event="'+taskA+'"]',next,true);
   assert.equal(f.writes.length,0);
-  await f.drag('[data-event=a]',next);
+  await f.drag('[data-event="'+taskA+'"]',next);
   assert.deepEqual(f.writes[0],{due:next+'T09:17',endTime:'10:59',deadline:today+'T09:17'});
-  assert.ok(f.el(f.column(next)+' [data-event=a]'));
+  assert.ok(f.el(f.column(next)+' [data-event="'+taskA+'"]'));
   await f.click('[data-agenda-action=undo]');
   assert.deepEqual(f.writes[1],{due:today+'T09:17',endTime:'10:59',deadline:undefined});
-  await f.drag('[data-agenda-source=c]',next);
+  await f.drag('[data-agenda-source="'+taskC+'"]',next);
   assert.equal(f.writes[2].due,next);
   await f.click('[data-agenda-action=undo]');
   assert.deepEqual(f.writes[3],{deadline:undefined});
@@ -152,12 +154,12 @@ test('拖动带时间待办保留起止分钟，可取消和撤销。拖入无�
 
 test('待办完成和恢复同时更新排期，故障可恢复且不显示内部错误',async t=>{
   const f=fixture(t);await f.show();
-  await f.click('[data-home-todo=a] [data-page-action=todo-toggle]');
-  assert.ok(f.el('[data-event=a][data-finished]'));
+  await f.click('[data-home-todo="'+taskA+'"] [data-page-action=todo-toggle]');
+  assert.ok(f.el('[data-event="'+taskA+'"][data-finished]'));
   await f.click('[data-page-action=todo-undo]');
-  assert.equal(f.root.querySelector('[data-event=a][data-finished]'),null);
-  f.failWrite();await f.drag('[data-event=d]',next);
-  assert.ok(f.el(f.column('2028-03-08')+' [data-event=d]'));
+  assert.equal(f.root.querySelector('[data-event="'+taskA+'"][data-finished]'),null);
+  f.failWrite();await f.drag('[data-event="'+taskD+'"]',next);
+  assert.ok(f.el(f.column('2028-03-08')+' [data-event="'+taskD+'"]'));
   assert.match(f.el('.ha-note').textContent!,/未确认/);
   f.failRead();f.page.refreshHomeCalendar();await tick();
   assert.match(f.el('.ha-note').textContent!,/无法读取/);
@@ -167,20 +169,20 @@ test('待办完成和恢复同时更新排期，故障可恢复且不显示内�
 
 test('首页完成、任务页恢复、日历改期后返回，无旧完成提示或跨页面撤销，日历与任务仅共读一次',async t=>{
   const f=fixture(t,true);await f.show();
-  await f.click('[data-home-todo=a] [data-page-action=todo-toggle]');
+  await f.click('[data-home-todo="'+taskA+'"] [data-page-action=todo-toggle]');
   assert.ok(f.el('[data-page-action=todo-undo]'));
-  await f.drag('[data-event=d]',next);
+  await f.drag('[data-event="'+taskD+'"]',next);
   assert.ok(f.el('[data-agenda-action=undo]'));
   await f.click('[data-area=tasks]');
   await f.api.toggle(f.tasks[0]);
   await f.click('[data-area=calendar]');
-  await f.agenda.reschedule(f.tasks[0],f.data.items.a,{due:next});
+  await f.agenda.reschedule(f.tasks[0],f.data.items[taskA],{due:next});
   const journal=f.counts.journal,queries=f.counts.queries.length;
   await f.click('[data-area=home]');
   assert.equal(f.counts.journal,journal+1);
   assert.equal(f.counts.queries.length,queries+2);
-  assert.equal(f.el('[data-home-todo=a] time').getAttribute('datetime'),next);
-  assert.ok(f.el(f.column(next)+' [data-event=a]:not([data-finished])'));
+  assert.equal(f.el('[data-home-todo="'+taskA+'"] time').getAttribute('datetime'),next);
+  assert.ok(f.el(f.column(next)+' [data-event="'+taskA+'"]:not([data-finished])'));
   assert.equal(f.root.querySelector('.sac-todo-status,[data-page-action=todo-undo],[data-agenda-action=undo]'),null);
   assert.equal(f.el('.ha-note').textContent,'');
 });
@@ -194,11 +196,11 @@ test('离开首页后收到旧完成回执，不将撤销带回新页面',async 
     await new Promise<void>(resolve=>{release=resolve;});
     return saved;
   };
-  await f.click('[data-home-todo=a] [data-page-action=todo-toggle]');
+  await f.click('[data-home-todo="'+taskA+'"] [data-page-action=todo-toggle]');
   await f.click('[data-area=tasks]');
   await f.click('[data-area=home]');
   release();await tick();
-  assert.ok(f.el('[data-event=a][data-finished]'));
+  assert.ok(f.el('[data-event="'+taskA+'"][data-finished]'));
   assert.equal(f.root.querySelector('.sac-todo-status,[data-page-action=todo-undo]'),null);
 });
 
@@ -210,8 +212,8 @@ test('快速翻周后较早返回的内容不能覆盖新日期，隐藏后不�
   f.kernel.list=()=>new Promise(resolve=>{done=resolve;});
   f.page.refreshHomeCalendar();await tick();
   f.kernel.list=list;await f.click('[data-trend-action=next]');
-  assert.ok(f.el('[data-event=d]'));
-  done([]);await tick();assert.ok(f.el('[data-event=d]'));
+  assert.ok(f.el('[data-event="'+taskD+'"]'));
+  done([]);await tick();assert.ok(f.el('[data-event="'+taskD+'"]'));
   const journal=f.counts.journal;
   f.root.hidden=true;f.page.releaseHiddenRows();f.page.refreshHomeCalendar();
   assert.equal(f.counts.journal,journal);
@@ -220,9 +222,9 @@ test('快速翻周后较早返回的内容不能覆盖新日期，隐藏后不�
 test('同周再次编辑后不提供旧撤销，慢速改期回执不会带到另一周',async t=>{
   const f=fixture(t);await f.show();
   await f.click('[data-agenda-view=week]');
-  await f.drag('[data-event=a]',next);
+  await f.drag('[data-event="'+taskA+'"]',next);
   assert.ok(f.el('[data-agenda-action=undo]'));
-  f.data.items.a={...f.data.items.a,due:today+'T08:20'};
+  f.data.items[taskA]={...f.data.items[taskA],due:today+'T08:20'};
   f.page.refreshHomeTodos(false,true,today);
   assert.equal(f.root.querySelector('[data-agenda-action=undo]'),null);
   assert.equal(f.el('.ha-note').textContent,'');
@@ -231,10 +233,10 @@ test('同周再次编辑后不提供旧撤销，慢速改期回执不会带到�
   assert.equal(f.el('.ha-note').textContent,'');
   let release!:()=>void;
   f.pause(new Promise<void>(resolve=>{release=resolve;}));
-  await f.drag('[data-event=a]',next);
+  await f.drag('[data-event="'+taskA+'"]',next);
   await f.click('[data-trend-action=next]');
   release();await tick();
-  assert.ok(f.el('[data-event=d]'));
+  assert.ok(f.el('[data-event="'+taskD+'"]'));
   assert.equal(f.root.querySelector('[data-agenda-action=undo]'),null);
   assert.equal(f.el('.ha-note').textContent,'');
 });
@@ -253,7 +255,7 @@ test('首页周月直达，同一选中日翻月与放大，不打开热力图�
   assert.equal(f.el('[data-trend-action=prev]').title,'上一个月');
   assert.equal(f.el('[data-trend-action=next]').title,'下一个月');
   assert.equal(f.doc.activeElement,f.el(month));
-  assert.deepEqual(f.counts.queries.at(-1)?.ids,['b']);
+  assert.deepEqual(f.counts.queries.at(-1)?.ids,[taskB]);
   assert.equal(f.opens.length,0);
   const reads=f.counts.journal;
   await f.click(month);
@@ -278,10 +280,10 @@ test('首页周月直达，同一选中日翻月与放大，不打开热力图�
 
 test('月视图复用新增、改期、撤销和日程溢出入口，切换热力图与收起不改变月选择',async t=>{
   const f=fixture(t);
-  f.data.items.b={...f.data.items.b,due:today};
-  f.data.items.c={...f.data.items.a,due:today+'T11:00',endTime:undefined};
+  f.data.items[taskB]={...f.data.items[taskB],due:today};
+  f.data.items[taskC]={...f.data.items[taskA],due:today+'T11:00',endTime:undefined};
   for(let n=0;n<6;n++){
-    const id='late'+n;f.data.items[id]={...f.data.items.c,due:today+'T19:00'};
+    const id='late'+n;f.data.items[id]={...f.data.items[taskC],due:today+'T19:00'};
     f.tasks.push({...f.tasks[0],id});
   }
   await f.show();await f.click('[data-agenda-view=month]');
@@ -292,7 +294,7 @@ test('月视图复用新增、改期、撤销和日程溢出入口，切换热�
   assert.deepEqual(f.opens.pop(),[today,true,{kind:'day',view:'month'}]);
   await f.click(f.column(next)+' .ha-slots');
   assert.deepEqual(f.opens.pop(),[next,true,{kind:'new'}]);
-  await f.drag('[data-event=a]',next);
+  await f.drag('[data-event="'+taskA+'"]',next);
   assert.deepEqual(f.writes[0],{due:next+'T09:17',endTime:'10:59',deadline:today+'T09:17'});
   await f.click('[data-agenda-action=undo]');
   assert.deepEqual(f.writes[1],{due:today+'T09:17',endTime:'10:59',deadline:undefined});
@@ -311,8 +313,8 @@ test('月视图复用新增、改期、撤销和日程溢出入口，切换热�
 test('首日同为周一时切换仍清空过期视图，快速切回周不会显示迟到的月日程',async t=>{
   const f=fixture(t);await f.show();
   await f.click('[data-agenda-view=week]');
-  f.data.items.b={...f.data.items.b,due:'2028-05-01'};
-  f.data.items.d={...f.data.items.d,due:'2028-05-24'};
+  f.data.items[taskB]={...f.data.items[taskB],due:'2028-05-01'};
+  f.data.items[taskD]={...f.data.items[taskD],due:'2028-05-24'};
   f.page.refreshHomeTodos(false,true,'2028-05-01');await tick();
   const list=f.kernel.list;
   let done!:(tasks:NativeTodo[])=>void;
@@ -323,8 +325,8 @@ test('首日同为周一时切换仍清空过期视图，快速切回周不会�
   f.kernel.list=list;await f.click('[data-agenda-view=week]');
   done([]);await tick();
   assert.equal(f.root.querySelectorAll('[data-month-day]').length,7);
-  assert.ok(f.el('[data-event=b]'));
-  assert.equal(f.root.querySelector('[data-event=d]'),null);
+  assert.ok(f.el('[data-event="'+taskB+'"]'));
+  assert.equal(f.root.querySelector('[data-event="'+taskD+'"]'),null);
 });
 
 test('月视图键盘逐周跨月，今天和周月切换都保持焦点可达',async t=>{
@@ -342,20 +344,20 @@ test('首页日历显示进行中与独立截止，拖动及撤销不改已有�
   const f=fixture(t);
   f.tasks[0].marker='/';
   const deadline=next+'T17:00';
-  f.data.items.a.deadline=deadline;
+  f.data.items[taskA].deadline=deadline;
   await f.show();
   await f.click('[data-agenda-view=week]');
-  assert.match(f.el('[data-event=a]').textContent!,/进行中.*截止 2028-03-02 17:00/);
-  await f.drag('[data-event=a]',leap);
-  assert.equal(f.data.items.a.deadline,deadline);
+  assert.match(f.el('[data-event="'+taskA+'"]').textContent!,/进行中.*截止 2028-03-02 17:00/);
+  await f.drag('[data-event="'+taskA+'"]',leap);
+  assert.equal(f.data.items[taskA].deadline,deadline);
   await f.click('[data-agenda-action=undo]');
-  assert.equal(f.data.items.a.due,today+'T09:17');
-  assert.equal(f.data.items.a.deadline,deadline);
+  assert.equal(f.data.items[taskA].due,today+'T09:17');
+  assert.equal(f.data.items[taskA].deadline,deadline);
 });
 
 test('首页月概览复用日程的全部计数，周视图、热力图和错误状态不展示过期统计',async t=>{
   const f=fixture(t);
-  f.data.items.c={...f.data.items.a};f.data.items.d={...f.data.items.a};
+  f.data.items[taskC]={...f.data.items[taskA]};f.data.items[taskD]={...f.data.items[taskA]};
   f.tasks[2].done=true;
   await f.show();
   assert.equal(f.counts.journal,1);assert.equal(f.counts.queries.filter(q=>q.ids&&!q.scopes).length,1);
@@ -381,7 +383,7 @@ test('首页按月、周、日查看同一日期，日视图只请求当天，�
   const {history,journal}=f.counts;
   await f.click('[data-agenda-view=day]');
   assert.equal(f.counts.journal,journal+1);assert.equal(f.counts.history,history);
-  assert.deepEqual(f.counts.queries.at(-1)?.ids,['b']);
+  assert.deepEqual(f.counts.queries.at(-1)?.ids,[taskB]);
   assert.equal(f.el('.hc-date b').textContent,'2月29日 周二');
   assert.equal(f.root.querySelectorAll('[data-month-day]').length,1);
   assert.equal(f.el('[data-month-day]').dataset.monthDay,leap);
@@ -389,10 +391,10 @@ test('首页按月、周、日查看同一日期，日视图只请求当天，�
   assert.equal(f.page.calendarSelection()?.view,'day');
   await f.click('[data-agenda-view=day]');assert.equal(f.counts.journal,journal+1);
   await f.click('[data-trend-action=next]');
-  assert.deepEqual(f.counts.queries.at(-1)?.ids,['a']);
+  assert.deepEqual(f.counts.queries.at(-1)?.ids,[taskA]);
   assert.equal(f.el('.hc-date b').textContent,'3月1日 周三');
-  await f.click('[data-event=a]');
-  assert.deepEqual(f.opens.pop(),[today,true,{kind:'edit',id:'a'}]);
+  await f.click('[data-event="'+taskA+'"]');
+  assert.deepEqual(f.opens.pop(),[today,true,{kind:'edit',id:taskA}]);
   await f.click('[data-trend-action=prev]');
   await f.click('[data-trend-action=expand]');
   assert.deepEqual(f.opens.pop(),[leap,true,{kind:'browse',view:'day'}]);
@@ -403,7 +405,7 @@ test('首页按月、周、日查看同一日期，日视图只请求当天，�
 test('首页日视图限制渲染行数，显示实际总数，空白日新增沿用日期',async t=>{
   const f=fixture(t);
   for(let i=0;i<12;i++){
-    const id='more'+i;f.data.items[id]={...f.data.items.a};
+    const id='more'+i;f.data.items[id]={...f.data.items[taskA]};
     f.tasks.push({...f.tasks[0],id,done:i%2===0});
   }
   await f.show();await f.click('[data-agenda-view=day]');
@@ -432,7 +434,7 @@ test('首页日历日记标记与每日任务和日期跳转互不干扰',async 
 test('首页月格五项全部可见，日记和新增入口可同时使用',async t=>{
   const f=fixture(t,false,{dates:async()=>new Set([next]),openExisting:async()=>true});
   for(let n=0;n<5;n++){
-    const id='busy'+n;f.data.items[id]={...f.data.items.b,due:next};
+    const id='busy'+n;f.data.items[id]={...f.data.items[taskB],due:next};
     f.tasks.push({...f.tasks[0],id});
   }
   await f.show();
@@ -449,27 +451,27 @@ test('首页月格五项全部可见，日记和新增入口可同时使用',asy
 test('首页跨月色条延续到当月，拖动中间日期保持偏移，按日期可打开原任务，月度统计去重',async t=>{
   const f=fixture(t);
   const deadline='2028-03-12';
-  Object.assign(f.data.items.b,{endDay:'2028-03-06',deadline});
+  Object.assign(f.data.items[taskB],{endDay:'2028-03-06',deadline});
   await f.show();
-  const span=f.el(f.column(today)+' [data-event=b][data-span]');
+  const span=f.el(f.column(today)+' [data-event="'+taskB+'"][data-span]');
   assert.equal(span.style.getPropertyValue('--span'),'5');
   assert.match(f.el('[data-month-overview]').textContent!,/3 月共 3 项/);
   await f.click(f.column(next)+' [data-tail]');
-  assert.deepEqual(f.opens,[[next,true,{kind:'edit',id:'b'}]]);
-  await f.drag(f.column(next)+' [data-event=b]',today);
+  assert.deepEqual(f.opens,[[next,true,{kind:'edit',id:taskB}]]);
+  await f.drag(f.column(next)+' [data-event="'+taskB+'"]',today);
   assert.deepEqual(f.writes[0],{due:'2028-02-28',endDay:'2028-03-05',endTime:undefined});
-  assert.equal(f.data.items.b.deadline,deadline);
+  assert.equal(f.data.items[taskB].deadline,deadline);
   await f.click('[data-agenda-action=undo]');
-  assert.equal(f.data.items.b.due,leap);
-  assert.equal(f.data.items.b.endDay,'2028-03-06');
+  assert.equal(f.data.items[taskB].due,leap);
+  assert.equal(f.data.items[taskB].endDay,'2028-03-06');
   await f.drag('[data-trim-end]',next);
-  assert.equal(f.data.items.b.endDay,next);
-  assert.equal(f.data.items.b.deadline,deadline);
+  assert.equal(f.data.items[taskB].endDay,next);
+  assert.equal(f.data.items[taskB].deadline,deadline);
 });
 
 test('首页日历一键完成和撤销不打开编辑、不改期，点标题仍编辑',async t=>{
   const f=fixture(t);await f.show();
-  const key='[data-event="a"]';
+  const key='[data-event="'+taskA+'"]';
   const check=key+' [data-event-check]';
   f.el(check).focus();
   await f.click(check);

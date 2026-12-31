@@ -213,7 +213,7 @@ test('model discovery explicitly queries the draft, preserves concurrent edits, 
   assert.equal(f.input('models').value,'handwritten\nadded-while-reading\nlarge\nother');
   f.enter('models','manual-only\nother');assert.deepEqual(f.choices().map(c=>c.checked),[false,false,true]);
   assert.deepEqual(f.saves,[]);f.button('save').click();await tick();
-  assert.deepEqual(f.saves,[{action:'save',expectedRevision:9,name:'工作室',baseUrl:'https://api.anthropic.com/v1',
+  assert.deepEqual(f.saves,[{action:'save',expectedRevision:9,billing:'metered',name:'工作室',baseUrl:'https://api.anthropic.com/v1',
     models:['manual-only','other'],protocol:'anthropic-messages',apiKey:'dummy-only-here'}]);
   assert.doesNotMatch(f.root.outerHTML,/dummy-only-here/);
 });
@@ -338,7 +338,7 @@ test('an older Bridge or unsupported model directory still allows an explicitly 
     f.button('add').click();f.choose('preset','vllm');f.button('discover').click();await tick();
     assert.match(f.field('discovery-status').textContent!,/手动/);assert.doesNotMatch(f.root.outerHTML,/upstream-private/);
     f.enter('models','local/served-model');f.button('save').click();await tick();
-    assert.deepEqual(f.saves,[{action:'save',expectedRevision:9,name:'本机 vLLM',baseUrl:'http://127.0.0.1:8000/v1',
+    assert.deepEqual(f.saves,[{action:'save',expectedRevision:9,billing:'local',name:'本机 vLLM',baseUrl:'http://127.0.0.1:8000/v1',
       models:['local/served-model'],apiKey:''}]);
   }
 });

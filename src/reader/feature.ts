@@ -1,3 +1,4 @@
+import {fingerprintPdf,isPdfFileName} from './pdf-attachment.ts';
 import {ReaderAiTasks,type ReaderAiTask,type ReaderTaskTarget,type TaskLabels} from './ai-tasks.ts';
 import {drainLocal} from '../work/local-journal.ts';
 import {ReaderArticleWhole} from './article-whole.ts';
@@ -32,6 +33,7 @@ export type {ReaderReturnAction} from './work-context.ts';
 import {ReaderAiService,type ReaderAiOptions} from './ai-service.ts';
 import {ReaderAiStore} from './ai-store.ts';
 import {WorkMapService} from './work-map-service.ts';
+import type {ReviewBinding,ShelfReview} from './review-types.ts';
 import {ReviewService} from './review-service.ts';
 import {flushStudyWrites} from './study-session.ts';
 import {ReaderGenerationSettings} from './generation-settings.ts';
@@ -189,10 +191,10 @@ export class ReaderFeature {
       const articleAccess={
         aiTasks:this.tasks,config:ai.config,context,storage:options.storage,
         checkWork:async(workId:string)=>{if(!(await ai.work.listWorks()).includes(workId))throw Error('项目正式关联已变化，请重新打开项目');},
-        workspace:async(workId:string,sourceId:string,workspaceId:string)=>{
+        workspace:async(workId:string,sourceId:string,workspaceId:string,expectedOperationId?:string)=>{
           const binding=(await reading.read(workId)).bindings[sourceId];
-          if(!binding||binding.workspaceId!==workspaceId)throw Error('该阅读记录与项目资料不符');
-          const workspace=await options.library.loadWorkspace(workspaceId,binding.operationId);
+          if(!binding||binding.workspaceId!==workspaceId||expectedOperationId!==undefined&&binding.operationId!==expectedOperationId)throw Error('该阅读记录与项目资料不符');
+          const workspace=await options.library.loadWorkspace(workspaceId,binding.operationId,expectedOperationId?sourceId:undefined);
           if(workspace.sourceDocumentId!==sourceId||workspace.workspaceId!==workspaceId)throw Error('原生阅读记录与所选资料不符');
           return workspace;
         }
@@ -260,6 +262,16 @@ export class ReaderFeature {
     style.textContent=scopePluginStyles(READER_CSS+'\n'+PDF_JOBS_CSS,name);
     this.doc.head.append(style);this.style=style;
   }
+  mountGenerationSettings(host:HTMLElement,manageConnections:()=>void){
+    const listWorks=this.options.listGenerationWorks;
+    if(this.disposed||this.unloading||!listWorks)return;
+    const session=this.options.ai?new ReaderModelApiSettingsSession(this.options.ai.config):undefined;
+    return new ReaderGenerationSettings({
+      source:host,host,embedded:true,manageConnections,modelProviders:session,
+      listWorks:()=>listWorks(),pluginName:this.options.plugin.name,models:this.reviews?.generationSettings(),
+      onClose:()=>session?.close(),onChange:id=>this.refreshGenerationChoices(id),
+    });
+  }
   openGenerationSettings(source:HTMLElement,workId?:string,initialPurpose?:'map'|'review'):void {
     const listWorks=this.options.listGenerationWorks;
     if(this.disposed||this.unloading||!listWorks)return;
@@ -315,6 +327,25 @@ export class ReaderFeature {
     }
     return null;
   }
+  async pinWorkBook(workId:string,sourceId:string,title:string,current:()=>boolean,pdf=false){
+    const reading=this.workReading,books=this.options.bookShelf;
+    if(!reading||!books)throw Error('书架暂不可用');
+    const active=()=>!this.disposed&&!this.unloading&&current();
+    const workspace=await reading.open(workId,sourceId,active);
+    const binding=(await reading.read(workId)).bindings[sourceId];
+    if(!active()||binding?.workspaceId!==workspace.workspaceId)throw Error('阅读记录已变化，请重新选择');
+    await books.setOnShelf({workId,sourceId,workspaceId:binding.workspaceId,operationId:binding.operationId,
+      title:pdf?title+'.pdf':workspace.sourceTitle||title,material:pdf?'pdf':'document'},true);
+  }
+  async prepareShelfFile(file:File){
+    if(isPdfFileName(file.name)){
+      const {sha256}=await fingerprintPdf(file);
+      return {title:file.name.slice(0,-4).trim(),file:{key:'pdf:'+sha256,
+        import:(id:string,current:()=>boolean)=>this.importWorkPdf(id,file,current)}};
+    }
+    if(!this.epubImports)throw Error('当前宿主无法添加 EPUB。');
+    return this.epubImports.prepare(file);
+  }
   async importWorkPdf(workId:string,file:File,isCurrent:()=>boolean):Promise<string>{
     if(!this.pdfImports)throw Error('当前宿主无法添加 PDF。');
     return this.pdfImports.add(workId,file,()=>!this.disposed&&!this.unloading&&isCurrent());
@@ -362,7 +393,7 @@ export class ReaderFeature {
       if(!(view instanceof ReaderWorkView))throw Error('项目阅读页暂不可用，请重新打开');
       if(source){
         const origin=source.returnAction;
-        const returnAction=origin&&{label:origin.label,open:async(visible:()=>boolean)=>{
+        const returnAction=origin&&{...origin,open:async(visible:()=>boolean)=>{
           const stillHere=()=>visible()&&(!this.workEntries.has(workId)||this.workEntries.get(workId)===entry);
           if(stillHere())await origin.open(stillHere);
         }};
@@ -375,6 +406,15 @@ export class ReaderFeature {
         });
       }else view.resume(true,origin);
     }finally{if(this.workEntries.get(workId)===entry)this.workEntries.delete(workId);}
+  }
+  async bookPosition(workId:string,sourceId:string):Promise<string|null>{
+    const state=await this.workReading?.read(workId),binding=state?.bindings[sourceId];
+    if(!binding?.workspaceId)return null;
+    const {activeResource,pdfPosition,sourceChapterId,sourcePosition}=await this.store.savedWorkspace(binding.workspaceId);
+    if(pdfPosition&&(activeResource.kind==='auto'||activeResource.kind==='pdf'&&activeResource.attachmentDocumentId===pdfPosition.attachmentDocumentId))
+      return '第 '+pdfPosition.page+' 页';
+    if(sourceChapterId||sourcePosition.blockId||sourcePosition.scrollTop>0)return '已保存位置';
+    return state?.activeSourceId===sourceId||state?.updatedAt?'':null;
   }
   async hasReadingProgress(workId:string):Promise<boolean>{
     const state=await this.workReading?.read(workId);
@@ -405,23 +445,36 @@ export class ReaderFeature {
     await this.reopenExistingReading(entry,current,entry.material);
   }
   savedShelfPosition(workspaceId:string){return this.store.savedWorkspace(workspaceId);}
-  async reopenShelfReading(entry:ReadingBinding,current:()=>boolean,returnAction?:ReaderReturnAction):Promise<void>{
+  async savedShelfReviews(entry:ReadingBinding&Pick<ReviewBinding,'kind'>,current:()=>boolean){
+    const {workId,sourceId,workspaceId,operationId,kind}=entry;
+    const live=()=>!this.disposed&&!this.unloading&&current();
+    if(!workId||!operationId||!live())return {reviews:[],unavailable:false};
+    if(!this.reviews)return {reviews:[],unavailable:true};
+    return this.reviews.savedReviews({workId,sourceId,workspaceId,operationId,kind},live);
+  }
+  async reopenShelfReading(entry:ReadingBinding,current:()=>boolean,returnAction?:ReaderReturnAction,review?:ShelfReview):Promise<void>{
     if(this.disposed||this.unloading||!current())return;
     const request=this.shelfRequest={};
     const requested=()=>this.shelfRequest===request&&current();
-    try{await this.reopenExistingReading(entry,requested,'saved',returnAction);}
+    try{await this.reopenExistingReading(entry,requested,'saved',returnAction,review);}
     catch(error){if(!this.disposed&&!this.unloading&&requested())throw error;}
     finally{if(this.shelfRequest===request)this.shelfRequest=undefined;}
   }
   /** Only the confirmed binding can be reopened. A shelf item follows its saved
    * material, while a calendar event can request a particular past material. */
-  private async reopenExistingReading(entry:ReadingBinding,current:()=>boolean,mode?:'saved'|'document'|'pdf',returnAction?:ReaderReturnAction):Promise<void>{
+  private async reopenExistingReading(entry:ReadingBinding,current:()=>boolean,mode?:'saved'|'document'|'pdf',returnAction?:ReaderReturnAction,review?:ShelfReview):Promise<void>{
     const live=()=>!this.disposed&&!this.unloading&&current();
     if(!live())return;
     const stale=()=>Error('原阅读记录或资料关联已变化，请在项目重新选择。');
     const {sourceId,workspaceId,workId,operationId}=entry;
     if(!isValidDocumentRootId(sourceId)||!isValidDocumentRootId(workspaceId)||
        workId!==undefined&&!isValidDocumentRootId(workId))throw stale();
+    if(review){
+      if(!this.reviews||!workId||workId!==review.workId||sourceId!==review.sourceId||
+         workspaceId!==review.workspaceId||operationId!==review.operationId)throw stale();
+      await this.reviews.validateSaved(review,live);
+      if(!live())return;
+    }
     const {library,workContext}=this.options,reading=this.workReading;
     const [state,saved]=await Promise.all([
       workId?reading?.read(workId):undefined,
@@ -447,7 +500,7 @@ export class ReaderFeature {
     const attachment=mode&&!opening?.noPdf?await library.readPdfAttachment?.(sourceId):undefined;
     if(!live())return;
     const material=mode==='saved'?(saved?.activeResource.kind==='pdf'||attachment?.primary?'pdf':'document'):mode;
-    if(material==='document'&&attachment?.primary)throw stale();
+    if(material==='document'&&attachment?.primary||review&&(review.kind==='pdf')!==(material==='pdf'))throw stale();
     let pdf:RecentWorkReading['pdf'];
     if(material==='pdf'){
       if(!attachment||attachment.sourceDocumentId!==sourceId||!isValidDocumentRootId(attachment.attachmentDocumentId)||
@@ -461,7 +514,7 @@ export class ReaderFeature {
         const latest=(await reading.read(workId)).bindings[sourceId];
         if(!live()||latest?.workspaceId!==workspaceId||latest.operationId!==binding.operationId)throw stale();
       };
-      await this.enterWork(workId,{sourceId,material,returnAction,history:{workspace,opening,state,pdf,current:live,fromShelf:mode==='saved'},validateSource});
+      await this.enterWork(workId,{sourceId,material,returnAction,history:{workspace,opening,state,pdf,current:live,fromShelf:mode==='saved',review},validateSource});
       return;
     }
     const ticket={shelfPdf:mode==='saved'?pdf:undefined};
@@ -588,7 +641,7 @@ export class ReaderFeature {
         const workId=custom.data.workId;if(!/^\d{14}-[a-z0-9]{7}$/.test(workId)||custom.data.workspaceId!==null||!this.options.workContext||!this.workReading)throw Error('项目阅读页签身份无效或入口不可用');
         const view=new ReaderWorkView({openShelf,canReportReading:()=>!this.workEntries.get(workId)?.focusing,onReadingActivity:this.options.onReadingActivity,onShelfReading:this.options.onShelfReading,bookShelf:this.options.bookShelf,openActions:this.options.openActions,workOpened:name=>this.tasks.work(workId,name),sidebars:this.options.sidebars,articleWhole:this.articleWhole,pdfWhole:this.pdfWhole,pdfText:this.pdfText,defaultChatMode:this.options.defaultChatMode,openAgentSettings:this.options.openAgentSettings,openModelChat:this.options.openModelChat,readModelAnswer:this.options.readModelAnswer,articleContext:this.articleContext,focusTimer:this.options.focusTimer,studyStorage:this.options.storage,pluginName:this.options.plugin.name,openNativePdf:this.openNativePdf,pdfSources:this.options.pdfSources,openGenerationSettings:this.options.listGenerationWorks?(kind,source)=>{
           if(this.current(custom,ticket))this.openGenerationSettings(source,workId,kind);
-        }:undefined,openWorkChat:this.options.openWorkChat,openWorkDetail:this.options.openWorkDetail,openWorkTasks:this.options.openWorkTasks,openWorkTodos:this.options.openWorkTodos,workMaps:this.workMaps,reviews:this.reviews,ai:this.ai,openConnectionSettings:this.options.openConnectionSettings,custom,workId,context:this.options.workContext,reading:this.workReading,library:this.options.library,store:this.tabLayout(ticket,'work',workId),createProtyle:this.options.sdk.createProtyle,openPicker:()=>{void this.open().catch(e=>this.notice(e));},createWorkspace:(id,title)=>this.createForSource(id,title),pendingCreation:id=>this.requests.pending(id),resumeCreation:(id,op)=>this.createForSource(id,'',op),openWorkspace:id=>this.openWorkspace(id),openWork:id=>this.openWork(id),onError:e=>this.notice(e),onTitle:title=>{if(this.current(custom,ticket))custom.tab?.updateTitle(title);}});this.views.set(custom,view);
+        }:undefined,addReadingTask:this.options.addReadingTask,openWorkChat:this.options.openWorkChat,openWorkDetail:this.options.openWorkDetail,openWorkTasks:this.options.openWorkTasks,openWorkTodos:this.options.openWorkTodos,workMaps:this.workMaps,reviews:this.reviews,ai:this.ai,openConnectionSettings:this.options.openConnectionSettings,custom,workId,context:this.options.workContext,reading:this.workReading,library:this.options.library,store:this.tabLayout(ticket,'work',workId),createProtyle:this.options.sdk.createProtyle,openPicker:()=>{void this.open().catch(e=>this.notice(e));},createWorkspace:(id,title)=>this.createForSource(id,title),pendingCreation:id=>this.requests.pending(id),resumeCreation:(id,op)=>this.createForSource(id,'',op),openWorkspace:id=>this.openWorkspace(id),openWork:id=>this.openWork(id),onError:e=>this.notice(e),onTitle:title=>{if(this.current(custom,ticket))custom.tab?.updateTitle(title);}});this.views.set(custom,view);
         // A native open may initialize multiple restored splits. Only its returned tab receives the explicit entry.
         if(opening)void opening.then(tab=>{if(tab!==custom.tab&&tab!==custom)view.resume();},()=>view.resume());
         else view.resume();

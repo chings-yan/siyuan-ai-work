@@ -45,7 +45,7 @@ test('dock and settings omit retired rooms without reading or rewriting old loca
   assert.equal(shell.querySelector('[data-ekko-panel],[data-action="associate-ekko"]'),null);
   shell.querySelector<HTMLButtonElement>('[data-action="toggle-settings"]')!.click();
   const overlay=f.dom.window.document.querySelector('.sac-settings-overlay')!;
-  assert.ok(overlay.querySelector('[data-settings-action="hermes"]'));
+  assert.equal(overlay.querySelector('nav [data-settings-action=agents]')?.textContent,'模型与连接');
   assert.ok(overlay.querySelector('[data-settings-action="agents"]'));
   assert.equal(overlay.querySelector('[data-settings-action="ekko"],[data-settings-ekko-form]'),null);
   f.plugin.settingsDialog.close();

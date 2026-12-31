@@ -1,3 +1,4 @@
+import {appendTaskView} from '../todos/task-create.ts';
 import {toggleReviewed} from '../todos/completion-review.ts';
 import {bindColorButton,colorButton} from './task-color-dialog.ts';
 import type {TaskColors} from './task-color.ts';
@@ -6,7 +7,7 @@ import {linkWarning} from '../todos/document-picker.ts';
 import {reviewSchedule} from './schedule-review.ts';
 import {getScheduleUndo,scheduleNotice,samePredecessors,type ScheduleUndo} from '../todos/dependencies.ts';
 import {repeatReceipt,taskLabels} from '../todos/labels.ts';
-import {categoryFilter,categoryOptions,categoryNames} from '../category.ts';
+import {categoryFilter,fillCategoryFilter,categoryNames} from '../category.ts';
 import {scopesOf,within} from '../todos/projection.ts';
 import type {TodoMeta,TodoPlan,TodoFields} from '../todos/service.ts';
 import {isValidDocumentRootId as validId} from '../core.ts';
@@ -39,6 +40,7 @@ interface PlanPort {
   close:()=>void;
   changed:()=>void;
   open:(id:string)=>Promise<void>;
+  quickReceipt:(message:string,id:string)=>void;
   openSource?:(id:string)=>Promise<void>;
 }
 type Details=Pick<TodoPlan,'category'|'important'|'note'|'deadline'|'reminder'|'repeat'|'dependsOn'>;
@@ -112,7 +114,7 @@ export class CalendarPlan {
     root.onsubmit=e=>{e.preventDefault();void this.save();};
     // Direct Home actions share the normal editor and write path, but never
     // allocate a week board, tray or pointer listeners behind the form.
-    if(intent?.kind==='new'){this.edit(selectTime(day,540));return;}
+    if(intent?.kind==='new'){this.edit({day});return;}
     if(intent?.kind==='edit'){this.fromTask=intent.fromTask;this.timelineWorkId=intent.timelineWorkId;void this.openTask(intent.id);return;}
     root.innerHTML='<div class="plan-surface"><div class="plan-tools"></div><div class="plan-tray" hidden></div>'+
       '<div class="plan-board"></div><div class="plan-bottom"><span role="status"></span>'+
@@ -209,7 +211,7 @@ export class CalendarPlan {
       filter.hidden=!names.length&&this.category===undefined;
       filter.toggleAttribute('data-filtered',this.category!==undefined);
       if(!filter.hidden){
-        filter.innerHTML=categoryOptions(names,this.category,counts);
+        fillCategoryFilter(filter,names,this.category,counts,this.port.taskColors);
         filter.title=filter.selectedOptions[0].textContent??'';
       }
       this.categories=names;
@@ -335,7 +337,7 @@ export class CalendarPlan {
         if(this.disposed)return;
         if(from&&this.category===from)this.category=undefined;
         this.refreshAfterEdit=true;this.undo=undefined;this.port.changed();
-      },this.group?()=>this.verifyOwner(row?.meta?.workId):undefined);
+      },this.group?()=>this.verifyOwner(row?.meta?.workId):undefined,this.port.open);
     if(this.editor.documents)this.editor.documents.onOpened=()=>{if(!this.saving)this.dismiss();};
   }
   private list(day:string,page=0){
@@ -509,13 +511,25 @@ export class CalendarPlan {
       const unchanged=(deadlineOf(meta)??'')===deadline;
       return this.change(editor.row,value.unscheduled?undefined:slot,false,changes(meta,unchanged?{...value,deadline:meta?.deadline}:value));
     }
+    let added:string|undefined;
     await this.write(async()=>{
-      if(this.group||workId)await this.verifyOwner(workId);
+      if(workId)await this.verifyOwner(workId);
       const result=await this.port.api.add({title:title!,notebook,fields:{...fieldsFor(slot),deadline,reminder,repeat,...category&&{category},
         ...important&&{important},...note&&{note},...workId&&{workId}}});
       this.undo=undefined;this.port.changed();
-      return result.warning?{warning:result.warning}:this.receipt(workId?'已添加到所选项目':'已添加到收集箱',category);
-    },slot);
+      if(this.disposed)return;
+      added=result.task.id;
+      if(result.warning)return {warning:result.warning};
+      const hidden=this.group&&!workId||this.category!==undefined&&this.category!==(category??'');
+      const message=(workId?'已添加到所选项目':'已添加到收集箱')+(hidden?' · 当前筛选未显示':'');
+      if(this.quick){
+        this.port.close();
+        this.port.quickReceipt(message,added);
+        return;
+      }
+      return message;
+    });
+    if(added&&!this.disposed)appendTaskView(this.get(this.quick?'.plan-error':'.plan-bottom [role=status]'),added,this.port.open);
   }
   private receipt(message:string,category?:string){
     return this.category===undefined||this.category===(category??'')?message:message+' · 不在当前标签中';

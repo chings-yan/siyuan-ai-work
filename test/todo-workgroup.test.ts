@@ -94,12 +94,13 @@ test('组内管理待办按工作区和分类取交集，今天、计划、已�
   f.input('[data-category-filter]','会议','change');await f.idle();
   assert.deepEqual(f.visible(),[otherCategory.id]);
 });
-test('独立收集箱与当前组互不污染，返回时保留原分类和新增归属',async t=>{
+test('独立收集箱与当前组互不污染，返回时保留原筛选，新增不预填分类或归属',async t=>{
   const f=fixture(t,{category:'笔记',group:only});
   const local=f.row('复盘',work,'笔记'),loose=f.row('抓取材料');
   await f.idle();assert.deepEqual(f.visible(),[local.id]);
   assert.match(f.get('[data-heading]').textContent!,/未分组/);
-  assert.equal(f.get('[data-add-work]').value,work);
+  assert.equal(f.get('[data-add-work]').value,'');
+  assert.equal(f.get('[data-add] [name=category]').value,'');
   await f.click('[data-tab=inbox]');
   assert.equal(f.get('[data-add-work]').value,'');assert.deepEqual(f.visible(),[loose.id]);
   assert.equal(f.get('[data-add] [name=category]').value,'');
@@ -107,16 +108,18 @@ test('独立收集箱与当前组互不污染，返回时保留原分类和新�
   assert.equal(f.data().items[f.rows.at(-1)!.id]?.workId,undefined);
   await f.click('[data-tab=all]');
   assert.equal(f.get('[data-category-filter]').value,'笔记');
-  assert.equal(f.get('[data-add-work]').value,work);assert.deepEqual(f.visible(),[local.id]);
+  assert.equal(f.get('[data-add-work]').value,'');assert.deepEqual(f.visible(),[local.id]);
 });
-test('同组多个工作区时禁止误写收集箱，候选受限，保存时复核工作区且失败保留草稿',async t=>{
+test('组内快速新建默认为收集箱，显式分配时复核工作区且失败保留草稿',async t=>{
   const f=fixture(t,{compose:true,category:'会议'});
   await f.idle();
   assert.match(f.get('[data-add-group]').textContent!,/阅读/);
   assert.equal(f.queries.length,0);
   assert.deepEqual([...f.doc.querySelectorAll<HTMLOptionElement>('[data-add-work] option')].map(v=>v.value),['',work,sibling]);
-  f.input('[data-title]','联系主讲人');await f.click('.to-submit');
-  assert.equal(f.rows.length,0);assert.match(f.get('[data-todo-notice]').textContent!,/请选择/);
+  assert.equal(f.get('[data-add-work]').value,'');
+  assert.equal(f.get('[data-add] [name=category]').value,'');
+  f.input('[data-title]','联系主讲人');
+  f.input('[data-add] [name=category]','会议');
   f.input('[data-add-work]',sibling,'change');f.check(async()=>false);await f.click('.to-submit');
   assert.equal(f.rows.length,0);assert.equal(f.get('[data-title]').value,'联系主讲人');
   f.check(async()=>true);await f.click('.to-submit');
@@ -146,8 +149,8 @@ test('已在外部移出当前组的待办不能继续打勾、修改或撤销',
 });
 test('AI 提取只发草稿，按组选择工作区后逐条复核，部分成功后仅重试未写入项',async t=>{
   const f=fixture(t,{category:'笔记'});await f.idle();
-  f.input('[data-title]','讨论议程');await f.click('[data-to=tools]');
-  f.input('[data-kind]','api','change');await tick();await f.click('[data-generate]');await tick();
+  f.input('[data-title]','讨论议程');f.input('[data-add] [name=category]','笔记');await f.click('[data-to=tools]');
+  await f.click('.to-extract .dx-trigger');await tick();await f.click('.to-extract [role=option]');await f.click('[data-generate]');await tick();
   assert.deepEqual(f.sent,['讨论议程']);
   await f.click('[data-all]');assert.ok(f.get('[data-save]').disabled);
   assert.doesNotMatch(f.get('[data-batch-work]').textContent!,/项目工作区/);
@@ -163,25 +166,30 @@ test('AI 提取只发草稿，按组选择工作区后逐条复核，部分成�
   await f.click('[data-to=tools]');assert.equal(f.visible().length,2);
   assert.deepEqual(f.checks,[work,work,sibling]);
 });
-test('跨收集箱查看待办不改变在写草稿的归属，清空草稿后新建沿用当前组',async t=>{
+test('跨收集箱查看待办不改变在写草稿的归属，清空草稿后新建回到未分配',async t=>{
   const f=fixture(t,{category:'会议'});await f.idle();
   f.input('[data-add-work]',work,'change');f.input('[data-title]','草稿');
   await f.click('[data-tab=inbox]');
   assert.equal(f.get('[data-add-work]').value,work);assert.equal(f.get('[data-assign-controls] span').textContent,'阅读');
   await f.click('.to-submit');
-  assert.equal(f.data().items[f.rows[0].id].workId,work);assert.deepEqual(f.visible(),[f.rows[0].id]);
+  assert.equal(f.data().items[f.rows[0].id].workId,work);assert.deepEqual(f.visible(),[]);
+  assert.equal(f.panel.snapshot().view,'inbox');
+  assert.equal(f.get('[data-view-task]').dataset.viewTask,f.rows[0].id);
   await f.click('[data-tab=inbox]');f.input('[data-title]','未分配');
   await f.click('[data-tab=all]');assert.equal(f.get('[data-assign-controls] span').textContent,'收集箱');
   f.input('[data-title]','');
   assert.doesNotMatch(f.get('[data-add-work]').textContent!,/项目工作区/);
   f.input('[data-title]','新的组内任务');await f.click('.to-submit');
-  assert.equal(f.rows.length,1);assert.match(f.get('[data-todo-notice]').textContent!,/请选择/);
+  assert.equal(f.rows.length,2);assert.match(f.get('[data-todo-notice]').textContent!,/收集箱.*查看任务/);
+  assert.equal(f.data().items[f.rows[1].id]?.workId,undefined);
+  assert.equal(f.data().items[f.rows[1].id]?.category,undefined);
+  assert.deepEqual(f.panel.snapshot(),{view:'all',category:'会议'});
 });
 test('工作区校验中关闭快速新增时，延迟回执不能新建原生待办',async t=>{
   const f=fixture(t,{compose:true,group:only});await f.idle();
   let release!:(valid:boolean)=>void;
   f.check(()=>new Promise<boolean>(resolve=>release=resolve));
-  f.input('[data-title]','关闭就不写入');
+  f.input('[data-title]','关闭就不写入');f.input('[data-add-work]',work,'change');
   f.get('.to-submit').click();await tick();const closed=f.panel.dispose();
   release(true);await closed;
   assert.deepEqual(f.checks,[work]);assert.equal(f.rows.length,0);

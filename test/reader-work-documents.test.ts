@@ -120,3 +120,15 @@ test('selected titles share one ancestor-checked query, inventory still accepts 
   assert.deepEqual(h.calls,['/api/sqlite/flushTransaction','/api/query/sql']);
  }finally{h.db.close();}
 });
+
+test('书架在查询标题时核对主书标记，无需逐项目加载详情',async()=>{
+ const h=fixture();
+ try{
+  h.db.exec("alter table blocks add column content text;update blocks set content='阅读'");
+  h.db.prepare('insert into attributes values(?,?,?)').run(W,'custom-ai-work-book-source',W);
+  const rows=await h.inventory.readablePaths([W],undefined,'shelf');
+  assert.equal(rows.get(W)?.bookSourceId,W);
+  assert.deepEqual(h.calls,['/api/sqlite/flushTransaction','/api/query/sql']);
+  assert.equal((await h.inventory.readablePaths([W])).get(W)?.bookSourceId,undefined);
+ }finally{h.db.close();}
+});

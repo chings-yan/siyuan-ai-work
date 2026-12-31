@@ -8,7 +8,7 @@ import {installLicenseViewer} from './license-viewer.ts';
 import {automaticHermes,localHermes,localHelp,oldBridgeGuidance,olderComponent,outdatedLocalBridge,unconfiguredDefaultServe,BridgeInspectionError,connectionAdvice,connectionLabel,STUDIO_PARTIAL_READ_NOTICE,validatedConnections,type BridgeInspection,type BridgeSettingsInput} from './connection-settings.ts';
 import {buildConnectionDiagnostic,type ConnectionKind,type ReportContext,type SaveOutcome} from './connection-report.ts';
 const esc=(value:string)=>value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
-type Pane='agents'|'work'|'hermes';
+type Pane='diary'|'shot'|'agents'|'work'|'hermes';
 function bridgeCommand(doc:Document,step:'prepare'|'start'):string {
   const windows=/Windows|Win32|Win64/i.test(doc.defaultView?.navigator.userAgent||'');
   if(step==='prepare')return windows?'双击 prepare-bridge.cmd':'运行 node scripts/pair.mjs';
@@ -43,7 +43,10 @@ function authorizationStep(service:ConnectionView):string {
 }
 type SettingsActions={
   pluginName?:string;
+  mountDiary?(host:HTMLElement):()=>void;
+  mountScreenshot?(host:HTMLElement):()=>void;
   mountAgents?(host:HTMLElement):()=>void;
+  mountModels?(host:HTMLElement):()=>void;
   openReadingAI?(source:HTMLElement):void;
   openModelProviders?(source:HTMLElement):void;
   onClose?():void;
@@ -65,7 +68,7 @@ type SettingsActions={
 
 export class SettingsDialog {
   private overlay?:HTMLElement;
-  private unmountAgents?:()=>void;
+  private unmountPane?:(()=>void)&{resume?():void};
   private busy=false;
   private busyOwner?:symbol;
   private notebooksReady=false;
@@ -99,7 +102,7 @@ export class SettingsDialog {
     const connections=this.inspection?.connections||(this.saveUncertain?[]:this.actions.connections?.());
     const title=esc(pluginIdentity(this.actions.pluginName).displayName+' 设置');
     const overlay=this.doc.createElement('div');markPluginRoot(overlay,this.actions.pluginName);overlay.className='sac-settings-overlay';overlay.tabIndex=-1;
-    overlay.innerHTML=`<section class="sac-settings-dialog" role="dialog" aria-modal="true" aria-label="${title}"><header><h2>${title}</h2><button type="button" data-settings-action="close" aria-label="关闭设置">×</button></header><div class="sac-settings-layout"><nav aria-label="设置分类"><button type="button" data-settings-action="work" aria-current="page">默认保存位置</button>${this.actions.mountAgents?'<button type="button" data-settings-action="agents">Agent 连接</button>':''}<button type="button" data-settings-action="hermes">${hermesConnectionLabel}</button>${this.actions.openModelProviders?'<button type="button" data-settings-action="model-providers" aria-haspopup="dialog">模型服务商</button>':''}${this.actions.openReadingAI?'<button type="button" data-settings-action="reading-ai" aria-haspopup="dialog" title="为导读、导图和题卡选择阅读模型">阅读模型</button>':''}</nav><main><p role="alert" data-settings-error hidden></p>
+    overlay.innerHTML=`<section class="sac-settings-dialog" role="dialog" aria-modal="true" aria-label="${title}"><header><h2>${title}</h2><button type="button" data-settings-action="close" aria-label="关闭设置">×</button></header><div class="sac-settings-layout"><nav aria-label="设置分类"><button type="button" data-settings-action="work" aria-current="page">默认保存位置</button>${this.actions.mountScreenshot?'<button type="button" data-settings-action="shot">快捷截图</button>':''}${this.actions.mountModels?'<button type="button" data-settings-action="agents">模型与连接</button>':`${this.actions.mountAgents?'<button type="button" data-settings-action="agents">Agent 连接</button>':''}<button type="button" data-settings-action="hermes">${hermesConnectionLabel}</button>${this.actions.openModelProviders?'<button type="button" data-settings-action="model-providers" aria-haspopup="dialog">模型服务商</button>':''}${this.actions.openReadingAI?'<button type="button" data-settings-action="reading-ai" aria-haspopup="dialog" title="为导读、导图和题卡选择阅读模型">阅读模型</button>':''}`}${this.actions.mountDiary?'<button type="button" data-settings-action="diary">今日笔记</button>':''}</nav><main><p role="alert" data-settings-error hidden></p>
       <section data-settings-pane="work"><h3>新建项目时保存到哪里</h3><label>默认笔记本<select data-setting="defaultNotebook" disabled><option value="">跟随打开首页前的文档</option></select></label><p>新建的主文档会放在这个笔记本的根目录。每次创建时都可以另选笔记本。已有文档不会移动。</p><button type="button" data-settings-action="save-location" disabled>保存默认位置</button><p data-location-info>正在读取笔记本…</p>
         ${this.actions.dailyNotebookId?`<div class="sac-save-location"><label>今日笔记<select data-setting="dailyNotebook" disabled></select></label>
           <p>按该笔记本的日记路径和模板创建。切换后，日历显示新笔记本中的日记，原笔记保留。</p>
@@ -109,8 +112,10 @@ export class SettingsDialog {
           <button type="button" data-settings-action="create-inbox" disabled hidden>创建任务收集箱</button><span data-inbox-info role="status"></span></div>`:''}
         <details class="sac-settings-help" data-legal><summary>许可与隐私</summary></details>
       </section>
+      ${this.actions.mountScreenshot?'<section data-settings-pane="shot" hidden></section>':''}
+      ${this.actions.mountDiary?'<section data-settings-pane="diary" hidden></section>':''}
       <section data-settings-pane="agents" hidden></section>
-      <section data-settings-pane="hermes" hidden><h3>${hermesConnectionLabel}</h3>
+      <section data-settings-pane="hermes" hidden>${this.actions.mountModels?'<button type="button" data-settings-action="agents">‹ 返回模型与连接</button>':''}<h3>${hermesConnectionLabel}</h3>
         <div class="sac-connection-card" data-connection-card aria-label="当前 Hermes 连接">
           <p class="sac-settings-status" data-bridge-status role="status"></p><p data-current-service></p><p data-connection-next hidden></p><p class="sac-settings-secondary" data-session-notice hidden></p>
           ${this.actions.autoConnectBridge?'<p class="sac-settings-secondary" data-auto-help>打开 Hermes，点一次「自动连接」即可。</p><button type="button" class="sac-settings-primary" data-settings-action="auto-connect">自动连接</button><p data-auto-connect-status role="status" aria-live="polite" hidden></p>':''}
@@ -137,7 +142,7 @@ export class SettingsDialog {
     this.doc.body.appendChild(overlay);this.overlay=overlay;overlay.querySelector<HTMLElement>('[data-settings-action="work"]')?.focus();
     installLicenseViewer(overlay.querySelector<HTMLDetailsElement>('[data-legal]')!,pluginIdentity(this.actions.pluginName).name);
     this.showInspection(overlay,true);
-    if(pane!=='work')overlay.querySelector<HTMLButtonElement>(`[data-settings-action="${pane}"]`)?.click();
+    if(pane!=='work')this.switchPane(pane);
     void this.loadNotebooks(overlay);
   }
   private async loadNotebooks(overlay:HTMLElement):Promise<void>{
@@ -182,7 +187,7 @@ export class SettingsDialog {
   }
   close():void {
     if(this.busy||!this.overlay)return;
-    this.unmountAgents?.();this.unmountAgents=undefined;
+    this.unmountPane?.();this.unmountPane=undefined;
     this.locations=undefined;
     this.requestVersion++;this.overlay?.removeEventListener('input',this.candidateChanged);this.overlay?.removeEventListener('change',this.candidateChanged);this.overlay?.removeEventListener('click',this.click);this.overlay?.removeEventListener('keydown',this.keydown);this.overlay?.remove();this.overlay=undefined;this.returnFocus?.isConnected&&this.returnFocus.focus({preventScroll:true});this.returnFocus=undefined;
     this.actions.onClose?.();
@@ -200,13 +205,17 @@ export class SettingsDialog {
   private switchPane(pane:Pane):void {
     if(pane==='work')this.loadPersonalLocations(this.overlay!);
     if(this.pane!==pane){
-      this.unmountAgents?.();this.unmountAgents=undefined;
+      const keepModels=this.actions.mountModels&&['agents','hermes'].includes(this.pane)&&['agents','hermes'].includes(pane);
+      if(keepModels&&pane==='agents')this.unmountPane?.resume?.();
+      if(!keepModels){this.unmountPane?.();this.unmountPane=undefined;}
       this.overlay!.querySelector('main')!.scrollTop=0;
-      if(pane==='agents')this.unmountAgents=this.actions.mountAgents?.(this.overlay!.querySelector('[data-settings-pane="agents"]')!);
+      if(pane==='diary')this.unmountPane=this.actions.mountDiary?.(this.overlay!.querySelector('[data-settings-pane="diary"]')!);
+      if(pane==='shot')this.unmountPane=this.actions.mountScreenshot?.(this.overlay!.querySelector('[data-settings-pane="shot"]')!);
+      if(pane==='agents'&&!this.unmountPane)this.unmountPane=(this.actions.mountModels??this.actions.mountAgents)?.(this.overlay!.querySelector('[data-settings-pane="agents"]')!);
     }
     this.pane=pane;this.requestVersion++;this.freshness=this.inspection?'previous':'unconfirmed';this.showInspection(this.overlay!);
     for(const section of this.overlay!.querySelectorAll<HTMLElement>('[data-settings-pane]'))section.hidden=section.dataset.settingsPane!==pane;
-    for(const button of this.overlay!.querySelectorAll<HTMLElement>('nav button'))if(button.dataset.settingsAction===pane)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');
+    for(const button of this.overlay!.querySelectorAll<HTMLElement>('nav button'))if(button.dataset.settingsAction===(pane==='hermes'&&this.actions.mountModels?'agents':pane))button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');
     this.overlay!.querySelector<HTMLElement>('[data-settings-error]')!.hidden=true;
     // Primary connections are already refreshed by the runtime. An extra
     // probe here could disable the first click and overwrite its live result.
@@ -232,7 +241,7 @@ export class SettingsDialog {
     if(action==='view-diagnostic'){this.previewDiagnostic(this.overlay!);return;}
     if(action==='copy-diagnostic'){void this.copyDiagnostic(this.overlay!);return;}
     if(action==='close'){this.close();return;}
-    if(action==='agents'||action==='work'||action==='hermes'){
+    if(action==='diary'||action==='shot'||action==='agents'||action==='work'||action==='hermes'){
       this.switchPane(action);
       return;
     }
@@ -262,7 +271,7 @@ export class SettingsDialog {
     void this.perform(button);
   };
   private syncControls(overlay:HTMLElement):void{
-    for(const control of overlay.querySelectorAll<HTMLInputElement|HTMLButtonElement|HTMLSelectElement>('input,button,select'))if(!control.closest('[data-settings-pane="agents"]'))control.disabled=this.busy;
+    for(const control of overlay.querySelectorAll<HTMLInputElement|HTMLButtonElement|HTMLSelectElement>('input,button,select'))if(!control.closest('[data-settings-pane="agents"],[data-settings-pane="diary"],[data-settings-pane="shot"]'))control.disabled=this.busy;
     overlay.querySelector<HTMLSelectElement>('[data-setting="defaultNotebook"]')!.disabled=this.busy||!this.notebooksReady;
     overlay.querySelector<HTMLButtonElement>('[data-settings-action="save-location"]')!.disabled=this.busy||!this.notebooksReady;
     const daily=overlay.querySelector<HTMLSelectElement>('[data-setting=dailyNotebook]');

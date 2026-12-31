@@ -7,6 +7,29 @@ import {isReviewDeck,type ReviewCard} from './review-cards.ts';
 import {generationAgentMatches,generationReceiptId,hash,label,operation,record,validateChoice,type GenerationReceipt,type WorkMapChoice} from './work-map-types.ts';
 
 export type ReviewRating='known'|'again';
+/** The Reader binding and the generated deck have independent operation IDs. */
+export interface ReviewBinding {
+  workId:string;
+  sourceId:string;
+  workspaceId:string;
+  operationId:string;
+  kind:'document'|'epub'|'pdf';
+}
+export interface ShelfReview extends ReviewBinding {
+  reviewOperationId:string;
+  reviewVersion:ReviewVersion;
+  notesDocumentId?:string;
+  /** An article-only quiz still has a separate draft in each open notebook. */
+  studyNotesDocumentId?:string;
+  generatedAt:string;
+  total:number;
+  answered:number;
+  pending:number;
+  known:number;
+  again:number;
+  hasDraft:boolean;
+  status:'unstarted'|'in-progress'|'completed';
+}
 /** Local milestones only. The model service does not expose a completion percentage. */
 export type ReviewGenerationPhase='model'|'material'|'request'|'validate';
 export {reviewUsesNotes,type ReviewVersion};
@@ -28,6 +51,13 @@ export interface ReviewRun {
   issue?:string;
   canRestore?:true;
 }
+/** Answers can change in another window while the shelf is visible. Only compare deck identity. */
+export function matchesShelfReview(review:ShelfReview,run:ReviewRun):boolean {
+  return run.state==='ready'&&run.workId===review.workId&&run.sourceId===review.sourceId&&
+    run.workspaceId===review.workspaceId&&run.operationId===review.reviewOperationId&&
+    (run.reviewVersion??1)===review.reviewVersion&&run.notesDocumentId===review.notesDocumentId&&
+    run.generatedBy?.generatedAt===review.generatedAt;
+}
 export interface ReviewCaptureOptions {
   beforeCapture?:()=>Promise<void>;
   isCurrent?:()=>boolean;
@@ -39,6 +69,7 @@ export type ReviewAgentPreference=GenerationAgentPreference;
 export interface ReviewPort {
   forMaterial?(pdf:boolean):ReviewPort;
   forReading?(workId:string,workspace:ReaderWorkspace,isCurrent?:()=>boolean):Promise<ReviewSelection>;
+  resumeSaved?(review:ShelfReview,workspace:ReaderWorkspace,isCurrent?:()=>boolean):Promise<ReviewSelection>;
   read(workId:string,sourceId:string):Promise<ReviewRun|null>;
   agents(workId:string):Promise<WorkMapChoice[]>;
   modelCatalog?(workId:string):Promise<ReadingModelCatalog>;
