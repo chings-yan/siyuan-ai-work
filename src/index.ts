@@ -9,7 +9,7 @@ import {pageIcon} from './work/page-icons.ts';
 import {mountQuickRail} from './work/quick-rail.ts';
 import {ProjectVisibility} from './work/project-visibility.ts';
 import {dockDestinations} from './work/work-scenes.ts';
-import { focusLabel, hermesConnectionLabel, hermesGroupLabel, linkHermesSessionLabel, manageHermesGroupsLabel, openGroupLabel, readingWorkLabel, shelfRoute, workListLabel, workListRoute, workPlanRoute } from './work/destinations.ts';
+import {bridgeSettingsPath, focusLabel, hermesConnectionLabel, hermesGroupLabel, linkHermesSessionLabel, manageHermesGroupsLabel, openGroupLabel, readingWorkLabel, shelfRoute, workListLabel, workListRoute, workPlanRoute } from './work/destinations.ts';
 import type {PlanIntent} from './work/calendar-schedule.ts';
 import {dueDays,homeTodoSource} from './work/calendar-due.ts';
 import {BookIntake,locateBook} from './work/book-intake.ts';
@@ -917,7 +917,7 @@ export default class HermesWorkbench extends Plugin {
   return automaticHermes(this.connectionViews,this.confirmedConnectionId);
  }
  private selectedConnection(){return this.localRoute()??this.connectionViews.find(view=>view.id===this.selectedConnectionId);}
- private checkSelectedConnection(){const local=this.localRoute();if(local)return local;if(!this.confirmedConnectionId||this.confirmedConnectionId!==this.selectedConnectionId)throw Error('请先在「全局设置 → Hermes 连接」选择服务并检查连接，再新建或关联');const connection=this.selectedConnection();if(!connection)throw new Error('所选 Hermes 连接不可用，请刷新连接');if(connection.kind!=='legacy-api'&&connection.state!=='ready')throw new Error('Hermes 服务未连接，请检查服务或显式选择其他连接');if(connection.state==='offline'||connection.state==='auth_missing'||connection.state==='auth_failed'||connection.state==='incompatible'||connection.state==='install_changed'||connection.state==='install_mismatch')throw new Error('所选 Hermes 连接不可用，请核对后重试');return connection;}
+ private checkSelectedConnection(){const local=this.localRoute();if(local)return local;if(!this.confirmedConnectionId||this.confirmedConnectionId!==this.selectedConnectionId)throw Error('请先在「'+bridgeSettingsPath+'」选择服务并检查连接，再新建或关联');const connection=this.selectedConnection();if(!connection)throw new Error('所选 Hermes 连接不可用，请刷新连接');if(connection.kind!=='legacy-api'&&connection.state!=='ready')throw new Error('Hermes 服务未连接，请检查服务或显式选择其他连接');if(connection.state==='offline'||connection.state==='auth_missing'||connection.state==='auth_failed'||connection.state==='incompatible'||connection.state==='install_changed'||connection.state==='install_mismatch')throw new Error('所选 Hermes 连接不可用，请核对后重试');return connection;}
   private setAssociationOpen(root:HTMLElement,open:boolean){this.associationOpen=open;if(open)this.associationRoot=root;else if(this.associationRoot===root)this.associationRoot=undefined;this.updateAssociationButtons(open);}
  private invalidateAssociationFor(root?:HTMLElement){if(!root||this.associationRoot!==root)return;this.associationGeneration++;this.associationDirectory?.dispose();this.associationDirectory=undefined;this.associationOverlay?.remove();this.associationOverlay=undefined;this.setAssociationOpen(root,false);}
  private async priorUnknownCandidate(workId:string|null,documentRootId:string,connection:ConnectionView,storedSessionId:string):Promise<{chatId:string;state:string;link?:ChatLink}|null>{
@@ -1389,7 +1389,7 @@ export default class HermesWorkbench extends Plugin {
   const meta=this.companionEvidence;
   if((localHermes(service)||!bound&&unconfiguredDefaultServe(service)&&!this.connectionViews.some(v=>v.state==='ready'))&&
      meta?.url===this.bridgeUrl&&meta.token===this.bridgeToken&&outdatedLocalBridge(this.connectionViews,meta.metadata?.bridgeVersion,pluginManifest.version)){
-   return new BridgeError(this.componentChoice()==='bundled'?'旧版连接找不到 Hermes，请在「全局设置 → Hermes 连接」点「修复连接」。':oldBridgeGuidance.join('。'),409,'local_bridge_outdated');
+   return new BridgeError(this.componentChoice()==='bundled'?'旧版连接找不到 Hermes，请在「'+bridgeSettingsPath+'」点「修复连接」。':oldBridgeGuidance.join('。'),409,'local_bridge_outdated');
   }
   const transient=service.state==='offline'&&(!localHermes(service)||
    ['gateway_offline','gateway_read','timeout','launcher_missing','launcher_failed','package_query_failed','package_alias_missing'].includes(localProblem(service)));
@@ -2814,7 +2814,7 @@ export default class HermesWorkbench extends Plugin {
   const offeredLocal=Boolean(code==='recovery_offline'&&report&&this.verifiedLocal(report));
   const desktopIssue=cause instanceof DesktopBridgeError?cause.code:undefined;
   const failed:BridgeInspection={url:this.bridgeUrl,...(desktopIssue?{desktopIssue}:{}),...(offeredLocal?{offeredLocal}:{}),bridgeAuthenticated:false,hermesReady:false,saveOutcome:'failed',
-   message:code==='recovery_offline'?'内置组件已就绪，正在等待 Hermes 服务。':cause instanceof DesktopBridgeError?cause.message:'本机配对未通过，请在「全局设置 → Hermes 连接」重新连接。',
+   message:code==='recovery_offline'?'内置组件已就绪，正在等待 Hermes 服务。':cause instanceof DesktopBridgeError?cause.message:'本机配对未通过，请在「'+bridgeSettingsPath+'」重新连接。',
    evidence:{checkedAt:new Date().toISOString(),code,reads:report?.evidence?.reads||[],companion:report?.evidence?.companion??null,...(localIssue?{localIssue}:{})}};
   this.settingsInspectionScopes.set(failed,{url:this.bridgeUrl,token:this.bridgeToken,connectionId:this.confirmedConnectionId});
   return failed;
@@ -3059,7 +3059,7 @@ export default class HermesWorkbench extends Plugin {
   this.startScreenshots();
   this.settingsDialog=new SettingsDialog(root.ownerDocument,{
    mountDiary:!onReturn?host=>mountDiarySettings(host,this.diaryTags,this.todoAssistant()):undefined,
-   mountScreenshot:!onReturn&&this.screenshots?host=>this.screenshots!.mount(host):undefined,
+   mountScreenshot:!onReturn&&this.screenshots?(host,openInbox)=>this.screenshots!.mount(host,openInbox):undefined,
    mountModels:!onReturn?host=>mountModelSettings(host,{
     pluginName:this.name,storage:this.workflowStorage,
     config:()=>({bridgeUrl:this.bridgeUrl,capabilityToken:this.bridgeToken}),
@@ -3160,7 +3160,7 @@ export default class HermesWorkbench extends Plugin {
    return;
   }finally{this.startingLocal=false;this.settingsDialog?.startupChanged(report);}
   if(report.bridgeAuthenticated&&['saved','bridge-only'].includes(report.saveOutcome||''))await this.refreshConnection();
-  else this.updateConnectionUI(false,Error(report.offeredLocal?'已找到本机 Hermes。请在「全局设置 → Hermes 连接」确认使用。':report.message));
+  else this.updateConnectionUI(false,Error(report.offeredLocal?'已找到本机 Hermes。请在「'+bridgeSettingsPath+'」确认使用。':report.message));
  }
  private async retryStatus(root:HTMLElement):Promise<void>{
   const button=root.querySelector<HTMLButtonElement>('[data-action="retry-connection"]');

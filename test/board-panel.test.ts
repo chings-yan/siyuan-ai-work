@@ -280,3 +280,25 @@ test('月末重复任务在分区连点两次只推进一期，列表中撤销�
   assert.deepEqual(f.item(),before);
   assert.equal(f.rows.length,1);
 });
+
+test('计划分区按计划日分列，今天列表含截止和逾期且不把过去的单独计划算进来',async t=>{
+  const f=await board(t,{deadline:''},false,false,5);
+  const [a,b,c,d,e]=f.rows.map(r=>r.id);
+  const m=f.state.items;
+  m[a].deadline=today;
+  m[b].due=dayOffset(-1);
+  Object.assign(m[c],{due:future,deadline:today});
+  m[d].due=today;
+  m[e].deadline=dayOffset(-1);
+  f.panel.refreshTasks();await new Promise(r=>setTimeout(r,540));await f.idle();
+  assert.match(f.get('[data-layout=board]').textContent!,/计划分区/);
+  assert.equal(f.get('[data-lane=today] strong').textContent,'今天及以前');
+  assert.equal(f.host.querySelectorAll('[data-lane=today] article').length,2);
+  assert.equal(f.host.querySelectorAll('[data-lane=unscheduled] article').length,2);
+  assert.equal(f.host.querySelectorAll('[data-lane=later] article').length,1);
+  await f.click('[data-layout=list]');
+  assert.match(f.get('[data-tab=today]').title,/计划.*截止.*逾期/);
+  await f.click('[data-tab=today]');
+  assert.equal(f.host.querySelectorAll('article').length,4);
+  assert.equal(f.info.writes,0);
+});

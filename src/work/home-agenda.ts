@@ -113,6 +113,7 @@ export class HomeAgenda {
     }catch{
       if(!current())return;
       this.days.clear();
+      options?.([],null);
       this.paint(today,'暂时无法读取日程。',true);
     }finally{
       if(current()){this.loading=false;this.el.setAttribute('aria-busy',String(this.saving));}

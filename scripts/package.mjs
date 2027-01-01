@@ -181,8 +181,8 @@ export async function prepareDistribution(root, tracked) {
   const policy = privateTree ? JSON.parse(await regularFile(join(root, 'internal/release-policy.json'))) : null;
   if (policy && (policy.id !== pkg.name || policy.version !== pkg.version || pkg.license !== policy.active ||
       policy.active !== 'AGPL-3.0-only')) throw new Error('Private package policy differs from project metadata');
-  // Exact public 0.4.95/0.4.96 license and resource pins from the reviewed AGPL candidate.
-  const publicReviewed = !policy && ['0.4.95', '0.4.96'].includes(pkg.version);
+  // Exact public 0.4.95–0.4.97 license and resource pins from the reviewed AGPL candidate.
+  const publicReviewed = !policy && ['0.4.95', '0.4.96', '0.4.97'].includes(pkg.version);
   const reviewed = policy ?? (publicReviewed ? {pins: {
     "LICENSE": "d8a6cc31abc16b6748c7a21f21611f5a1ec33f67d22ca23d7da1c19b95496bee",
     "THIRD-PARTY-NOTICES.md": "7eca376292f4779bad4db0cf9a5df7b73b0b3aea11031406d3d9a5a0c4399061",

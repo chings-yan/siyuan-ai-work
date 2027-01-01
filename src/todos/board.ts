@@ -14,7 +14,7 @@ export const boardGrip='<button type="button" data-to="move-card" data-grip aria
   '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" stroke-linecap="round" stroke-width="2.6"><path d="M6 4h.01M6 8h.01M6 12h.01M10 4h.01M10 8h.01M10 12h.01"/></svg></button>';
 
 export const boardSwitch='<div data-layout-switch role="group" aria-label="任务视图">'+
-  '<button type="button" data-to="layout" data-layout="board">分区</button>'+
+  '<button type="button" data-to="layout" data-layout="board" title="按计划日期分区，只有截止日期的任务列在待安排">计划分区</button>'+
   '<button type="button" data-to="layout" data-layout="list">列表</button>'+
   '<button type="button" data-to="layout" data-layout="plan">按计划日</button></div>';
 
@@ -47,7 +47,7 @@ export class TaskBoard {
       const page=this.pages[lane]+1,count=this.counts[lane],more=page*size<count,n=Math.min(size,count-(page-1)*size);
       const items=cards.slice(offset,offset+n).join('');
       offset+=n;
-      const label=taskLabels[lane];
+      const label=lane==='today'?'今天及以前':taskLabels[lane];
       const arrow=(next:boolean,enabled:boolean)=>'<button type="button" data-to="lane-page" data-step="'+(next?'next':'prev')+
         '" aria-label="'+label+(next?'下一页':'上一页')+'" '+(enabled?'':'disabled')+'>'+(next?'›':'‹')+'</button>';
       const pager=page>1||more?'<span data-lane-pages>'+arrow(false,page>1)+page+' / '+Math.ceil(count/size)+arrow(true,more)+'</span>':'';

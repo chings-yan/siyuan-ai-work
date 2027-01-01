@@ -41,6 +41,7 @@ export class HomeTodos {
   private group?:WorkGroupScope;
   private rows:Preview[]=[];
   private more=false;
+  private incomplete=false;
   private expanded=false;
   private loading=true;
   private failure=false;
@@ -121,7 +122,7 @@ export class HomeTodos {
     if(this.failure)return '<div role="status">任务暂时无法读取。<button type="button" data-page-action="todo-retry">重试</button></div>';
     if(this.loading && !this.rows.length)return '<div role="status">正在读取任务…</div>';
     const status=this.status?`<div role="status" class="sac-todo-status">${escape(this.status)}${this.undo?'<button type="button" data-page-action="todo-undo" '+(this.writing?'disabled':'')+'>撤销</button>':''}</div>`:'';
-    const message=this.more?`点「${allTasksLabel}」查找更早的任务。`:
+    const message=this.more?`尚未查完，可点「${allTasksLabel}」继续查看。`:
       this.view==='all'?(this.group?'本组':'')+(this.category!==undefined?'近 7 天没有新增且符合标签的未完成任务。':empty.all):
       this.category!==undefined?'没有符合标签的任务。':empty[this.view];
     const today=todayKey();
@@ -141,9 +142,13 @@ export class HomeTodos {
         ${when}<div class="sac-todo-owner">${meta?.source?'<button type="button" data-page-action="todo-origin" aria-label="查看来源" title="查看来源">来源</button>':''}${owner}${category&&category!==name&&category!==task.title?'<span class="sac-todo-category">#'+escape(category)+'</span>':''}</div>
       </div>`;
     }).join('');
-    const expand=rows&&(this.more||this.expanded&&this.rows.length>limit)?
-      '<button type="button" data-page-action="todo-expand" aria-expanded="'+this.expanded+'">'+(this.expanded?'收起任务':'展开更多任务')+'</button>':'';
-    return status+(rows || (status&&!this.more?'':'<div class="sac-todo-empty">'+message+'</div>'))+expand;
+    const expand=this.more&&!this.expanded||this.expanded&&this.rows.length>limit?
+      '<button type="button" data-page-action="todo-expand" aria-expanded="'+this.expanded+'">'+
+        (this.expanded?'收起任务':rows?'展开更多任务':'继续查找')+'</button>':'';
+    const hint=this.expanded&&this.more&&rows?
+      '<div role="status" class="sac-todo-empty">已显示 '+this.rows.length+' 条，'+
+        (this.incomplete?'尚未查完':'还有更多')+'。点「'+allTasksLabel+'」继续查看。</div>':'';
+    return status+(rows || (status&&!this.more?'':'<div class="sac-todo-empty">'+message+'</div>'))+hint+expand;
   }
 
   private paint() {
@@ -191,9 +196,19 @@ export class HomeTodos {
       const state=await this.port.service.read();
       if(!current())return;
       const size=this.expanded?limit+20:limit;
-      const page=await projectTodos(this.port.service.kernel,state,{view,limit:size+1,category:this.category,group:this.group,
-        idRange:view==='all'?recentTaskIds():undefined},current);
+      const query={view,category:this.category,group:this.group,idRange:view==='all'?recentTaskIds():undefined};
+      const kernel=this.port.service.kernel;
+      const page=await projectTodos(kernel,state,{...query,limit:size+1},current);
       if(!current())return;
+      // Completed or removed native rows may consume the entire first scan.
+      // Continue once with the same snapshot and cursor, never scan to exhaustion.
+      if(page.next&&page.rows.length<=size){
+        const extra=await projectTodos(kernel,state,{...query,limit:size+1-page.rows.length,cursor:page.next},current);
+        if(!current())return;
+        page.rows.push(...extra.rows);
+        page.next=extra.next;
+      }
+      this.incomplete=!!page.next&&page.rows.length<=size;
       if(this.undo){
         const {task,workId}=this.undo,meta=state.items[task.id];
         // The preview only returns open tasks. A matching ID disproves our

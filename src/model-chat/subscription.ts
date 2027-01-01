@@ -1,3 +1,4 @@
+import {bridgeSettingsPath} from '../work/destinations.ts';
 import {BridgeError} from '../bridge.ts';
 
 export type SubscriptionAction='prepare'|'login'|'disconnect';
@@ -17,7 +18,7 @@ export async function subscriptionStep(origin:Pairing,client:SubscriptionPort,ac
     if(!saved||saved.bridgeUrl!==origin.bridgeUrl||saved.capabilityToken!==origin.capabilityToken)
       throw new BridgeError('连接已更换，请重新登录。',409,'reader_api_pairing_changed');
   }
-  if(!client.codexSubscription)throw new BridgeError('请先在「Hermes 连接」中修复连接。',404,'model_chat_unsupported');
+  if(!client.codexSubscription)throw new BridgeError('请先在「'+bridgeSettingsPath+'」中修复连接。',404,'model_chat_unsupported');
   await client.codexSubscription(action,signal);
   signal.throwIfAborted();
   if(action==='prepare')prepared.set(signal,{bridgeUrl:origin.bridgeUrl,capabilityToken:origin.capabilityToken});

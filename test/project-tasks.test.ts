@@ -753,6 +753,59 @@ test('项目标签只筛选任务预览，项目进度、完成核对和其他�
   assert.equal(f.stats.reads,1);
 });
 
+test('项目标签按已核对的原文计数，去掉已删、跨文档、跨笔记本和重复项，不重扫或读取未展示的正文',async()=>{
+  const f=fake(),counts=new Map<string,number|null>(),keys=new Set([work]);
+  f.make(1,{category:'阅读'});f.make(2,{category:'阅读'}).rootId=id(888);
+  f.make(3,{category:'阅读'}).box=id(889);
+  f.make(4,{category:'失效'});f.rows.delete(id(4));
+  f.make(5,{category:'阅读'},undefined,true);
+  f.make(6,{category:'学习',workId:other});
+  f.make(7,{category:'学习',workId:other}).rootId=id(890);
+  f.make(8,{category:'外部',workId:id(891)});
+  const links=f.kernel.links!,snapshot=structuredClone(f.state);
+  f.kernel.links=async ids=>[...await links(ids),f.rows.get(id(1))!,f.rows.get(id(8))!];
+  const pages=await taskCards(f.service,keys,current,undefined,keys,undefined,{category:'阅读',scope:new Set([work,other]),counts});
+  assert.equal(counts.get('阅读'),2);assert.equal(counts.get('学习'),1);
+  assert.equal(counts.get('失效'),0);assert.ok(!counts.has('外部'));
+  assert.deepEqual(pages.get(work)?.matched,{open:1,done:1});
+  assert.deepEqual(pages.get(work)?.rows.map(r=>r.task.id),[id(1)]);
+  assert.deepEqual(f.stats.links,[7]);assert.deepEqual(f.stats.titles,[1]);
+  assert.equal(f.stats.reads,1);assert.deepEqual(f.state,snapshot);assert.equal(f.stats.writes,0);
+});
+
+test('项目标签未加载部分不额外查询，待核对时不展示误导数字，读取失败也不沿用旧数字',async t=>{
+  const f=fake();
+  f.make(1,{category:'阅读'});
+  for(let n=2;n<400;n++)f.make(n,{workId:other,category:'学习'});
+  const dom=new JSDOM('<main><select data-project-tag></select><article data-work-card="'+work+'"><div data-work-id="'+work+'" data-project-summary></div></article></main>');
+  const root=dom.window.document.querySelector('main')!;
+  const ui=new ProjectTasks(root,f.service,undefined,'2026-12-30',current,()=>{},undefined,undefined,undefined,undefined,undefined,undefined,undefined,
+    {category:'阅读',scope:()=>new Set([work,other]),clear:()=>{}});
+  t.after(()=>{ui.dispose();dom.window.close();});
+  const field=root.querySelector('select')!;
+  const text=(tag:string)=>field.querySelector('option[value="'+tag+'"]')?.textContent;
+  await new Promise(r=>setTimeout(r,100));
+  assert.equal(field.value,'阅读');
+  assert.match(text('阅读')!,/1 项任务/);
+  assert.match(text('学习')!,/待核对/);assert.doesNotMatch(text('学习')!,/\d+ 项/);
+  assert.equal(f.stats.links.length,1);assert.ok(f.stats.links[0]<=128);assert.deepEqual(f.stats.titles,[1]);
+  assert.equal(root.querySelectorAll('[data-project-task]').length,1);
+  f.kernel.links=async()=>{throw Error('不可用');};
+  ui.refreshProject(work);await tick();
+  assert.equal(field.value,'阅读');assert.match(text('阅读')!,/待核对/);
+  assert.doesNotMatch(field.textContent!,/\d+ 项/);
+});
+
+test('项目链接已读但展示时任务移走，标签数不会沿用过期摘要',async()=>{
+  const f=fake(),counts=new Map<string,number|null>(),keys=new Set([work]);
+  f.make(1,{category:'阅读'});
+  const list=f.kernel.list;
+  f.kernel.list=async q=>{f.rows.get(id(1))!.rootId=other;return list(q);};
+  const pages=await taskCards(f.service,keys,current,undefined,keys,undefined,{category:'阅读',scope:keys,counts});
+  assert.equal(pages.get(work)?.rows.length,0);assert.equal(counts.get('阅读'),null);
+  assert.deepEqual(f.stats.links,[1]);assert.deepEqual(f.stats.titles,[1]);
+});
+
 test('预览页原地收起和展开子任务，保留内层展开状态，不重新读取标题',async t=>{
   const f=fake();f.make(1);f.make(2,{},1);f.make(3,{},2);
   const v=tab(t,f,false);await new Promise(r=>setTimeout(r,100));

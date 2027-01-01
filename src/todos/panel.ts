@@ -147,7 +147,8 @@ export class TodoPanel {
   private repeating=false;
   private planDay?:string;
   private week=0;
-  private undo?:NativeTodo;
+  private undo?:{task:NativeTodo;expected:TodoMeta|null};
+  private assignmentUndo?:{id:string;workId:string};
   private layout?:TodoSeed['layout'];
   private get workspace(){return !!this.ui.host&&!this.seed.compose&&!this.seed.workId;}
   private status:TaskStatus='open';
@@ -239,7 +240,7 @@ export class TodoPanel {
       <div data-settings hidden></div>
       <div data-main>
         <nav aria-label="任务筛选">${(Object.keys(labels) as TodoView[]).map(k=>
-          button('tab','<span class="to-symbol">'+viewIcons[k]+'</span><span>'+labels[k]+'</span>','data-tab="'+k+'"')).join('')}</nav>
+          button('tab','<span class="to-symbol">'+viewIcons[k]+'</span><span>'+labels[k]+'</span>','data-tab="'+k+'"'+(k==='today'?' title="'+taskLabels.todayHint+'"':''))).join('')}</nav>
         <div class="to-list">
           <div class="to-list-heading"><h2 data-view-title></h2>
             ${this.workspace?'':'<span data-list-label>筛选列表</span><select data-category-filter aria-label="筛选任务标签" hidden></select>'}<span data-view-count></span>
@@ -605,13 +606,15 @@ export class TodoPanel {
     this.get('[data-to=search]').setAttribute('aria-expanded',String(open));
   }
   private notice(text='',confirmation=false){
+    this.assignmentUndo=undefined;
     const status=this.get('[data-todo-notice]');
     status.toggleAttribute('data-confirmation',confirmation);
     status.textContent=text;
   }
-  private run(fn:()=>Promise<void>,write=false,edit?:HTMLFormElement){
+  private run(fn:()=>Promise<void>,write=false,edit?:HTMLFormElement,background=false){
     if(this.job || this.closed) return;
-    this.notice();
+    // Keep the receipt mounted through delayed transactions, including keyboard focus.
+    if(!background||!this.assignmentUndo&&!this.el.querySelector('[data-to=view-added]'))this.notice();
     this.el.setAttribute('aria-busy','true');
     this.writing=write;
     if(write)this.index=undefined;
@@ -674,7 +677,7 @@ export class TodoPanel {
     if(Array.isArray(roots) && roots.some(tracksRoot)) return this.requestRefresh();
     const items=this.state.items;
     if(!this.rows.length && !inbox && !scopes.length && !data.length)return;
-    if(this.undo && Array.isArray(roots) && roots.includes(this.undo.rootId))return this.requestRefresh();
+    if(this.undo && Array.isArray(roots) && roots.includes(this.undo.task.rootId))return this.requestRefresh();
     const relevant=data.some(tx=>Array.isArray(tx?.doOperations) && tx.doOperations.some((op:{id?:string;data?:unknown})=>
       (typeof op.id==='string' && Object.hasOwn(items,op.id)) || this.rows.some(r=>r.id===op.id) || (typeof op.data==='string' && op.data.includes('NodeListItem')
         && op.data.includes('subtype="t"') && (notebook || this.rows.some(r=>String(op.data).includes(r.id))))));
@@ -690,12 +693,7 @@ export class TodoPanel {
     this.refreshTimer=setTimeout(()=>{
       if(this.closed || this.parent || this.taskWindow || this.releaseChild || this.closeTags || this.selecting || this.job || this.shortcuts?.editing || this.el.querySelector('[data-edit]') || this.get('[data-main]').hidden) return;
       this.dirty=false;
-      // A delayed SiYuan transaction may arrive just after the save receipt.
-      const receipt=this.el.querySelector('[data-to=view-added]')?Array.from(this.get('[data-todo-notice]').childNodes):undefined;
-      this.run(async()=>{
-        await this.load(false);
-        if(receipt&&!this.closed)this.get('[data-todo-notice]').replaceChildren(...receipt);
-      });
+      this.run(()=>this.load(false),false,undefined,true);
     },450);
   }
   private showTools(tab?:'extract'|'daily'){
@@ -1088,7 +1086,10 @@ export class TodoPanel {
     const state=await this.api.read();
     if(this.closed || seq!==this.sequence) return;
     this.state=state;
-    if(this.undo?.undoRepeat&&!sameOccurrence(state.items[this.undo.id],this.undo.undoRepeat.after))this.undo=undefined;
+    if(this.assignmentUndo&&state.items[this.assignmentUndo.id]?.workId!==this.assignmentUndo.workId)
+      this.notice('任务归属已变化，无法撤销分配。');
+    const last=this.undo?.task;
+    if(last?.undoRepeat&&!sameOccurrence(state.items[last.id],last.undoRepeat.after))this.undo=undefined;
     if(!this.workspace)this.refreshCategories(state);
     if(first) this.stack=[undefined];
     if(!state.inbox && !this.notebooks.length) this.notebooks=await this.api.kernel.notebooks();
@@ -1425,7 +1426,9 @@ export class TodoPanel {
     await this.load(false);
     if(!this.rows.length&&this.stack.length>1){this.stack.pop();await this.load(false);}
     if(this.closed)return;
+    if(this.state?.items[task.id]?.workId!==workId)return this.notice('任务归属已变化，无法撤销分配。');
     this.notice('已分配到「'+destination.title+'」 ');
+    this.assignmentUndo={id:task.id,workId};
     const undo=this.ui.doc.createElement('button');
     undo.type='button';undo.dataset.to='undo-assign';undo.textContent='撤销';
     undo.onclick=event=>{
@@ -1435,7 +1438,7 @@ export class TodoPanel {
         // Recheck the assignment. Never undo through newly added dependencies.
         try{await this.api.reschedule(task,saved,{...saved,workId:undefined});}
         catch(error){
-          if(error instanceof PendingProjectMove)throw Error('任务已有新关联，请在编辑任务时确认是否移回收集箱。');
+          if(error instanceof PendingProjectMove)throw Error('撤销会解除 '+error.impact+'，请在编辑任务时确认是否移回收集箱。');
           throw error;
         }
         await this.load(false);
@@ -1916,8 +1919,9 @@ export class TodoPanel {
       }else this.boardUndo=undefined;
     }
     if(this.undo && !this.get('[data-todo-notice]').textContent){
-      const text=this.undo.advancedTo?esc(repeatReceipt(this.undo.advancedTo,this.undo.undoRepeat?.after.lastAction==='skip')):
-        (this.undo.undoReopen?'已恢复':'已完成')+'「'+esc(this.undo.title.slice(0,24))+'」';
+      const {task}=this.undo;
+      const text=task.advancedTo?esc(repeatReceipt(task.advancedTo,task.undoRepeat?.after.lastAction==='skip')):
+        (task.undoReopen?'已恢复':'已完成')+'「'+esc(task.title.slice(0,24))+'」';
       this.get('[data-todo-notice]').innerHTML=text+' '+button('undo','撤销');
     }
   }
@@ -2330,10 +2334,10 @@ export class TodoPanel {
     if(!result||this.closed)return;
     this.undo=this.boardUndo=undefined;
     const saved=result.saved;
-    if(canUndo && saved&&(saved.done||saved.advancedTo))this.undo={...saved};
+    if(canUndo && saved&&(saved.done||saved.advancedTo))this.undo={task:{...saved},expected:saved.undoRepeat?.after??m??null};
     // Restoring a checked marker must not complete another occurrence or
     // invoke focus/completion hooks a second time.
-    if(reopen&&saved&&!saved.done)this.undo={...saved,undoReopen:true};
+    if(reopen&&saved&&!saved.done)this.undo={task:{...saved,undoReopen:true},expected:m??null};
     if(saved&&!saved.undoChildren&&!this.dirty)this.index=index?.afterToggle(saved);
     await this.load(false);
     if(!this.rows.length && this.stack.length>1){this.stack.pop();await this.load(false);}
@@ -2505,11 +2509,11 @@ export class TodoPanel {
         case 'undo':{
           this.guardSearch();
           if(!this.undo)return;
-          const last=this.undo;
+          const {task:last,expected}=this.undo;
           this.undo=undefined;
           if(this.group)await this.verifyGroupWork(this.state?.items[last.id]?.workId,this.group);
           if(this.closed)return;
-          const saved=await this.api.toggle(last,this.group);
+          const saved=await this.api.toggle(last,this.group,expected);
           if(this.closed)return;
           if(!last.undoChildren&&!this.dirty)this.index=index?.afterToggle(saved);
           if(this.workspace)await this.load(false,last.id);

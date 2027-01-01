@@ -195,3 +195,16 @@ test('批量确认的已保存行仍能查看、失败重试，归属不随下�
  button.click();await tick();assert.deepEqual(viewed,[source,source]);
  assert.equal(h.writes.length,1);
 });
+
+test('发送前发现额度变化时保留输入，重选前无法再次提取',async t=>{
+  const {ChoiceRequired}=await import('../src/todos/assistant.ts');
+  const f=setup(t);let attempts=0;
+  f.assistant.extract=async()=>{attempts++;throw new ChoiceRequired();};
+  await f.pick('api');f.set('textarea','我编辑过的草稿');
+  f.click('[data-generate]');await tick();
+  assert.equal(f.get('textarea').value,'我编辑过的草稿');assert.match(f.root.textContent!,/重新选择/);
+  assert.equal(f.get('[data-generate]').disabled,true);
+  f.click('[data-generate]');assert.equal(attempts,1);
+  await f.pick('api');assert.equal(f.get('[data-generate]').disabled,false);
+  assert.equal(f.get('textarea').value,'我编辑过的草稿');
+});

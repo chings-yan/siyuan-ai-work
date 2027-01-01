@@ -2,6 +2,8 @@ import {test,type TestContext} from 'node:test';
 import {strict as assert} from 'node:assert';
 import {JSDOM} from 'jsdom';
 import {ShelfView,type ShelfCursor} from '../src/work/shelf-view.ts';
+import {ReadingShelf} from '../src/work/shelf.ts';
+import {defaultWorkspaceUi} from '../src/reader/ui-state.ts';
 import type {ShelfEntry,ShelfBook,ShelfState} from '../src/work/shelf.ts';
 
 const entry=(id:number,fields:Partial<ShelfEntry>={}):ShelfEntry=>({
@@ -31,6 +33,83 @@ function fixture(t:TestContext,home=false,cursor?:ShelfCursor,setOnShelf?:(e:She
   t.after(()=>{view.dispose();dom.window.close();});
   return {host,doc,dom,view,actions,opened,find,click,show,search,onOpen:(fn:()=>Promise<void>)=>{open=fn;}};
 }
+
+async function pagedShelf(t:TestContext,wait?:(n:number)=>Promise<void>){
+  const id=(n:number)=>'20260701000000-'+String(n).padStart(7,'0');
+  const items=Array.from({length:38},(_,i)=>({sourceId:id(100+i),workspaceId:id(i+1),material:'document',title:'文章 '+(i+1)}));
+  const disk=new Map<string,unknown>([
+    ['reader-shelf-v1',{schemaVersion:1,items:items.map((item,i)=>({...item,at:100-i}))}],
+    ['reader-books-v1',{schemaVersion:1,items:items.slice(1)}]
+  ]);
+  let active=0,peak=0;
+  const reads:number[]=[],indexes:string[]=[];
+  const shelf=new ReadingShelf({loadData:k=>{indexes.push(k);return disk.get(k);},saveData:()=>assert.fail()},async w=>{
+    const n=Number(w.slice(-7)),ui=defaultWorkspaceUi(w);
+    reads.push(n);peak=Math.max(peak,++active);
+    try{
+      await wait?.(n);
+      if(n===20){
+        ui.activeResource={kind:'pdf',attachmentDocumentId:id(301)};
+        ui.pdfPosition={attachmentDocumentId:id(301),page:28};
+      }else ui.sourcePosition={blockId:id(300),scrollTop:100,offset:0};
+      return ui;
+    }finally{active--;}
+  },async()=>assert.fail());
+  const session=shelf.start(null,false);
+  const f=fixture(t,false,undefined,async()=>{},{
+    search:session.search.bind(session),positions:session.positions?.bind(session)
+  });
+  const state=await session.next(()=>true);
+  f.view.update(state);
+  await tick();
+  return {...f,state,reads,indexes,id,get peak(){return peak;}};
+}
+
+test('我的书架和最近阅读只补查可见位置，翻回不重读，搜索与普通翻页打开同一 PDF',async t=>{
+  const f=await pagedShelf(t);
+  const shown=()=>f.host.querySelectorAll('[data-shelf-open]');
+  const range=(from:number,count:number)=>Array.from({length:count},(_,i)=>from+i);
+  assert.deepEqual(f.reads,range(2,18));
+  const before=f.indexes.length;
+  f.click('[data-shelf-next]');await tick();
+  assert.equal(shown().length,18);
+  assert.match(f.find('[data-shelf-open]').textContent!,/文章 20.*第 28 页/);
+  assert.equal(f.doc.activeElement,f.find('[data-shelf-open]'));
+  assert.match(f.find('.sac-shelf-nav').textContent!,/19–36.*共 37/);
+  assert.deepEqual(f.reads,range(2,36));
+  f.click('[data-shelf-open]');await tick();f.click('[data-shelf-prev]');await tick();
+  f.click('[data-shelf-mode=recent]');await tick();
+  assert.match(f.find('[data-shelf-open]').textContent!,/文章 1.*已保存位置/);
+  f.click('[data-shelf-next]');await tick();
+  assert.equal(f.host.querySelectorAll('[data-shelf-open]').length,18);
+  assert.ok([...shown()].every(row=>/已保存位置|第 28 页/.test(row.textContent!)));
+  assert.deepEqual(f.reads,[...range(2,36),1]);assert.equal(f.indexes.length,before);
+  f.click('[data-shelf-next]');await tick();
+  assert.deepEqual(f.reads,[...range(2,36),1,38]);assert.equal(f.indexes.length,before);
+  f.search('文章 20');await new Promise(resolve=>setTimeout(resolve,220));
+  assert.match(f.find('[data-shelf-open]').textContent!,/文章 20.*第 28 页/);
+  f.click('[data-shelf-open]');await tick();
+  assert.deepEqual(f.opened.map(e=>[e.workspaceId,e.kind,e.position]),[[f.id(20),'pdf','第 28 页'],[f.id(20),'pdf','第 28 页']]);
+  assert.ok(f.peak<=3);
+});
+
+test('书架快速翻页丢弃旧批次，返回可复用已读位置，释放后不继续读取或覆盖页面',async t=>{
+  let release!:()=>void;
+  const slow=new Promise<void>(done=>release=done);
+  const f=await pagedShelf(t,async n=>{if(n>=20)await slow;});
+  f.click('[data-shelf-next]');await tick();
+  assert.deepEqual(f.reads.slice(18),[20,21,22]);
+  f.click('[data-shelf-next]');await tick();
+  assert.ok(f.peak<=3);release();await tick();
+  assert.deepEqual(f.reads.slice(18),[20,21,22,38]);
+  assert.match(f.find('[data-shelf-open]').textContent!,/文章 38.*已保存位置/);
+  assert.equal(f.state.books[19].entries[0].position,undefined);
+  f.click('[data-shelf-prev]');await tick();
+  assert.match(f.find('[data-shelf-open]').textContent!,/文章 20.*第 28 页/);
+  assert.equal(f.reads.length,new Set(f.reads).size);
+  f.click('[data-shelf-mode=recent]');f.view.dispose();f.host.textContent='已释放';await tick();
+  assert.equal(f.host.textContent,'已释放');assert.ok(!f.reads.includes(1));
+});
 
 test('首页只展示前三个来源，标题和位置按文本显示，空态与书架入口独立',t=>{
   const f=fixture(t,true);

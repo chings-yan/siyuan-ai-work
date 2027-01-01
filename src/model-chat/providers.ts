@@ -2,7 +2,7 @@ import {mountModelDialog} from '../reader/generation-settings-styles.ts';
 import {ReaderProviderEditor} from '../reader/provider-editor.ts';
 import {ReaderModelApiSettingsSession} from '../reader/model-api-settings-session.ts';
 import {trapDialogKey} from '../work/dialog-focus.ts';
-import {hermesConnectionLabel} from '../work/destinations.ts';
+import {hermesConnectionLabel,pairActionLabel} from '../work/destinations.ts';
 
 export function openModelChatProviders(opener:HTMLElement,pluginName:string,
  config:()=>{bridgeUrl:string;capabilityToken?:string},onClose:(changed:boolean,openingCodex?:boolean)=>void,pair:()=>void,useCodex?:()=>void){
@@ -12,7 +12,7 @@ export function openModelChatProviders(opener:HTMLElement,pluginName:string,
   <header><h2>模型服务商</h2><button type="button" data-close>关闭</button></header>
   <div class="reader-generation-body" data-editor></div>
   <footer class="reader-generation-footer"><span>供模型对话和阅读模型使用</span>
-   <button type="button" data-pair aria-haspopup="dialog">${hermesConnectionLabel}</button></footer></section>`;
+   <button type="button" data-pair aria-haspopup="dialog">${config().capabilityToken?hermesConnectionLabel:pairActionLabel}</button></footer></section>`;
  const unmount=mountModelDialog(root,pluginName);
  const session=new ReaderModelApiSettingsSession(config),area=root.querySelector<HTMLElement>('[data-editor]')!;
  const dismiss=root.querySelector<HTMLButtonElement>('[data-close]')!;

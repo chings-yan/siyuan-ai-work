@@ -1,3 +1,4 @@
+import {bridgeSettingsPath} from './work/destinations.ts';
 import {interruptedRead} from './transport.ts';
 import type {PdfMapScope,PdfPageSpan} from '../scripts/reader-map-passages.mjs';
 import {isModelChatTarget,isModelChatReasoning,type ModelChatTarget,type ModelChatReasoning,type ModelChatCatalog,type ModelBilling} from './model-chat/contracts.ts';
@@ -174,7 +175,7 @@ const safeNewError:Record<string,string> = {
   reader_hermes_unverified:'Hermes 的生成结果无法核验，请核对原请求',
   reader_hermes_unsupported:'此 Hermes 版本没有提供所选阅读模型的生成接口',
   reader_hermes_unavailable:'Hermes 的生成请求尚未确认，请在原请求中核对结果',
-  hermes_bots_unconfigured:'请在「Hermes 连接」中连接本机 Hermes 或已配置的 Hermes Serve',
+  hermes_bots_unconfigured:'请在「'+bridgeSettingsPath+'」中连接本机 Hermes 或已配置的 Hermes Serve',
   hermes_bots_offline:'Hermes 群聊服务未连接，请打开 Hermes 后重新查找',
   hermes_bots_auth:'Hermes 尚未授权访问群聊，请核对当前连接',
   hermes_bots_unsupported:'当前 Hermes 网关未提供群聊能力，请核对 Hermes 版本',
@@ -443,7 +444,7 @@ export class HermesBridgeClient {
     if(!response.ok){
       const remoteCode=data?.error?.code;
       if(botRoom&&response.status===401&&remoteCode==='unauthorized')
-        throw new BridgeError('Bridge 拒绝了当前配对，请在全局设置的「Hermes 连接」中核对原连接',401,'auth_failed');
+        throw new BridgeError('Bridge 拒绝了当前配对，请在「'+bridgeSettingsPath+'」中核对原连接',401,'auth_failed');
       if(botRoom&&response.status===403&&remoteCode==='origin_denied')
         throw new BridgeError('Bridge 未允许当前思源来源，请核对配套连接',403,'auth_failed');
       const missingGroupRoute=response.status===404&&!Object.hasOwn(safeNewError,remoteCode??'') || response.status===403&&remoteCode==='document_scope_required';
@@ -467,11 +468,11 @@ export class HermesBridgeClient {
           throw new BridgeError('连接超时。请检查网络后重新登录。',504,'chat_codex_timeout');
         if(error.status===404&&!Object.hasOwn(safeNewError,error.code??'')||error.code==='document_scope_required')
           throw new BridgeError(path==='/model-chat/subscription'?
-            '请打开「全局设置 → Hermes 连接」检查连接，点「修复连接」或在「地址与配对」中选「使用内置连接」。':
+            '请打开「'+bridgeSettingsPath+'」检查连接，点「修复连接」或在「地址与配对」中选「使用内置连接」。':
             '当前本机 Bridge 尚无模型对话接口，请更新配套 Bridge。',404,'model_chat_unsupported');
         if(error.code==='auth_failed'||error.code==='unauthorized'||error.code==='origin_denied')throw new BridgeError('本机 Bridge 配对未通过，请核对已保存的连接。',error.status,'auth_failed');
         if(Object.hasOwn(safeNewError,error.code??''))throw new BridgeError(safeNewError[error.code!],error.status,error.code);
-        if(error.status===401||error.status===403)throw new BridgeError('请在「全局设置 → Hermes 连接」中核对本机 Bridge 配对。',error.status,'auth_failed');
+        if(error.status===401||error.status===403)throw new BridgeError('请在「'+bridgeSettingsPath+'」中核对本机 Bridge 配对。',error.status,'auth_failed');
       }
       throw new BridgeError('未收到本机 Bridge 的完整答复，请核对连接。',503,'model_chat_unavailable');
     }

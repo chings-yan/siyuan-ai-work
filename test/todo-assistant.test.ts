@@ -35,14 +35,14 @@ test('同名同连接的订阅变为按量时，截图及任务助手都在请�
   assert.ok(calls.every(c=>!c.url.endsWith('/turn')&&!c.url.includes('vision')));
 });
 
-test('catalog is explicit, filters agent gateways and exposes only a paired model key and caption',async t=>{
+test('catalog is explicit, filters agent gateways and exposes only a paired model key, caption and billing declaration',async t=>{
   const {ai,signal,config,calls}=fixture(t);
   config.documentRootId='';
   assert.equal(calls.length,0);
   const choices=await ai.catalog('api',signal);
   assert.equal(choices.length,1);
   const [choice]=choices;
-  assert.deepEqual(Object.keys(choice).sort(),['key','kind','label']);
+  assert.deepEqual(Object.keys(choice).sort(),['billing','key','kind','label']);
   assert.match(choice.key,/^[0-9a-f]{64}$/);
   assert.match(choice.label,/本机模型/);
   assert.ok(!JSON.stringify(choices).includes(token));
@@ -193,4 +193,44 @@ test('diary turns send only changed paragraphs, reject mismatched rows and never
   state.models=[];
   await assert.rejects(ai.diaryTags(choice,rows,signal));
   assert.equal(calls.filter(x=>x.url.endsWith('/turn')).length,2);
+});
+
+test('保存并恢复后，同一连接的额度改变、旧版缺失或记录损坏都不能发送任何模型请求',async t=>{
+  const {ai,state,signal,calls}=fixture(t);
+  state.billing={[api.identity]:'plan'};
+  const [selected]=await ai.catalog('api',signal);
+  const saved=JSON.parse(JSON.stringify(selected));
+  const old={kind:saved.kind,key:saved.key,label:saved.label};
+  const vision={kind:'vision' as const,system:'system',prompt:'prompt'};
+  const ocr={...vision,kind:'ocr' as const,ocrText:'模拟的文字'};
+  for(const billing of ['metered','local',undefined]){
+    state.billing=billing?{[api.identity]:billing}:undefined;
+    for(const choice of [saved,old,{...old,billing:'invalid'}]){
+      await assert.rejects(ai.screenshotModel(choice,signal),/重新选择/);
+      await assert.rejects(ai.screenshotTurn(choice,vision,'png',signal),/重新选择/);
+      await assert.rejects(ai.screenshotTurn(choice,ocr,'',signal),/重新选择/);
+      await assert.rejects(ai.diaryTags(choice,['模拟的日记'],signal),/重新选择/);
+      await assert.rejects(ai.brief(choice,[{title:'本地清单'}],today,signal),/重新选择/);
+      await assert.rejects(ai.extract(choice,'模拟的草稿',today,signal),/重新选择/);
+    }
+  }
+  assert.ok(calls.every(c=>!c.init.body));
+  assert.equal(saved.billing,'plan');
+  state.billing={[api.identity]:'metered'};
+  const [confirmed]=await ai.catalog('api',signal);
+  assert.equal(confirmed.key,saved.key);
+  assert.deepEqual(await ai.extract(JSON.parse(JSON.stringify(confirmed)),'模拟的草稿',today,signal),[]);
+  assert.equal(calls.filter(c=>c.init.body).length,1);
+});
+
+test('明确选过未标注额度的 API 和 Codex 可恢复，旧记录即使当前未标注也须重选',async t=>{
+  const {ai,signal,calls}=fixture(t);
+  for(const kind of ['api','codex'] as const){
+    const [model]=await ai.catalog(kind,signal);
+    const saved=JSON.parse(JSON.stringify(model));
+    const {billing,...legacy}=saved;
+    await assert.rejects(ai.extract(legacy,'草稿',today,signal),/重新选择/);
+    await ai.extract(saved,'草稿',today,signal);
+  }
+  assert.equal(calls.filter(c=>c.init.body).length,2);
 });

@@ -1,4 +1,4 @@
-import type {AiChoice} from './assistant.ts';
+import {ChoiceRequired,confirmedChoice,savedChoice,type AiChoice} from './assistant.ts';
 import {ReminderNotSent,type ReminderTarget} from './hermes.ts';
 import type {TodoService} from './service.ts';
 import {deadlineOf,todayTime} from './timing.ts';
@@ -29,6 +29,7 @@ interface Options {
 function choice<T extends AiChoice|ReminderTarget>(v:T,kinds:string[]):T{
   if(!v || !kinds.includes(v.kind) || typeof v.label!=='string'|| !v.label.trim() || v.label.length>256 ||
     /[\x00-\x1f\x7f]/.test(v.label) || typeof v.key!=='string' || !/^[a-f0-9]{64}$/.test(v.key))throw Error('请选择有效的模型或接收会话。');
+  if(v.kind==='api'||v.kind==='codex')return savedChoice(v) as T;
   return {kind:v.kind,label:v.label,key:v.key} as T;
 }
 function checked(plan:DailyPlan):DailyPlan{
@@ -167,11 +168,18 @@ export class TodoDaily {
           if(batch.more)this.o.local('请在「今天」里继续查看任务。');
           finish(batch.more?'已达到单次读取上限。':noDueTasks);return;
         }
-        let text=list(batch.items,batch.more,day),fallback=false;
+        let text=list(batch.items,batch.more,day),fallback='';
         if(plan.model){
           let brief='';
-          try{brief=await this.o.brief(batch.root,plan.model,batch.items,day,ctrl.signal);}
-          catch{fallback=true;}
+          try{
+            if(!confirmedChoice(plan.model))throw new ChoiceRequired();
+            brief=await this.o.brief(batch.root,plan.model,batch.items,day,ctrl.signal);
+          }catch(error){
+            if(error instanceof ChoiceRequired){
+              fallback=plan.model.reselect?'AI 简报已暂停。':'AI 简报已暂停，请在「每日提醒」核对额度并重新选择模型。';
+              plan.model={...plan.model,reselect:true};
+            }else fallback='AI 暂不可用。';
+          }
           if(!live())return;
           const current=await this.collect();
           if(!live())return;
@@ -181,7 +189,7 @@ export class TodoDaily {
           }
           if(brief)text='今日简报 · '+day+'\n'+brief+'\n\n'+text;
         }
-        if(plan.channel!=='hermes' || fallback)this.o.local((fallback?'AI 暂不可用，以下为本地任务。\n':'')+text);
+        if(plan.channel!=='hermes' || fallback)this.o.local((fallback?fallback+'以下为本地任务。\n':'')+text);
         if(plan.target && !fallback && live()){
           try{await this.o.send(plan.target,text,ctrl.signal);}
           catch(error){
@@ -191,7 +199,7 @@ export class TodoDaily {
             finish(notice);return;
           }
         }
-        finish(fallback?'AI 暂不可用，仅在本机提醒。':'已提醒。');
+        finish(fallback?fallback+'仅在本机提醒。':'已提醒。');
       }catch{
         if(live())this.o.local('任务读取未完成，请打开「今天」核对。');
         finish('提醒未完成，请手动核对。');

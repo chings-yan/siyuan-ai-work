@@ -72,6 +72,19 @@ function fixture(t:TestContext,withScenes=false,dailyNotes?:import('../src/work/
   return {page,root,doc,dom,counts,data,opens,el,click,column,writes,drag,kernel,api,agenda,tasks,
     pause(pending:Promise<void>){wait=pending;},failRead:()=>{failRead=true;},failWrite:()=>{failWrite=true;},async show(){await page.refresh();await tick();}};
 }
+test('日历标签不计已移走的原文，读取失败保留选择并把旧数字改为待核对',async t=>{
+  const f=fixture(t);
+  f.data.items[taskA].category='阅读';f.data.items[taskD].category='阅读';
+  f.tasks.find(t=>t.id===taskD)!.rootId='other';
+  await f.show();
+  const field=f.el('[data-agenda-category]') as HTMLSelectElement;
+  assert.match(field.textContent!,/#阅读 · 1 项任务/);
+  field.value='阅读';field.dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));await tick();
+  f.failRead();f.page.refreshHomeCalendar();await tick();
+  assert.equal(field.value,'阅读');assert.match(field.selectedOptions[0].textContent!,/待核对/);
+  assert.doesNotMatch(field.textContent!,/\d+ 项/);
+});
+
 test('首页默认展示当月，和任务共用一次设置读取。空白、新增、编辑及完整日历均带上所选日期',async t=>{
   const f=fixture(t);await f.show();
   assert.equal(f.counts.history,0);assert.equal(f.counts.journal,1);

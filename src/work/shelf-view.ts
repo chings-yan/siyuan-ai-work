@@ -22,6 +22,7 @@ interface ShelfActions {
   open(entry:ShelfEntry,review?:ShelfReview):Promise<void>;
   review?:ShelfPort['review'];
   search?:Search;
+  positions?:ReturnType<ShelfPort['start']>['positions'];
   current?():boolean;
   ready?():void;
   more():void;
@@ -213,13 +214,22 @@ export class ShelfView {
     return buttons+(result.unavailable||this.reviewError===key?
       '<button type="button" data-shelf-review-retry>复习记录暂不可用 · 重试</button>':'');
   }
-  private loadReviews(visible:ShelfBook[]){
+  private async loadDetails(visible:ShelfBook[]){
     const read=this.actions.review;
-    if(!read)return;
+    const positions=!this.home&&!this.query&&this.actions.positions;
+    if(!read&&!positions)return;
     const version=++this.resultsVersion;
     const current=()=>!this.disposed&&this.resultsVersion===version&&(this.actions.current?.()??true);
-    const slots=Array.from(this.results.querySelectorAll<HTMLElement>('[data-shelf-reviews]'));
     const entries=new Map(visible.flatMap(b=>b.entries.map(e=>[identity(e),e] as const)));
+    if(positions){
+      const rows=Array.from(this.results.querySelectorAll<HTMLElement>('[data-shelf-entry]'));
+      const shown=rows.map(row=>entries.get(row.dataset.shelfEntry!)).filter((e):e is ShelfEntry=>!!e);
+      const changed=await positions(shown,current);
+      if(!current())return;
+      if(changed){this.paint();return;}
+    }
+    if(!read)return;
+    const slots=Array.from(this.results.querySelectorAll<HTMLElement>('[data-shelf-reviews]'));
     const keys=new Set(slots.map(slot=>slot.dataset.shelfReviews!));
     for(const key of this.reviews.keys())if(!keys.has(key))this.reviews.delete(key);
     const worker=async()=>{
@@ -332,7 +342,7 @@ export class ShelfView {
       ${this.feedback?`<div class="sac-shelf-note" role="status">${safe(this.feedback)}</div>`:''}
       ${note?`<div class="sac-shelf-note" role="status">${note}</div>`:''}
       ${this.home||loading&&!matches.length?'':this.pager(start,matches.length,more,!!(loading||problem))}`;
-    if(!loading&&!this.opening)this.loadReviews(visible);
+    if(!loading&&!this.opening)void this.loadDetails(visible);
     else ++this.resultsVersion;
     if(restore){
       const entry=restore.closest<HTMLElement>('[data-shelf-entry]')?.dataset.shelfEntry;

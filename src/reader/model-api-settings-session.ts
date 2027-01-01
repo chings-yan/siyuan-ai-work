@@ -1,3 +1,4 @@
+import {bridgeSettingsPath} from '../work/destinations.ts';
 import {
   BridgeError, checkedBridgeUrl, createBridgeClient,
   type BridgeConfig, type ReaderApiProviders, type ReaderApiProviderChange,
@@ -22,11 +23,11 @@ export function providerAccessIssue(error:unknown):string|undefined {
   // manually entered models when only the directory route is missing.
   if(error.code==='reader_api_unsupported'||error.code==='reader_api_models_auth')return;
   if(error.code==='reader_api_pairing_changed')return '本机配对已变化，请重新读取服务商。';
-  if(error.code==='invalid_bridge_url')return '本机地址无效，请在「Hermes 连接」中核对后重新读取。';
+  if(error.code==='invalid_bridge_url')return '本机地址无效，请在「'+bridgeSettingsPath+'」中核对后重新读取。';
   if(error.code==='reader_api_conflict'||error.status===409)return '服务商设置已变化，请重新读取后再编辑。';
-  if(error.code==='reader_bridge_unpaired')return '请先在「全局设置 → Hermes 连接」中配对本机 Bridge，再重新读取服务商。';
+  if(error.code==='reader_bridge_unpaired')return '请先在「'+bridgeSettingsPath+'」中配对本机 Bridge，再重新读取服务商。';
   if(error.code==='auth_failed'||error.status===401||error.status===403)
-    return '本机 Bridge 拒绝了配对凭证。请在「全局设置 → Hermes 连接」中核对后重新读取。';
+    return '本机 Bridge 拒绝了配对凭证。请在「'+bridgeSettingsPath+'」中核对后重新读取。';
 }
 
 /** A revision belongs to the Bridge that issued it. Another Bridge may have the same number. */
@@ -44,7 +45,7 @@ export class ReaderModelApiSettingsSession {
   private pairing(): Required<Pairing> {
     if (this.lifetime.signal.aborted) throw Error('阅读模型设置已关闭');
     const {bridgeUrl,capabilityToken}=this.config();
-    if (!capabilityToken) throw new BridgeError('请先在「全局设置 → Hermes 连接」中配对本机 Bridge，再配置模型 API',401,'reader_bridge_unpaired');
+    if (!capabilityToken) throw new BridgeError('请先在「'+bridgeSettingsPath+'」中配对本机 Bridge，再配置模型 API',401,'reader_bridge_unpaired');
     return {bridgeUrl:checkedBridgeUrl(bridgeUrl),capabilityToken};
   }
 

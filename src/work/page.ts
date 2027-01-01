@@ -536,7 +536,8 @@ export class WorkPage {
       work:workId=>this.show({kind:'detail',workId}),
       // Activating Reader hides this page before the native tab finishes opening.
       open:(entry,review)=>port.open(entry,()=>!this.disposed&&this.route===route,review),
-      review:port.review,search:session.search?.bind(session),current,ready:()=>this.restoreReadingPosition(true),
+      review:port.review,search:session.search?.bind(session),positions:session.positions?.bind(session),
+      current,ready:()=>this.restoreReadingPosition(true),
       more:()=>void next(),refresh:()=>void this.refresh()
     },cursor);
     let state:ShelfState={books:[],more:true,loading:false};

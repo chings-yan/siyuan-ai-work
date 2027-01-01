@@ -1,5 +1,5 @@
 import {textModelPicker} from '../todos/text-model-picker.ts';
-import {choiceDisplay,type AiChoice,type TodoAssistant} from '../todos/assistant.ts';
+import {ChoiceRequired,confirmedChoice,sameChoice,savedChoice,type AiChoice,type TodoAssistant} from '../todos/assistant.ts';
 import {taskLabels,taskReceipt} from '../todos/labels.ts';
 import type {TodoService} from '../todos/service.ts';
 import type {TodoRef} from '../todos/types.ts';
@@ -43,13 +43,21 @@ export function shortcut(e:KeyboardEvent){
 }
 const unavailable='请在 Windows 版思源主窗口中使用快捷截图。';
 const conflict='该快捷键已被占用或系统不允许注册，请更换组合键。';
-const stale='模型或连接已变更，请在「快捷截图」重新选择。';
+const stale='请在「全局设置 → 快捷截图」核对额度来源并重新选择模型。';
+const needsInbox='请在「默认保存位置」核对任务收集箱，确保文档和笔记本可用。';
+async function readyInbox(service:TodoService){
+  try{
+    const {inbox}=await service.read();
+    if(!inbox)return;
+    const doc=await service.kernel.document(inbox.id);
+    if(doc?.id===inbox.id&&(!inbox.box||doc.box===inbox.box))return inbox;
+  }catch{/* An unreadable inbox is never permission to create another one. */}
+}
 function currentChoice(models:AiChoice[],choice:AiChoice){
-  const prior=choiceDisplay.get(choice);
-  return models.find(m=>m.kind===choice.kind&&m.key===choice.key&&m.label===choice.label&&
-    (!prior||prior.billing===choiceDisplay.get(m)?.billing));
+  return models.find(m=>sameChoice(choice,m)&&confirmedChoice(m));
 }
 function errorMessage(e:unknown){
+  if(e instanceof ChoiceRequired)return stale;
   if(e instanceof BridgeError)return e.message;
   const code=(e as {code?:string})?.code;
   if(code==='MODEL_OUTPUT_INVALID')return '模型没有返回可核对的任务，请缩小选区。';
@@ -76,6 +84,8 @@ export class ScreenshotController {
   private scope='';
   private stopped=false;
   private problem='';
+  private restoring?:Promise<void>;
+  private settingsView?:ReturnType<typeof mountSettings>;
   constructor(private options:Options){}
   start(){
     if(this.savedKey||this.stopped)return;
@@ -85,19 +95,27 @@ export class ScreenshotController {
       if(!this.workspace)return;
       this.scope=journalId([this.options.name,this.workspace]);
       this.savedKey='duxing-shot-v1-'+this.scope;
-      const p=JSON.parse(win.localStorage.getItem(this.savedKey)||'null');
+      const raw=win.localStorage.getItem(this.savedKey);
+      const p=JSON.parse(raw||'null');
       if(!p||typeof p.enabled!=='boolean'||!validKey(p.key))return;
       const c=p.choice;
       if(!c||!['api','codex'].includes(c.kind)||!/^[a-f0-9]{64}$/.test(c.key)||typeof c.label!=='string'||c.label.length>256)return;
-      this.pref={enabled:p.enabled,key:p.key,choice:{kind:c.kind,key:c.key,label:c.label}};
-      if(this.pref.enabled)this.bind(this.pref);
-    }catch{
-      if(this.pref.enabled){
-        this.pref.enabled=false;
-        try{this.options.window.localStorage.setItem(this.savedKey,JSON.stringify(this.pref))}catch{/* storage unavailable */}
-        this.options.report(this.problem||unavailable);
+      const choice=savedChoice(c);
+      this.pref={enabled:false,key:p.key,choice};
+      if(!confirmedChoice(choice)){
+        this.problem=stale;
+        if(p.enabled){
+          this.save(this.pref,stale);
+          this.options.report(stale);
+        }
+        return;
       }
-    }
+      if(p.enabled)this.restoring=readyInbox(this.options.service).then(inbox=>{
+        if(this.stopped||win.localStorage.getItem(this.savedKey)!==raw)return;
+        const result=this.save({...this.pref,enabled:!!inbox},inbox?'':needsInbox);
+        if(!result.enabled)this.options.report(result.message);
+      }).catch(()=>{this.problem=unavailable;}).finally(()=>{this.restoring=undefined;});
+    }catch{/* Invalid or unavailable local settings leave the shortcut disabled. */}
   }
   private release(){
     this.active?.abort.abort();this.active=undefined;
@@ -126,11 +144,12 @@ export class ScreenshotController {
       this.port=port;this.problem='';
     }catch(e){if(String(e).includes('CONFLICT'))this.problem=conflict;throw e}
   }
-  private save(next:Pref){
-    if(this.stopped||!this.savedKey)return unavailable;
+  private save(next:Pref,problem=''){
+    if(this.stopped||!this.savedKey)return {enabled:false,message:unavailable};
+    if(next.choice)next={...next,choice:savedChoice(next.choice)};
     try{
       if(next.enabled)this.bind(next);
-      else{this.problem='';this.release()}
+      else{this.problem=problem;this.release()}
     }catch{
       next={...next,enabled:false};
       this.release();
@@ -140,21 +159,36 @@ export class ScreenshotController {
       this.options.window.localStorage.setItem(this.savedKey,JSON.stringify(next));
     }catch{
       this.pref.enabled=false;this.release();
-      return '无法保存本机设置，快捷键已释放。';
+      this.problem='无法保存本机设置，快捷键已释放。';
     }
-    return next.enabled?'已启用 '+next.key:this.problem||'已关闭，快捷键已释放。';
+    return {enabled:this.pref.enabled,message:this.pref.enabled?'已启用 '+next.key:this.problem||'已关闭，快捷键已释放。'};
+  }
+  private pause(choice:AiChoice){
+    if(!this.pref.enabled||!this.pref.choice||!sameChoice(this.pref.choice,choice))return;
+    // Leave the current result visible. The native window and shortcut share
+    // a binding, so release it on dismissal, not while displaying the reason.
+    const blocked:AiChoice={...choice,reselect:true};
+    this.pref={...this.pref,enabled:false,choice:blocked};this.problem=stale;
+    try{this.options.window.localStorage.setItem(this.savedKey,JSON.stringify(this.pref));}
+    catch{/* Keep this binding suspended even if storage becomes unavailable. */}
+    this.settingsView?.pause(choice,blocked);
   }
   private event(e:ShotEvent,port:Binding,choice:AiChoice){
     if(e.type==='failed'){this.options.report('无法打开框选窗口，请检查桌面权限。');return}
     if(e.type==='cancel'){
-      if(e.id===this.active?.id){this.active.abort.abort();this.active=undefined}
+      if(e.id===this.active?.id){
+        this.active.abort.abort();this.active=undefined;
+        if(!this.pref.enabled)this.release();
+      }
       return;
     }
-    if(e.type==='capture'&&!this.active&&e.png){
+    if(e.type==='capture'&&this.pref.enabled&&!this.active&&e.png){
       const s:Session={id:e.id,abort:new AbortController()};
       this.active=s;
       void this.analyze(s,port,choice,e.png).catch(error=>{
-        if(this.active===s)port.update(s.id,{type:'result',title:'未添加任务',message:errorMessage(error)});
+        if(this.active!==s)return;
+        if(error instanceof ChoiceRequired)this.pause(choice);
+        port.update(s.id,{type:'result',title:'未添加任务',message:errorMessage(error)});
       });
     }else if(this.active?.id===e.id&&this.active.ready&&!this.active.busy){
       if(e.type==='confirm'&&Array.isArray(e.rows))void this.confirm(this.active,port,e.rows);
@@ -197,8 +231,8 @@ export class ScreenshotController {
     const send=(state:object)=>{signal.throwIfAborted();port.update(s.id,state)};
     const progress=(title:string)=>send({type:'progress',title,message:choice.label});
     progress('正在核对模型…');
-    const {inbox}=await this.options.service.read();
-    if(!inbox)return send({type:'result',title:'请先设置收集箱',message:'打开工作台的收集箱，选择存放任务的笔记本。'});
+    const inbox=await readyInbox(this.options.service);
+    if(!inbox)return send({type:'result',title:'请先设置收集箱',message:needsInbox});
     const assistant=this.options.assistant(inbox.id);
     const model=await assistant.screenshotModel(choice,signal);
     signal.throwIfAborted();
@@ -224,7 +258,7 @@ export class ScreenshotController {
     if(!batch.drafts.length)return send({type:'result',title:'没有可添加的任务',message:'请框选包含明确任务要求的内容。'});
     const [projects,tags,models]=await Promise.all([this.options.projects(signal),this.options.tags(),assistant.catalog(choice.kind,signal)]);
     const current=currentChoice(models,choice);
-    if(!current)return send({type:'result',title:'未添加任务',message:stale});
+    if(!current)throw new ChoiceRequired();
     const rows=batch.drafts.map(localCandidate);
     // Confirmation only needs the original row IDs. Discard model text and evidence here.
     s.ready={projects,tags,inbox,choice:current,batch:{batchId:batch.batchId,drafts:rows.map(({id})=>({id}))}};
@@ -255,7 +289,10 @@ export class ScreenshotController {
     };
     try{
       const models=await this.options.assistant(inbox.id).catalog(choice.kind,signal);
-      if(!currentChoice(models,choice))return result('未添加任务',stale);
+      if(signal.aborted)return;
+      if(!this.pref.enabled||!currentChoice(models,choice)){
+        this.pause(choice);return invalid(stale);
+      }
       const selected=new Set([...plan.category.values()].filter(Boolean));
       if(selected.size){
         const available=await this.options.tags();
@@ -283,10 +320,25 @@ export class ScreenshotController {
         (problem.status==='project-changed'?'项目已变更，已停止添加。':'未能核对写入结果，已停止。请查看思源任务，勿重复提交。'):'已有相同名称、归属和时间的任务。',receipts);
     }catch{result('无法确认添加结果','请在思源中核对，勿重复提交。')}
   }
-  mount(host:HTMLElement){return mountSettings(host,this.pref,this.problem,this.options,p=>this.save(p))}
+  mount(host:HTMLElement,openInbox?:()=>void){
+    let closed=false,view:ReturnType<typeof mountSettings>|undefined;
+    const show=()=>{
+      if(!closed&&!this.stopped)this.settingsView=view=mountSettings(host,this.pref,this.problem,this.options,(p,reason)=>this.save(p,reason),openInbox);
+    };
+    if(this.restoring){
+      host.textContent='正在核对收集箱…';
+      void this.restoring.then(show);
+    }else show();
+    return ()=>{
+      if(closed)return;
+      closed=true;view?.dispose();host.replaceChildren();
+      if(this.settingsView===view)this.settingsView=undefined;
+    };
+  }
 }
 
-function mountSettings(host:HTMLElement,initial:Pref,problem:string,opt:Options,save:(pref:Pref)=>string){
+function mountSettings(host:HTMLElement,initial:Pref,problem:string,opt:Options,
+  save:(pref:Pref,reason?:string)=>{enabled:boolean;message:string},openInbox?:()=>void){
   host.innerHTML=`<h3>快捷截图转任务</h3>
     <label class="sac-shot-toggle"><input type="checkbox" data-shot="enabled"> 启用快捷截图</label>
     <p>Windows 版思源运行时，在任何应用按快捷键，拖动框选同一屏幕上的文字。取消或按 Esc 退出。</p>
@@ -299,24 +351,51 @@ function mountSettings(host:HTMLElement,initial:Pref,problem:string,opt:Options,
       <p>核对并点击「添加」后才写入思源。不选项目时添加到收集箱。截图和识别原文不存档，不监听剪贴板。</p>
       <button type="button" class="sac-settings-primary" data-shot="save">保存并启用</button>
     </div>
-    <p role="status" data-shot="status"></p>`;
+    <p role="status" data-shot="status"></p>
+    <button type="button" data-shot="inbox" hidden>前往任务收集箱设置</button>`;
   const q=<T extends HTMLElement>(name:string)=>host.querySelector<T>('[data-shot="'+name+'"]')!;
   const enabled=q<HTMLInputElement>('enabled');
   const fields=q('fields'),status=q('status'),keyLabel=q('key'),button=q<HTMLButtonElement>('save'),record=q('record');
-  let key=initial.key,recording=false,previous=initial.choice;
+  const inbox=q('inbox');
+  inbox.onclick=()=>openInbox?.();
+  let key=initial.key,recording=false,previous=initial.choice,revision=0,checking=false;
   const model=textModelPicker(q('model'),'截图模型',opt.assistant(),choice=>{keyText();say(choice?'保存后生效。':'请重新选择截图模型，原设置保留。');});
   model.set(initial.choice);
-  const say=(text:string)=>{status.textContent=text};
-  const keyText=()=>{keyLabel.textContent=recording?'请按组合键…':key.replaceAll('+',' + ');button.disabled=recording||!model.selected()};
-  const maybe=()=>{fields.hidden=!enabled.checked;keyText()};
+  const say=(text:string)=>{status.textContent=text;inbox.hidden=!openInbox||text!==needsInbox;};
+  const keyText=()=>{
+    keyLabel.textContent=recording?'请按组合键…':key.replaceAll('+',' + ');
+    button.disabled=checking||recording||!model.selected();
+  };
   enabled.checked=initial.enabled;
+  fields.hidden=!initial.enabled&&problem!==conflict;
   say(problem||(initial.enabled?'已启用 '+key:'默认关闭，开启后可选择已连接的模型。'));
-  maybe();
+  keyText();
+  const check=async(choice?:AiChoice)=>{
+    const request=++revision,attempt=key;
+    checking=true;keyText();say('正在核对收集箱…');
+    const ready=await readyInbox(opt.service);
+    if(revision!==request)return;
+    checking=false;keyText();
+    if(!ready){
+      if(choice)save({enabled:false,key,choice:previous},needsInbox);
+      enabled.checked=false;fields.hidden=!choice;say(needsInbox);
+      return;
+    }
+    if(!choice||recording||choice!==model.selected()||attempt!==key){
+      say('请选择模型并保存后启用。');
+      return;
+    }
+    previous=choice;
+    const result=save({enabled:true,key,choice});
+    enabled.checked=result.enabled;
+    say(result.message);
+  };
   enabled.onchange=()=>{
-    recording=false;
+    revision++;recording=false;checking=false;
     model.set(previous);
-    if(!enabled.checked)say(save({enabled:false,key,choice:previous}));
-    maybe();
+    fields.hidden=!enabled.checked;keyText();
+    if(!enabled.checked)say(save({enabled:false,key,choice:previous}).message);
+    else void check();
   };
   record.onclick=()=>{recording=true;record.focus();keyText();say('请同时按两个修饰键和一个字母、数字或功能键。Esc 取消。')};
   q('reset').onclick=()=>{recording=false;key=defaultKey;keyText();say('保存后生效。')};
@@ -334,9 +413,16 @@ function mountSettings(host:HTMLElement,initial:Pref,problem:string,opt:Options,
 
   button.onclick=()=>{
     const choice=model.selected();
-    if(!choice||!enabled.checked||recording)return;
-    previous=choice;
-    say(save({enabled:true,key,choice}));
+    if(!choice||fields.hidden||recording||checking)return;
+    void check(choice);
   };
-  return ()=>{model.dispose();host.removeEventListener('keydown',onKey,true);host.replaceChildren()};
+  return {
+    pause(choice:AiChoice,blocked:AiChoice){
+      revision++;checking=false;previous=blocked;enabled.checked=false;
+      const current=model.selected();
+      if(!current||sameChoice(current,choice))model.set(blocked);
+      keyText();say(stale);
+    },
+    dispose(){revision++;model.dispose();host.removeEventListener('keydown',onKey,true)}
+  };
 }

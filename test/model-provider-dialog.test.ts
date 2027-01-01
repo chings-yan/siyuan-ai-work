@@ -60,10 +60,10 @@ test('未配对时可直接进入 Hermes 连接，并结束旧面板',async t=>{
  openModelChatProviders(doc.querySelector('button')!,'two',()=>({bridgeUrl:'http://127.0.0.1:8782'}),
    ()=>calls.push('close'),()=>calls.push('connect'));
  await tick();
- assert.match(doc.querySelector('[data-reader-provider-status]')!.textContent!,/Hermes 连接/);
+ assert.match(doc.querySelector('[data-reader-provider-status]')!.textContent!,/模型与连接.*订阅与连接.*Hermes 与本机 Bridge/);
  assert.ok(doc.querySelector<HTMLButtonElement>('[data-reader-provider-add]')!.disabled);
  const pair=doc.querySelector<HTMLButtonElement>('[data-pair]')!;
- assert.match(pair.textContent!,/Hermes 连接/);
+ assert.equal(pair.textContent,'前往配对');
  pair.click();
  assert.deepEqual(calls,['close','connect']);
  assert.equal(doc.querySelector('[data-model-chat-providers],style'),null);

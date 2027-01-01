@@ -1,3 +1,4 @@
+import {bridgeSettingsPath} from '../work/destinations.ts';
 import {BridgeError,checkedBridgeUrl,HermesBridgeClient} from '../bridge.ts';
 import {runModelConversation,type ModelStep} from './agent.ts';
 import type {ModelChatContext,ModelChatScope,ModelChatTarget,ModelChatCatalog,ModelChatReasoning} from './contracts.ts';
@@ -35,7 +36,7 @@ export class ModelChatService {
  constructor(private readonly options:Options){this.store=options.store;}
  private pairing():Pairing {
   const {bridgeUrl,capabilityToken}=this.options.config();
-  if(!capabilityToken)throw new BridgeError('请先在「全局设置 → Hermes 连接」中完成本机配对。',401,'bridge_pairing_required');
+  if(!capabilityToken)throw new BridgeError('请先在「'+bridgeSettingsPath+'」中完成本机配对。',401,'bridge_pairing_required');
   return {bridgeUrl:checkedBridgeUrl(bridgeUrl),capabilityToken};
  }
  private connected(origin:Pairing){

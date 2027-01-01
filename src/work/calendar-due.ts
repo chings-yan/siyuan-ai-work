@@ -34,25 +34,30 @@ export async function visitDue(service:Source,start:string,end:string,current:()
   if(!current())return;
   const state=await service.read(),scopes=scopesOf(state);
   const ids:string[]=[];
+  const counts=onCategories?new Map<string,number|null>():undefined;
   const load=async()=>{
     const batch=ids.splice(0);
     const tasks=await service.kernel.list({ids:batch,limit:batch.length});
     if(!current())return;
+    const requested=new Set(batch);
     for(const t of tasks){
       const m=state.items[t.id];
-      if(!batch.includes(t.id)||!m?.due||m.rootId!==t.rootId||m.box!==t.box||(!m.manual&&!within(scopes,t)))continue;
+      if(!requested.delete(t.id)||!m?.due||m.rootId!==t.rootId||m.box!==t.box||(!m.manual&&!within(scopes,t)))continue;
+      // A span counts once here, before the visitor expands it into dates.
+      const tag=m.category??'';
+      if(counts)counts.set(tag,(counts.get(tag)??0)+1);
       visit(t,m);
     }
   };
   if(!current())return;
-  const counts=onCategories?new Map<string,number>():undefined;
   function include(id:string){
     const item=state.items[id],day=item.due?.slice(0,10);
     if(day&&day<=end&&planEndDay(item)!>=start&&inWorkGroup(group,item.workId)&&
        (item.manual||within(scopes,item))){
       const tag=item.category??'';
-      if(counts)counts.set(tag,(counts.get(tag)??0)+1);
-      if(category===undefined||tag===category)ids.push(id);
+      const selected=category===undefined||tag===category;
+      if(counts&&!counts.has(tag))counts.set(tag,selected?0:null);
+      if(selected)ids.push(id);
     }
   }
   if(onlyId!==undefined){
@@ -62,7 +67,6 @@ export async function visitDue(service:Source,start:string,end:string,current:()
     if(ids.length===128){await load();if(!current())return;}
   }
   if(ids.length&&current())await load();
-  // Count journal IDs before expanding spans or applying the selected tag.
   if(counts&&current())onCategories?.(sortedTags(counts.keys()).filter(Boolean),counts);
 }
 

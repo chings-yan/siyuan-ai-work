@@ -1,3 +1,4 @@
+import {billingFixture} from './helpers/todo-billing.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {TodoDaily,type DailyPlan} from '../src/todos/daily.ts';
@@ -5,8 +6,8 @@ import {ReminderNotSent} from '../src/todos/hermes.ts';
 import type {TodoService,TodoState} from '../src/todos/service.ts';
 import type {NativeTodo} from '../src/todos/types.ts';
 const key='a'.repeat(64);
-const plan:DailyPlan={time:'08:30',channel:'both',target:{key,label:'测试房间',kind:'room'},model:{kind:'api',key,label:'测试模型'}};
-function fixture(deadline?:string){
+const plan:DailyPlan={time:'08:30',channel:'both',target:{key,label:'测试房间',kind:'room'},model:{kind:'api',key,label:'测试模型',billing:'plan'}};
+function fixture(deadline?:string,brief?:ConstructorParameters<typeof TodoDaily>[0]['brief']){
   const now=new Date(2026,11,27,8,20);
   const db=new Map<string,string>(),called:string[]=[],seen:string[]=[];
   const storage={getItem:(k:string)=>db.get(k)??null,setItem:(k:string,v:string)=>{db.set(k,v);},removeItem:(k:string)=>{db.delete(k);}};
@@ -19,7 +20,7 @@ function fixture(deadline?:string){
   } as unknown as TodoService;
   const make=()=>new TodoDaily({storage,key:'fixture',api,now:()=>new Date(now),
     local:text=>{called.push('local');seen.push(text);},
-    brief:async(_root,_model,tasks)=>{called.push('ai');assert.deepEqual(Object.keys(tasks[0]).sort(),['due','title']);return '先复核合同。';},
+    brief:brief??(async(_root,_model,tasks)=>{called.push('ai');assert.deepEqual(Object.keys(tasks[0]).sort(),['due','title']);return '先复核合同。';}),
     send:async(_target,text)=>{called.push('send');seen.push(text);if(failure)throw failure;}});
   return {make,db,called,seen,now,off:()=>{enabled=false;},lost:(error=Error('lost receipt'))=>{failure=error;}};
 }
@@ -152,4 +153,41 @@ test('今天的计划和截止合并一条，后天截止的事项今天只报�
   const sameDay=await fixture('2026-12-27T15:00').make().preview();
   assert.match(sameDay,/今天截止 15:00/);
   assert.equal(sameDay.split('复核合同').length,2);
+});
+
+test('每日提醒保留已确认的额度，不向旧版未确认的模型或 Hermes 发送，仍提供本地清单',async()=>{
+  const f=fixture();
+  const confirmed={...plan,model:{...plan.model!,billing:'plan' as const}};
+  f.make().save(confirmed);
+  assert.deepEqual(f.make().current().plan,confirmed);
+  for(const legacy of [{kind:'api',key,label:'测试模型'},{kind:'api',key,label:'测试模型',billing:'corrupt'}]){
+    f.db.set('fixture',JSON.stringify({schema:1,plan:{...plan,model:legacy}}));
+    f.now.setHours(9);f.called.length=0;f.seen.length=0;
+    await f.make().check();await f.make().check();
+    assert.equal(f.called.filter(x=>x==='local').length,1);
+    assert.ok(!f.called.includes('ai')&&!f.called.includes('send'));
+    assert.match(f.seen[0],/重新选择/);assert.match(f.seen[0],/复核合同/);
+    assert.equal(f.make().current().plan?.model?.label,'测试模型');
+    f.now.setDate(28);await f.make().check();
+    assert.equal(f.seen.filter(text=>text.includes('重新选择')).length,1);
+  }
+});
+
+test('简报跨日恢复发现同一连接变按量，只提示重选一次，保留本机清单和防重记录',async t=>{
+  const {state,assistant}=billingFixture(t,'20261226000000-abc1234');
+  const f=fixture(undefined,(_root,choice,items,day,signal)=>assistant().brief(choice,items,day,signal));
+  const [model]=await assistant().catalog('api',new AbortController().signal);
+  f.make().save({...plan,model});state.billing='metered';
+  for(const day of [27,28]){
+    f.now.setDate(day);f.now.setHours(9);
+    await f.make().check();await f.make().check();
+  }
+  assert.equal(state.catalogs,2);assert.deepEqual(state.requests,[]);
+  assert.equal(f.seen.length,2);assert.ok(f.seen.every(s=>s.includes('复核合同')));
+  assert.equal(f.seen.filter(s=>s.includes('重新选择')).length,1);
+  assert.ok(!f.called.includes('send'));
+  const [updated]=await assistant().catalog('api',new AbortController().signal);
+  f.make().save({...plan,model:updated});await f.make().check();assert.deepEqual(state.requests,[]);
+  f.now.setDate(29);await f.make().check();
+  assert.deepEqual(state.requests,['/model-chat/turn']);assert.equal(f.called.filter(s=>s==='send').length,1);
 });

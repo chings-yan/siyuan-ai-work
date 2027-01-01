@@ -172,6 +172,54 @@ test('unknown canvas state stays byte-for-byte equivalent and never enables over
 
 const choice=(i:number,parentId='n2'):MapNote=>({id:'note-10000000-0000-4000-8000-'+String(i).padStart(12,'0'),parentId,text:'个人想法'+i,revision:1});
 const deckKey='reader-map-review-v1-'+mapId;
+function reviewFixture(count:number){
+ const notes=Array.from({length:count},(_,i)=>choice(i+1));
+ const deck={schemaVersion:1,workId,mapDocumentId:mapId,sourceDocumentId:sourceId,operationId:map.operationId,ids:notes.map(note=>note.id)};
+ const h=fixture(new Map([[deckKey,deck]]),new Map([[mapId,notes]]));
+ const card=h.element.querySelector<HTMLElement>('[data-map-review]')!;
+ const open=async()=>{h.click('[data-map-note-deck]');await h.panel.flush();};
+ const next=()=>{h.click('[data-map-review-reveal]');h.click('[data-map-review-next]');};
+ const locate=async()=>{h.click('[data-map-review-reveal]');h.click('[data-map-review-locate]');await h.panel.flush();};
+ return {h,notes,deck,card,open,next,locate};
+}
+
+test('第 4 张翻面定位后继续原题，保留轮次，完成后从首张开始，不新增复习存储',async()=>{
+ const {h,notes,deck,card,open,next,locate}=reviewFixture(6);
+ try{
+  await h.panel.show(map);await open();
+  next();next();next();h.click('[data-map-review-continue]');await locate();
+  assert.equal(h.editing.selectedId,notes[3].id);
+  notes[3].text='更新过的分支';notes[3].revision++;
+  await open();
+  assert.match(card.textContent!,/4 \/ 6/);assert.match(card.textContent!,/更新过的分支/);
+  assert.equal(h.dom.window.document.activeElement,card.querySelector('[data-map-review-next]'));
+  h.click('[data-map-review-next]');await locate();await open();
+  assert.match(card.textContent!,/5 \/ 6.*个人想法5/);
+  h.click('[data-map-review-next]');next();
+  assert.match(card.textContent!,/回顾了 3 条/);h.click('[data-map-review-done]');
+  await open();assert.match(card.textContent!,/1 \/ 6/);assert.doesNotMatch(card.textContent!,/个人想法1/);
+  assert.deepEqual(h.data.get(deckKey),deck);
+  assert.deepEqual([...h.data.keys()],[deckKey,'reader-map-annotations-ui-v1-'+mapId]);
+ }finally{h.close();}
+});
+
+test('定位后按分支重新核对题卡，删除分支、主动退出或切换导图不复用旧题',async()=>{
+ const {h,notes,deck,card,open,next,locate}=reviewFixture(4);
+ try{
+  await h.panel.show(map);await open();next();await locate();
+  deck.ids=[notes[3].id,notes[2].id,notes[1].id,notes[0].id];
+  await open();assert.match(card.textContent!,/3 \/ 4.*个人想法2/);
+  h.click('[data-map-review-locate]');notes.splice(1,1);await open();
+  assert.match(card.textContent!,/1 \/ 3/);assert.ok(card.querySelector('[data-map-review-reveal]'));
+  next();await locate();await open();assert.match(card.textContent!,/2 \/ 3.*个人想法3/);
+  h.click('[data-map-review-close]');await open();
+  assert.match(card.textContent!,/1 \/ 3/);next();await locate();
+  await h.panel.show({...map,mapDocumentId:'20261211000000-maps002'});
+  await h.panel.show(map);await open();assert.match(card.textContent!,/1 \/ 3/);
+  assert.ok(card.querySelector('[data-map-review-reveal]'));
+ }finally{h.close();}
+});
+
 test('marked personal branches become offline recall cards bound to this saved graph without duplicating the text',async()=>{
  const set=[choice(1),choice(2,choice(1).id)],h=fixture(new Map(),new Map([[mapId,set]]));
  try{

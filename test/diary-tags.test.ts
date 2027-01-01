@@ -1,16 +1,17 @@
+import {billingFixture} from './helpers/todo-billing.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DiaryTags,defaultDiaryOptions,type DiaryOptions} from '../src/work/diary-tags.ts';
 
 const doc='20261231000000-note001', book='20261231000000-noteb01', a='20261231000000-para001', b='20261231000000-para002';
 const note={id:doc,book,day:'2026-12-31'};
-const model={kind:'api' as const,key:'f'.repeat(64),label:'示例模型'};
+const model={kind:'api' as const,key:'f'.repeat(64),label:'示例模型',billing:'plan' as const};
 const settings:DiaryOptions={...defaultDiaryOptions,model};
-function fixture(){
+function fixture(generate?:ConstructorParameters<typeof DiaryTags>[0]['generate']){
   const files=new Map<string,unknown>();
   const storage={loadData:(key:string)=>structuredClone(files.get(key)),saveData:(key:string,v:unknown)=>{files.set(key,structuredClone(v));}};
   const raw={now:new Date('2026-12-31T19:15:00'),rows:[{id:a,text:'变化段落一'},{id:b,text:'变化段落二'}],
-    inputs:[] as string[][],writes:[] as string[][],during:()=>{},verify:true,failed:false,bodyCalls:0};
+    reports:[] as string[],inputs:[] as string[][],writes:[] as string[][],during:()=>{},verify:true,failed:false,bodyCalls:0};
   const native={
     async body(){raw.bodyCalls++;return structuredClone(raw.rows);},
     async related(){return {};},async forTag(){return [];},
@@ -20,12 +21,12 @@ function fixture(){
       raw.writes.push(tags);return tags;
     }
   };
-  const make=()=>new DiaryTags({storage,native,now:()=>raw.now,report:()=>{},verify:async()=>raw.verify,
-    generate:async(id,choice,texts,signal)=>{
+  const make=()=>new DiaryTags({storage,native,now:()=>raw.now,report:text=>{raw.reports.push(text);},verify:async()=>raw.verify,
+    generate:generate??(async(id,choice,texts,signal)=>{
       assert.equal(id,doc);assert.deepEqual(choice,model);raw.inputs.push(texts);raw.during();
       if(raw.failed)throw Error('private provider details');
       return texts.map(()=>['工作','工作']);
-    }});
+    })});
   return {raw,files,make};
 }
 test('手动首轮、单段修改、重启后跳过相同正文，缓存和请求均无历史日记',async()=>{
@@ -184,4 +185,47 @@ test('日记设置保留失效模型，禁止启用，仍能关闭自动提炼�
   button('[data-diary-save]').click();await tick();
   assert.match(status.textContent!,/设置已变化/);
   assert.equal(button('[data-diary-save]').disabled,false);
+});
+
+test('提炼设置持久化额度，旧记录暂停自动和手动发送，重选后保留原队列与段落基线',async()=>{
+  const {raw,files,make}=fixture();
+  const auto={...settings,enabled:true,timed:false,model:{...model,billing:'plan' as const}};
+  const s=make();
+  await s.configure(auto);await s.opened(note,async()=>true);
+  raw.rows[1].text='待处理';await s.changed(note);await s.closed(note,true);s.dispose();
+  const state=files.get('daily-tag-queue-v1') as {options:DiaryOptions};
+  assert.deepEqual(state.options,auto);
+  const {billing,...legacy}=model;
+  files.set('daily-tag-queue-v1',{...state,options:{...auto,model:legacy}});
+  const next=make();
+  try{
+    await next.start();await next.pump();await next.run(note);
+    assert.deepEqual(raw.inputs,[]);assert.deepEqual(raw.writes,[]);
+    assert.match(next.status(doc),/重新选择/);
+    assert.equal(next.jobs.length,1);
+    await next.configure(auto);
+    assert.equal(next.jobs.length,1);
+    await next.run(note);
+    assert.deepEqual(raw.inputs,[['待处理']]);assert.equal(next.jobs.length,0);
+  }finally{next.dispose();}
+});
+
+test('日记自动补处理发现套餐改为按量，仅提示一次，原模型重选后仅发送未处理的段落',async t=>{
+  const {state,assistant}=billingFixture(t,doc);
+  const {raw,make}=fixture((_doc,choice,paragraphs,signal)=>assistant().diaryTags(choice,paragraphs,signal));
+  const [model]=await assistant().catalog('api',new AbortController().signal);
+  const auto={...settings,model,enabled:true,timed:false};
+  const first=make();await first.configure(auto);await first.opened(note,async()=>true);
+  raw.rows[0].text='待办事项';await first.changed(note);await first.closed(note,true);first.dispose();
+  state.billing='metered';
+  const next=make();await next.start();await next.pump();next.dispose();
+  const retry=make();t.after(()=>retry.dispose());
+  await retry.start();await retry.pump();await retry.run(note);
+  assert.equal(raw.reports.length,1);assert.match(raw.reports[0],/重新选择/);
+  assert.equal(state.catalogs,2);assert.deepEqual(state.requests,[]);
+  assert.deepEqual(raw.writes,[]);assert.equal(retry.jobs.length,1);
+  const [updated]=await assistant().catalog('api',new AbortController().signal);
+  await retry.configure({...auto,model:updated});await retry.run(note);
+  assert.deepEqual(state.requests,['/model-chat/turn']);
+  assert.deepEqual(raw.writes,[['新的标签']]);assert.equal(retry.jobs.length,0);
 });

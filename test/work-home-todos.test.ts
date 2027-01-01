@@ -161,8 +161,8 @@ test('native changes made in work detail refresh the home preview on back withou
 
 test('首页一批记录都已完成时，提示指向实际可用的「进入任务列表」，不要求寻找旧入口',async t=>{
   const f=fixture(t);
-  // The first three batches can be entirely filtered out by the native kernel.
-  for(let i=0;i<13;i++)f.state.items[id(100+i)]={rootId:id(9),box:id(10),due:todayKey()};
+  // Even the bounded follow-up can be exhausted by completed rows.
+  for(let i=0;i<25;i++)f.state.items[id(100+i)]={rootId:id(9),box:id(10),due:todayKey()};
   f.service.kernel.list=async()=>[];
   for(const compact of [true,false]){
     const host=f.dom.window.document.createElement('main');
@@ -240,4 +240,62 @@ test('首页任务按需展开，收起不再读取也不切换工作台',async 
   const queries=f.requests.length;
   f.act('todo-expand');await tick();
   assert.equal(f.rows().length,3);assert.equal(f.requests.length,queries);assert.equal(f.opened.length,0);
+});
+
+function todayRows(f:ReturnType<typeof fixture>,count:number,open=count){
+  const row=f.tasks[0];
+  f.tasks.length=0;f.state.items={};
+  for(let i=count;i>0;i--){
+    const key=id(100+i);
+    f.tasks.push({...row,id:key,done:i>open});
+    f.state.items[key]={box:id(10),rootId:id(9),due:todayKey(),deadline:''};
+  }
+}
+test('首页今天前十二条完成时沿游标补足，不漏掉最后一条且不额外读日记',async t=>{
+  const f=fixture(t);todayRows(f,13,1);
+  await f.page.refresh();await tick();
+  f.requests.length=0;const reads=f.counters.journal;
+  f.click('[data-todo-view=today]');await tick();
+  assert.deepEqual(f.rows(),[id(101)]);
+  assert.deepEqual(f.requests.map(q=>q.limit),[4,4,4,1]);
+  assert.equal(f.counters.journal,reads+1);
+  assert.equal(f.root.querySelector('[data-page-action=todo-expand]'),null);
+});
+test('首页补查有限，无法确定有无待办时仍可继续查找，展开不受第一次上限影响',async t=>{
+  const f=fixture(t);todayRows(f,60,1);
+  await f.page.refresh();await tick();
+  f.requests.length=0;
+  f.click('[data-todo-view=today]');await tick();
+  assert.ok(f.requests.length<=6);
+  assert.equal(f.rows().length,0);
+  assert.match(f.root.querySelector('[data-page-action=todo-expand]')!.textContent!,/继续查找/);
+  f.act('todo-expand');await tick();
+  assert.deepEqual(f.rows(),[id(101)]);
+});
+test('展开后区分恰好 23 项、确有更多和未读完，收起后不残留',async t=>{
+  const f=fixture(t);todayRows(f,30);
+  await f.page.refresh();await tick();
+  f.act('todo-expand');await tick();
+  assert.equal(f.rows().length,23);
+  assert.match(f.root.textContent!,/已显示 23 条，还有更多/);
+  f.act('todo-expand');await tick();
+  assert.doesNotMatch(f.root.textContent!,/已显示 23 条/);
+  todayRows(f,23);f.act('todo-expand');await tick();
+  assert.equal(f.rows().length,23);
+  assert.doesNotMatch(f.root.textContent!,/还有更多|尚未查完/);
+});
+test('首页补查过程中切换到近七天，迟到的结果不能覆盖',async t=>{
+  const f=fixture(t);todayRows(f,13,1);
+  await f.page.refresh();await tick();
+  const list=f.service.kernel.list;let resume!:()=>void;
+  f.service.kernel.list=async q=>{
+    if(q.ids?.includes(id(101)))await new Promise<void>(r=>resume=r);
+    return list(q);
+  };
+  f.click('[data-todo-view=today]');await tick();
+  assert.ok(resume);
+  f.tasks.unshift({...f.tasks.at(-1)!,id:id(500)});
+  f.click('[data-todo-view=all]');await tick();
+  resume();await tick();
+  assert.deepEqual(f.rows(),[id(500),id(101)]);
 });

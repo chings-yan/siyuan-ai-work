@@ -1,5 +1,5 @@
 import {isValidDocumentRootId as validId} from '../core.ts';
-import type {AiChoice} from '../todos/assistant.ts';
+import {ChoiceRequired,confirmedChoice,savedChoice,sameChoice,type AiChoice} from '../todos/assistant.ts';
 import {todayKey} from '../todos/date.ts';
 import {checkDay} from './calendar-schedule.ts';
 import {journalId,changeLocal,readLocal} from './local-journal.ts';
@@ -23,7 +23,12 @@ type Port={
   connecting?:()=>boolean;
 };
 const key='daily-tag-queue-v1',cacheKey=(id:string)=>'daily-tag-hashes-'+id;
+// Reconfirming the same model keeps pending paragraphs and their baseline.
+// Recheck consent separately before each request and any subsequent writes.
 const stamp=(s:DiaryOptions)=>journalId([1,s.model?.key,s.scope]);
+const sameApproval=(a:DiaryOptions,b:DiaryOptions)=>a.scope===b.scope&&
+  (a.model&&b.model?sameChoice(a.model,b.model):a.model===b.model);
+const reselect='提炼已暂停，请在「今日笔记」设置中核对额度并重新选择模型。';
 const valid=(ref:DiaryRef)=>!!ref&&validId(ref.id)&&validId(ref.book)&&typeof ref.day==='string'&&checkDay(ref.day);
 const same=(a:DiaryRef,b:DiaryRef)=>a.id===b.id&&a.book===b.book&&a.day===b.day;
 const refOf=({id,book,day}:DiaryRef)=>({id,book,day});
@@ -38,7 +43,7 @@ function options(value:DiaryOptions){
   if(enabled&&!timed&&!leave)throw Error('请选择定时或离开时处理。');
   if((enabled&&!model)||(model&&(!['api','codex'].includes(model.kind)||typeof model.key!=='string'||!/^[a-f0-9]{64}$/.test(model.key)
       ||typeof model.label!=='string'||!model.label||model.label.length>512)))throw Error('请先选择可用模型。');
-  return {enabled,timed,time,leave,scope:scope as 'doc'|'block',...(model?{model:{kind:model.kind,key:model.key,label:model.label}}:{})};
+  return {enabled,timed,time,leave,scope:scope as 'doc'|'block',...(model?{model:savedChoice(model)}:{})};
 }
 function state(raw:unknown):State{
   if(raw===undefined||raw==='')return {schema:1,options:{...defaultDiaryOptions},jobs:[]};
@@ -88,6 +93,7 @@ export class DiaryTags {
   private notify(){if(!this.disposed)for(const fn of this.listeners)fn();}
   status(id:string){
     if(this.busy===id)return '正在提炼…';
+    if(this.settings.model&&!confirmedChoice(this.settings.model))return reselect;
     if(this.last?.id===id)return this.last.text;
     const job=this.jobs.find(j=>j.id===id);
     return job?.failed?'提炼未完成，可重试。':job?'待自动提炼':'';
@@ -189,7 +195,7 @@ export class DiaryTags {
     if(valid())await this.update(d=>valid()?{...d,jobs:d.jobs.map(j=>same(j,ref)&&j.base===base?{...j,proof}:j)}:d);
   }
   private when(job:Job):number{
-    if(!this.settings.enabled||job.failed)return Infinity;
+    if(!this.settings.enabled||job.failed||this.settings.model?.reselect)return Infinity;
     if(!this.settings.timed)return this.settings.leave&&this.session?.ref.id!==job.id?0:Infinity;
     return new Date(job.day+'T'+this.settings.time+':00').getTime();
   }
@@ -244,9 +250,9 @@ export class DiaryTags {
       if(this.active||this.disposed||this.generation!==generation)return;
       const saved=state(await readLocal(this.port.storage,key));
       if(this.active||this.disposed||this.generation!==generation)return;
-      const sameModel=stamp(this.settings)===stamp(saved.options);
+      const sameModel=sameApproval(this.settings,saved.options);
       this.data=saved;
-      if(!sameModel||auto&&!saved.jobs.some(j=>same(j,ref)&&this.when(j)<=this.now().getTime())){
+      if(!sameModel||saved.options.model?.reselect||auto&&!saved.jobs.some(j=>same(j,ref)&&this.when(j)<=this.now().getTime())){
         this.schedule();this.notify();return;
       }
       await this.extract(ref,auto);
@@ -267,7 +273,7 @@ export class DiaryTags {
     const verified=async()=>{
       if(!current()||!await this.port.verify(ref)||!current())return false;
       const saved=state(await readLocal(this.port.storage,key));
-      return current()&&stamp(saved.options)===stamp(config)&&(!auto||saved.options.enabled&&saved.jobs.some(j=>same(j,ref)));
+      return current()&&sameApproval(saved.options,config)&&(!auto||saved.options.enabled&&saved.jobs.some(j=>same(j,ref)));
     };
     this.notify();
     let failure=problem,waitingForSave=false;
@@ -298,6 +304,7 @@ export class DiaryTags {
         if(!await verified()||ref.day!==todayKey(this.now())&&(!job?.proof||job.proof!==proof||!stored||baselineId(stored)!==job.base)){
           failure=stale;throw Error();
         }
+        if(!confirmedChoice(model))throw new ChoiceRequired();
         const values=await this.port.generate(ref.id,model,changed.map(b=>b.text),signal);
         const labels=new Map<string,string>(),points=new Map(next.map(x=>[x.id,x]));
         for(const [i,block] of changed.entries()){
@@ -332,14 +339,22 @@ export class DiaryTags {
       }
       if(job)await this.update(d=>({...d,jobs:d.jobs.filter(j=>j.id!==ref.id)}));
       this.last={id:ref.id,text};
-    }catch{
+    }catch(error){
       if(this.disposed||this.generation!==version||session?.ref.id===ref.id&&session.revision!==revision)return;
+      const blocked=!cancel.aborted&&error instanceof ChoiceRequired;
+      if(blocked)failure=reselect;
       if(cancel.aborted)failure='提炼已取消。';
       this.last={id:ref.id,text:failure};
-      if(job&&!(waitingForSave&&!auto)){
-        if(session?.ref.id===ref.id)session.dirty=false;
-        await this.update(d=>({...d,jobs:d.jobs.map(j=>same(j,ref)?{...j,failed:true}:j)}));
-        if(auto&&!cancel.aborted)this.port.report(ref.day+' '+failure+' 可在「设置 → 今日笔记」重试。');
+      if(blocked||job&&!(waitingForSave&&!auto)){
+        if(!blocked&&job&&session?.ref.id===ref.id)session.dirty=false;
+        let report=false;
+        await this.update(d=>{
+          if(!sameApproval(config,d.options))return d;
+          report=auto&&!cancel.aborted&&!model.reselect;
+          return {...d,...blocked&&{options:{...d.options,model:{...model,reselect:true}}},
+            jobs:d.jobs.map(j=>same(j,ref)?{...j,failed:true}:j)};
+        });
+        if(report)this.port.report(ref.day+' '+failure+(blocked?'':' 可在「设置 → 今日笔记」重试。'));
       }
     }finally{
       this.active=undefined;this.notify();this.schedule();

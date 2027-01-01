@@ -1,3 +1,4 @@
+import {bridgeSettingsPath} from '../work/destinations.ts';
 import {settingsFailure,type SessionModelTarget} from '../session-model-settings.ts';
 import type {ReaderAiTasks} from './ai-tasks.ts';
 import {aiTaskChanged} from './ai-task-labels.ts';
@@ -107,7 +108,7 @@ export class ReaderAiService {
  private async work(workId:string){if(this.disposed)throw fault('Reader AI 已关闭');if(!(await this.options.work.listWorks()).includes(workId))throw fault('项目正式关系已变化，请返回项目重新选择');}
  private configuration(origin?:string):Config{
   const config=catalogConfig(this.options.config());
-  if(!config.capabilityToken)throw fault('Hermes Bridge 尚未配对，请先在「全局设置 → Hermes 连接」中完成配对');
+  if(!config.capabilityToken)throw fault('Hermes Bridge 尚未配对，请先在「'+bridgeSettingsPath+'」中完成配对');
   if(origin&&origin!==(config.pairingOrigin??config.bridgeUrl))throw fault('当前 Bridge 地址与聊天原连接不同；请恢复原连接后核对');
   return config;
  }

@@ -1,3 +1,4 @@
+import {bridgeSettingsPath} from '../work/destinations.ts';
 import {BridgeError,type ReaderDiscoveredModels,type ReaderModelsQuery} from '../bridge.ts';
 
 export const providerModelLimit=32;
@@ -11,7 +12,7 @@ function readIssue(error:unknown):string {
       case 'reader_api_models_timeout':return '读取模型列表超时，可稍后重试或手动填写模型标识。';
       case 'reader_api_unsupported':return '当前 Bridge 不支持读取模型列表，可手动填写模型标识。';
       case 'reader_api_invalid':case 'reader_api_key_required':return '请核对服务地址、接口协议和密钥后重试。';
-      case 'reader_api_network':return '暂时无法连接本机 Bridge，请核对「Hermes 连接」。';
+      case 'reader_api_network':return '暂时无法连接本机 Bridge，请核对「'+bridgeSettingsPath+'」。';
     }
   }
   return '未能读取模型列表，请核对服务地址和连接，也可手动填写模型标识。';

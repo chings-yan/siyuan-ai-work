@@ -1,4 +1,4 @@
-import {shelfActionHint,shelfActionLabel,shelfResultLabel} from '../work/destinations.ts';
+import {bridgeSettingsPath,shelfActionHint,shelfActionLabel,shelfResultLabel} from '../work/destinations.ts';
 import {aiTasksLabel} from './ai-task-labels.ts';
 import {taskLabels} from '../todos/labels.ts';
 import type {ReaderTaskTarget} from './ai-tasks.ts';
@@ -1410,7 +1410,7 @@ export class ReaderWorkspaceView {
     if(this.disposed)return;
     if(this.pdfAiActive){this.pdfRangeElement?.querySelector<HTMLButtonElement>('[data-pdf-mode="whole"]')?.click();this.pdfRangeElement?.querySelector<HTMLElement>('[data-whole-analyze]')?.focus();return;}
     if(!this.documentActive||this.bookPanel)return;
-    if(!this.options.articleWhole)throw Error('请先在「全局设置 → Hermes 连接」中连接阅读服务，再选择阅读模型。');
+    if(!this.options.articleWhole)throw Error('请先在「'+bridgeSettingsPath+'」中连接阅读服务，再选择阅读模型。');
     this.bookPanel=new ReaderArticleAnalysisPanel({host:this.query('[data-reader-analysis-body]'),service:this.options.articleWhole,workId:work.workId,sourceId:workspace.sourceDocumentId,
       chapterTitle:()=>this.sourceHeadings.find(h=>h.id===this.ui?.sourceChapterId)?.text,
       current:()=>!this.disposed&&this.documentActive&&this.workspace===workspace&&(work.isCurrentSource?.()??true),before:()=>this.flushSource(),openModel:b=>this.options.openGenerationSettings?.('map',b),

@@ -1,6 +1,6 @@
 import {ModelPicker,modelDisplay,type ModelRow} from '../model-chat/model-picker.ts';
 import {CodexConnection} from '../model-chat/subscription.ts';
-import {choiceDisplay,type TodoAssistant,type AiChoice} from './assistant.ts';
+import {choiceDisplay,confirmedChoice,sameChoice,type TodoAssistant,type AiChoice} from './assistant.ts';
 
 export function textModelPicker(host:HTMLElement,label:string,assistant:TodoAssistant,change:(next?:AiChoice)=>void){
   const doc=host.ownerDocument,field=doc.createElement('div'),manage=doc.createElement('div');
@@ -12,20 +12,25 @@ export function textModelPicker(host:HTMLElement,label:string,assistant:TodoAssi
   const display=(choice:AiChoice)=>{
     const meta=choiceDisplay.get(choice);
     const key=choice.kind+':'+choice.key;
-    if(!meta&&choice.kind==='api')return {key,name:choice.label,origin:'API · 请核对额度',group:'API 连接'};
-    return {key,...modelDisplay(choice.kind,meta?.model??choice.label,meta?.label??'',meta?.billing)};
+    const billing=choice.billing==='unspecified'?undefined:choice.billing;
+    const row=modelDisplay(choice.kind,meta?.model??choice.label,meta?.label??'API',billing);
+    if(!meta&&!billing&&choice.kind==='api')row.origin='API · 请核对额度';
+    return {key,...row};
   };
   let value:AiChoice|undefined,blocked:AiChoice|undefined;
-  const same=(a:AiChoice,b:AiChoice)=>a.kind===b.kind&&a.key===b.key&&a.label===b.label;
+  const unavailable=()=>!!value&&(!confirmedChoice(value)||!!blocked&&sameChoice(value,blocked));
+  const redraw=()=>picker.set(value&&{...display(value),...unavailable()&&{
+    key:'',warning:'原选择不可用，请核对额度来源并重新选择模型。'
+  }});
   function set(choice?:AiChoice){
     manage.hidden=true;connect.hide();picker.close(false);
     value=choice;
-    picker.set(choice&&{...display(choice),unavailable:!!blocked&&same(choice,blocked)});
+    redraw();
   }
   function invalidate(){
-    if(!value||blocked&&same(value,blocked))return;
+    if(!value||unavailable())return;
     blocked=value;
-    picker.set({...display(value),unavailable:true});
+    redraw();
     change(undefined);
   }
   const picker=new ModelPicker(field,label,async(signal,show)=>{
@@ -36,14 +41,15 @@ export function textModelPicker(host:HTMLElement,label:string,assistant:TodoAssi
         const list=await assistant.catalog(kind,signal);
         if(signal.aborted)return;
         if(value?.kind===kind){
-          const saved=value,live=list.find(c=>same(c,saved));
-          const prior=choiceDisplay.get(saved);
+          const saved=value,live=list.find(c=>sameChoice(c,saved));
           // A catalog refresh is never permission to replace the selection.
-          if(!live||prior&&prior.billing!==choiceDisplay.get(live)?.billing)invalidate();
-          else if(!blocked||!same(saved,blocked)){value=live;picker.set(display(live));}
+          if(!live)invalidate();
+          else if(!unavailable())picker.set(display(live));
         }
         for(const item of list)if(item.kind===kind)rows.push({...display(item),choose(){
-          blocked=undefined;set(item);change(item);
+          blocked=undefined;
+          const next:AiChoice=item.billing===undefined?{...item,billing:'unspecified'}:item;
+          set(next);change(next);
         }});
       }catch{
         failed=true;
@@ -52,6 +58,5 @@ export function textModelPicker(host:HTMLElement,label:string,assistant:TodoAssi
       if(!signal.aborted)show(rows,failed?'部分连接未能读取，请检查连接。':'',--pending>0);
     }));
   },()=>{manage.hidden=false;connect.show();});
-  const unavailable=()=>!!value&&!!blocked&&same(value,blocked);
-  return {set,unavailable,selected:()=>unavailable()?undefined:value,dispose:()=>{connect.hide();picker.dispose();host.replaceChildren();}};
+  return {set,invalidate,unavailable,selected:()=>unavailable()?undefined:value,dispose:()=>{connect.hide();picker.dispose();host.replaceChildren();}};
 }

@@ -1,3 +1,4 @@
+import {bridgeSettingsPath} from '../work/destinations.ts';
 import {BridgeError} from '../bridge.ts';
 import {ReadingPairingChanged,type GenerationSourceState,type ReadingModelCatalog} from './generation-catalog.ts';
 
@@ -6,7 +7,7 @@ type IssueState=Exclude<GenerationSourceState,'ready'>;
 
 const messages:Record<GenerationSource,Record<IssueState,readonly [string,string]>>={
   hermes:{
-    unconfigured:['尚未接入 Hermes 阅读模型。','请在「Hermes 连接」核对服务后刷新，或选择直接 API。'],
+    unconfigured:['尚未接入 Hermes 阅读模型。','请在「'+bridgeSettingsPath+'」核对服务后刷新，或选择直接 API。'],
     unreachable:['Bridge 无法连接 Hermes 阅读服务。','请确认服务已启动，核对地址后刷新。'],
     unauthorized:['Hermes 阅读服务拒绝了授权。','请核对该服务的凭证和模型访问权限，然后刷新。'],
     invalid:['Bridge 无法核验 Hermes 阅读服务的配置或目录。','请核对服务地址、版本和已启用的模型或 Agent。'],
@@ -59,8 +60,8 @@ export function generationReadIssue(error:unknown,fallback:string):GenerationRea
   if(error instanceof BridgeError){
     const code=error.code;
     switch(code){
-      case 'reader_bridge_unpaired': return {message:'请先在「全局设置 → Hermes 连接」中配对本机 Bridge，再刷新阅读模型。'};
-      case 'invalid_bridge_url': return {message:'本机 Bridge 地址无效。请在「全局设置 → Hermes 连接」中核对地址后刷新。'};
+      case 'reader_bridge_unpaired': return {message:'请先在「'+bridgeSettingsPath+'」中配对本机 Bridge，再刷新阅读模型。'};
+      case 'invalid_bridge_url': return {message:'本机 Bridge 地址无效。请在「'+bridgeSettingsPath+'」中核对地址后刷新。'};
       case 'reader_api_unsupported': return {source:'api',message:sourceIssueMessage('api','unsupported')};
       case 'reader_generation_unsupported': case 'not_found': case 'document_scope_required':
         return {message:older};
@@ -72,7 +73,7 @@ export function generationReadIssue(error:unknown,fallback:string):GenerationRea
       case 'reader_api_config': case 'reader_api_protocol': case 'reader_api_storage': return {source:'api',message:sourceIssueMessage('api','invalid')};
       case 'reader_api_network': return {message:offline};
     }
-    if(error.status===401||error.status===403)return {message:'本机 Bridge 拒绝了连接凭证。请在「全局设置 → Hermes 连接」中重新核对配对，再刷新。'};
+    if(error.status===401||error.status===403)return {message:'本机 Bridge 拒绝了连接凭证。请在「'+bridgeSettingsPath+'」中重新核对配对，再刷新。'};
     if(error.status===404)return {message:older};
   }else if(error instanceof Error){
     // Earlier model services used local version checks before the typed Bridge errors existed.

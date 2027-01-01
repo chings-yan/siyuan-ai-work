@@ -1,3 +1,4 @@
+import {bridgeSettingsPath} from '../work/destinations.ts';
 import {
   BridgeError, canonicalProviderBase, type ReaderApiProtocol, type ReaderApiProvider, type ReaderApiProviderChange,
   type ReaderApiProviders, type ReaderDiscoveredModels, type ReaderModelsQuery,
@@ -27,7 +28,7 @@ function codexReadIssue(error:unknown):string{
       case 'model_chat_unsupported':return '请更新本机 Bridge 后再读取 Codex 模型。';
       case 'reader_api_conflict':return '服务商设置已变化，请重新打开服务商。';
       case 'auth_failed':case 'reader_api_pairing_changed':case 'reader_bridge_unpaired':
-        return '请在「全局设置 → Hermes 连接」中核对本机配对，再重新打开服务商。';
+        return '请在「'+bridgeSettingsPath+'」中核对本机配对，再重新打开服务商。';
     }
   }
   return '未能读取本机 Codex 模型，请核对登录和连接后重试。';

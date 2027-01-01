@@ -3,7 +3,7 @@ import {connectionHint} from '../connection-hint.ts';
 import {SessionModelControls} from '../session-model-controls.ts';
 import {readSessionModelSettings,updateSessionModelSettings,modelSettingsError,settingsFailure,sameModelSource} from '../session-model-settings.ts';
 import {setChoices} from '../select-options.ts';
-import {hermesConnectionLabel,manageHermesGroupsLabel} from '../work/destinations.ts';
+import {bridgeSettingsPath,hermesConnectionLabel,manageHermesGroupsLabel} from '../work/destinations.ts';
 import {aiTaskChanged} from './ai-task-labels.ts';
 import {askDecision} from '../decision.ts';
 import {mountHermesBotRooms} from '../work/hermes-bot-room-panel.ts';
@@ -171,7 +171,7 @@ export class ReaderAiPanel {
    <div class="reader-ai-notice" data-reader-ai-notice role="status"></div><button class="reader-button reader-ai-recover" data-reader-ai-recover hidden>刷新消息</button>
    <details class="reader-session-model" hidden><summary>当前会话模型</summary><div class="sac-model-settings"></div></details>
    <div class="reader-ai-composer"><label>本轮资料范围<select data-reader-ai-scope aria-label="本轮资料范围"><option value="document">当前资料全文</option><option value="selection">原文选区</option><option value="none">仅提问</option></select></label><p class="reader-ai-scope" data-reader-ai-source></p><textarea data-reader-ai-draft aria-label="阅读问题" placeholder="针对资料提问…" rows="3" maxlength="12000"></textarea><div class="reader-ai-send-row"><button class="reader-button" data-reader-ai-stop disabled>停止</button><button class="reader-button reader-primary" data-reader-ai-send disabled>发送</button></div></div>
-   <details class="reader-ai-capabilities"><summary>可用范围</summary><p>可在「全局设置 → Hermes 连接」中检查连接。可只发送原文中选定的一段。阅读问答不会取用阅读笔记。仅提问仍沿用本聊天历史。</p><p>问答可使用思源文档、导入后的 EPUB 和已准备的 PDF 页。长资料完成全文分析后，可结合整份资料提问。AI 导图与复习题卡共用项目的阅读模型。Hermes 同会话切换 Agent 的完整历史连续性尚未验证。</p></details></div></div>`;
+   <details class="reader-ai-capabilities"><summary>可用范围</summary><p>可在「${bridgeSettingsPath}」中检查连接。可只发送原文中选定的一段。阅读问答不会取用阅读笔记。仅提问仍沿用本聊天历史。</p><p>问答可使用思源文档、导入后的 EPUB 和已准备的 PDF 页。长资料完成全文分析后，可结合整份资料提问。AI 导图与复习题卡共用项目的阅读模型。Hermes 同会话切换 Agent 的完整历史连续性尚未验证。</p></details></div></div>`;
   if(options.pdf){
    this.q<HTMLSelectElement>('[data-reader-ai-scope]').innerHTML='<option value="pdf-pages">PDF 当前分析资料</option><option value="none">仅提问</option>';
    this.q('[data-reader-ai-draft]').setAttribute('placeholder','针对已读取的 PDF 页码提问…');
@@ -296,7 +296,7 @@ export class ReaderAiPanel {
   }catch(error){close();throw error;}
  }
  private q<T extends HTMLElement=HTMLElement>(selector:string):T{return this.options.element.querySelector<T>(selector)!;}
- private notice(e:unknown){if(this.disposed||e instanceof Error&&e.name==='ReaderAiStaleReadError')return;this.q('.reader-ai-core').removeAttribute('aria-busy');this.localNotice=connectionHint(e)??(e instanceof Error?e.message:'请求未完成，请在「全局设置 → Hermes 连接」中检查连接');this.q('[data-reader-ai-notice]').textContent=this.localNotice;}
+ private notice(e:unknown){if(this.disposed||e instanceof Error&&e.name==='ReaderAiStaleReadError')return;this.q('.reader-ai-core').removeAttribute('aria-busy');this.localNotice=connectionHint(e)??(e instanceof Error?e.message:'请求未完成，请在「'+bridgeSettingsPath+'」中检查连接');this.q('[data-reader-ai-notice]').textContent=this.localNotice;}
  private async action(run:()=>Promise<void>,recheckConnection=false){if(this.disposed||this.actionBusy)return;this.actionBusy=true;this.q<HTMLDetailsElement>('.reader-ai-session details').open=false;this.localNotice='';this.buttons();try{await run();}catch(e){this.notice(e);if(recheckConnection)void this.connections.refresh();}finally{this.actionBusy=false;if(!this.disposed)await this.render().catch(e=>this.notice(e));}}
  private current():ReaderAiChat|undefined{return this.state?.chats.find(c=>c.id===this.selectedId&&c.lifecycle!=='deleted-local');}
  visibilityChanged(){

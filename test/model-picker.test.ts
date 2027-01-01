@@ -69,15 +69,15 @@ test('同一连接变更额度标记后须重选，其他渠道失败和已取�
   const {textModelPicker}=await import('../src/todos/text-model-picker.ts');
   const {choiceDisplay}=await import('../src/todos/assistant.ts');
   const dom=new JSDOM('<main></main>'),host=dom.window.document.querySelector('main')!;
-  const selected={kind:'api' as const,key:'a'.repeat(64),label:'同名模型'};
+  const selected={kind:'api' as const,key:'a'.repeat(64),label:'同名模型',billing:'plan' as const};
   const changes:(string|undefined)[]=[];
   let metered=false,wait=false,late:()=>void=()=>{};
   const assistant={
     async catalog(kind:string){
       if(kind==='codex')throw Error('offline');
       if(wait){await new Promise<void>(resolve=>{late=resolve;});return [];}
-      const item={...selected};
-      choiceDisplay.set(item,{label:'示例连接',model:item.label,billing:metered?'metered':'plan'});
+      const item={...selected,billing:metered?'metered' as const:'plan' as const};
+      choiceDisplay.set(item,{label:'示例连接',model:item.label});
       return [item];
     }
   };

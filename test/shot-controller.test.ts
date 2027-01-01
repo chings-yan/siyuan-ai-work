@@ -1,14 +1,15 @@
+import {billingFixture} from './helpers/todo-billing.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import {JSDOM} from 'jsdom';
 import {ScreenshotController,shortcut} from '../src/screenshot/controller.ts';
-import {choiceDisplay} from '../src/todos/assistant.ts';
+import type {AiChoice} from '../src/todos/assistant.ts';
 import {TodoService,type TodoState} from '../src/todos/service.ts';
 import type {NativeTodo} from '../src/todos/types.ts';
 
 const png=readFileSync('test/fixtures/shot-ocr.png','base64');
-const choice={kind:'api' as const,key:'a'.repeat(64),label:'当前模型'};
+const choice:AiChoice={kind:'api',key:'a'.repeat(64),label:'当前模型',billing:'plan'};
 const inbox={id:'20260101120000-0000000',box:'20260101120000-0000001',title:'收集箱'};
 const projects=[{id:'20260101120000-0000002',name:'财务',group:'工作'}];
 function setup(){
@@ -20,7 +21,7 @@ function setup(){
   const service=new TodoService({
     loadData:()=>structuredClone(state),saveData:(_name:string,value:unknown)=>{state=structuredClone(value) as TodoState}
   },{
-    async notebooks(){throw Error()},async document(){throw Error()},async createInbox(){throw Error()},async toggle(){throw Error()},
+    async notebooks(){throw Error()},async document(id:string){return id===inbox.id?inbox:null},async createInbox(){throw Error()},async toggle(){throw Error()},
     async list(){return created},
     async get(id:string){return created.find(t=>t.id===id)??null},
     async create(rootId:string,title:string,box:string){
@@ -83,7 +84,7 @@ test('opt-in only, saved binding released, same model OCR fallback and explicit 
   assert.equal(f.created.length+f.journal.size,0);
   unmount();shot.dispose();
   assert.equal(f.calls.at(-1),'close');
-  const after=f.create();after.start();assert.equal(f.keys.length,2);
+  const after=f.create();after.start();await tick();assert.equal(f.keys.length,2);
   after.mount(f.host);q('enabled').click();assert.equal(f.calls.filter(c=>c==='close').length,2);
   after.dispose();
 });
@@ -93,16 +94,17 @@ async function begin(t:test.TestContext,f:ReturnType<typeof setup>){
   t.after(()=>{unmount();shot.dispose();f.dom.window.close();});
   const click=(selector:string)=>f.host.querySelector<HTMLButtonElement>(selector)!.click();
   click('[data-shot=enabled]');click('.dx-trigger');await tick();
-  click('[role=option]');click('[data-shot=save]');
+  click('[role=option]');click('[data-shot=save]');await tick();
   f.emit({type:'capture',png});await tick();
+  return unmount;
 }
-test('批量只添加勾选的任务，默认不分配，手选项目、标签和备注可回读，每项回执只能查看已核实的任务',async t=>{
+test('批量只添加勾选的任务，默认不分配，手选项目、标签和备注可回读，设置打开和关闭后都只能查看已核实的任务',async t=>{
   const f=setup(),assistant=f.options.assistant();
   assistant.screenshotTurn=async()=>JSON.stringify({tasks:['交付','统计表','财务'].map(title=>({
     title,evidence:'财务项目交付统计表',projectId:projects[0].id,note:'自动备注'
   }))});
   f.options.assistant=()=>assistant;
-  await begin(t,f);
+  const closeSettings=await begin(t,f);
   const review=f.frames.at(-1);
   assert.equal(review.type,'review');
   assert.deepEqual(review.tags,['工作']);
@@ -126,8 +128,10 @@ test('批量只添加勾选的任务，默认不分配，手选项目、标签�
   f.emit({type:'view',taskId:inbox.id});f.emit({type:'view',taskId:b.id,id:'expired'});
   assert.deepEqual(f.viewed,[]);
   f.emit({type:'view',taskId:b.id});await tick();
+  closeSettings();
+  f.emit({type:'view',taskId:a.id});await tick();
   f.emit({type:'cancel'});f.emit({type:'view',taskId:a.id});
-  assert.deepEqual(f.viewed,[b.id]);
+  assert.deepEqual(f.viewed,[b.id,a.id]);
 });
 test('查看截图回执失败只重试打开，连按、取消或过期结果都不会重写任务或关闭其他回执',async t=>{
   const f=setup();
@@ -217,9 +221,7 @@ test('核对时同一连接的计费标记变化，停止添加并提示重新�
   const f=setup(),assistant=f.options.assistant();
   let metered=false;
   assistant.catalog=async()=>{
-    const item={...choice};
-    choiceDisplay.set(item,{label:'服务商',model:'alias',billing:metered?'metered':'plan'});
-    return [item];
+    return [{...choice,billing:metered?'metered':'plan'}];
   };
   f.options.assistant=()=>assistant;
   await begin(t,f);
@@ -242,16 +244,19 @@ test('global registration conflict releases old key and allows a corrected recor
   shot.start();shot.mount(f.host);
   const q=(name:string)=>f.host.querySelector<HTMLInputElement>('[data-shot="'+name+'"]')!;
   q('enabled').click();await tick();q('model').querySelector('button')!.click();await tick();q('model').querySelector<HTMLButtonElement>('[role=option]')!.click();
-  q('save').click();
+  q('save').click();await tick();
   function record(key:string){
     q('record').click();
     q('record').dispatchEvent(new f.dom.window.KeyboardEvent('keydown',{key,code:'Key'+key,altKey:true,ctrlKey:true,bubbles:true}));
   }
   record('Escape');assert.equal(q('key').textContent,'Ctrl + Alt + T');
-  record('R');q('save').click();
+  record('R');q('save').click();await tick();
+  assert.equal(q('enabled').checked,false);assert.equal(q('fields').hidden,false);
+  assert.equal(q('key').textContent,'Ctrl + Alt + R');
   assert.match(q('status').textContent!,/占用/);
   assert.deepEqual(f.calls,['close']);
-  record('P');q('save').click();
+  record('P');q('save').click();await tick();
+  assert.equal(q('enabled').checked,true);
   assert.deepEqual(f.keys,['Ctrl+Alt+T','Ctrl+Alt+P']);
   f.emit({type:'capture',png});f.emit({type:'cancel'});await tick();
   assert.ok(!f.calls.includes('ocr')&&!f.calls.includes('vision'));
@@ -267,7 +272,7 @@ test('截图模型消失时禁止保存，重开目录和同名备选都不能�
   const button=(q:string)=>f.host.querySelector<HTMLButtonElement>(q)!;
   const open=async()=>{button('.dx-trigger').click();await tick();};
   button('[data-shot=enabled]').click();await open();
-  button('[role=option]').click();const save=button('[data-shot=save]');save.click();
+  button('[role=option]').click();const save=button('[data-shot=save]');save.click();await tick();
   const before=JSON.stringify(f.dom.window.localStorage);
   assert.equal(f.keys.length,1);
   const prior=assistant.catalog;
@@ -281,4 +286,108 @@ test('截图模型消失时禁止保存，重开目录和同名备选都不能�
   await open();assert.equal(save.disabled,true);
   button('[role=option]').click();assert.equal(save.disabled,false);
   assert.equal(JSON.stringify(f.dom.window.localStorage),before);
+});
+
+test('未设置或不可读的收集箱禁止注册，快捷截图可直达收集箱设置，绝不自动创建',async t=>{
+  const {SettingsDialog}=await import('../src/work/settings-dialog.ts');
+  for(const missing of [true,false]){
+    const f=setup(),shot=f.create(),doc=f.host.ownerDocument;
+    let created=0;
+    if(missing)f.options.service.read=async()=>({schema:1,items:{},scopes:[]});
+    else f.options.service.kernel.document=async()=>null;
+    f.options.service.kernel.createInbox=async()=>{created++;return inbox;};
+    const dialog=new SettingsDialog(doc,{
+      bridgeUrl:()=>'',bridgeStatus:()=>'',save:async()=>{},listNotebooks:async()=>[{id:inbox.box,name:'测试'}],
+      saveDefaultNotebook:async()=>{},inboxNotebook:async()=>({created:false}),createInbox:async()=>{created++;return inbox.box;},
+      mountScreenshot:(host,openInbox)=>shot.mount(host,openInbox)
+    });
+    t.after(()=>{dialog.dispose();shot.dispose();f.dom.window.close();});
+    shot.start();dialog.open(f.host,'shot');await tick();
+    const q=(name:string)=>doc.querySelector<HTMLInputElement>('[data-shot="'+name+'"]')!;
+    q('enabled').click();await tick();
+    assert.equal(q('enabled').checked,false);assert.match(q('status').textContent!,/收集箱/);
+    assert.deepEqual(f.keys,[]);assert.equal(q('inbox').hidden,false);
+    q('inbox').click();await tick();
+    assert.equal(doc.querySelector<HTMLElement>('[data-settings-pane=work]')!.hidden,false);
+    assert.equal(doc.activeElement,doc.querySelector('[data-setting=taskNotebook]'));
+    assert.equal(created,0);
+  }
+});
+
+test('截图选择保存并恢复原额度，旧记录不激活，刷新目录不自动同意变更',async t=>{
+  const f=setup(),shot=f.create(),assistant=f.options.assistant();
+  let billing:AiChoice['billing']='plan';
+  assistant.catalog=async()=>[{...choice,billing}];
+  f.options.assistant=()=>assistant;
+  const storage=f.dom.window.localStorage;
+  shot.start();const unmount=shot.mount(f.host);
+  const q=(selector:string)=>f.host.querySelector<HTMLInputElement>(selector)!;
+  t.after(()=>{shot.dispose();f.dom.window.close();});
+  q('[data-shot=enabled]').click();await tick();q('.dx-trigger').click();await tick();
+  q('[role=option]').click();q('[data-shot=save]').click();await tick();
+  const key=storage.key(0)!;
+  const pref=JSON.parse(storage.getItem(key)!);
+  assert.equal(pref.choice.billing,'plan');unmount();shot.dispose();
+  billing='metered';
+  const restored=f.create();restored.start();await tick();
+  const close=restored.mount(f.host);
+  q('.dx-trigger').click();await tick();
+  assert.match(q('.dx-warning').textContent!,/重新选择/);assert.ok(q('[data-shot=save]').disabled);
+  assert.deepEqual(JSON.parse(storage.getItem(key)!),pref);
+  close();restored.dispose();
+  delete pref.choice.billing;
+  storage.setItem(key,JSON.stringify(pref));const previous=f.keys.length;
+  const legacy=f.create();legacy.start();await tick();legacy.mount(f.host);
+  assert.equal(f.keys.length,previous);assert.equal(q('[data-shot=enabled]').checked,false);
+  assert.match(q('[data-shot=status]').textContent!,/重新选择/);
+  assert.equal(JSON.parse(storage.getItem(key)!).choice.label,choice.label);
+  legacy.dispose();
+});
+
+test('已启用的截图跨恢复发现按量变更，停止识图和 OCR，关闭提示后保持暂停至用户重选',async t=>{
+  const {state,assistant}=billingFixture(t,inbox.id),f=setup();
+  Object.assign(f.options,{assistant});
+  const until=async(ready:()=>boolean)=>{
+    for(let i=0;i<100&&!ready();i++)await tick();
+    assert.ok(ready());
+  };
+  const first=f.create();first.start();const close=first.mount(f.host);
+  const button=(q:string)=>f.host.querySelector<HTMLButtonElement>(q)!;
+  button('[data-shot=enabled]').click();await tick();button('.dx-trigger').click();await until(()=>!!button('[role=option]'));
+  button('[role=option]').click();button('[data-shot=save]').click();await tick();
+  close();first.dispose();state.billing='metered';
+  const before=f.create();before.start();await tick();
+  f.emit({type:'capture',png});await until(()=>f.frames.at(-1)?.type==='result');
+  assert.match(f.frames.at(-1).message,/重新选择/);assert.deepEqual(state.requests,[]);
+  assert.ok(!f.calls.includes('ocr'));assert.equal(f.created.length,0);
+  f.emit({type:'cancel'});before.dispose();
+  const next=f.create();t.after(()=>{next.dispose();f.dom.window.close();});
+  next.start();await tick();next.mount(f.host);
+  assert.equal(f.keys.length,2);
+  assert.equal(f.host.querySelector<HTMLInputElement>('[data-shot=enabled]')!.checked,false);
+  button('[data-shot=enabled]').click();await tick();
+  assert.equal(button('[data-shot=save]').disabled,true);
+  button('.dx-trigger').click();await until(()=>!!button('[role=option]'));button('[role=option]').click();button('[data-shot=save]').click();await tick();
+  assert.equal(f.keys.length,3);
+  state.answer=JSON.stringify({tasks:[]});f.emit({type:'capture',png});await until(()=>state.requests.length===2);
+  assert.deepEqual(state.requests,['/model-chat/image-capability','/model-chat/image']);
+});
+
+test('保存时再次检查收集箱，关闭设置或取消启用后，迟到的核对结果不能注册新键',async t=>{
+  for(const mode of ['unmount','disable','missing']){
+    const f=setup(),shot=f.create();
+    t.after(()=>{shot.dispose();f.dom.window.close();});
+    shot.start();const unmount=shot.mount(f.host);
+    const click=(q:string)=>f.host.querySelector<HTMLButtonElement>(q)!.click();
+    click('[data-shot=enabled]');await tick();click('.dx-trigger');await tick();click('[role=option]');
+    let release!:()=>void;
+    const delayed=new Promise<void>(r=>release=r);
+    f.options.service.kernel.document=async()=>{await delayed;return mode==='missing'?null:inbox;};
+    click('[data-shot=save]');
+    if(mode==='unmount')unmount();
+    if(mode==='disable')click('[data-shot=enabled]');
+    release();await tick();
+    assert.deepEqual(f.keys,[]);assert.equal(f.created.length,0);
+    if(mode==='missing')assert.match(f.host.querySelector('[data-shot=status]')!.textContent!,/收集箱/);
+  }
 });

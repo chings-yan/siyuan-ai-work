@@ -418,7 +418,7 @@ test('首次使用模型对话缺少本机配对时，直接提供连接入口�
  assert.match(status,/还没有完成配对/);
  assert.doesNotMatch(status,/认证失败|拒绝|Bridge|HTTP/);
  const button=ui.field<HTMLButtonElement>('connection');
- assert.equal(button.hidden,false);button.click();assert.equal(opened,1);
+ assert.equal(button.hidden,false);assert.equal(button.textContent,'前往配对');button.click();assert.equal(opened,1);
 });
 
 test('new conversation picks one of two identically named models in place and binds its exact identity',async t=>{
@@ -452,4 +452,30 @@ test('missing default never enables a prior manual target, even when it has the 
  await tick();assert.ok(f.field<HTMLButtonElement>('create').disabled);
  assert.doesNotMatch(f.root.querySelector('.dx-trigger')!.textContent!,/同名按量/);
  f.field('create').click();await tick();assert.equal((await service.store.read(scope)).chats.length,1);
+});
+
+test('无直达按钮时指向真实配对页，不误导用户切换服务商',async t=>{
+ const ui=view();
+ const store=new ModelChatStore({loadData:async()=>undefined,saveData:async()=>assert.fail()},'pair-path');
+ const service=new ModelChatService({store,config:()=>({bridgeUrl:'http://127.0.0.1:8782',capabilityToken:''}),
+   client:()=>assert.fail('未配对不读目录')});
+ const panel=new ModelChatPanel({element:ui.root,scope,service});
+ t.after(()=>{panel.dispose();service.dispose();ui.dom.window.close();});
+ await panel.open();
+ assert.match(ui.field('catalog-status').textContent!,/全局设置 → 模型与连接 → 订阅与连接 → Hermes 与本机 Bridge/);
+});
+test('会话绑定行仅显示当前连接身份的额度声明，刷新后不沿用旧值',async t=>{
+ const f=view();
+ let metered=true;
+ const service=localService(t,async kind=>({choices:kind==='api'?[api,second]:[],
+   billing:{[second.identity]:'local',[api.identity]:metered?'metered':'plan'}}));
+ const panel=new ModelChatPanel({element:f.root,scope,service});
+ t.after(()=>{panel.dispose();f.dom.window.close();});
+ await panel.open();f.root.querySelector<HTMLButtonElement>('.dx-trigger')!.click();await tick();
+ f.root.querySelector<HTMLButtonElement>('[data-dx-key="'+api.identity+'"]')!.click();f.field('create').click();
+ await until(()=>!f.field('compose').hidden);
+ assert.match(f.field('source').textContent!,/按量/);
+ metered=false;await panel.refresh();
+ assert.match(f.field('source').textContent!,/套餐/);
+ assert.doesNotMatch(f.field('source').textContent!,/按量/);
 });

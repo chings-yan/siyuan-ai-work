@@ -1,3 +1,4 @@
+import {bridgeSettingsPath} from '../work/destinations.ts';
 import {hasVerifiedReadback} from '../work/plugin-storage.ts';
 import type {ReaderAiTasks} from './ai-tasks.ts';
 import {enqueueReaderWrite} from './write-queue.ts';
@@ -150,7 +151,7 @@ class ScopedReviews implements ReviewPort {
   }
   private async session():Promise<Session>{
     this.current();const config=catalogConfig(this.options.config());
-    if(!config.capabilityToken)throw new BridgeError('请先在「全局设置 → Hermes 连接」中配对 Bridge',401,'reader_bridge_unpaired');
+    if(!config.capabilityToken)throw new BridgeError('请先在「'+bridgeSettingsPath+'」中配对 Bridge',401,'reader_bridge_unpaired');
     return {config,pairing:await pairedBridgeNamespace(config.pairingOrigin??config.bridgeUrl,config.capabilityToken)};
   }
   private assertSession(s:Session,isCurrent?:Current){

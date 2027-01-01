@@ -3,7 +3,7 @@ import {textModelPicker} from './text-model-picker.ts';
 import {appendTaskView} from './task-create.ts';
 import {taskDestination,taskLabels,taskReceipt} from './labels.ts';
 import {isValidDocumentRootId} from '../core.ts';
-import type {AiChoice,TodoAssistant} from './assistant.ts';
+import {ChoiceRequired,type AiChoice,type TodoAssistant} from './assistant.ts';
 import {categoryInput,categoryName,categoryNames,bindCategory} from '../category.ts';
 import {todayKey} from './date.ts';
 import {validDate} from './timing.ts';
@@ -79,7 +79,7 @@ export class ExtractPanel {
     const text=this.get('textarea');
     text.value=opts.draft;
     text.oninput=()=>this.sync();
-    this.get('[data-generate]').onclick=()=>void this.extract();
+    this.get('[data-generate]').onclick=()=>void this.extract(models.invalidate);
     this.get('[data-adjust]').onclick=()=>{
       if(this.writing||this.saved||this.caution)return;
       this.get('[data-candidates]').replaceChildren();this.get('[data-confirm]').hidden=true;
@@ -114,7 +114,7 @@ export class ExtractPanel {
     this.get('[data-count]').textContent=text.length>8000?'内容过长，请精简至 8000 字以内。':text.length+' / 8000';
     this.get('[data-generate]').disabled=!this.choice||!text.trim()||text.length>8000||this.extracting;
   }
-  private async extract(){
+  private async extract(invalidate:()=>void){
     const choice=this.choice,{signal}=this.opts,text=this.get('textarea').value;
     if(this.extracting||this.writing||signal.aborted||!choice||!text.trim()||text.length>8000||this.get('[data-input]').hidden)return;
     this.extracting=true;
@@ -134,6 +134,9 @@ export class ExtractPanel {
       await this.destination();
     }catch(error){
       if(!signal.aborted){
+        if(error instanceof ChoiceRequired&&this.choice===choice){
+          invalidate();this.notice('');return;
+        }
         const reason=message(error);
         this.notice(reason.includes('收集箱或可用的文档')?'请先打开一篇思源文档，再从该文档提取任务，或先建立收集箱。':reason);
       }

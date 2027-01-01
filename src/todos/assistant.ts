@@ -1,11 +1,29 @@
+import {bridgeSettingsPath} from '../work/destinations.ts';
 import {subscriptionStep,type SubscriptionAction} from '../model-chat/subscription.ts';
 import {BridgeError,checkedBridgeUrl,HermesBridgeClient,isValidDocumentRootId} from '../bridge.ts';
 import {validDate} from './timing.ts';
 import type {ModelChatTarget,ModelBilling} from '../model-chat/contracts.ts';
 
-export type AiChoice={kind:'api'|'codex';key:string;label:string};
-// Display metadata has the lifetime of a catalog row. Persist only its signed choice.
-export const choiceDisplay=new WeakMap<AiChoice,{model:string;label:string;billing?:ModelBilling}>();
+// Keep the signed identity stable for diary baselines. An explicitly selected
+// row without a provider declaration is distinct from an old, unconfirmed row.
+type ChoiceBilling=ModelBilling|'unspecified';
+export type AiChoice={kind:'api'|'codex';key:string;label:string;billing?:ChoiceBilling;reselect?:true};
+export const choiceDisplay=new WeakMap<AiChoice,{model:string;label:string}>();
+function validBilling(value:unknown):value is ChoiceBilling{
+  return value==='plan'||value==='metered'||value==='local'||value==='unspecified';
+}
+export function savedChoice({kind,key,label,billing,reselect}:AiChoice):AiChoice{
+  return {kind,key,label,...validBilling(billing)&&{billing},...reselect===true&&{reselect:true}};
+}
+export function confirmedChoice(choice:AiChoice){
+  return !choice.reselect&&validBilling(choice.billing);
+}
+export function sameChoice(a:AiChoice,b:AiChoice){
+  return a.kind===b.kind&&a.key===b.key&&a.label===b.label&&a.billing===b.billing&&a.reselect===b.reselect;
+}
+export class ChoiceRequired extends Error {
+  constructor(){super('模型或额度来源已变化或尚未确认，请重新选择模型。');}
+}
 type Task={title:string;due?:string;important?:boolean};
 type Suggestion=Task&{deadline?:string};
 type Config={bridgeUrl:string;capabilityToken?:string;documentRootId?:string};
@@ -61,7 +79,7 @@ export class TodoAssistant {
 
   private origin():Origin{
     const {bridgeUrl,capabilityToken,documentRootId}=this.config();
-    if(!capabilityToken)throw Error('请先在「全局设置 → Hermes 连接」中配对本机 Bridge。');
+    if(!capabilityToken)throw Error('请先在「'+bridgeSettingsPath+'」中配对本机 Bridge。');
     return {bridgeUrl:checkedBridgeUrl(bridgeUrl),capabilityToken,documentRootId};
   }
   private check(origin:Origin,signal:AbortSignal,documentScoped:boolean){
@@ -91,8 +109,8 @@ export class TodoAssistant {
         const data=JSON.stringify(['todo-model/1',origin.bridgeUrl,kind,id,model,label,identity]);
         const digest=await crypto.subtle.sign('HMAC',signer,encoder.encode(data));
         const key=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
-        const choice={kind,key,label:caption(label,model)};
-        choiceDisplay.set(choice,{model,label,billing:catalog.billing?.[identity]});
+        const choice:AiChoice={kind,key,label:caption(label,model),billing:catalog.billing?.[identity]??'unspecified'};
+        choiceDisplay.set(choice,{model,label});
         return {choice,target};
       })));
     }
@@ -118,14 +136,11 @@ export class TodoAssistant {
     if(!isValidDocumentRootId(origin.documentRootId))throw Error('请先选择收集箱或可用的文档。');
     if(!choice||!(/^[a-f0-9]{64}$/.test(choice.key)))throw changed();
     if(content?.includes(origin.capabilityToken))throw Error('内容中包含本机配对信息，请移除后重试。');
-    const {kind,key,label}=choice;
-    const rows=await this.choices(origin,kind,signal,true);
-    const match=rows.find(r=>r.choice.key===key&&r.choice.label===label);
-    const prior=choiceDisplay.get(choice);
-    if(!match)throw changed();
-    const live=choiceDisplay.get(match.choice);
-    if(prior&&prior.billing!==live?.billing)throw changed();
-    if(!prior&&live)choiceDisplay.set(choice,live);
+    if(!confirmedChoice(choice))throw new ChoiceRequired();
+    const saved=savedChoice(choice);
+    const rows=await this.choices(origin,saved.kind,signal,true);
+    const match=rows.find(r=>sameChoice(saved,r.choice));
+    if(!match)throw new ChoiceRequired();
     this.check(origin,signal,true);
     return {origin,match};
   }

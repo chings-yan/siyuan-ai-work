@@ -7,7 +7,7 @@ import type {NativeTodo,TodoLink} from '../todos/types.ts';
 
 type Source=Pick<TodoService,'kernel'|'read'>;
 export type TaskRow={task:NativeTodo;meta:TodoMeta;children:boolean;childCount?:number;level:number};
-export type CardFilter={category?:string;scope:ReadonlySet<string>;counts:Map<string,number>;parent?:string};
+export type CardFilter={category?:string;scope:ReadonlySet<string>;counts:Map<string,number|null>;parent?:string};
 export type TaskPage={matched?:{open:number;done:number};rows:TaskRow[];done:number;open:number;more:boolean;offset:number};
 const empty=():TaskPage=>({rows:[],done:0,open:0,more:false,offset:0});
 
@@ -64,16 +64,22 @@ export async function taskCards(service:Source,keys:ReadonlySet<string>,current:
   // Link batches contain no completion timestamp. SiYuan block IDs start with
   // the creation date and give a stable newest-first fallback for done rows.
   const newest=(a:TodoLink,b:TodoLink)=>Number(b.id===reveal)-Number(a.id===reveal)||(a.id===b.id?0:a.id>b.id?-1:1);
+  const useLinks=(length:number)=>length>48||!picks.size||filter?.category!==undefined;
   const read=async(ids:string[])=>{
     const batch=new Set(ids);
-    const rows=kernel.links&&(ids.length>48||!picks.size||filter?.category!==undefined)?await kernel.links(ids):await kernel.list({ids,limit:ids.length});
+    const rows=kernel.links&&useLinks(ids.length)?await kernel.links(ids):await kernel.list({ids,limit:ids.length});
     if(!current())return;
     for(const t of rows){
       if(!batch.delete(t.id))continue;
       const m=items[t.id];
       if(!m?.workId||!m.manual&&!within(scopes,m))continue;
       const key=m.workId,page=pages.get(key);
-      if(!page||m.rootId!==t.rootId||m.box!==t.box)continue;
+      if(m.rootId!==t.rootId||m.box!==t.box)continue;
+      if(filter?.scope.has(key)){
+        const tag=m.category??'',count=filter.counts.get(tag);
+        if(count!==null)filter.counts.set(tag,(count??0)+1);
+      }
+      if(!page)continue;
       const group=t.done?'done':'open';
       page[group]++;
       if(!t.done&&t.parentId&&picks.has(key)&&items[t.parentId]?.workId===key&&items[t.parentId].rootId===t.rootId&&items[t.parentId].box===t.box)
@@ -97,18 +103,28 @@ export async function taskCards(service:Source,keys:ReadonlySet<string>,current:
       }
     }
   };
+  // The tag menu covers projects beyond the current cards. Use only spare
+  // space in an existing links batch for them, never extra title queries.
+  const offPage:string[]=[];
   let ids:string[]=[];
   for(const id in items){
     const m=items[id];
     if(!m.workId||!validId(id)||!m.manual&&!within(scopes,m))continue;
     if(filter?.scope.has(m.workId)){
       const tag=m.category??'';
-      filter.counts.set(tag,(filter.counts.get(tag)??0)+1);
+      if(!filter.counts.has(tag))filter.counts.set(tag,0);
+      if(!pages.has(m.workId)){
+        if(kernel.links&&offPage.length<128)offPage.push(id);
+        else filter.counts.set(tag,null);
+        continue;
+      }
     }
     if(!pages.has(m.workId))continue;
     ids.push(id);
     if(ids.length===128){await read(ids);if(!current())return pages;ids=[];}
   }
+  if(ids.length&&useLinks(ids.length))ids.push(...offPage.splice(0,128-ids.length));
+  for(const id of offPage)filter!.counts.set(items[id].category??'',null);
   if(ids.length)await read(ids);
   if(!current())return pages;
   ids=[];
@@ -133,7 +149,10 @@ export async function taskCards(service:Source,keys:ReadonlySet<string>,current:
     for(const link of [...groups.open,...groups.done]){
       const task=names.get(link.id),meta=items[link.id];
       if(!meta||!task||task.done!==link.done||task.parentId!==link.parentId||meta.workId!==key||
-         task.box!==meta.box||task.rootId!==meta.rootId||!meta.manual&&!within(scopes,meta))continue;
+         task.box!==meta.box||task.rootId!==meta.rootId||!meta.manual&&!within(scopes,meta)){
+        if(filter?.scope.has(key))filter.counts.set(meta?.category??'',null);
+        continue;
+      }
       page.rows.push({task,meta,children:parents.has(task.id),childCount:parents.get(task.id),level:0});
     }
     page.rows=nestVisible(page.rows);

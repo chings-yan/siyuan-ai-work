@@ -10,7 +10,7 @@ export const taskLabels = {
   create:'新建任务', edit:'编辑任务', complete:'标记完成', reopen:'标记为未完成',
   completeOnce:'完成本次', skipOnce:'跳过本次',
   today:'今天', later:'未来', open:'未完成', done:'已完成', todayTasks:'今天的任务', laterTasks:'未来任务',
-  unscheduled:'待安排', todayHint:'今天计划、到期及已逾期', laterHint:'明天及以后的计划和截止事项',
+  unscheduled:'待安排', todayHint:'今天计划、今天截止及已逾期', laterHint:'明天及以后的计划和截止事项',
   emptyToday:'今天没有计划、到期或逾期的任务',
   fromSelection:'从选中文字新建任务',
 } as const;

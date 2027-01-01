@@ -715,6 +715,28 @@ test('日历中编辑草稿后操作本期不会丢失输入，改成自定义�
   assert.equal(f.disk.state.items[id].note,'讨论后再整理');assert.equal(f.disk.state.items[id].reminder,'plan-1440');
 });
 
+test('完整日历的标签只统计可查看的原文，跨月一次，筛选与读取失败不丢选项，恢复后重新核对',async t=>{
+  const f=fixture(t);await tick();
+  const field=()=>f.get<HTMLSelectElement>('[data-plan-category]');
+  const label=(tag:string)=>field().querySelector('option[value="'+tag+'"]')!.textContent!;
+  f.disk.state.items[id]={box,rootId,due:'2028-01-31',endDay:day,category:'阅读'};
+  f.disk.state.items[key(2)]={box,rootId,due:day,category:'阅读'};
+  f.rows[1].rootId=key(24);
+  f.disk.state.items[key(3)]={box,rootId,due:day,category:'学习'};
+  await f.act('refresh');
+  assert.match(label('阅读'),/1 项任务/);assert.match(label('学习'),/0 项任务/);
+  field().value='阅读';field().dispatchEvent(new f.dom.window.Event('change',{bubbles:true}));await tick();
+  assert.match(label('学习'),/待核对/);
+  assert.deepEqual(f.queries.at(-1)?.ids,[id,key(2)]);
+  const list=f.kernel.list;f.kernel.list=async()=>{throw Error('不可用');};
+  await f.act('refresh');
+  assert.equal(field().value,'阅读');assert.match(label('阅读'),/待核对/);
+  f.kernel.list=list;f.rows[1].rootId=rootId;
+  await f.act('refresh');
+  assert.equal(field().value,'阅读');assert.match(label('阅读'),/2 项任务/);
+  assert.equal(f.stats.writes,0);
+});
+
 test('月概览只计当月和当前分类，全天含已完成排在定时之前，翻月及读取失败不会残留旧数字',async t=>{
   const f=fixture(t);await tick();
   const overview=()=>f.get('[data-month-overview]');

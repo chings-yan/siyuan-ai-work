@@ -7,7 +7,7 @@ import {linkWarning} from '../todos/document-picker.ts';
 import {reviewSchedule} from './schedule-review.ts';
 import {getScheduleUndo,scheduleNotice,samePredecessors,type ScheduleUndo} from '../todos/dependencies.ts';
 import {repeatReceipt,taskLabels,taskReceipt} from '../todos/labels.ts';
-import {categoryFilter,fillCategoryFilter,categoryNames} from '../category.ts';
+import {categoryFilter,fillCategoryFilter,categoryNames,type CategoryCounts} from '../category.ts';
 import {scopesOf,within} from '../todos/projection.ts';
 import type {TodoMeta,TodoPlan,TodoFields} from '../todos/service.ts';
 import {isValidDocumentRootId as validId} from '../core.ts';
@@ -207,7 +207,7 @@ export class CalendarPlan {
       this.port.changed();void this.load();
     });
     const filter=this.get<HTMLSelectElement>('[data-plan-category]');
-    const showCategories=(names:string[],counts?:ReadonlyMap<string,number>)=>{
+    const showCategories=(names:string[],counts?:CategoryCounts|null)=>{
       filter.hidden=!names.length&&this.category===undefined;
       filter.toggleAttribute('data-filtered',this.category!==undefined);
       if(!filter.hidden){
@@ -294,6 +294,7 @@ export class CalendarPlan {
     }catch{
       if(!current())return;
       board.textContent='暂时无法读取日程。';
+      if(!this.tray)showCategories(this.categories,null);
       this.port.overview.replaceChildren();
       this.status((message?message+' · ':'')+'请刷新后重试。');
     }finally{if(current()){this.loading=false;this.busy();}}

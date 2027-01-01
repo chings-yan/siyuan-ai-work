@@ -57,13 +57,17 @@ export function bindCategory(field:HTMLInputElement,names:readonly string[],colo
   function update(next:readonly string[]){names=next;refresh(current());}
   return update;
 }
-export type CategoryChoices=(names:string[],counts?:ReadonlyMap<string,number>)=>void;
-export function categoryOptions(names:readonly string[],selected?:string,counts?:ReadonlyMap<string,number>):string {
+// A null value means this tag has candidates outside the verified batches.
+// No counts are requested in mixed views such as the unscheduled tray.
+export type CategoryCounts=ReadonlyMap<string,number|null>;
+export type CategoryChoices=(names:string[],counts?:CategoryCounts|null)=>void;
+export function categoryOptions(names:readonly string[],selected?:string,counts?:CategoryCounts|null):string {
   const options=new Set(['*','',...names]);
   if(selected)options.add(selected);
   return Array.from(options,v=>{
     const label=v==='*'?(selected===undefined?'任务标签':'清除标签筛选'):v?'#'+escape(v):'无标签';
-    const count=counts&&(v||counts.has(v))&&v!=='*'?' · '+(counts.get(v)??0)+' 项任务':'';
+    const pending=counts===null||counts?.get(v)===null;
+    const count=v==='*'?'':pending?' · 待核对':counts&&(v||counts.has(v))?' · '+(counts.get(v)??0)+' 项任务':'';
     return '<option value="'+escape(v)+'"'+((selected??'*')===v?' selected':'')+'>'+label+count+'</option>';
   }).join('');
 }
@@ -72,7 +76,7 @@ export const categoryFilter=(value:string)=>value==='*'?undefined:value;
 // A native filter initially shows the accurate in-scope counts. Load other
 // directory names only on intent, and keep the selected value during refresh.
 export function fillCategoryFilter(field:HTMLSelectElement,names:readonly string[],selected?:string,
-    counts?:ReadonlyMap<string,number>,colors?:TaskColors){
+    counts?:CategoryCounts|null,colors?:TaskColors){
   field.innerHTML=categoryOptions(names,selected,counts);
   if(!colors)return;
   const complete=()=>{
@@ -83,4 +87,11 @@ export function fillCategoryFilter(field:HTMLSelectElement,names:readonly string
     }).catch(()=>{/* The in-scope options remain available offline. */});
   };
   field.onpointerenter=field.onfocus=complete;
+}
+
+// Keep selectable names on a failed refresh, without carrying over old totals.
+export function pendingCategoryFilter(field:HTMLSelectElement,selected?:string,colors?:TaskColors){
+  const names=Array.from(field.options,o=>o.value).filter(v=>v&&v!=='*');
+  field.hidden=!names.length&&selected===undefined;
+  fillCategoryFilter(field,names,selected,null,colors);
 }

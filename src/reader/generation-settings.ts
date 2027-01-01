@@ -1,6 +1,6 @@
 import {ModelPicker,modelDisplay,type ShowModels,type ModelRow} from '../model-chat/model-picker.ts';
 import {CodexConnection} from '../model-chat/subscription.ts';
-import {hermesConnectionLabel} from '../work/destinations.ts';
+import {bridgeSettingsPath,hermesConnectionLabel} from '../work/destinations.ts';
 import {mountModelDialog} from './generation-settings-styles.ts';
 import {trapDialogKey} from '../work/dialog-focus.ts';
 import type {ReaderApiProvider} from '../bridge.ts';
@@ -642,7 +642,7 @@ export class ReaderGenerationSettings {
       void this.editor.reload();
     };
     try{this.options.openConnectionSettings(button,back);}
-    catch{back();if(this.active())this.field('work-status').textContent='未能打开「Hermes 连接」。';}
+    catch{back();if(this.active())this.field('work-status').textContent='未能打开「'+bridgeSettingsPath+'」。';}
   }
   focus(){
     if(!this.active())return;

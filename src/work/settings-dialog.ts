@@ -44,7 +44,7 @@ function authorizationStep(service:ConnectionView):string {
 type SettingsActions={
   pluginName?:string;
   mountDiary?(host:HTMLElement):()=>void;
-  mountScreenshot?(host:HTMLElement):()=>void;
+  mountScreenshot?(host:HTMLElement,openInbox:()=>void):()=>void;
   mountAgents?(host:HTMLElement):()=>void;
   mountModels?(host:HTMLElement):()=>void;
   openReadingAI?(source:HTMLElement):void;
@@ -183,6 +183,7 @@ export class SettingsDialog {
       if(created)overlay.querySelector('[data-inbox-info]')!.textContent='已使用现有收集箱。';
       else if(book)create.textContent='继续创建任务收集箱';
       this.syncControls(overlay);
+      if(this.doc.activeElement===field.parentElement&&!field.disabled)field.focus();
     },()=>{if(this.overlay===overlay)overlay.querySelector('[data-inbox-info]')!.textContent='收集箱位置暂时不可用。';});
   }
   close():void {
@@ -210,7 +211,14 @@ export class SettingsDialog {
       if(!keepModels){this.unmountPane?.();this.unmountPane=undefined;}
       this.overlay!.querySelector('main')!.scrollTop=0;
       if(pane==='diary')this.unmountPane=this.actions.mountDiary?.(this.overlay!.querySelector('[data-settings-pane="diary"]')!);
-      if(pane==='shot')this.unmountPane=this.actions.mountScreenshot?.(this.overlay!.querySelector('[data-settings-pane="shot"]')!);
+      if(pane==='shot')this.unmountPane=this.actions.mountScreenshot?.(this.overlay!.querySelector('[data-settings-pane="shot"]')!,()=>{
+        if(!this.overlay||this.pane!=='shot'||this.busy)return;
+        this.switchPane('work');
+        const field=this.overlay.querySelector<HTMLSelectElement>('[data-setting=taskNotebook]');
+        if(!field)return;
+        if(field.disabled){field.parentElement!.tabIndex=-1;field.parentElement!.focus();}
+        else field.focus();
+      });
       if(pane==='agents'&&!this.unmountPane)this.unmountPane=(this.actions.mountModels??this.actions.mountAgents)?.(this.overlay!.querySelector('[data-settings-pane="agents"]')!);
     }
     this.pane=pane;this.requestVersion++;this.freshness=this.inspection?'previous':'unconfirmed';this.showInspection(this.overlay!);

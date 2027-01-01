@@ -1,3 +1,4 @@
+import {bridgeSettingsPath,pairActionLabel} from '../work/destinations.ts';
 import {bindActionMenu} from '../work/action-menu.ts';
 import {modelRefreshIcon,modelRefreshState} from './refresh.ts';
 import {EffortField,effortLabel,type ReasoningOptions,type ReadEffort} from './effort.ts';
@@ -23,6 +24,7 @@ export interface ModelChatPanelOptions extends Partial<Omit<ModelChatMountContex
   pluginName?:string;
 }
 
+type ConnectionAction=false|'pair'|'check';
 type CatalogKind='api'|'codex';
 type PickerRoute=CatalogKind|'accounts';
 const method:Record<ModelChatTarget['kind'],string>={
@@ -101,7 +103,7 @@ function message(item:LogItem,doc:Document){
 export class ModelChatPanel {
   private readonly root:HTMLElement;
   private readonly fields=new Map<string,HTMLElement>();
-  private readonly knownCatalog=new Map<CatalogKind,{choices:ModelChatTarget[];notice:string;checkConnection:boolean}>();
+  private readonly knownCatalog=new Map<CatalogKind,{choices:ModelChatTarget[];notice:string;checkConnection:ConnectionAction;billing?:ModelChatCatalog['billing']}>();
   private wasVisible=false;
   private viewVersion=0;
   private mounted=false;
@@ -121,7 +123,7 @@ export class ModelChatPanel {
   private renderedTarget?:ModelChatTarget;
   private picked:Partial<Record<PickerRoute,ModelChatTarget>>={};
   private catalogNotice='';
-  private checkConnection=false;
+  private checkConnection:ConnectionAction=false;
   private resumed?:{id:string;question:string};
   private probe?:AbortController;
   private catalogRead=false;
@@ -164,7 +166,7 @@ export class ModelChatPanel {
         this.route=target.kind==='codex'?'codex':'api';
         this.billing=directory.billing;this.levels=directory.reasoning;
         this.catalogRead=true;this.catalog=directory.choices;this.catalogNotice=directory.notice||'';this.checkConnection=false;
-        this.knownCatalog.set(this.route,{choices:this.catalog,notice:this.catalogNotice,checkConnection:false});
+        this.knownCatalog.set(this.route,{choices:this.catalog,notice:this.catalogNotice,billing:this.billing,checkConnection:false});
         this.picked[this.route]=target;this.renderCatalog(true);
       }),options.manageProviders?()=>void this.manage():undefined);
     this.pinnedEffort=new EffortField(this.field('current-level'),undefined,()=>this.controls());
@@ -314,7 +316,6 @@ export class ModelChatPanel {
     this.field('binding').hidden=showPicker||!chat;
     setText(this.field('pinned-hint'),chat?methodHint[chat.target.kind]+' 更换模型请新建对话。':'');
     const strength=chat?.target.reasoningEffort;
-    setText(this.field('source'),chat?'当前会话 · '+provider(chat.target)+' · '+method[chat.target.kind]+' · '+chat.target.model+(strength?' · 思考强度 '+effortLabel(strength):''):'');
     if(this.levelFor&&(this.levelFor!==chat?.id||this.levelChoice!==strength||showPicker||chat.lifecycle!=='active'))this.cancelLevel();
     this.button('read-level').hidden=!chat||chat.target.kind==='openclaw'||chat.lifecycle!=='active'||!this.options.service.reasoning;
     setText(this.button('archived'),this.mode==='archived'?'返回当前对话':'已归档（'+chats.filter(c=>c.lifecycle==='archived').length+'）');
@@ -344,7 +345,12 @@ export class ModelChatPanel {
     const unavailable=this.share!=='none'&&!this.shareAvailable(this.share);
     const pinnedMissing=this.missing(chat);
     const record=chat&&this.knownCatalog.get(chat.target.kind==='codex'?'codex':'api');
-    const checkConnection=this.picker?this.checkConnection:!!record?.checkConnection;
+    const strength=chat?.target.reasoningEffort;
+    const billing=chat&&!pinnedMissing&&chat.target.kind==='api'?record?.billing?.[chat.target.identity]:undefined;
+    const origin=chat&&(billing?chatDisplay(chat.target,billing).origin:provider(chat.target));
+    setText(this.field('source'),chat?'当前会话 · '+origin+' · '+method[chat.target.kind]+' · '+chat.target.model+(strength?' · 思考强度 '+effortLabel(strength):''):'');
+    const checkConnection=this.picker?this.checkConnection:record?.checkConnection;
+    setText(this.button('connection'),checkConnection==='pair'?pairActionLabel:'检查连接');
     this.button('connection').hidden=!checkConnection||!this.options.openConnectionSettings;
     const retry=active&&!running&&!chat?.pending&&this.resumed?.id===chat?.id&&this.resumed?.question===this.input().value;
     setText(this.button('send'),retry?'重新发送':'发送');
@@ -508,15 +514,16 @@ export class ModelChatPanel {
     } catch(error) {
       if(!this.live()||this.probe!==probe)return;
       const hint=connectionHint(error);
-      this.checkConnection=!!hint&&!(error instanceof BridgeError&&
+      const actionable=!!hint&&!(error instanceof BridgeError&&
         (error.status===429||error.code==='auth_failed'&&!error.message.includes('配对')));
+      this.checkConnection=actionable&&(error instanceof BridgeError&&error.code==='bridge_pairing_required'?'pair':'check');
       this.catalogRead=true;
       this.catalogNotice=(hint??this.message(error,'暂时无法读取模型，请稍后刷新。'))+
-        (this.checkConnection&&!this.options.openConnectionSettings?'请打开「全局设置 → Hermes 连接」。':'');
+        (this.checkConnection&&!this.options.openConnectionSettings?'请打开「'+bridgeSettingsPath+'」。':'');
     } finally {
       if(this.probe===probe){
         this.probe=undefined;
-        if(this.live()){this.knownCatalog.set(kind,{choices:this.catalog,notice:this.catalogNotice,checkConnection:this.checkConnection});this.renderCatalog();}
+        if(this.live()){this.knownCatalog.set(kind,{choices:this.catalog,notice:this.catalogNotice,billing:this.billing,checkConnection:this.checkConnection});this.renderCatalog();}
       }
     }
   }

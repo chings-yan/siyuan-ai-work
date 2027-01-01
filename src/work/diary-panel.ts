@@ -91,21 +91,21 @@ export function mountDiaryPanel(host:HTMLElement,port:DiaryPanelPort,ref:DiaryRe
         ...ids.map((id,i)=>jump(id,'#'+tag+(ids.length>1?' · '+(i+1):'')))]:[]);
     }).catch(()=>{if(!task.signal.aborted)anchors.textContent='暂时无法定位本篇段落，请刷新重试。';});
   }
+  const pageKey=()=>JSON.stringify([tab,filter,expanded,input.value.trim()]);
+  const samePage=(key=pageKey())=>shown===key&&list.dataset.page===String(cursors.length);
   function show(rows?:DiaryLink[]){
     const busy=loading||!!lookup,size=expanded?diaryPageSize:diaryPreviewSize;
-    const key=JSON.stringify([tab,filter,expanded,input.value.trim()]);
-    const keep=shown===key&&list.dataset.page===String(cursors.length);
+    const key=pageKey(),keep=samePage(key);
     const restore=keep||shown===key&&!!list.querySelector(':focus');
     const message='暂时无法读取'+tabs[tab]+'。';
     markBusy(busy);
     if(host.ownerDocument.activeElement?.matches('[data-tag-retry]')&&host.contains(host.ownerDocument.activeElement))
       refreshButton.focus({preventScroll:true});
-    if(keep&&(!rows||busy)){
-      if(busy)notice.textContent='';
-      else notice.innerHTML=message+'保留上次结果。<button type="button" data-tag-retry>重试</button>';
-      return;
-    }
-    notice.textContent='';
+    const retained=keep&&!rows,partial=data.partialTags;
+    const warning=busy?'':(partial?'部分标签未能读取。':'')+
+      (retained&&(!partial||tab!=='similar')?message:'')+(retained?'保留上次结果。':'');
+    notice.innerHTML=warning?warning+'<button type="button" data-tag-retry>重试</button>':'';
+    if(keep&&(!rows||busy))return;
     shown=rows?key:'';
     list.dataset.page=String(cursors.length);
     next=rows&&rows.length>size?rows[size-1].id:'';
@@ -122,7 +122,7 @@ export function mountDiaryPanel(host:HTMLElement,port:DiaryPanelPort,ref:DiaryRe
       status.textContent=busy?'正在读取思源关联…':!rows?message:
         input.value.trim()?'没有匹配的文档。':'暂无'+tabs[tab]+'。';
       replace(list,[status],restore);
-      if(!busy&&!rows)list.insertAdjacentHTML('beforeend','<button type="button" data-tag-retry>重试</button>');
+      if(!busy&&!rows&&!warning)list.insertAdjacentHTML('beforeend','<button type="button" data-tag-retry>重试</button>');
     }else replace(list,rows.slice(0,size).map(row=>jump(row.id,row.title+(row.tag?'  #'+row.tag:''))),restore);
   }
   function cancelPage(){
@@ -191,10 +191,13 @@ export function mountDiaryPanel(host:HTMLElement,port:DiaryPanelPort,ref:DiaryRe
     controller?.abort();
     const task=controller=new AbortController();
     loading=true;anchor?.abort();cancelPage();show();
-    const result=await service.native.related(ref.id,AbortSignal.any([task.signal,AbortSignal.timeout(12000)]),'index').catch(()=>({} as DiaryRelated));
+    const result=await service.native.related(ref.id,AbortSignal.any([task.signal,AbortSignal.timeout(12000)]),'index').catch(()=>({partialTags:true} as DiaryRelated));
     if(closed||task.signal.aborted)return;
-    data=result;loading=false;
-    if(filter&&data.tags&&!data.tags.includes(filter)){filter='';cursors.length=1;}
+    // A missing source cannot confirm that a tag was removed. Keep the
+    // mounted page and anchors until both document and inline tags arrive.
+    data=result.partialTags&&data.tags?{...result,tags:data.tags}:result;loading=false;
+    if(data.partialTags&&tab==='similar'&&samePage()){show();return;}
+    if(!data.partialTags&&filter&&data.tags&&!data.tags.includes(filter)){filter='';cursors.length=1;}
     heading();locate(true);page();
   }
   function sync(){
@@ -229,7 +232,7 @@ export function mountDiaryPanel(host:HTMLElement,port:DiaryPanelPort,ref:DiaryRe
     }
     if('tagPrev' in d&&cursors.length>1){cursors.pop();page();}
     if('tagNext' in d&&next){cursors.push(next);page();}
-    if('tagRetry' in d){if(tab==='similar'&&data.tags)page();else void refresh();}
+    if('tagRetry' in d){if(tab==='similar'&&data.tags&&!data.partialTags)page();else void refresh();}
     if('tagRefresh' in d)void refresh();
     if('tagFold' in d){
       detail.hidden=!detail.hidden;button.textContent=detail.hidden?'展开':'收起';

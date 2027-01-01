@@ -2,7 +2,7 @@ import {isValidDocumentRootId as validId} from '../core.ts';
 
 export type DiaryBlock={id:string;text:string};
 export type DiaryLink={id:string;title:string;tag?:string};
-export type DiaryRelated={tags?:string[];backlinks?:DiaryLink[];mentions?:DiaryLink[];similar?:DiaryLink[]};
+export type DiaryRelated={tags?:string[];partialTags?:true;backlinks?:DiaryLink[];mentions?:DiaryLink[];similar?:DiaryLink[]};
 type TagPage={after:string;search:string;limit:number};
 type Api=(path:string,body:Record<string,unknown>,signal:AbortSignal)=>Promise<unknown>;
 const record=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==='object'&&!Array.isArray(x);
@@ -173,11 +173,12 @@ export class DiaryNative {
     ]);
     signal.throwIfAborted();
     const names=[...labels([...(raw?.split(',')??[]),...(inline??[])]).values()];
-    const tags=names.length||raw!==undefined&&inline!==undefined?names:undefined;
+    const partial=raw===undefined||inline===undefined;
+    const tags=names.length||!partial?names:undefined;
     const limit=mode==='preview'?diaryPreviewSize:Infinity;
     const similar=mode==='preview'&&tags?await this.forTag(doc,tags,signal).catch(()=>undefined):undefined;
     signal.throwIfAborted();
-    return {tags,similar,backlinks:record(refs)?links(doc,refs.backlinks,limit):undefined,
+    return {tags,...(partial?{partialTags:true}:{}),similar,backlinks:record(refs)?links(doc,refs.backlinks,limit):undefined,
       mentions:record(refs)?links(doc,refs.backmentions,limit):undefined};
   }
   async append(doc:string,target:string,tags:string[],signal:AbortSignal,current:()=>Promise<boolean>):Promise<string[]>{

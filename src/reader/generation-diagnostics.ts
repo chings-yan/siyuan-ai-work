@@ -1,3 +1,4 @@
+import {bridgeSettingsPath} from '../work/destinations.ts';
 import {record} from './work-map-types.ts';
 import type {GenerationSourceState,ReadingModelCatalog} from './generation-catalog.ts';
 import type {WorkMapChoice} from './work-map-types.ts';
@@ -70,7 +71,7 @@ export function readingConnectionIssue(catalog:Pick<ReadingModelCatalog,'sources
   const retryable=['timeout','network_error','connection_refused'].includes(check.code)||check.code==='http_error'&&[408,429,502,503,504].includes(check.httpStatus??0);
   const action=check.code==='connection_refused'?'请启动或恢复 Hermes 服务后刷新。':
     check.code==='timeout'||check.code==='http_error'||check.code==='network_error'?'请核对 Hermes 服务状态后刷新。':
-    check.code==='unauthorized'||check.code==='credential_read_failed'||check.code==='unconfigured'?'请在「全局设置 → Hermes 连接」中检查 Hermes 授权。':
+    check.code==='unauthorized'||check.code==='credential_read_failed'||check.code==='unconfigured'?'请在「'+bridgeSettingsPath+'」中检查 Hermes 授权。':
     '请核对 Hermes 与配套 Bridge 的版本及连接。';
   return {message:'Hermes Studio · '+checkMessage(check,row.timeoutMs)+action+(choice?'已保留模型选择，无需重选。':''),retryable};
 }

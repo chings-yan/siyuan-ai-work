@@ -29,19 +29,24 @@ async function mount(t:TestContext){
     db.prepare('insert into blocks_fts values (?,?)').run(root,'#主题#');
     db.prepare('insert into blocks_fts values (?,?)').run(root,i%2===0?'#专题#':'#主题#');
   }
-  const calls:string[]=[],opened:string[]=[],events={generated:0,writes:0,failTags:false,failRefs:false,failOpen:false};
+  const calls:string[]=[],opened:string[]=[],events={generated:0,writes:0,failTags:false,failRefs:false,failOpen:false,
+    failDoc:false,failInline:false,docTags:'主题,专题'};
   const native=new DiaryNative(async(path,body,signal)=>{
     signal.throwIfAborted();
     calls.push(String(body.stmt??path));
     if(path==='/api/query/sql'){
       if(events.failTags&&String(body.stmt).includes('blocks_fts'))throw Error('private details');
+      if(events.failInline&&String(body.stmt).includes('from spans'))throw Error('private details');
       return db.prepare(String(body.stmt)).all();
     }
     if(path==='/api/ref/getBacklink2'){
       if(events.failRefs)throw Error('offline');
       return {backlinks:refs(groups.backlinks),backmentions:refs(groups.mentions)};
     }
-    if(path==='/api/attr/getBlockAttrs')return {id:doc,type:'doc',tags:'主题,专题'};
+    if(path==='/api/attr/getBlockAttrs'){
+      if(events.failDoc)throw Error('private details');
+      return {id:doc,type:'doc',tags:events.docTags};
+    }
     throw Error(path);
   },host.ownerDocument);
   const service=new DiaryTags({
@@ -68,7 +73,7 @@ async function mount(t:TestContext){
     await tick();
   };
   await tick();
-  return {groups,service,native,events,opened,host,calls,panel,button,ids,click,input,search};
+  return {groups,service,native,events,opened,host,calls,panel,button,ids,click,input,search,db};
 }
 
 test('无模型时三类关联各显示 6 条预览，按需查看 27 篇、翻页、按标题搜索并跳到精确原文',async t=>{
@@ -278,6 +283,65 @@ test('同标签刷新保留旧页直到新结果可用，空尾页回退，读�
   assert.deepEqual(ids(),groups.similar.slice(12,24));
   assert.equal(button('data-tag-page').textContent,'第 2 页');
   assert.equal(button('data-tag-next').disabled,true);
+});
+
+for(const source of ['failDoc','failInline'] as const)test('标签来源缺失保留第二页、选择与焦点，重试核对后才移除失效标签 '+source,async t=>{
+  const {events,host,button,ids,click,input,search,groups,calls,db}=await mount(t);
+  const inline=source==='failDoc'?'专题':'主题';
+  events.docTags=source==='failDoc'?'主题':'专题';
+  db.prepare("insert into spans values (?,?,'tag',?)").run(doc,id(9),inline);
+  await click('data-tag-refresh');await click('data-native-tag=主题');
+  await click('data-tag-more');await search('文档');await click('data-tag-next');
+  const list=button('data-tag-list'),focus=button('data-jump="'+groups.similar[17]+'"');
+  focus.focus();list.scrollTop=49;
+  const reads=()=>calls.filter(q=>q.includes('blocks_fts')).length,before=reads();
+  events[source]=true;
+  await click('data-tag-refresh');
+  assert.deepEqual(ids(),groups.similar.slice(12,24));
+  assert.equal(host.ownerDocument.activeElement,focus);assert.equal(list.scrollTop,49);
+  assert.equal(button('data-tag-tab=similar').getAttribute('aria-pressed'),'true');
+  assert.equal(button('data-native-tag=主题').getAttribute('aria-pressed'),'true');
+  assert.equal(input.value,'文档');assert.equal(button('data-tag-page').textContent,'第 2 页');
+  assert.equal(list.getAttribute('aria-busy'),'false');assert.equal(reads(),before);
+  assert.match(host.textContent!,/部分标签.*重试/);assert.doesNotMatch(host.textContent!,/private/);
+  events[source]=false;await click('data-tag-retry');
+  assert.equal(button('data-tag-retry'),null);assert.equal(reads(),before+1);
+  assert.equal(host.ownerDocument.activeElement,focus);
+  assert.equal(button('data-native-tag=主题').getAttribute('aria-pressed'),'true');
+  assert.deepEqual(ids(),groups.similar.slice(12,24));
+  events.docTags='专题';db.exec('delete from spans');
+  await click('data-tag-refresh');
+  assert.equal(button('data-native-tag=主题'),null);
+  assert.equal(button('data-tag-page').textContent,'第 1 页');
+  assert.deepEqual(ids(),groups.similar.filter((_,i)=>i%2===0).slice(0,12));
+});
+
+test('全标签列表刷新时单个来源失败也保留旧结果，其他关联仍可刷新',async t=>{
+  const {events,button,ids,click,groups,db,host}=await mount(t);
+  db.prepare("insert into spans values (?,?,'tag','专题')").run(doc,id(9));
+  await click('data-tag-tab=similar');await click('data-tag-more');await click('data-tag-next');
+  events.failDoc=true;
+  await click('data-tag-refresh');
+  assert.deepEqual(ids(),groups.similar.slice(12,24));
+  groups.backlinks.shift();
+  await click('data-tag-tab=backlinks');await click('data-tag-refresh');
+  assert.deepEqual(ids(),groups.backlinks.slice(0,6));
+  assert.match(host.textContent!,/部分标签.*重试/);
+  events.failDoc=false;await click('data-tag-retry');
+  assert.equal(button('data-tag-retry'),null);
+});
+
+test('反链和标签一起失败时明确说明仍是旧列表，一次重试恢复两组数据',async t=>{
+  const {events,button,ids,click,groups,host}=await mount(t);
+  const before=ids();
+  groups.backlinks.shift();events.failRefs=true;events.failInline=true;
+  await click('data-tag-refresh');
+  assert.deepEqual(ids(),before);
+  assert.match(button('data-tag-notice').textContent!,/反向链接.*保留/);
+  assert.match(button('data-tag-notice').textContent!,/部分标签/);
+  assert.equal(host.querySelectorAll('[data-tag-retry]').length,1);
+  events.failRefs=false;events.failInline=false;await click('data-tag-retry');
+  assert.deepEqual(ids(),groups.backlinks.slice(0,6));assert.equal(button('data-tag-retry'),null);
 });
 
 test('折叠期间刷新可完成，保留搜索与分页，重新展开显示最近的关联',async t=>{

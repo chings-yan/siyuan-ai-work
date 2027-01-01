@@ -48,14 +48,20 @@ export async function markForReview(storage:StoragePort,map:AnnotatableMap,id:st
 
 export class RecallOverlay {
   readonly root:HTMLElement;
+  // Only a detour to the canvas can be resumed. The panel closes the
+  // overlay on map changes, and revalidates the deck before every open.
+  private resume?:{id:string;round:number};
   constructor(viewport:HTMLElement,private readonly back:HTMLButtonElement){
     this.root=viewport.ownerDocument.createElement('section');this.root.hidden=true;this.root.dataset.mapReview='';
     this.root.setAttribute('aria-label','图上题卡');viewport.append(this.root);
     this.root.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();e.stopPropagation();this.close();}};
   }
-  close(returnFocus=true){this.root.hidden=true;this.root.replaceChildren();if(returnFocus)this.back.focus();}
+  close(returnFocus=true){this.resume=undefined;this.root.hidden=true;this.root.replaceChildren();if(returnFocus)this.back.focus();}
   open(cards:ReturnType<typeof recallCards>,title:string,locate:(id:string)=>void){
-    let index=0,round=0;
+    const resume=this.resume;
+    this.resume=undefined;
+    const match=resume?cards.findIndex(card=>card.id===resume.id):-1;
+    let index=Math.max(0,match),round=Math.min(index,resume?.round??0);
     const el=(tag:string,text='')=>{const node=this.root.ownerDocument.createElement(tag);node.textContent=text;return node;};
     const button=(name:string,text:string,act:()=>void)=>{
       const b=this.root.ownerDocument.createElement('button');b.type='button';b.className='reader-button';
@@ -74,13 +80,16 @@ export class RecallOverlay {
         box.append(el('h3',item.personal?'顺着这个想法，我还想到了什么？':'读到这个观点时，我想到了什么？'),el('blockquote',item.subject));
         if(show)box.append(el('strong','我写下的想法'),el('p',item.answer));
         else box.append(el('small','先回忆，再翻面核对。只在本地复习。'));
-        if(show)actions.append(button('locate','定位到分支',()=>{this.close(false);locate(item.id);}));
+        if(show)actions.append(button('locate','定位到分支',()=>{
+          if(!this.root.contains(box))return;
+          this.close(false);this.resume={id:item.id,round};locate(item.id);
+        }));
         primary=show?button('next',index+1===cards.length||round===2?'结束本轮':'下一张',()=>{index++;round++;render();}):button('reveal','翻面看想法',()=>render(true));
       }
       actions.append(primary);box.append(actions);this.root.replaceChildren(box);this.root.hidden=false;
       this.root.scrollTop=0;primary.focus({preventScroll:true});
     };
-    render();
+    render(match>=0);
   }
 }
 function indexLabel(index:number,total:number,finish:boolean){return (finish?index:index+1)+' / '+total;}

@@ -1,5 +1,5 @@
 import {textModelPicker} from './text-model-picker.ts';
-import type {AiChoice,TodoAssistant} from './assistant.ts';
+import {confirmedChoice,type AiChoice,type TodoAssistant} from './assistant.ts';
 import type {DailyPlan,TodoDaily} from './daily.ts';
 import {isReminderTarget,type ReminderTarget,type TodoHermes} from './hermes.ts';
 
@@ -25,7 +25,7 @@ type Option=AiChoice|ReminderTarget;
 const label=(option:Option)=>option.kind==='room'?'群聊 · '+option.label:option.kind==='chat'?'会话 · '+option.label:option.label;
 function validModel(value:AiChoice){
   return value&&(value.kind==='api'||value.kind==='codex')&&/^[a-f0-9]{64}$/.test(value.key)&&
-    typeof value.label==='string'&&!!value.label.trim()&&value.label.length<=256&&Object.keys(value).length===3;
+    typeof value.label==='string'&&!!value.label.trim()&&value.label.length<=256&&confirmedChoice(value)&&Object.keys(value).length===4;
 }
 
 /** An empty option is intentional. Refreshing a catalog never promotes its

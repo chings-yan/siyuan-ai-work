@@ -1,5 +1,8 @@
 /** Keep visible destinations independent of stored tab names and command IDs. */
 export const globalSettingsLabel = '全局设置';
+export const bridgeSettingsLabel = 'Hermes 与本机 Bridge';
+export const bridgeSettingsPath = globalSettingsLabel+' → 模型与连接 → 订阅与连接 → '+bridgeSettingsLabel;
+export const pairActionLabel = '前往配对';
 export const workPlanLabel = '目标与计划';
 export const projectLabel = '项目';
 export const workListLabel = projectLabel+'列表';

@@ -6,7 +6,7 @@ import type {AiChoice,TodoAssistant} from '../src/todos/assistant.ts';
 import type {ReminderTarget,TodoHermes} from '../src/todos/hermes.ts';
 import {DailyPanel} from '../src/todos/daily-panel.ts';
 
-const model:AiChoice={key:'a'.repeat(64),kind:'api',label:'<img src=x>模型'};
+const model:AiChoice={key:'a'.repeat(64),kind:'api',label:'<img src=x>模型',billing:'unspecified'};
 const room:ReminderTarget={key:'b'.repeat(64),kind:'room',label:'读书会'};
 const chat:ReminderTarget={key:'c'.repeat(64),kind:'chat',label:'<img src=x>伙伴'};
 const tick=()=>new Promise<void>(resolve=>setImmediate(resolve));
@@ -163,4 +163,23 @@ test('简报模型目录读取失败时撤销本次勾选，保留原计划且�
   assert.deepEqual(f.daily.current().plan,initial);
   f.pick('api');assert.equal(f.el('save').disabled,true);
   f.click('consent');assert.equal(f.el('save').disabled,false);
+});
+
+test('旧简报设置与额度已变的选择均不能被目录刷新自动授权，重选后仍须确认',async t=>{
+  const {billing,...legacy}=model;
+  for(const saved of [legacy,{...model,billing:'plan' as const}]){
+    const f=setup(t,{time:'09:00',channel:'local',model:saved});
+    f.assistant.catalog=async kind=>[{...model,kind,billing:'metered'}];
+    f.mount();
+    if(!('billing' in saved))assert.equal(f.el('consent').disabled,true);
+    else f.click('consent');
+    f.open();await tick();
+    assert.equal(f.el('consent').disabled,true);
+    assert.equal(f.el('consent').checked,false);
+    assert.match(f.el('model').textContent!,/重新选择/);
+    assert.deepEqual(f.daily.current().plan?.model,saved);
+    f.pick('api');assert.equal(f.el('save').disabled,true);
+    f.click('consent');f.click('save');
+    assert.deepEqual(f.saved.at(-1)?.model,{...model,billing:'metered'});
+  }
 });

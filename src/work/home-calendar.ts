@@ -2,7 +2,7 @@ import {bindColorButton,colorButton} from './task-color-dialog.ts';
 import type {TaskColors} from './task-color.ts';
 import {taskLabels} from '../todos/labels.ts';
 import type {WorkGroupScope} from '../todos/types.ts';
-import {fillCategoryFilter,categoryFilter} from '../category.ts';
+import {fillCategoryFilter,categoryFilter,pendingCategoryFilter,type CategoryChoices} from '../category.ts';
 import {HomeAgenda,type AgendaService,type AgendaHost} from './home-agenda.ts';
 import {calendarViewNames,checkDay,defaultCalendarView,type PlanIntent,type PlanView} from './calendar-schedule.ts';
 import {dayOffset,todayKey} from '../todos/date.ts';
@@ -167,12 +167,13 @@ export class HomeCalendar {
       ...this.group&&{group:this.group},...this.category!==undefined&&{category:this.category}
     });
   };
-  private categories=(names:string[],counts?:ReadonlyMap<string,number>)=>{
+  private categories:CategoryChoices=(names,counts)=>{
     const field=this.element?.querySelector<HTMLSelectElement>('[data-agenda-category]');
     if(!field)return;
-    field.hidden=!names.length&&this.category===undefined;
     field.toggleAttribute('data-filtered',this.category!==undefined);
     field.title=this.category===undefined?'筛选日历和任务':'日历和任务 · '+(this.category||'无标签');
+    if(counts===null)return pendingCategoryFilter(field,this.category,this.port.taskColors);
+    field.hidden=!names.length&&this.category===undefined;
     if(field.hidden){field.replaceChildren();return;}
     fillCategoryFilter(field,names,this.category,counts,this.port.taskColors);
     field.value=this.category??'*';

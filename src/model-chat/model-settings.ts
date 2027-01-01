@@ -1,3 +1,4 @@
+import {bridgeSettingsLabel} from '../work/destinations.ts';
 import {mountModelDialog} from '../reader/generation-settings-styles.ts';
 import {ReaderProviderEditor} from '../reader/provider-editor.ts';
 import {ReaderModelApiSettingsSession} from '../reader/model-api-settings-session.ts';
@@ -104,7 +105,7 @@ export function mountModelSettings(host:HTMLElement,ports:Ports){
       <div data-connection-summary><h3>订阅计划</h3>
       <button type="button" data-plan disabled>ChatGPT 订阅 · 检查登录</button>
       <div data-gpu></div>
-      <h3>助手连接</h3><button type="button" data-settings-action="hermes">Hermes 与本机 Bridge</button>
+      <h3>助手连接</h3><button type="button" data-settings-action="hermes">${bridgeSettingsLabel}</button>
       <h3>模型服务</h3></div>
       <div data-editor></div></div></section>`;
     const unmount=mountModelDialog(root,ports.pluginName,connections);

@@ -104,9 +104,28 @@ test('日程标签在项目和日期交集内计数，跨周区间只计一次�
     m.workId=id==='外组'?'b':'a';m.category=id==='另一标签'?'学习':'工作';
   }
   f.state.items['跨周'].endDay='2028-03-06';
-  let counts:ReadonlyMap<string,number>|undefined;
-  const days=await readAgenda(f.service,start,end,current,'工作',(_,n)=>counts=n,{name:'项目',workId:'a',works:new Map([['a','甲']])});
-  assert.equal(days.size,7);assert.equal(counts?.get('工作'),1);assert.equal(counts?.get('学习'),1);
+  let counts:ReadonlyMap<string,number|null>|null|undefined;
+  const group={name:'项目',workId:'a',works:new Map([['a','甲']])};
+  await readAgenda(f.service,start,end,current,undefined,(_,n)=>counts=n,group);
+  assert.equal(counts?.get('工作'),1);assert.equal(counts?.get('学习'),1);
+  f.queries.length=0;
+  const days=await readAgenda(f.service,start,end,current,'工作',(_,n)=>counts=n,group);
+  assert.equal(days.size,7);assert.equal(counts?.get('工作'),1);assert.equal(counts?.get('学习'),null);
   assert.deepEqual(f.queries.map(q=>q.ids),[['跨周']]);
   assert.equal(days.get(start)?.rows[0].implicitProject,true);
+});
+
+test('日历标签只计同文档同笔记本的原任务，跨日和返回重复行也只算一次',async()=>{
+  const f=fixture();
+  for(const id of ['跨月','已删','移走','换本','完成','无标签'])f.add(id,start,id==='完成');
+  for(const [id,m] of Object.entries(f.state.items))if(id!=='无标签')m.category='阅读';
+  f.state.items['跨月'].endDay=end;
+  f.tasks.delete('已删');f.tasks.get('移走')!.rootId='other';f.tasks.get('换本')!.box='other';
+  const snapshot=structuredClone(f.state),list=f.service.kernel.list;
+  f.service.kernel.list=async q=>[...await list(q),f.tasks.get('跨月')!];
+  let counts:ReadonlyMap<string,number|null>|null|undefined;
+  const days=await readAgenda(f.service,start,end,current,undefined,(_,n)=>counts=n);
+  assert.equal(counts?.get('阅读'),2);assert.equal(counts?.get(''),1);
+  assert.equal(days.get(start)?.total,3);assert.equal(days.get(end)?.total,1);
+  assert.deepEqual(f.queries.map(q=>q.limit),[6]);assert.deepEqual(f.state,snapshot);
 });

@@ -25,7 +25,7 @@ export type ShelfPort={
   readBook?:(workId:string,sourceId:string,current:()=>boolean)=>Promise<void>;
   choose?:()=>void;
   setOnShelf?:(entry:ShelfEntry,onShelf:boolean)=>Promise<void>;
-  start:(snapshot:CatalogSnapshot|null,home:boolean)=>ShelfPages&Partial<Pick<ShelfSession,'search'>>;
+  start:(snapshot:CatalogSnapshot|null,home:boolean)=>ShelfPages&Partial<Pick<ShelfSession,'search'|'positions'>>;
   review?:(entry:ShelfEntry,current:()=>boolean)=>Promise<{reviews:ShelfReview[];unavailable:boolean}>;
   open:(entry:ShelfEntry,current:()=>boolean,review?:ShelfReview)=>Promise<void>;
 };
@@ -34,6 +34,8 @@ type Directory={
   names:(ids:string[])=>Promise<ReadonlyMap<string,{title?:string;bookSourceId?:string}>>;
 };
 type Positions=(workspaceId:string)=>Promise<ReaderWorkspaceUi>;
+type PositionHint=Partial<Pick<ShelfEntry,'kind'|'position'|'unavailable'>>;
+type PositionCache=Map<string,{entry:ShelfEntry;hint?:PositionHint}>;
 type Metadata=(ids:string[])=>Promise<Record<string,Record<string,string>>>;
 const key='reader-shelf-v1';
 const booksKey='reader-books-v1';
@@ -161,7 +163,8 @@ class ShelfSession {
   private articles:string[]=[];
   private savedArticles=new Map<string,ShelfEntry|undefined>();
   private entries=new Map<string,ShelfEntry>();
-  private checked=new Set<string>();
+  private checked:PositionCache=new Map();
+  private positionQueue=Promise.resolve();
   private initial=true;
   private warning?:string;
   constructor(private storage:StoragePort,private position:Positions,private metadata:Metadata,
@@ -319,17 +322,41 @@ class ShelfSession {
     }
     return books;
   }
-  private async describe(entry:ShelfEntry,checked=this.checked){
-    if(entry.unavailable||checked.has(entry.workspaceId))return;
-    checked.add(entry.workspaceId);
+  private async describe(entry:ShelfEntry){
+    const hint:PositionHint={};
     try{
       const {activeResource,pdfPosition,sourcePosition,sourceChapterId}=await this.position(entry.workspaceId);
       if(activeResource.kind==='pdf'||activeResource.kind==='auto'&&entry.kind==='pdf'){
-        entry.kind='pdf';
+        hint.kind='pdf';
         if(pdfPosition&&(activeResource.kind!=='pdf'||activeResource.attachmentDocumentId===pdfPosition.attachmentDocumentId))
-          entry.position='第 '+pdfPosition.page+' 页';
-      }else if(sourceChapterId||sourcePosition.blockId||sourcePosition.scrollTop>0)entry.position='已保存位置';
-    }catch{entry.unavailable='暂时读不到上次的位置';}
+          hint.position='第 '+pdfPosition.page+' 页';
+      }else if(sourceChapterId||sourcePosition.blockId||sourcePosition.scrollTop>0)hint.position='已保存位置';
+    }catch{hint.unavailable='暂时读不到上次的位置';}
+    return hint;
+  }
+  // A fast page change must not spawn another pool of readers. Keep a late
+  // hint for its exact entry, but only publish it when that entry is visible.
+  positions(entries:ShelfEntry[],current:()=>boolean,checked=this.checked){
+    const task=this.positionQueue.then(async()=>{
+      let changed=false;
+      if(!current())return false;
+      await readWorkRows(entries,3,async entry=>{
+        if(!current()||entry.unavailable)return;
+        let cached=checked.get(entry.workspaceId);
+        if(!cached){
+          cached={entry};
+          checked.set(entry.workspaceId,cached);
+          cached.hint=await this.describe(entry);
+        }
+        if(!current()||cached.entry!==entry||!cached.hint||entry.unavailable)return;
+        Object.assign(entry,cached.hint);
+        cached.hint=undefined;
+        changed=true;
+      });
+      return changed;
+    });
+    this.positionQueue=task.then(()=>{},()=>{});
+    return task;
   }
   private async indexes(current:()=>boolean){
     const [saved,index,legacy,ids]=await Promise.allSettled([
@@ -394,12 +421,8 @@ class ShelfSession {
       if(visible.length>=limit)break;
       if(!book.onShelf)visible.push(book);
     }
-    let reorder=false;
-    await readWorkRows(visible.flatMap(b=>b.entries.slice(0,2)),3,async entry=>{
-      if(!current()||entry.unavailable)return;
-      await this.describe(entry);
-      if(entry.unavailable)reorder=true;
-    });
+    const entries=visible.flatMap(b=>b.entries.slice(0,2));
+    const reorder=await this.positions(entries,current)&&entries.some(e=>e.unavailable);
     return {books:reorder?this.books(marks):books,loading:false,more:!!(this.backlog.length||this.articles.length),
       moreBooks:marked.length<marks.size,warning:this.warning,shelfUnavailable};
   }
@@ -455,7 +478,7 @@ class ShelfSession {
   // A search has its own cursor. Only matching metadata survives the scan,
   // and positions are fetched as pages are requested.
   search(query:string,mode:ShelfMode,active:()=>boolean):ShelfPages{
-    const needle=query.trim().toLowerCase(),checked=new Set<string>();
+    const needle=query.trim().toLowerCase(),checked:PositionCache=new Map();
     let matches:ShelfState|undefined,count=0,revision=this.markRevision();
     return {next:async current=>{
       const live=()=>active()&&current();
@@ -486,9 +509,7 @@ class ShelfSession {
         }
       }
       const page=matches.books.slice(start,count+shelfPageSize);
-      await readWorkRows(page.flatMap(book=>book.entries.slice(0,2)),3,async entry=>{
-        if(live())await this.describe(entry,checked);
-      });
+      await this.positions(page.flatMap(book=>book.entries.slice(0,2)),live,checked);
       if(!live())return empty();
       for(const book of page){
         const [first,second]=book.entries.sort(byTime);

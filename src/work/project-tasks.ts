@@ -1,5 +1,5 @@
 import {quickChild} from '../todos/quick-child.ts';
-import {categoryNames,bindCategory,sortedTags,fillCategoryFilter} from '../category.ts';
+import {categoryNames,bindCategory,sortedTags,fillCategoryFilter,pendingCategoryFilter} from '../category.ts';
 import type {TaskColors} from './task-color.ts';
 import {toggleReviewed} from '../todos/completion-review.ts';
 import {taskStyle} from './task-tint.ts';
@@ -257,7 +257,7 @@ export class ProjectTasks{
         this.offset=page.offset;this.pages.set(this.project,page);
       }else{
         const current=()=>this.live()&&keys.size>0;
-        const filter=this.tags?{category:this.tags.category,scope:this.tags.scope(),counts:new Map<string,number>()}:undefined;
+        const filter=this.tags?{category:this.tags.category,scope:this.tags.scope(),counts:new Map<string,number|null>()}:undefined;
         const res=await taskCards(this.service,keys,current,reveal,previews,this.windows,filter);
         if(current()&&filter&&this.tags&&filter.category===this.tags.category){
           const field=this.root.querySelector<HTMLSelectElement>('[data-project-tag]');
@@ -298,6 +298,8 @@ export class ProjectTasks{
       }
     }catch{
       if(!this.live())return;
+      const field=this.tags&&this.root.querySelector<HTMLSelectElement>('[data-project-tag]');
+      if(field)pendingCategoryFilter(field,this.tags?.category,this.colors);
       for(const id of keys){
         const target=this.progress.get(id);
         if(target&&this.root.contains(target))paintProgress(target);
